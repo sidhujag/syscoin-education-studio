@@ -28,6 +28,23 @@ class ServiceReplay(TestCase):
             self.normal=store.event(db,f.w.now,"owner","message","Question","How tall is it?",
                                     peer=self.actor,notify=True,reply_to=ordinary)
 
+    def test_service_proof_does_not_attach_to_a_similarly_named_owner_message(self):
+        from studio import cloud_briefing, cloud_thread_files
+        w=self.f.w
+        with w.db() as db:
+            proof=db.execute("SELECT work FROM org_service_requests WHERE id=%s",(self.result["id"],)).fetchone()[0]
+            self.assertTrue(proof)
+            self.assertFalse(db.table_exists("org_chat_update_work"))
+            _,items,_=cloud_briefing.owner_history(db,w.now,self.thread,None,apps=None)
+        messages={m["id"]:m for m in items}
+        answer=messages[self.normal]["reply"]["id"]
+        self.assertEqual(messages[answer]["body"],"Blue orchid.")
+        self.assertTrue(all("work" not in m and "work_unavailable" not in m for m in items))
+        for category in ("media","links"):
+            self.assertEqual(cloud_thread_files.read(w.service.swarm,w.now,self.thread,category)["items"],[])
+        with self.assertRaises(ValueError):
+            cloud_briefing.details(w.service.swarm,f"update:{answer}",now=w.now)
+
     def test_exact_receipt_is_private_to_current_actor_not_chat_replay(self):
         f=self.f
         f.denied(f.lookup,index=1)

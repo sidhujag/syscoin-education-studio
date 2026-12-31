@@ -105,13 +105,6 @@ def answer(db, actor, report, messages, *, mirror=False):
         org_meet_chat.reply(db,actor,report)
 
 
-def update_work(db,events):
-    if not events or not db.table_exists("org_chat_update_work"):
-        return {}
-    return dict(db.execute("""SELECT message,work_id FROM org_chat_update_work
-        WHERE message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(events),)))
-
-
 def owner_tag(body):
     return bool(re.search(r"(?:^|[\s(,¿¡«“])@owner(?![\w'-]|\.\w)",body,re.I))
 

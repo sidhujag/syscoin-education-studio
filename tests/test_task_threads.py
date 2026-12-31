@@ -1,5 +1,4 @@
 """Exact chat receipts in a disposable local workspace. No provider or server."""
-from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 
 from studio import org_chat as chat, org_chat_cleanup, org_knowledge, org_projects, org_replies
@@ -255,24 +254,31 @@ class TaskThreads(TestCase):
         self.assertFalse(self.ids(key=task))
 
 
-    def test_owner_attachment_and_answer_link_survive_explicit_unbind(self):
+    def test_report_without_a_receipt_does_not_link_work(self):
         work = self.work()
         task = f"work:{work}"
         question = self.dm()
         report = store.event(self.db,NOW,"auxpow","progress","Example","Here it is.",work_id=work)
         chat.answer(self.db,"auxpow",report,[dict(id=question,body="Please send it.")])
-        self.assertFalse(self.ids(key=task))  # Legacy auto-attachment of an unrelated deliverable.
-        archived.link_update(self.db,report,work)
-        self.assertEqual(self.ids(key=task),[report,question])
+        self.assertFalse(self.ids(key=task))
+        self.assertFalse(self.keys([report,question],thread=DM))
+
+    def test_decision_and_question_link_survive_explicit_unbind(self):
+        work = self.work()
+        task,thread = f"work:{work}","dm:protocol"
+        question = store.event(self.db,NOW,"protocol","owner","Review","Approve the draft?",
+                               attention=True,work_id=work)
+        answer = store.event(self.db,NOW,"owner","decision","Direction","Proceed with review.",
+                             peer="protocol",reply_to=question,work_id=work)
+        self.assertEqual(self.ids(key=task),[answer,question])
         self.assertFalse(self.items(key=task)[0]["explicit"])
-        self.bind(report,thread=DM,key=task)
+        self.bind(answer,thread=thread,key=task)
         self.assertTrue(self.items(key=task)[0]["explicit"])
-        threads.unbind(self.db,NOW,"owner",task,DM,report)
+        threads.unbind(self.db,NOW,"owner",task,thread,answer)
         self.assertFalse(self.items(key=task)[0]["explicit"])
-        self.assertEqual(self.keys([report,question],thread=DM),{report:[task],question:[task]})
+        self.assertEqual(self.keys([answer,question],thread=thread),{answer:[task],question:[task]})
         self.db.execute("INSERT INTO org_simulated_work VALUES(%s)",(work,))
         self.assertFalse(self.ids(key=task))
-
 
     def test_corrected_owner_message_never_replayed_as_current_to_a_member(self):
         event = self.dm("The Cypress budget is 0.25 SYS.")

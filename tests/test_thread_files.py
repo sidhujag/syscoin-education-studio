@@ -1,11 +1,9 @@
-"""Synthetic owner history, using the same document and metadata readers as chat."""
-from tests import shared_receipt_fixture as archived
+"""Synthetic owner history, using the same media and link readers as chat."""
 from unittest import TestCase
-from unittest.mock import patch
 from uuid import uuid4
 
 from studio import cloud_briefing, cloud_thread_files as library
-from studio import org_chat, org_chat_cleanup, org_store as store, org_work
+from studio import org_chat, org_chat_cleanup, org_store as store
 from tests import historical_workspace_fixture as runtime
 from tests.native_pg_metrics import measure_reads
 from tests.native_signed_checks import assert_read_only
@@ -36,16 +34,6 @@ class ThreadFiles(TestCase):
                 pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
                     VALUES(%s,%s,%s,%s,%s,%s)""",(uuid4(),mime,size,b"synthetic-private-preview",event,slot))
         return self.f.swarm
-
-    def attach(self, previous=0):
-        with store.database(self.f.path, write=True) as db:
-            who = store.member(db, "engineering")
-            spec = org_work.prepare(dict(runtime.BRIEF, fixture="", revision_of=previous), None)
-            work = org_work.save(db, self.f.now, who, spec, [])
-            note = dict(to="owner", subject="Review", body=f"Attached guide {work}.", attach_work=-1)
-            event = archived.owner_update(db, self.f.now, who, {}, note, work)
-            self.assertIsNotNone(event)
-            return event, work
 
     def test_visible_urls_are_distinct_and_keep_balanced_paths(self):
         body = ("[details](https://a.test/wiki/Title_(part)). "
@@ -156,139 +144,36 @@ class ThreadFiles(TestCase):
         for category in ("links", "media"):
             self.assertEqual(self.page(category=category, swarm=swarm)["items"], [])
 
-    def test_attached_files_are_exact_and_current(self):
-        event, work = self.attach()
-        self.messages(["Plain"] * (org_chat.PAGE + 2))
-        self.assertEqual(self.page(category="files")["items"], [
-            dict(id=event, member_id="engineering", created_at=self.f.now,
-                 work=dict(id=work, title=runtime.BRIEF["title"], version=1))])
-        latest, revision = self.attach(work)
+    def test_only_actual_media_and_links_appear_after_sparse_history(self):
+        event, = self.messages(["Review Work #1 at https://e.test/guide"])
+        self.hosted([(event, "a", "image/png", 99)])
+        self.messages(["Plain local history"] * (library._SCAN + 1))
         self.f.restart()
-        with self.assertRaises(store.Conflict):
-            cloud_briefing.details(self.f.swarm, f"update:{event}", self.f.now)
-        details = cloud_briefing.details(self.f.swarm, f"update:{latest}", self.f.now)
-        self.assertEqual(details["work"]["id"], revision)
-        self.assertEqual(self.page(category="files")["items"], [
-            dict(id=latest, member_id="engineering", created_at=self.f.now,
-                 work=dict(id=revision, title=runtime.BRIEF["title"], version=2))])
-        self.f.update("INSERT INTO org_simulated_work VALUES(%s)", revision)
-        self.assertEqual(self.page(category="files")["items"], [])
-
-
-
-    def test_files_shelf_checks_only_the_visible_lookahead(self):
-        self.assertEqual(self.page(category="files")["items"], [])
-        brief, brief_work = self.attach()
-        title = "Synthetic design"
-        records = []
-        with store.database(self.f.path, write=True) as db:
-            who = store.member(db, "engineering")
-            spec = dict(kind="design", title=title, body="Two local scenarios", revision_of=0,
-                        code="", fixture="")
-            template = org_work.save(db, self.f.now, who, org_work.prepare(spec, {}), [])
-            # Fictional retained revisions with the same valid ordinary design data
-            # and distinct native work IDs. Only the local attachment reader runs.
-            for _ in range(library._SCAN):
-                work = db.execute("""INSERT INTO org_work(member_id,version,created_at,kind,title,body,
-                        reader,source_code,ok,sources)
-                    SELECT member_id,1,created_at,kind,title,body,reader,source_code,ok,sources
-                    FROM org_work WHERE id=%s RETURNING id""", (template,)).fetchone()[0]
-                db.execute("UPDATE org_work SET root=id WHERE id=%s", (work,))
-                event = archived.owner_update(db, self.f.now, who, {}, dict(to="owner", subject="Review",
-                    body="Local example", attach_work=-1), work)
-                records.append((event,work))
-
-        def entry(event, work, title):
-            return dict(id=event, member_id="engineering", created_at=self.f.now,
-                        work=dict(id=work,title=title,version=1))
-        expected = [entry(e,w,title) for e,w in reversed(records)] + [entry(brief,brief_work,runtime.BRIEF["title"])]
-        def read(before=0):
-            revision = self.f.path.revision()
-            selected=[]
-            original=cloud_briefing._update_work
-            def measured(*args,**kwargs):
-                result=original(*args,**kwargs)
-                selected.append((kwargs.get("limit"),len(result)))
-                return result
-            with patch.object(cloud_briefing,"_update_work",side_effect=measured), measure_reads() as metric:
-                page = self.page(category="files", before=before)
-            assert_read_only(metric.statements)
-            self.assertEqual(self.f.path.revision(), revision)
-            self.assertEqual(len(selected),1)
-            self.assertEqual(selected[0][0],library._PAGE+1)
-            return page, selected[0][1], len(metric.statements), metric.blocks
-
-        size = library._PAGE
-        page, checks, statements, blocks = read()
-        self.assertEqual(page, dict(thread="dm:engineering", category="files", before=expected[size-1]["id"],
-                                    items=expected[:size]))
-        print("Files shelf native selected lookahead",dict(checks=checks,statements=statements,blocks=blocks),flush=True)
-        self.assertEqual(checks, size+1)
-        self.assertLessEqual(statements, 75)
-        next_page, checks, _, _ = read(page["before"])
-        self.assertEqual(next_page["items"], expected[size:2*size])
-        self.assertEqual(checks, size+1)
-        # Unexamined later rows are not described as unavailable.
-        with store.database(self.f.path) as db:
-            items = [dict(id=m["id"]) for m in expected]
-            cloud_briefing.update_attachments(db,self.f.now,items,limit=size+1)
-        self.assertEqual(sum(bool(m.get("work")) for m in items),size+1)
-        self.assertTrue(all(set(m)=={"id"} for m in items[size+1:]))
-        # The generic conversation and detail readers must not use a shelf cap.
-        chat = cloud_briefing.conversation(self.f.swarm,"dm:engineering",None)
-        self.assertEqual({m["id"] for m in chat["items"] if m.get("work")},
-                         {m["id"] for m in expected[:org_chat.PAGE]})
-        older = cloud_briefing.details(self.f.swarm,f"update:{records[0][0]}",self.f.now)
-        self.assertEqual(older["work"]["id"],records[0][1])
-
-        # A mix of simulated, inferred, and superseded attachments must
-        # still leave the next visible page complete and in order.
-        excluded=set()
-        with store.database(self.f.path, write=True) as db:
-            for index, sql, column in ((-11,"INSERT INTO org_simulated_events VALUES(%s)",0),
-                (-8,"INSERT INTO org_simulated_work VALUES(%s)",1),
-                (-5,"UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",0)):
-                db.execute(sql,(records[index][column],))
-                excluded.add(records[index][0])
-            event,work = records[-2]
-            db.execute("""INSERT INTO org_work(member_id,root,version,created_at,kind,title,body,reader,
-                source_code,ok,sources) SELECT member_id,root,2,created_at+1,kind,title,body,reader,
-                source_code,ok,sources FROM org_work WHERE id=%s""",(work,))
-            excluded.add(event)
-        expected = [item for item in expected if item["id"] not in excluded]
-        mixed, checks, _, _ = read()
-        self.assertEqual(mixed["items"],expected[:size])
-        self.assertEqual(mixed["before"],expected[size-1]["id"])
-        self.assertEqual(checks,size+1)
-        before, seen = 0, []
-        while True:
-            page = self.page(category="files",before=before)
-            seen.extend(page["items"])
-            before = page["before"]
-            if not before:
-                break
-        self.assertEqual(seen,expected)
-        # Unrelated current attachments remain available by exact link.
-        for event, work in records[-9::3]:
-            details=cloud_briefing.details(self.f.swarm,f"update:{event}",self.f.now)
-            self.assertEqual(details["work"]["id"],work)
-        for event in excluded:
-            with self.assertRaises(store.Conflict):
-                cloud_briefing.details(self.f.swarm,f"update:{event}",self.f.now)
-        self.messages(["Plain local history"]*(library._SCAN+1))
-        sparse, checks, _, _ = read()
-        self.assertEqual(sparse["items"],[])
-        self.assertEqual(checks,0)
-        self.assertGreater(sparse["before"],expected[0]["id"])
-        self.f.restart()
-        self.assertEqual(self.page(category="files",before=sparse["before"])["items"],expected[:size])
+        revision = self.f.path.revision()
+        with measure_reads() as metric:
+            for category in ("media", "links"):
+                page = self.page(category=category)
+                self.assertEqual(page["items"], [])
+                self.assertGreater(page["before"], event)
+                older = self.page(category=category, before=page["before"])
+                self.assertEqual(older["before"], 0)
+                item, = older["items"]
+                self.assertEqual(item["id"], event)
+                self.assertEqual(set(item), {"id","member_id","created_at",category})
+                if category == "links":
+                    self.assertEqual(item["links"], ["https://e.test/guide"])
+                else:
+                    self.assertEqual(item["media"][0]["mime"], "image/png")
+        assert_read_only(metric.statements)
+        self.assertEqual(self.f.path.revision(), revision)
+        self.assertLessEqual(len(metric.statements), 75)
 
     def test_invalid_selectors_rejected(self):
         for thread in ("", "trash:dm:engineering", "dm:Engineering", "pair:rpc:engineering",
                        "pair:rpc:rpc", "group:01", "dm:rpc:engineering", None, []):
             with self.subTest(thread=thread), self.assertRaises(ValueError):
                 self.page(thread)
-        for category in ("", "work", "file", None, []):
+        for category in ("", "work", "file", "files", None, []):
             with self.subTest(category=category), self.assertRaises(ValueError):
                 self.page(category=category)
         for cursor in (-1, True, None, "3", 2**63):

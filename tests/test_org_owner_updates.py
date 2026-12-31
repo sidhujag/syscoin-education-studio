@@ -3,7 +3,6 @@ import json
 from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 
-from tests import historical_delivery_fixture as archived_delivery
 from studio import cloud_view, org_chat, org_decisions, org_dialogue, org_store, org_work
 from tests import historical_workspace_fixture as runtime
 
@@ -12,21 +11,6 @@ NEWS="We reproduced the missing Spanish caption on two phones."
 
 def update(text=NEWS,**extra):
     return dict(to="owner",subject="Caption review",body=text,**extra)
-
-
-def visible_update_context(db,who,now):
-    """Retain precisely the observed historical mail and offered work IDs.
-
-    Current archive readers need no ambient hosted brain/model context.
-    """
-    messages,work,_=archived_delivery.packet(db,who["id"],now=now)
-    items=[*work.get("mine",()),work.get("inspect"),*work.get("also_attached",())]
-    ids=sorted({item["id"] for item in items if item and "id" in item})
-    work["revisable_ids"]=[r[0] for r in db.execute("""SELECT w.id FROM org_work w
-        WHERE w.member_id=%s AND w.id=ANY(%s::bigint[])
-        AND NOT EXISTS (SELECT 1 FROM org_work newer WHERE newer.root=w.root AND newer.version>w.version)
-        ORDER BY w.id DESC""",(who["id"],ids))] if ids else []
-    return dict(you=dict(id=who["id"]),messages=messages,my_work=work)
 
 
 class PrivateUpdates(TestCase):
@@ -42,22 +26,12 @@ class PrivateUpdates(TestCase):
             return org_work.save(db,f.now,org_store.member(db,actor),
                 org_work.prepare(dict(code="",fixture="",revision_of=0) | spec,None),[])
 
-    def record(self, actor="coordinator", messages=None, *, deliverable=None, reports=()):
-        """Seed exact historical update rows; no implicit report/decision/hosted turn."""
+    def record(self, actor="coordinator", messages=None):
         f=self.f
         f.now+=600
-        work=None
-        if deliverable:
-            # The old receipt has explicit revision links; current reads must
-            # never resolve an old attachment to new data.
-            spec=dict(code="",fixture="",revision_of=0)
-            spec.update(deliverable)
-            work=self.save_work(actor,spec)
         with org_store.database(f.path,write=True) as db:
-            who=org_store.member(db,actor)
-            context=visible_update_context(db,who,f.now)
-            return [archived.owner_update(db,f.now,who,context,message,work)
-                    for message in ([update()] if messages is None else messages)]
+            return [org_store.event(db,f.now,actor,"owner_update",m["subject"],m["body"],peer="owner")
+                    for m in ([update()] if messages is None else messages)]
 
     def record_report(self, actor, body, *, question=None, decision=False, title="Caption review", work=None):
         """Create the known archived event and its explicit exact associations."""

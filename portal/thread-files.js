@@ -1,7 +1,7 @@
 import {node,citation,citationURL,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
-const categories={media:"Media",files:"Files",links:"Links"};
+const categories={media:"Media",links:"Links"};
 const positive=value=>Number.isSafeInteger(value)&&value>0;
 const endings={"image/jpeg":"jpg","audio/mpeg":"mp3","audio/mp4":"m4a","video/quicktime":"mov"};
 
@@ -32,8 +32,8 @@ function button(cls,text){
   return b;
 }
 
-function save(title,filename,source,label="↓"){
-  const b=button("shelf-save",label);
+function save(title,filename,source){
+  const b=button("shelf-save","↓");
   b.title=b.ariaLabel="Download "+title;
   let loading=false;
   b.onclick=async()=>{
@@ -48,7 +48,7 @@ function save(title,filename,source,label="↓"){
       const a=node("a");
       a.href=url;a.download=filename;
       a.click();
-      b.textContent=label;b.title=b.ariaLabel="Download "+title;
+      b.textContent="↓";b.title=b.ariaLabel="Download "+title;
     }catch{
       if(b.isConnected){b.textContent="↻";b.title=b.ariaLabel="Retry download "+title;}
     }finally{
@@ -57,72 +57,6 @@ function save(title,filename,source,label="↓"){
     }
   };
   return b;
-}
-
-function workFile(row,item,request){
-  const work=item.work,details=node("details","shelf-work"),body=node("div");
-  const top=node("summary"),revision="Work #"+work.id+" · Revision "+work.version;
-  const label=work.title+" · "+revision;
-  top.append(node("strong","",work.title),node("small","",revision));
-  details.append(top,body);row.append(details);
-  let serial=0,url,readerSize;
-  function release(){
-    readerSize?.disconnect();readerSize=null;
-    serial++;
-    if(url)URL.revokeObjectURL(url);
-    url=null;body.replaceChildren();
-  }
-  row.release=release;
-  details.ontoggle=async()=>{
-    release();
-    if(!details.open||!row.isConnected)return;
-    const key=serial;
-    const current=()=>key===serial&&details.open&&row.isConnected;
-    // Keep one live region through a refused read so the recovery text
-    // is announced without moving focus from the disclosure.
-    const feedback=node("small");feedback.setAttribute("role","status");
-    body.append(showProgress(feedback,"Loading file…","Still loading file…",{announce:false}));
-    try{
-      const data=await request("briefing",null,"&item=update:"+item.id);
-      if(!current())return;
-      if(data.message_id!==item.id||data.work?.id!==work.id||data.work.version!==work.version||
-         data.work.title!==work.title||typeof data.work.body!=="string")throw Error();
-      const text=data.work.body;
-      const download=save("text file · "+label,"work-"+work.id+"-v"+work.version+".txt",()=>
-        url??=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"})),"Download text");
-      const reader=node("div","shelf-document"),reading=node("span","",text);
-      reader.append(reading);
-      // At either edge native Home/End can scroll the surrounding list
-      // instead. Keep both keys in the text, including after a resize.
-      reader.onkeydown=e=>{
-        if(e.defaultPrevented||e.isComposing||e.keyCode===229||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
-        if(e.key!=="Home"&&e.key!=="End")return;
-        e.preventDefault();
-        reader.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-        reader.scrollTop=e.key==="Home"?0:reader.scrollHeight;
-      };
-      body.replaceChildren(reader,download);
-      // A short document remains an ordinary paragraph. WebKit does not
-      // implicitly tab to a scrolling view; give only overflowing text a
-      // named local reader. Keep its focus through shrink until blur.
-      function fitReader(){
-        if(!current()||!reader.isConnected)return;
-        const overflow=reader.clientHeight&&reader.scrollHeight>reader.clientHeight;
-        if(overflow||document.activeElement===reader){
-          reader.setAttribute("role","region");reader.ariaLabel="Text for "+label;
-          reader.tabIndex=overflow?0:-1;
-        }else{
-          reader.setAttribute("role","paragraph");reader.removeAttribute("aria-label");reader.removeAttribute("tabindex");
-        }
-      }
-      readerSize=new ResizeObserver(fitReader);
-      readerSize.observe(reader);readerSize.observe(reading);
-      reader.addEventListener("blur",()=>queueMicrotask(fitReader));
-      fitReader();
-    }catch{
-      if(current())feedback.textContent="File unavailable. Reopen to try again.";
-    }
-  };
 }
 
 function validate(data,thread,category,before){
@@ -172,7 +106,6 @@ export function threadFiles({root,api,name,jump}){
   }
   nav.append(newer,retry,older);
   panel.append(list,status,nav);shell.append(tabs,panel);
-  // Preserve metadata paging in every category, Links and exact text Files.
   // Park only before a focused eligible control disappears or is disabled,
   // and never restore it after the reader moves elsewhere.
   function fullyVisible(el){return fullyInReader(el,root);}
@@ -188,8 +121,7 @@ export function threadFiles({root,api,name,jump}){
   const entryControl=control=>list.contains(control)&&(
     control.matches(".shelf-jump")||
     category==="links"&&control.matches(".shelf-link")||
-    category==="media"&&control.matches(".preview,.shelf-save,audio,video")||
-    category==="files"&&control.matches(".shelf-work > summary,.shelf-work[open] :is(.shelf-save,.shelf-document)"));
+    category==="media"&&control.matches(".preview,.shelf-save,audio,video"));
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
@@ -444,10 +376,6 @@ export function threadFiles({root,api,name,jump}){
             row.append(frame);row.release=frame.release;row.fileId=file.id;
           });
         }
-      }else if(category==="files"){
-        const w=item.work;
-        if(positive(w?.id)&&positive(w.version)&&typeof w.title==="string")
-          card([w.id,w.version,w.title],row=>workFile(row,item,request));
       }else{
         for(const raw of item.links){
           const url=citationURL(raw);

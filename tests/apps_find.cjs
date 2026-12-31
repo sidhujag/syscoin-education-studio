@@ -2975,3 +2975,49 @@ for(const width of [320,1180])for(const [mode,raw,error] of [
  await search.selectText();await p.keyboard.insertText(" release ");await p.clock.fastForward(260);
  await pick(state.rows[0].title).waitFor();assert.deepEqual(calls.slice(n).map(d=>[d.action,d.query]),[["discover","release"]]);
 });
+
+for(const width of [320,1180])for(const mode of ["same kind","different kind","authored suffix","unique ordinary"])
+test("Find person precise evidence row identity "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,720,false,false,12000);
+ const ids=mode==="authored suffix"?["tool:1","tool:9","method:2"]:["tool:1",mode==="different kind"?"method:2":"tool:9"],title="Identical published evidence";
+ const titles=ids.map((id,i)=>mode==="unique ordinary"?"Distinct public evidence "+i:mode==="authored suffix"&&i===2?"Reference tool:1 "+title:title);
+ for(const [index,id] of ids.entries()){
+  let row=state.rows.find(r=>r.id===id);
+  if(!row){row={...state.rows.find(r=>r.id==="tool:1"),id,reference:id};state.rows.push(row);}
+  Object.assign(row,{title:titles[index],status:"checked",checks:2,uses:0,version:"3",author:"sam",byline:"Sam Ray",
+   description:"Exact public evidence "+index});
+ }
+ state.knowledgeDetails=Object.fromEntries(ids.map((id,i)=>[id,{published:true,status:"checked",checks:2,uses:0,version:"3",revision:3,
+  body:"Current distinct public evidence "+i, ...(id.startsWith("tool:")?{release:"peer:"+id.split(":")[1]+":3",state:"approved"}:{})}]));
+ state.rows.find(r=>r.id==="sam").evidence=ids.map((reference,i)=>({reference,title:titles[i],status:"checked",checks:2,uses:0,version:"3"}));
+ await directory();await find();await pick("Sam Ray").press("Enter");await panel.getByText("Verified shared work",{exact:true}).waitFor();
+ const rows=panel.locator(".ap-row");await rows.nth(ids.length-1).waitFor();
+ assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>JSON.parse(e.dataset.returnKey))),ids.map(id=>["evidence",id,"3"]));
+ const labels=await rows.allInnerTexts(),snapshots=[];
+ for(let i=0;i<ids.length;i++)snapshots.push(await rows.nth(i).ariaSnapshot());
+ if(mode==="unique ordinary")assert.equal(await rows.locator("bdi.ap-kind").count(),0);
+ else{
+  await p.evaluate(scale=>{
+   const root=document.querySelector(".ap-panel"),els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+   const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },width===320?2:3);
+  for(let i=0;i<ids.length;i++){
+   const marker=rows.nth(i).locator("bdi.ap-kind");await marker.scrollIntoViewIfNeeded();
+   const placement=await marker.evaluate(async e=>{
+    const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=document.createRange();r.selectNodeContents(e);
+    const pieces=[...r.getClientRects()].filter(p=>p.width>0&&p.height>0);
+    return {pieces:pieces.length,inside:pieces.every(p=>p.left>=g.clip.left-1&&p.right<=g.clip.right+1&&p.top>=g.clip.top-1&&p.bottom<=g.clip.bottom+1),hit:pieces.every(p=>e.closest("button").contains(document.elementFromPoint(p.x+p.width/2,p.y+p.height/2)))};
+   });assert.ok(placement.pieces>0&&placement.inside&&placement.hit,JSON.stringify(placement));
+  }
+ }
+ for(let i=0;i<ids.length;i++){
+  await rows.nth(i).focus();await p.keyboard.press("Enter");await panel.getByText("Current distinct public evidence "+i,{exact:true}).waitFor();
+  await button("Back").click();await panel.getByText("Verified shared work",{exact:true}).waitFor();await rows.nth(ids.length-1).waitFor();
+ }
+ const reads=calls.filter(d=>d.action==="knowledge").map(d=>d.key);
+ console.log("FIND_PERSON_EVIDENCE",JSON.stringify({width,mode,labels,snapshots,reads}));
+ assert.deepEqual(reads,ids);assert.equal(new Set(labels).size,ids.length);assert.equal(new Set(snapshots).size,ids.length);
+ if(mode!=="unique ordinary")assert.ok(ids.every((id,i)=>labels[i].includes(id)&&snapshots[i].includes(id)));
+ else assert.ok(ids.every((id,i)=>!labels[i].includes(id)&&!snapshots[i].includes(id)));
+ assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
+});

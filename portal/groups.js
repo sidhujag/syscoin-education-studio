@@ -180,10 +180,10 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     if(confirmed&&remove&&!saved)note=remove.label+" no longer has access to this channel.";
     if(saved&&!remove)note=saved.label+" added. Share the Studio link so they can sign in.";
     const present=remove&&members.find(p=>p.id===remove.id);
-    if(remove&&!confirmed){
+    if(remove&&!confirmed&&(!verified||present)){
       const target=remove.label;
       note=(verified?"Membership changed again. ":status===409?"Membership changed. ":"Removal unconfirmed. ")+
-        (present?"Review "+target+" in the current list before removing access.":target+" is no longer in the current list.");
+        (present?"Review "+target+" in the current list before removing access.":"The selected membership ("+target+") is no longer in the current list.");
     }
     const actions=showPeople(note,expired(),members);
     // Read-back may keep the original removal target at a different row,

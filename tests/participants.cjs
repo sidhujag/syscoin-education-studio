@@ -7871,3 +7871,41 @@ test("Participant directory · equivalent input retains exact current projection
  assert.equal(await taskRows.count(),0);assert.equal(await list.locator(".ph-pages").count(),0);assert.ok(await search.evaluate(e=>e===document.activeElement));
  assert.equal(await p.evaluate(()=>fixture.calls.length),count+3);await noParticipantWrites(p);
 });
+
+// The authorized directory may be captured before a separate latest read
+// refuses the room. The current composer is then retired, not a reason to
+// send, switch rooms, or move a later independent workspace focus.
+for(const width of [320,1180])for(const mode of ["draft","mention","newer search","503"])
+test(`Participant terminal composer keyboard retirement ${width} ${mode}`,async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed"),draft=main.locator("textarea"),note=main.locator(".ph-chat > .ph-notice");
+ const text="Fictional exact private draft";await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));
+ const active=mode==="mention"?main.getByRole("button",{name:"Mention an agent",exact:true}):draft;
+ await active.focus();await active.scrollIntoViewIfNeeded();
+ const geometry=loc=>loc.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:a?.full,visible:a?.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:a?.clip};});
+ const before=await geometry(active);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const exact=await active.elementHandle();
+ await p.evaluate(()=>{fixture.calls.length=0;fixture.add(1,43,"kai","Fictional later report");fixture.wait=true;fixture.release=null;fixture.pendingComposerTerminal=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.release==="function");assert.ok(await exact.evaluate(e=>e===document.activeElement&&e.isConnected));
+ let search;
+ if(mode==="newer search"){await menu(p,width);search=p.getByRole("searchbox");await search.fill("Release");await search.evaluate(e=>e.setSelectionRange(1,5,"backward"));assert.ok((await geometry(search)).focus);}
+ // The directory intentionally still includes the same room. Only the
+ // separately awaited current channel read returns a terminal refusal.
+ await p.evaluate(async mode=>{fixture.channelError=mode==="503"?503:404;fixture.release();await fixture.pendingComposerTerminal;},mode);
+ await note.getByText(mode==="503"?"Messages couldn’t load.":"This conversation is no longer available.",{exact:mode!=="503"}).waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const actual=await p.evaluate(()=>({tag:document.activeElement.tagName,cls:document.activeElement.className,label:document.activeElement.getAttribute("aria-label")}));
+ const after=await geometry(mode==="newer search"?search:mode==="503"?active:feed);
+ console.log("PARTICIPANT_TERMINAL_COMPOSER",JSON.stringify({width,mode,before,actual,after,old:await exact.evaluate(e=>({connected:e.isConnected,hidden:!e.getClientRects().length,focus:e===document.activeElement}))}));
+ if(mode==="503"){
+   assert.ok(after.focus&&await exact.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),[text,3,9,"backward"]);
+ }else{
+   assert.ok(await draft.isHidden());assert.equal(await draft.inputValue(),"");assert.equal(await feed.locator("[data-message]").count(),0);
+   if(mode==="newer search")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection,e===document.activeElement]),["Release",1,5,"backward",true]);
+   else{
+     assert.equal(actual.label,"Channel messages");assert.ok(after.focus&&after.keyboard,JSON.stringify(after));
+     const status=await geometry(note);assert.ok(status.full&&status.hit,JSON.stringify(status));
+     await p.keyboard.press("Enter");assert.ok(await feed.evaluate(e=>e===document.activeElement));
+   }
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null,c.query])),[["channel-list",null,""],["channel-read",null,"&member=group:1"]]);await noParticipantWrites(p);
+});

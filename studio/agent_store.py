@@ -144,11 +144,16 @@ def _queue_predicate(states=None):
     return " OR ".join(f"state={state!r}" for state in (_queue_states() if states is None else states))
 
 
-def install_offer_index(db):
+def install_attention_indexes(db):
     # Only a pinned, still-unclosed attention offer can carry an unresolved
     # exposure. Retired ordinary and completed attention history is not polled.
     db.execute("""CREATE INDEX IF NOT EXISTS agent_attention_offer ON agent_goal_loops(goal)
         WHERE json_extract(config,'$.local_attention')=1 AND offer!=''""")
+    # A later pending page must not revisit settled unrelated loop history.
+    db.execute("""CREATE INDEX IF NOT EXISTS agent_attention_page ON agent_goal_loops(
+        json_extract(config,'$.attention_page'),json_extract(config,'$.standing'),
+        json_extract(config,'$.attention_scope')) WHERE json_extract(config,'$.local_attention')=1
+          AND json_extract(config,'$.attention_page') IS NOT NULL""")
 
 
 def install_queue(db):
@@ -160,7 +165,7 @@ def install_queue(db):
     # Existing workers can wake indefinitely without creating another loop.
     # Upgrade on the normal write path and leave unused loop tables absent.
     if db.execute("PRAGMA table_info(agent_goal_loops)").fetchone():
-        install_offer_index(db)
+        install_attention_indexes(db)
     states = _queue_states()
     db.execute(f"""CREATE INDEX IF NOT EXISTS agent_goal_queue ON goals(state)
         WHERE {_queue_predicate(states)}""")

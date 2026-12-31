@@ -211,7 +211,7 @@ export function resourcePanel({api,visible,expires}){
           result.servers[result.selected].mode!=="reporter"||
           result.servers[result.selected].label!==payload.label||
           !/^sr_[A-Za-z0-9_-]{43}$/.test(result.token)))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
+      inventory={servers:result.servers,providers:result.providers};
       close=true;selected=result.selected;
       if(reporter)pairing=result.token;
       outcome=reporter?"Paired. Waiting for a report.":"SSH login verified. Server saved.";
@@ -582,7 +582,7 @@ export function resourcePanel({api,visible,expires}){
       captureViewport();
       if(retired){if(!result.providers||Object.hasOwn(result.providers,slot))throw Error();}
       else if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
+      inventory={servers:result.servers,providers:result.providers};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",

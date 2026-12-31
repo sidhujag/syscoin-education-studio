@@ -1,4 +1,12 @@
-import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, projectMemberLabels, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll, trimUnicodeWhitespace } from "./ui.js";
+
+// Native maxlength counts UTF-16 units; the server counts trimmed codepoints.
+// Keep the existing outbound trim and leave syntax/normalization to the server.
+function boundedName(input,limit){
+  const value=input.value.trim();
+  input.setCustomValidity([...trimUnicodeWhitespace(value)].length>limit?"Use up to "+limit+" characters.":"");
+  return input.validity.customError?null:value;
+}
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -10,9 +18,10 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   const controls=()=>Array.from($("group-form").querySelectorAll("input,button"));
   const editing=()=>panel&&!panel.hidden;
   const expired=()=>!(session?.()?.fresh_until*1000>Date.now());
+  function resetPeople(){panel.reset();boundedName(person,60);}
   function clearPeople(message=""){
     if(!panel)return;
-    panel.reset();roster.replaceChildren();
+    resetPeople();roster.replaceChildren();
     text("people-status",message);copy.hidden=confirm.hidden=true;
   }
   function switchPanel(show){
@@ -107,9 +116,11 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   async function savePerson(remove){
     if(!dialog.open||!editing()||!allowed()||saving||group.status?.archived||$("people-add").disabled)return;
     if(expired()){showPeople("",true);confirm.focus();return;}
+    const name=remove?null:boundedName(person,60);
+    if(!remove&&name===null){person.reportValidity();return;}
     const here=epoch,{id,revision}=group;
     const data={group_id:id,revision,...(remove?{action:"remove",id:remove.id}:
-      {action:"add",name:person.value.trim(),email:email.value.trim()})};
+      {action:"add",name,email:email.value.trim()})};
     const current=()=>here===epoch&&dialog.open&&editing();
     saving=true;
     const handoff=peopleHandoff();
@@ -175,9 +186,10 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   }
   if(panel){
     humans.onclick=openPeople;
+    person.oninput=()=>boundedName(person,60);
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{
-      if(!saving&&editing()&&allowed()&&confirmPeople(group.id,!!(person.value||email.value)))panel.reset();
+      if(!saving&&editing()&&allowed()&&confirmPeople(group.id,!!(person.value||email.value)))resetPeople();
     };
     copy.onclick=async()=>{
       const here=epoch,room=group,url=location.origin+"/";
@@ -267,7 +279,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   function close(){
     epoch++;dialog.close();saving=false;
     clearPeople();switchPanel(false);
-    $("group-people").replaceChildren();title.value=search.value="";
+    $("group-people").replaceChildren();title.value=search.value="";boundedName(title,72);
     people=[];labelProjection=undefined;selected.clear();expanded.clear();group=pending=reports=null;
   }
   function open(current,section){
@@ -292,7 +304,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     else (current?search:title).focus();
   }
   search.oninput=list;
-  title.oninput=count;
+  title.oninput=()=>{boundedName(title,72);count();};
   $("group-add").onclick=()=>setMode("add");$("group-remove").onclick=()=>setMode("remove");
   $("group-close").onclick=close;
   dialog.onclose=()=>{if(!dialog.open&&reports)close();};
@@ -301,8 +313,10 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   $("group-form").onsubmit=async e=>{
     e.preventDefault();
     if(!allowed()||saving||editing()||e.submitter!==$("group-save")||$("group-save").disabled)return;
+    const name=group?null:boundedName(title,72);
+    if(!group&&name===null){title.reportValidity();return;}
     const draft={action:mode+"_group",members:Array.from(selected),teams:Array.from(expanded),
-                 ...(group?{group_id:group.id,revision:group.revision}:{title:title.value.trim()})};
+                 ...(group?{group_id:group.id,revision:group.revision}:{title:name})};
     const signature=JSON.stringify(draft);
     if(signature!==pending?.signature)pending={signature,body:{...draft,version,request_id:crypto.randomUUID()}};
     const active=document.activeElement,status=$("group-notice"),members=$("group-people"),here=epoch;

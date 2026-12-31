@@ -69579,8 +69579,8 @@ test("Inbox exact multi-digit unread count and adjacent word reflow "+[width,hei
  },{scale,dir});await p.setViewportSize({width,height});
  const measure=()=>rows.evaluateAll(es=>es.map(e=>{
    function ink(el){
-     const b=el.getBoundingClientRect(),n=el.firstChild,glyphs=[];
-     if(n?.nodeType===Node.TEXT_NODE)for(const m of n.data.matchAll(/\S+/gu)){
+     const b=el.getBoundingClientRect(),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),glyphs=[];
+     let n;while(n=walker.nextNode())for(const m of n.data.matchAll(/\S+/gu)){
        const boxes=[];for(let i=0;i<m[0].length;i++){const q=new Range();q.setStart(n,m.index+i);q.setEnd(n,m.index+i+1);const r=q.getBoundingClientRect();boxes.push({ch:m[0][i],top:r.top,left:r.left,right:r.right,width:r.width,full:r.width>0&&r.left>=b.left-.5&&r.right<=b.right+.5});}
        glyphs.push({word:m[0],lines:new Set(boxes.map(x=>x.top)).size,full:boxes.every(x=>x.full),boxes});
      }

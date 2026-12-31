@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -2152,6 +2152,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
 
   let retryPane;
+  function setRetryPending(button,pending){
+    // Preserve focus, but a press belongs to the action available at press time.
+    setButtonDestination(button,pending?null:"retry");
+    if(pending)button.setAttribute("aria-disabled","true");
+    else button.removeAttribute("aria-disabled");
+  }
   async function refresh(){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
@@ -2184,7 +2190,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // An ordinary poll may already be checking the same requested page.
     const retry=notice.querySelector("button");
     if(retry&&retry.getAttribute("aria-disabled")!=="true"){
-      retry.setAttribute("aria-disabled","true");
+      setRetryPending(retry,true);
       const progress=showProgress(node("span"),"Checking your workspace…","Still checking your workspace…",{announce:false});
       notice.firstChild.replaceWith(progress);
     }
@@ -2213,6 +2219,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const retry=button("ph-inline","Try again",()=>{
           if(retry.getAttribute("aria-disabled")!=="true")refresh();
         });
+        setRetryPending(retry,false);
         notice.replaceChildren("Couldn’t update your workspace. ",retry);
         if(reveal&&!elementPlacement(active)?.full)active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }else{
@@ -2220,7 +2227,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // keyboard stop that a previous recovery had temporarily disabled.
         const retry=notice.querySelector("button");
         notice.firstChild.replaceWith(document.createTextNode("Couldn’t update your workspace. "));
-        retry.removeAttribute("aria-disabled");
+        setRetryPending(retry,false);
       }
       return;
     }

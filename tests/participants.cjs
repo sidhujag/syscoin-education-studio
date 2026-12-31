@@ -8686,3 +8686,39 @@ test("Participant workspace · held automatic directory recovery "+width+" "+mod
  }
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
 });
+
+for(const width of [320,1180])for(const key of [false,true])
+test("Participant workspace · release after disabled Retry "+width+" "+(key?"Space":"pointer"),async t=>{
+ const p=await mount(t,width,"UTC",{height:640,passiveDirectory:true});
+ await menu(p,width);
+ const retry=button(p.locator("#participant-home > .ph-notice"),"Try again");
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.directoryError=503;await home.refresh();});
+ await retry.focus();
+ const initial=await retry.boundingBox(),original=await retry.elementHandle();
+ await retry.evaluate((el,key)=>{
+   fixture.press=[];
+   for(const event of key?["keydown","keyup"]:["pointerdown","pointerup"])
+     el.addEventListener(event,e=>{if(e.isTrusted)fixture.press.push([e.type,el.getAttribute("aria-disabled")]);});
+ },key);
+ await p.evaluate(()=>{fixture.holdDirectory=true;delete fixture.releaseDirectory;fixture.pending=home.refresh();});
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ assert.equal(await retry.getAttribute("aria-disabled"),"true");
+ if(key)await p.keyboard.down("Space");
+ else{
+   // Press a point shared by both layouts so the release hits the same button.
+   const pending=await retry.boundingBox();
+   const middle=(pos,size)=>(Math.max(initial[pos],pending[pos])+
+     Math.min(initial[pos]+initial[size],pending[pos]+pending[size]))/2;
+   const at={x:middle("x","width"),y:middle("y","height")};
+   assert.ok(await retry.evaluate((el,{x,y})=>el.contains(document.elementFromPoint(x,y)),at));
+   await p.mouse.move(at.x,at.y);await p.mouse.down();
+ }
+ await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+ assert.ok(await original.evaluate(el=>el.isConnected&&!el.hasAttribute("aria-disabled")));
+ if(key)await p.keyboard.up("Space");else await p.mouse.up();
+ assert.deepEqual(await p.evaluate(()=>fixture.press),[[key?"keydown":"pointerdown","true"],[key?"keyup":"pointerup",null]]);
+ assert.equal(await p.evaluate(()=>fixture.calls.length),2);
+ await p.evaluate(()=>{delete fixture.directoryError;});
+ await retry.click();await retry.waitFor({state:"detached"});
+ assert.equal(await p.evaluate(()=>fixture.calls.length),3);
+});

@@ -1,5 +1,6 @@
 // Detached native focus/scroll regression. Exact static Knowledge markup,
 // CSS and focus helpers, with an inert delayed result instead of app/API code.
+const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test");
 const {chromium}=require("playwright-core");
@@ -8,8 +9,8 @@ const source=name=>fs.readFileSync(path.join(root,"portal",name),"utf8");
 const markup=source("index.html").match(/<dialog id="knowledge"[\s\S]*?<\/dialog>/)[0];
 const styles=["style.css","knowledge.css"].map(source).join("\n");
 const ui=source("ui.js");
-const helpers=["searchResultFocus","elementPlacement"].map(name=>
-  ui.match(new RegExp("export function "+name+"[\\s\\S]*?\\n}\\n"))[0].replace("export ","")).join("\n");
+const helpers=withReaderClientLeft(ui,["searchResultFocus","elementPlacement"].map(name=>
+  ui.match(new RegExp("export function "+name+"[\\s\\S]*?\\n}\\n"))[0].replace("export ","")).join("\n"));
 const knowledge=source("knowledge.js");
 const binding=knowledge.slice(knowledge.indexOf("  const firstResult=()=>"),knowledge.indexOf("  search.onkeydown=e=>"));
 assert.ok(binding.includes("const resultFocus=searchResultFocus"));

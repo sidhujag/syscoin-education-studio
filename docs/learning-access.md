@@ -59,7 +59,7 @@ Open **Settings → Access & resources → Agent permissions** to inspect and ch
 
 Use **Settings → Access & resources → Agent permissions → New permission**. Central social accounts are retired; independent agents manage their own provider identities. [Independent project accounts](project-accounts.md) operate outside Shared resources. Account authorization is managed directly with the provider.
 
-With shared work open for the current goal, choose one eligible independent member with current approval for their seat and deployment. The grant records that member and reporting path. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. Simulated members, team grants and dedicated member accounts are ineligible for this route.
+With shared work open for the current goal, choose one eligible independent member with current approval for their seat and deployment. The grant records that member and reporting path. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. Simulated members, team grants and dedicated member accounts are not offered in this owner form.
 
 Select one listed action and target. Set **Hours valid**, **Daily actions**, **USD per action**, **Total USD**, **Evidence required** and **How to undo or correct it**. The owner form accepts 1–1,000 actions per day and 2–2,160 hours of validity (default 24 hours). The ledger accepts whole millionths of a dollar. Both spending limits start at zero. An operation with a positive ceiling requires explicit limits covering that amount. The review identifies that member only. Confirmation records permission; it never starts paid work or submits an operation.
 

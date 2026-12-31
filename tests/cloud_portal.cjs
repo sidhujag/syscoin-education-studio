@@ -30896,6 +30896,30 @@ for(const width of [320,1180])test("History modal · failed read retry and keybo
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("History modal · Back follows a conversation moved past Show more at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await pauseBeforeOpen(p,2);
+  const channel=(id,age)=>({thread:"group:"+id,title:"Channel "+id,preview:"Update",created_at:now-age});
+  const rows={retired:[],items:[],threads:[1,2,3,4,5].map(i=>channel(i,i)).concat(
+    {thread:"dm:eng",preview:"Earlier",created_at:now-6},channel(9,7))};
+  handlers.briefing=()=>rows;
+  await open();await enterHistory(p);
+  const dm=p.locator('#conversations [data-thread="dm:eng"]');
+  await dm.press("Enter");
+  await p.waitForSelector("#messages article");
+  const gate=Promise.withResolvers();handlers.briefing=()=>gate.promise;
+  const newer={...rows,threads:[channel(8,0),...rows.threads]};
+  try{
+    await p.locator("#close").press("Enter");
+    await p.waitForSelector("#history-close:focus");
+    gate.resolve(newer);
+    await p.waitForSelector('#conversations [data-thread="group:8"]');
+    assert.equal(await p.evaluate(()=>document.activeElement.dataset.thread),"dm:eng");
+    assert.ok(await p.locator("#chat-more").isVisible());
+    assert.deepEqual(posts,[]);
+  }finally{gate.resolve(newer);}
+});
+
 for(const width of [320,1180])test("History modal · delayed return respects deliberate newer filter focus at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   await pauseBeforeOpen(p,2);

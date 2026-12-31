@@ -3116,6 +3116,9 @@ function drawBriefing(next){
   });
   const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
     ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
+  // A newer conversation can move the return target below Show more.
+  const returned=revealChats&&focusHistory&&document.activeElement===$("history-close");
+  if(returned)maxChats=Math.max(maxChats,filtered.findIndex(row=>row.thread===focusHistory)+1);
   const presented=filtered.slice(0,maxChats).map(row=>{
     const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
     return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):
@@ -3244,7 +3247,6 @@ function drawBriefing(next){
   if(revealChats){
     revealChats=false;
     // A pending return or page owns focus only until the reader moves it.
-    const returned=focusHistory&&focused===$("history-close");
     const paged=focused===$("work-history-title")||focused.id==="history-retry";
     const target=returned?rows.find(row=>row.dataset.thread===focusHistory):paged?rows[0]:null;
     focusHistory=null;

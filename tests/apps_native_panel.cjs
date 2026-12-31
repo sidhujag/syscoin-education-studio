@@ -2485,3 +2485,60 @@ test("Native operation review again retains selected exact identity · "+width+"
   assert.equal((await calls(p,"preferences")).length,0);
   assert.equal((await calls(p,"cancel_pending")).length,0);
 });
+
+for(const width of [320,1180])test("Native member references · selected duplicate display identity "+width,async t=>{
+ const p=await mount(t,width,640);
+ // Current member IDs are member- plus 32 hex digits. Both names are
+ // independently valid in the roster: Braille blank is printable and is
+ // not Python whitespace, whereas the UI deliberately treats it as blank.
+ const ids=["member-"+"a".repeat(31)+"1","member-"+"a".repeat(31)+"2"];
+ await p.evaluate(ids=>{
+   fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+     recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};
+   fx.people=ids.map((id,i)=>({id,name:i?"Cora⠀Rivera":"Cora Rivera",role:"Researcher",sector:"engineering"}));fx.open();
+ },ids);
+ await text(p,"Check availability").click();
+ if(width===320)await p.addStyleTag({content:".ap-member-selected,.ap-field input{font-size:39px!important}"});
+ const input=p.getByRole("combobox",{name:"Recipient"}),status=p.locator(".ap-member-selected"),observed=[];
+ for(const [i,id] of ids.entries()){
+   await input.fill("Cora");const list=p.getByRole("listbox");await list.waitFor();
+   assert.equal(await list.getByRole("option").count(),2);
+   for(let j=0;j<=i;j++)await input.press("ArrowDown");
+   await input.press("Enter");assert.equal(await input.inputValue(),id);
+   await list.waitFor({state:"hidden"});
+   const summary=await status.innerText();
+   const geometry=await input.evaluate(el=>{
+     const style=getComputedStyle(el),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+     ctx.font=style.font;return {field:el.clientWidth,text:ctx.measureText(el.value).width};
+   });
+   const wrap=await status.evaluate(e=>{
+     const r=e.getBoundingClientRect(),text=e.firstChild,range=document.createRange();range.selectNodeContents(text);
+     return {all:[...range.getClientRects()].every(x=>x.left>=r.left-1&&x.right<=r.right+1),width:e.clientWidth,scroll:e.scrollWidth};
+   });
+   const relation=await input.evaluate(el=>document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+   const statusSnapshot=await status.ariaSnapshot(),engine=p.context().browser().browserType().name();
+   let native;
+   // Chromium can inspect the computed native accessible description via
+   // CDP; WebKit exposes the actual visible status and its exact relation.
+   if(engine==="chromium"){
+     const cdp=await p.context().newCDPSession(p);const {root}=await cdp.send("DOM.getDocument");
+     const {nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:'input[role="combobox"]'});
+     const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+     native=nodes[0].description?.value;await cdp.detach();
+   }else assert.equal(engine,"webkit");
+   observed.push({id,summary,geometry,wrap,native,relation,statusSnapshot,engine});
+ }
+ console.log("SELECTED_MEMBER_DESTINATION",JSON.stringify({width,observed}));
+ assert.deepEqual(await calls(p,"call"),[]);
+ for(const row of observed){
+   assert.ok(row.summary.includes(row.id)&&row.relation===row.summary&&row.statusSnapshot.includes(row.id));
+   if(row.engine==="chromium")assert.ok(row.native?.includes(row.id));
+   assert.ok(row.wrap.all&&row.wrap.scroll<=row.wrap.width+1);
+   if(width===320)assert.ok(row.geometry.text>row.geometry.field);
+ }
+ // The same exact selection loses an unnecessary marker when the duplicate
+ // is retired, without changing value or issuing an operation.
+ await p.evaluate(id=>{fx.people=fx.people.filter(person=>person.id===id);fx.panel.refreshMembers();},ids[1]);
+ assert.equal(await input.inputValue(),ids[1]);assert.equal((await status.innerText()).includes(ids[1]),false);
+ assert.deepEqual(await calls(p,"call"),[]);
+});

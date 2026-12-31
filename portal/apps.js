@@ -1397,7 +1397,8 @@ export function createApps(host){
       v.preview??=result.preview;
       if(v.preview!==result.preview)return review();
     }
-    main.append(div("identity",logo(item.name),div("copy",node("strong","",item.name),hint(line(item.provider,app)))));
+    const title=authoredDisplayName(item.name)||String(app);
+    main.append(div("identity",logo(title),div("copy",node("strong","",title),hint(line(item.provider,app)))));
     if(item.description)main.append(hint(item.description));
     const notice=status(),confirm=button(installed?"Install for workspace":"Remove from workspace",save,installed?"ap-primary":"");
     confirm.dataset.returnKey="confirm-install";

@@ -496,11 +496,15 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
     content:attr(data-provider);display:block;margin-top:2px;color:var(--ap-note);
     font-size:12px;font-weight:400;letter-spacing:0;overflow:hidden;text-overflow:ellipsis;
   }
-  .ap-content:has(>.ap-form,.ap-settings){gap:5px;padding-top:3px}
+  .ap-content:has(>.ap-form,.ap-settings){gap:4px;padding-top:3px}
   .ap-content:has(>.ap-form,.ap-settings) .ap-identity{display:none}
   /* Settings belong to an exact installation, even on a short phone. */
   .ap-content:has(.ap-settings)>.ap-identity{display:flex}
-  .ap-content:has(.ap-settings)>.ap-identity .ap-copy{display:block;min-width:0}
+  /* Keep the provider beside its installation when they fit, and let
+     longer identities wrap without pushing the form sideways. */
+  .ap-content:has(.ap-settings)>.ap-identity .ap-copy{min-width:0;flex-wrap:wrap;row-gap:0}
+  .ap-content:has(.ap-settings)>.ap-identity .ap-copy>*{min-width:0;max-width:100%}
+  .ap-form>.ap-title+.ap-hint{line-height:1.3}
   .ap-form{gap:6px}
   .ap-form .ap-field :is(input,select){margin-top:3px}
 }
@@ -563,16 +567,33 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   }
 }
 
+/* A Pin refusal is a header status rather than part of the usual App
+   reader. On a short pane let the header and existing reader scroll
+   together, instead of hiding the refusal outside the fixed host. */
+.ap-panel:has(>.ap-top>.ap-setting-status){
+  grid-template-rows:auto auto minmax(max(44px,1.8em),1fr) auto;
+  overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;
+}
+.ap-panel:has(>.ap-top>.ap-setting-status)>:is(.ap-scroll,.ap-bar){
+  overscroll-behavior-y:auto;
+}
+
 /* The pending receipt warning and recovery controls must remain readable
    even when the fixed header and footer cannot fit together. */
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-slot[data-app-full=true]):has(>.ap-bar:not(:empty)),
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-audience):has(>.ap-bar>[data-return-key="confirm-install"]),
 .ap-panel:has(>.ap-scroll>.ap-content>:is(.ap-pending-receipt,.ap-provider-recovery)){
   grid-template-rows:auto auto minmax(max(48px,1.8em),1fr) auto;
   overflow-y:auto;overscroll-behavior-y:contain;scrollbar-width:thin;
 }
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-slot[data-app-full=true]):has(>.ap-bar:not(:empty))>:is(.ap-scroll,.ap-bar),
+.ap-panel:has(>.ap-scroll>.ap-content>.ap-audience):has(>.ap-bar>[data-return-key="confirm-install"])>:is(.ap-scroll,.ap-bar),
 .ap-panel:has(>.ap-scroll>.ap-content>:is(.ap-pending-receipt,.ap-provider-recovery))>:is(.ap-scroll,.ap-bar){
   overscroll-behavior-y:auto;
 }
 @container app (max-height:260px){
+  .ap-panel:has(>.ap-scroll>.ap-content>.ap-slot[data-app-full=true]):has(>.ap-bar:not(:empty))>.ap-bar:not(:empty),
+  .ap-panel:has(>.ap-scroll>.ap-content>.ap-audience):has(>.ap-bar>[data-return-key="confirm-install"])>.ap-bar:not(:empty),
   .ap-panel:has(>.ap-scroll>.ap-content>:is(.ap-pending-receipt,.ap-provider-recovery))>.ap-bar:not(:empty){
     min-height:max(var(--ap-bar-limit),calc(1.8em + 2px));
     max-height:max(var(--ap-bar-limit),calc(1.8em + 2px));

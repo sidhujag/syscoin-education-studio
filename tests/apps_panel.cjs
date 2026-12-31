@@ -2920,3 +2920,95 @@ test("Interactive card · temporary access read preserves only exact unsent draf
  for(const action of ["respond","call","describe","vote","share"])
    assert.deepEqual(await calls(p,action),[]);
 });
+
+// Disable commits before the response reaches this view. A fresh catalog can
+// observe its disabled state, then explicitly enable the same installation.
+// The old acknowledgment must not erase a new local draft in another visit.
+for(const width of [320,1180])for(const mode of ["settled","held","none","failed","revision","revision first"])
+test("App preferences · delayed disable acknowledgment and current draft "+width+" "+mode,async t=>{
+ const p=await mount(t,width,650),renewed=["settled","held","revision","revision first"].includes(mode),changedRevision=mode.startsWith("revision");
+ await p.evaluate(mode=>{
+   fx.app.preference_stamp="same-reviewed-binding";
+   const pending=Promise.withResolvers(),started=Promise.withResolvers(),finished=Promise.withResolvers();
+   const enable=Promise.withResolvers(),enabling=Promise.withResolvers(),enabled=Promise.withResolvers();
+   fx.disable={pending,started,finished,enable,enabling,enabled};
+   let enables=0;
+   fx.hook=data=>{
+     if(data.action!=="preferences")return;
+     if(data.enabled===false){
+       Object.assign(fx.app,{enabled:false,pinned:false,subscribed:false});
+       const snapshot=structuredClone(fx.app);started.resolve();
+       return pending.promise.then(()=>{finished.resolve();return {item:snapshot};});
+     }
+     if(data.enabled===true){
+       enables++;
+       if(mode==="failed"&&enables===1)throw Object.assign(Error("Review the current setting."),{status:409});
+       fx.app.enabled=true;
+       if(mode==="held"){
+         const snapshot=structuredClone(fx.app);enabling.resolve();
+         return enable.promise.then(()=>{enabled.resolve();return {item:snapshot};});
+       }
+       return {item:structuredClone(fx.app)};
+     }
+   };
+   fx.panel.open();
+ },mode);
+ const host=p.locator(".apps-host"),open=async()=>{await host.locator(".ap-row").filter({hasText:"Build status"}).click();};
+ await host.getByText("Build status",{exact:true}).waitFor();await open();
+ const build=p.getByLabel("Build",{exact:true});await build.fill("old local draft");
+ await host.locator("summary").click();await byName(p,"Disable app").press("Enter");
+ await p.evaluate(()=>fx.disable.started.promise);
+ if(changedRevision)await p.evaluate(()=>Object.assign(fx.app,{revision:"r2",preference_stamp:"new-reviewed-binding",enabled:false}));
+ await click(p,"Back");await host.getByText("Build status",{exact:true}).waitFor();
+ if(renewed||mode==="failed"){
+   await open();await byName(p,"Enable app").waitFor();
+   await byName(p,"Enable app").press("Enter");
+   if(mode==="held"){
+     await p.evaluate(()=>fx.disable.enabling.promise);
+     // The later Enable's commit is independently visible to this fresh
+     // catalog even before its own acknowledgment. Reopen that exact app.
+     await click(p,"Back");await host.getByText("Build status",{exact:true}).waitFor();
+     await open();
+   }
+   if(mode==="failed"){
+     await p.getByText("Review the current setting.").waitFor();
+     assert.ok(await byName(p,"Enable app").isEnabled());
+     await click(p,"Back");await host.getByText("Build status",{exact:true}).waitFor();
+   }else{
+     await byName(p,"Run privately").waitFor();
+     const before=await build.inputValue();
+     if(mode!=="revision first")await build.fill("new authorized local draft");
+     await click(p,"Back");await host.getByText("Build status",{exact:true}).waitFor();
+     await p.evaluate(before=>fx.beforeNew=before,before);
+   }
+ }
+ const beforeReads=(await calls(p,"catalog")).length;
+ await p.evaluate(()=>fx.disable.pending.resolve());await p.evaluate(()=>fx.disable.finished.promise);
+ await p.waitForFunction(n=>fx.calls.filter(x=>x.action==="catalog").length>n,beforeReads);
+ // The current directory remains open and the late receipt is settled.
+ assert.equal(await host.locator(".ap-search").count(),1);
+ await open();
+ if(!renewed){await byName(p,"Enable app").waitFor();await byName(p,"Enable app").press("Enter");await byName(p,"Run privately").waitFor();}
+ if(mode==="revision first"){
+   assert.equal(await build.inputValue(),"");
+   await build.fill("new authorized local draft");
+   await click(p,"Back");await host.getByText("Build status",{exact:true}).waitFor();await open();
+ }
+ const observed={before:await p.evaluate(()=>fx.beforeNew),value:await build.inputValue(),enabled:await p.evaluate(()=>fx.app.enabled),preferences:await calls(p,"preferences")};
+ console.log("PREFERENCE_LATE_DISABLE",JSON.stringify({width,mode,observed}));
+ assert.deepEqual(observed.preferences.map(x=>[x.enabled,x.app,x.revision,x.preference_stamp]),
+   changedRevision?[[false,"build","r1","same-reviewed-binding"],[true,"build","r2","new-reviewed-binding"]]:
+   [false,...(mode==="failed"?[true,true]:[true])].map(enabled=>[enabled,"build","r1","same-reviewed-binding"]));
+ assert.ok(observed.enabled);assert.equal(observed.value,renewed?"new authorized local draft":"");
+ if(renewed)assert.equal(observed.before,"");
+ if(mode==="held"){
+   // Release the newer receipt last. It too may only check, not replay or
+   // overwrite the currently reopened form.
+   const before=(await calls(p,"catalog")).length;
+   await p.evaluate(()=>fx.disable.enable.resolve());await p.evaluate(()=>fx.disable.enabled.promise);
+   await p.waitForFunction(n=>fx.calls.filter(x=>x.action==="catalog").length>n,before);
+   await byName(p,"Run privately").waitFor();
+   assert.equal(await build.inputValue(),"new authorized local draft");
+ }
+ assert.equal((await calls(p,"call")).length,0);
+});

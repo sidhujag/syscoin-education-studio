@@ -5,7 +5,8 @@ const {before,after,test}=require("node:test"),{chromium}=require("playwright-co
 const root=path.resolve(__dirname,".."),source=name=>fs.readFileSync(path.join(root,"portal",name),"utf8");
 const index=source("index.html"),css=source("style.css"),app=source("app.js");
 const toolbar=index.match(/<div class="row roster-toolbar">[\s\S]+?<\/div><\/div>/)[0];
-const binding=app.match(/\/\/ A native Tab may stop on a sliver[\s\S]+?\n(?=narrowRoster.addEventListener)/)?.[0]||"";
+const binding=app.match(/\/\/ A native Tab may stop on a sliver[\s\S]+?\n\}\);/)[0];
+assert.ok(binding.includes('document.addEventListener("keydown"')&&!binding.includes("filterBreakpoint"));
 const labels=["Everyone","Research","Learning","Design"];
 const markup='<main class="shell"><section id="directory">'+toolbar+
   '<div id="roster-query"><div id="filters" class="segments" role="group" aria-label="Departments">'+

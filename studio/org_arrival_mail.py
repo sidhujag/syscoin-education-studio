@@ -289,8 +289,8 @@ def _card_audience(db,now,applicant,room,*,scope=None):
         return
 
 
-def _question(db, now, who, applicant, ctl, event, data, *, media=None):
-    msg = next(_incoming(db, now, who, applicant, ctl, event, media=media), None)
+def _question(db, now, who, applicant, ctl, event, data, *, media=None, source_only=False):
+    msg = next(_incoming(db, now, who, applicant, ctl, event, media=media, source_only=source_only), None)
     if not msg or msg["source"] != data["source"]:
         raise store.Conflict("Check the current messages before replying.")
     return msg
@@ -447,7 +447,7 @@ def _page_stamp(db, now, actor, head, last):
 
 
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
-              replay_after=None, replay_limit=0, scope=None, after=None, positions=None):
+              replay_after=None, replay_limit=0, scope=None, after=None, positions=None, source_only=False):
     actor = who["id"]
     if scope is not None and (scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now
                               or replay_after is None and event is not None):
@@ -456,7 +456,11 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # Missing collaboration state cannot supply an executable work epoch.
     from . import org_peer_access
     if ctl["explicit"]:
-        scope=scope or org_peer_access.Scope(db,now,actor,read_only=replay_after is not None or not ctl["enabled"])
+        # A source-only read does not issue an optional card offer. Its
+        # current actor/lineage seat binds the same message source.
+        read_only=replay_after is not None or not ctl["enabled"]
+        scope=scope or (org_peer_access.Scope.current_actors(db,now,actor,read_only=read_only)
+                         if source_only else org_peer_access.Scope(db,now,actor,read_only=read_only))
         epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]
@@ -632,7 +636,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         from . import org_role_briefs, org_meet_chat
         brief = private and org_role_briefs.current(db, actor)
         org_chat_sources.annotate(db,now,actor,direct)
-        card_questions=(_private_text(db,now,actor,direct) if ctl["enabled"]
+        card_questions=(_private_text(db,now,actor,direct) if not source_only and ctl["enabled"]
                         and not applicant["sponsor"] else ())
         # Reuse this inbox read's current full scope; every card still checks its
         # exact placement and audience. No scope is retained for a later write.
@@ -701,7 +705,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             if native["archived"]:
                 continue
             archive_pins[key]=native["archive_serial"]
-            if replay_after is None and ctl["enabled"] and not applicant["sponsor"]:
+            if not source_only and replay_after is None and ctl["enabled"] and not applicant["sponsor"]:
                 if room not in card_audiences:
                     card_audiences[room]=offered_card(room)
 
@@ -1064,7 +1068,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if busy or not (communication if media_read else ctl["enabled"]):
                 raise store.Conflict("Check current conversation and shared work access.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
-            msg = _question(db, now, who, applicant, ctl, event, data, media=media)
+            msg = _question(db, now, who, applicant, ctl, event, data, media=media,
+                            source_only="recall" in data)
             if "preview_check" in data:
                 # A separate owner DM can hide the group page. Confirm only
                 # this exact pending source, without returning another file.

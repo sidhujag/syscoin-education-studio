@@ -1552,11 +1552,21 @@ for(const [width,height,scale,value] of [[320,118,3,"Ágyp"],[568,140,3,"أَج�
 });
 
 for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surviving"])test("Work decision · actual dialog return after "+mode+" launcher at "+width,async t=>{
- const {p,open,dialog,items,posts}=await decisionFixture(t,width);await p.setViewportSize({width,height:300});await open("/#activity");
- const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true});const prior=await origin.elementHandle();await origin.press("Enter");
+ const {p,open,dialog,items,posts,handlers}=await decisionFixture(t,width);await p.setViewportSize({width,height:300});await open("/#activity");
+ const origin=p.locator('#initiatives [data-key="Decision-13"] > .buttons button');const prior=await origin.elementHandle();await origin.press("Enter");
  await dialog.getByRole("textbox").fill("Fictional local draft only");
  if(mode==="withdrawn"){items.pop();await p.clock.fastForward(16000);await dialog.getByText(/no longer current/).waitFor();}
- else if(mode==="replacement"){items.push({category:"Project",id:77,revision:1,lead_id:"eng",status:"active",title:"Fictional adjacent update",updated_at:now});await p.clock.fastForward(16000);await p.getByText("Fictional adjacent update",{exact:true}).waitFor({state:"attached"});}
+ else if(mode==="replacement"){
+   // A same-title decision changes the original visible identity marker
+   // without changing its question or recipient. Its old launcher must
+   // actually be retired before this fallback is exercised.
+   items.push({...items[0],id:77,revision:78,question:"Fictional second question"});
+   handlers.inbox=()=>({unread:items.length,latest:items.map(item=>({thread:"decision:"+item.id,
+    id:item.revision,kind:"decision",sender:item.lead_id,title:item.title,count:1})).sort((a,b)=>b.id-a.id)});
+   await p.clock.fastForward(16000);
+   await p.locator('#initiatives [data-key="Decision-77"]').waitFor({state:"attached"});
+   await p.waitForFunction(el=>!el.isConnected,prior);
+ }
  assert.equal(await prior.evaluate(e=>e.isConnected),mode==="surviving");
  const later=dialog.getByRole("button",{name:"Later"});await later.focus();assert.ok(await later.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full));
  await later.press("Enter");await dialog.waitFor({state:"detached"});
@@ -60894,4 +60904,56 @@ test("Community historical owner redraw uses bounded exact project lookups",asyn
  const work=await p.evaluate(()=>restoreCommunityDataset());
  assert.equal(reads.filter(x=>x==="community").length,prior+1);assert.deepEqual(posts,[]);
  assert.ok(work<=20*size,`Expected linear project lookup work, got ${work} reads for ${size} projects`);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged decision","changed revision"])
+test("Work decision · held exact Answer across passive briefing · "+width+" "+mode,async t=>{
+ const f=await decisionFixture(t,width),{p,open,dialog,handlers,items,detail,posts,reads}=f;
+ const head=items[0],sibling={category:"Project",id:77,revision:1,lead_id:"eng",status:"active",title:"Fictional report A",updated_at:now};
+ items.push(sibling);
+ const inbox=()=>({unread:1,latest:[{thread:"decision:13",id:head.revision,kind:"decision",sender:head.lead_id,title:head.title,count:1}]});
+ handlers.inbox=inbox;
+ const original=handlers.briefing,details=[];
+ handlers.briefing=(...args)=>{
+  const item=args[3].get("item"),data=original(...args);
+  if(item){details.push([item,head.revision]);return data;}
+  // Work normally includes the decision waiting report, which changes the
+  // clock's text from the initial elapsed label independently of identity.
+  return {...data,owner_wait:{open:1,oldest_at:now,answered_30d:0,mean_seconds_30d:null,history:[]}};
+ };
+ await open("/#activity");await p.locator('#initiatives [data-key="Project-77"]').waitFor();await pauseAfterSetup(p);
+ const row=p.locator('#initiatives [data-key="Decision-13"]').getByRole("button",{name:"Answer",exact:true}),other=p.locator('#initiatives [data-key="Project-77"]');
+ await row.scrollIntoViewIfNeeded();
+ const point=await row.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+  return {x,y,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:e.contains(document.elementFromPoint(x,y))};});
+ assert.ok(point.full&&point.hit,JSON.stringify(point));const old=await row.elementHandle(),oldOther=await other.elementHandle();
+ await p.mouse.move(point.x,point.y);
+ await old.evaluate(e=>{window.workHeldAnswer=null;document.addEventListener("pointerdown",ev=>{
+  workHeldAnswer={trusted:ev.isTrusted,exact:e.contains(ev.target)};
+ },{capture:true,once:true});});await p.mouse.down();
+ assert.deepEqual(await p.evaluate(()=>workHeldAnswer),{trusted:true,exact:true});
+ const changed=mode==="changed revision",count=reads.filter(op=>op==="briefing").length;
+ if(changed){
+   head.revision++;detail.revision=head.revision;
+   head.question=detail.question="Can we review the modified fictional build?";
+ }else sibling.title="Fictional report B";
+ await passiveBriefingTick(p);
+ if(!changed)await other.getByText("Fictional report B",{exact:true}).waitFor();
+ else await p.waitForFunction(el=>!el.isConnected,old);
+ const observation=await old.evaluate((e,{x,y})=>{const current=document.elementFromPoint(x,y)?.closest("button");return {
+  connected:e.isConnected,same:current===e,key:current?.closest("article")?.dataset.key,label:current?.textContent};},point);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ if(!changed)assert.ok(!await oldOther.evaluate(e=>e.isConnected),"New sibling report must actually replace old projection");
+ assert.deepEqual(details,[]);assert.deepEqual(posts,[]);
+ await p.mouse.up();await p.clock.runFor(300);
+ const opened=await dialog.isVisible();
+ console.log("WORK_HELD_DECISION",JSON.stringify({width,mode,point,observation,opened,details,posts}));
+ if(changed){
+  assert.ok(!observation.connected&&observation.key==="Decision-13"&&observation.label==="Answer"&&!opened,JSON.stringify({observation,opened}));
+  assert.deepEqual(details,[]);assert.deepEqual(posts,[]);
+  await row.click(); // A fresh intentional action may open the current revision.
+ }else assert.ok(observation.connected&&observation.same&&observation.key==="Decision-13"&&opened,JSON.stringify({observation,opened}));
+ await dialog.locator("textarea").waitFor();
+ assert.equal(await dialog.locator("h2").innerText(),detail.question);
+ assert.deepEqual(details,[["decision:13",head.revision]]);assert.deepEqual(posts,[]);
 });

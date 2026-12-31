@@ -96,7 +96,7 @@ function workStatus(item){
 }
 
 // Only open details awaiting their current storyboard read can carry a choice.
-const pendingStoryboardSelections=new WeakMap();
+const pendingStoryboardSelections=new WeakMap(),decisionSources=new WeakMap();
 function brief(item,load,memberName,storyboard,ask,available,selection){
   const detail=node("details","trace"),body=node("div");
   detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
@@ -248,6 +248,7 @@ function initiative(item,{memberName,elapsed,ask,available,details,decide,storyb
     const answer=node("button","primary","Answer");
     if(decisionMark)answer.ariaLabel=line("Answer",title,memberName(item.lead_id));
     identifyAction(answer,"answer",item.lead_id,item.revision,item.work_id,item.work_version,item.route);
+    decisionSources.set(card,JSON.stringify(item));
     answer.onclick=()=>decide(item);
     buttons.append(answer);
     card.append(buttons);
@@ -365,7 +366,28 @@ export function drawWork(items,actions,previous=expandedWork()){
     for(const child of [...root.children])if(child!==anchor)child.remove();
     const at=cards.indexOf(anchor);
     cards.forEach((card,i)=>{if(card!==anchor)root.insertBefore(card,i<at?anchor:null);});
-  }else root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  }else{
+    const old=[...root.children];
+    let retained=false;
+    // Preserve a held Answer on the exact current decision when only a
+    // sibling changes. Its displayed identity and full source must agree.
+    for(const [i,card] of cards.entries()){
+      const key=decisionSources.get(card),previous=old[i];
+      if(!key||decisionSources.get(previous)!==key)continue;
+      // The waiting clock is refreshed separately from the card identity.
+      const clock=card.querySelector("[data-wait]"),label=clock.textContent;
+      clock.textContent=previous.querySelector("[data-wait]").textContent;
+      if(previous.isEqualNode(card)){cards[i]=previous;retained=true;}
+      else clock.textContent=label;
+    }
+    if(retained){
+      for(const [i,card] of cards.entries()){
+        if(old[i]===card)continue;
+        if(old[i])old[i].replaceWith(card);else root.append(card);
+      }
+      while(root.children.length>cards.length)root.lastElementChild.remove();
+    }else root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
+  }
   if(prior&&(document.activeElement===document.body||document.activeElement===active)){
     const matches=cards.filter(item=>item.dataset.key===prior.dataset.key),card=matches[0];
     const equivalent=action&&uniquePrior&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]
@@ -382,7 +404,7 @@ export function drawWork(items,actions,previous=expandedWork()){
     else if(reveal&&!visibleWorkRead(target))focusWorkRead(target,true);
     // Replacing the exact control does not end a reader's deliberate scroll
     // lifetime. An actual later blur/refocus does.
-    if(moved&&current&&document.activeElement===current){
+    if(moved&&current&&document.activeElement===current&&!carriedActionMotion.has(current)){
       carriedActionMotion.add(current);
       current.addEventListener("blur",()=>carriedActionMotion.delete(current),{once:true});
     }

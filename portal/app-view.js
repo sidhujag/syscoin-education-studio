@@ -185,6 +185,17 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(live()&&slot.isConnected&&!slot.hidden&&field?.matches("input,textarea,select,[contenteditable=true]")&&
        !main.contains(field)&&!bar.contains(field))pause();
   }
+  // A suspended frame still receives its reply. Some browsers let a
+  // nested result take focus even through a hidden ancestor. Restore only
+  // the control it displaced, never a later choice or a different window.
+  function protectHost({target,relatedTarget}){
+    if(relatedTarget||!(slot.hidden||suspended))return;
+    queueMicrotask(()=>{
+      if(live()&&(slot.hidden||suspended)&&slot.contains(document.activeElement)&&
+         document.hasFocus()&&target.isConnected)target.focus({preventScroll:true});
+    });
+  }
+  document.addEventListener("focusout",protectHost);
   document.addEventListener("focusin",protectEditor);
   protectEditor();
   function focusFeedback(target,reveal){
@@ -341,6 +352,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   }
   function stop(){
     closed=true;
+    document.removeEventListener("focusout",protectHost);
     document.removeEventListener("focusin",protectEditor);
     respond?.(null);
     close();

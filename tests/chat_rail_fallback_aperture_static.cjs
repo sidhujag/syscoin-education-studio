@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
 const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+const {assertWrappedSuffixInk}=require("./support/static_text_ink.cjs");
 const source=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
 const css=["style.css","portraits.css"].map(source).join("\n"),ui=source("ui.js");
 const helpers=ui.slice(ui.indexOf("const displaySegmenter="),ui.indexOf("export function avatarHue(")).replaceAll("export ","")+"\n"+
@@ -93,6 +94,7 @@ test(`Chat rail oversized mark retains reading aperture ${width}/${rail} ${scale
    assert.equal(g.name,giant);assert.equal(g.mark,initials(giant));assert.equal(result.list[0],result.list[1],JSON.stringify(result));
    const readable=g=>g.nameCount>0&&g.roleCount>0&&g.nameInside&&g.nameHit;
    assert.ok(g.faceInside&&g.copyInside&&g.copy>=30&&readable(g)&&g.countInside,JSON.stringify(result));
+   if(width===320&&scale===3&&count==="99+")await assertWrappedSuffixInk(page,page.locator(".rail-name"),"Name");
    // An independently hidden name or role must fail even when the other is visible.
    if(width===320&&scale===3&&count==="99+")for(const [selector,missing,surviving] of [[".rail-name","nameCount","roleCount"],[".rail-contact-detail","roleCount","nameCount"]]){
      const label=page.locator(selector),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("display","none","important");return old;});

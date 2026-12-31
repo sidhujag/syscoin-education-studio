@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
 const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+const {assertWrappedSuffixInk}=require("./support/static_text_ink.cjs");
 const source=name=>fs.readFileSync(path.join(__dirname,"../portal",name), "utf8");
 const css=["style.css","participants.css","portraits.css"].map(source).join("\n");
 const ui=source("ui.js");
@@ -104,6 +105,7 @@ test("Participant mark bounds and ordinary artwork "+[width,scale,dir].join(" ")
   assert.equal(giant.list[0],giant.list[1],JSON.stringify(giant));
   const readable=g=>g.nameCount>0&&g.roleCount>0&&g.contained&&g.hit;
   assert.ok(g.copy.width>=80&&readable(g)&&g.face.width<g.row.width/2,JSON.stringify(giant));
+  if(width===320&&scale===3)await assertWrappedSuffixInk(p,p.locator(".ph-text>strong"),"Name");
   // A visible role alone (or name alone) is not proof that both are readable.
   if(width===320&&scale===3)for(const [selector,missing,surviving] of [["strong","nameCount","roleCount"],["small","roleCount","nameCount"]]){
     const label=p.locator(".ph-text>"+selector),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("display","none","important");return old;});

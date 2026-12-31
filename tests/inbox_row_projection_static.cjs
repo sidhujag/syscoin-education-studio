@@ -3,16 +3,25 @@ const source=fs.readFileSync(path.join(__dirname,"../portal/inbox.js"),"utf8"),u
 const a=source.indexOf("  function render(total){"),b=source.indexOf("  function seen(){",a);assert.ok(a>=0&&b>a);
 const helpers=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
 async function fixture(){
- const {channelDisambiguators,channelTitle,identitySuffixes,memberDisplayName,setMemberName,line}=await helpers;
+ const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,memberDisplayName,setMemberName,line,statusText}=await helpers;
  const label=source.match(/^function decisionLabel\(title\)\{[\s\S]*?^\}/m)?.[0];assert.ok(label);
  const decisionLabel=Function(label+";return decisionLabel")();
  let made=0,buttons=0;const visits=[];
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=value;this.children=[];this.dataset={};this.parent=null;this.style={};this.scrollTop=0;}
-  append(...nodes){for(const n of nodes){n.parent=this;this.children.push(n);}}
+  append(...nodes){
+   for(const value of nodes){
+    const n=typeof value==="string"?new El("#text","",value):value;
+    n.parent=this;this.children.push(n);
+   }
+  }
+  replaceChildren(...nodes){this.textContent="";this.append(...nodes);}
   remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
   replaceWith(n){const p=this.parent,i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
-  get lastElementChild(){return this.children.at(-1);}
+  get lastElementChild(){return this.children.filter(n=>n.tagName!=="#text").at(-1);}
+  get lastChild(){return this.children.at(-1);}
+  get data(){return this.own;}
+  set data(v){assert.equal(this.tagName,"#text");this.own=String(v);}
   get textContent(){return this.own+this.children.map(n=>n.textContent).join("");}
   set textContent(v){for(const n of this.children)n.parent=null;this.children=[];this.own=String(v);}
   setAttribute(key,value){this[key]=value;}
@@ -23,6 +32,12 @@ async function fixture(){
   focus(){document.activeElement=this;}
   addEventListener(){}
   querySelectorAll(){return this.children;}
+  querySelector(selector){
+   if(selector===".copy small")return this.children.find(n=>n.className==="copy")?.children.find(n=>n.tagName==="small")||null;
+   if(selector===":scope > .count")return this.children.find(n=>n.className==="count")||null;
+   if(selector==="bdi")return this.children.find(n=>n.tagName==="bdi")||null;
+   throw Error("Unexpected fixture selector: "+selector);
+  }
   shape(){return [this.tagName,this.className,this.own,this.dataset,this.title,this.children.map(n=>n.shape())];}
   isEqualNode(other){return JSON.stringify(this.shape())===JSON.stringify(other.shape());}
  }
@@ -30,14 +45,14 @@ async function fixture(){
  const fields={"inbox-window":new El("small"),"inbox-close":new El("button")},$=id=>fields[id];
  const node=(tag,cls,value)=>{made++;if(tag==="button"&&cls==="lineitem")buttons++;return new El(tag,cls,value);};
  const names=new Map(),name=id=>names.get(id)||id;
- const build=Function("list","dialog","document","$","node","channelDisambiguators","channelTitle","identitySuffixes","decisionLabel","memberDisplayName","setMemberName","line","name","jump",`
+ const build=Function("list","dialog","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","decisionLabel","memberDisplayName","setMemberName","line","statusText","name","jump",`
  let current=[],rendered,offpage=0;
  const readingMarks=new WeakMap(),rowMotion=new WeakSet(),listReader={focused:()=>null};
  const fullyVisible=()=>false,elementPlacement=()=>null,reveal=()=>{},readingMarkers=()=>[],restoreReadingMarker=()=>{};
  const updateCounts=()=>current.filter(row=>row.kind==="decision");
  ${source.slice(a,b)}
  return rows=>{current=rows;render(rows.length);};`);
- const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,name,row=>visits.push(row));
+ const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,statusText,name,row=>visits.push(row));
  return {list,draw,names,document,visits,counts:()=>({made,buttons})};
 }
 const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:10000-10*i,kind:"dm",sender:"agent-"+i,count:1}));
@@ -60,6 +75,54 @@ test("Changed exact labels, head, decision identities and order retire native ro
  assert.notEqual(f.list.children[0],first);assert.equal(f.list.children[0].dataset.decisionIdentity,JSON.stringify([77,"agent-0"]));
  first=f.list.children[0];rows[1]={thread:"decision:2",id:76,kind:"decision",sender:"agent-0",title:"Fictional question",count:1};f.draw(rows);
  assert.notEqual(f.list.children[0],first);assert.match(f.list.children[0].textContent,/Decision #1/);assert.match(f.list.children[1].textContent,/Decision #2/);
+ assert.equal(f.list.children[0].children[0].children[1].textContent,"Decision needed · Fictional question · Decision #1");
  first=f.list.children[0];f.draw([{...rows[1],id:78},rows[0],rows[2]]);assert.notEqual(f.list.children[1],first);assert.equal(f.list.children[0].dataset.thread,"decision:2");
  f.draw([]);assert.match(f.list.children[0].textContent,/caught up/);
+});
+
+test("Inbox preserves authored channel punctuation, exact markers and selected destinations",async()=>{
+ const f=await fixture(),rows=["مرحبا!","مرحبا!","\u200b"].map((title,i)=>({
+  thread:"group:"+(7+i),id:43-i,sender:"eng",count:1,kind:i?"reply":"mention",title
+ }));
+ f.draw(rows);
+ const labels=["Mentioned you in مرحبا! · Channel #7","Replied in مرحبا! · Channel #8","Replied in Channel #9"];
+ for(const [i,button] of f.list.children.entries()){
+  const subtitle=button.children[0].children[1];
+  assert.equal(subtitle.textContent,labels[i]);
+  const parts=subtitle.children.filter(n=>n.tagName==="bdi");
+  assert.equal(parts.length,i<2?2:1);assert.equal(parts.at(-1).dir,"ltr");
+  button.onclick();assert.equal(f.visits[i],rows[i]);
+ }
+});
+
+function sameHeadRows(){
+ return ["former-1","former-2","eng"].map((sender,i)=>({thread:"dm:"+sender,id:22-i,kind:"dm",sender,count:1}));
+}
+test("Removing another unread head keeps the held exact message and updates its marker and count",async()=>{
+ const f=await fixture(),rows=sameHeadRows();f.names.set(rows[0].sender,"Sam");f.names.set(rows[1].sender,"Sam");
+ f.draw(rows);const held=f.list.children[1],before=f.counts();f.document.activeElement=held;
+ assert.equal(held.querySelector(".copy small").textContent,"Direct message · Message #21");
+ f.draw([{...rows[1],count:2},rows[2]]);
+ assert.equal(f.list.children[0],held);assert.equal(f.document.activeElement,held);
+ assert.equal(f.counts().buttons,before.buttons);assert.equal(held.querySelector(".copy small").textContent,"Direct message");
+ assert.equal(held.querySelector(":scope > .count").textContent,"2");
+ held.onclick();assert.equal(f.visits[0].thread,rows[1].thread);assert.equal(f.visits[0].id,rows[1].id);
+});
+test("A resolved sibling name recomputes exact markers without replacing the held message",async()=>{
+ const f=await fixture(),rows=sameHeadRows();f.names.set(rows[1].sender,"Sam");
+ f.draw(rows);const held=f.list.children[1];f.document.activeElement=held;
+ f.names.set(rows[0].sender,"Sam");f.draw(rows);
+ assert.equal(f.list.children[1],held);assert.equal(f.document.activeElement,held);
+ assert.equal(held.querySelector(".copy small").textContent,"Direct message · Message #21");
+ assert.equal(f.list.children[0].querySelector(".copy small").textContent,"Direct message · Message #22");
+ held.onclick();assert.equal(f.visits[0].thread,rows[1].thread);assert.equal(f.visits[0].id,rows[1].id);
+});
+test("Count-only receipt retains the exact marker and held message",async()=>{
+ const f=await fixture(),rows=sameHeadRows();f.names.set(rows[0].sender,"Sam");f.names.set(rows[1].sender,"Sam");
+ f.draw(rows);const held=f.list.children[1],subtitle=held.querySelector(".copy small"),marker=subtitle.querySelector("bdi");
+ f.document.activeElement=held;const before=f.counts();f.draw([rows[0],{...rows[1],count:2},rows[2]]);
+ assert.equal(f.list.children[1],held);assert.equal(f.document.activeElement,held);assert.equal(f.counts().buttons,before.buttons);
+ assert.equal(subtitle.querySelector("bdi"),marker);assert.equal(marker.textContent,"Message #21");assert.equal(marker.dir,"ltr");
+ assert.equal(held.querySelector(":scope > .count").textContent,"2");
+ held.onclick();assert.equal(f.visits[0].thread,rows[1].thread);assert.equal(f.visits[0].id,rows[1].id);
 });

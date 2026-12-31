@@ -3,7 +3,8 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const read=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
 const css=read("style.css"),index=read("index.html"),source=read("inbox.js");
-const focusBinding=source.match(/  \/\/ A fresh keyboard traversal of an oversized Inbox row[\s\S]*?(?=  \/\/ An offscreen keyboard selection)/)?.[0]||"";
+const landing=read("ui.js").match(/^export function watchFreshTabLanding\([\s\S]*?^\}/m)[0].replace("export ","");
+const focusBinding=landing+"\n"+source.match(/  \/\/ A fresh keyboard traversal of an oversized Inbox row[\s\S]*?(?=  \/\/ An offscreen keyboard selection)/)[0];
 const markup=index.match(/<dialog id="chat-inbox"[\s\S]*?<\/dialog>/)[0];
 assert.match(source,/node\("button","lineitem"\),copy=node\("span","copy"\)/);
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

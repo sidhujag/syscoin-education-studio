@@ -54618,7 +54618,7 @@ for(const width of [320,1180])test("Inbox exact decision identities · same send
  console.log("INBOX_DECISION_EXACT_IDENTITY",JSON.stringify({width,before,names}));assert.equal(new Set(names).size,4,"Each distinct open decision needs a distinct action name");
  assert.deepEqual(before.map(r=>r.label),["Decision needed · Release review · Decision #13","Decision needed · Release review · Decision #12","Decision needed · Release review · Decision #13 · Decision #11","Decision needed · Other review"]);
  await rows.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await rows.nth(1).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
- const mark=rows.nth(1).locator(".copy small");await mark.scrollIntoViewIfNeeded();const labelGeometry=await mark.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),n=e.firstChild,first=n.length-12,g=[],owner=e.closest("button"),b=owner.getBoundingClientRect();for(let i=first;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);g.push(...q.getClientRects());}return {count:g.length,full:g.every(v=>v.width>0&&v.height>0&&v.left>=Math.max(r.left,clip.left)-.5&&v.right<=Math.min(r.right,clip.right)+.5&&v.top>=Math.max(b.top,clip.top)-.5&&v.bottom<=Math.min(b.bottom,clip.bottom)+.5),hits:g.every(v=>owner.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2))),rect:r.toJSON(),clip,boxes:g.map(v=>v.toJSON())};});console.log("INBOX_DECISION_LABEL_GEOMETRY",JSON.stringify({width,labelGeometry}));assert.ok(labelGeometry.count===11&&labelGeometry.full&&labelGeometry.hits,JSON.stringify(labelGeometry));
+ const mark=rows.nth(1).locator(".copy small");await mark.scrollIntoViewIfNeeded();const labelGeometry=await mark.evaluate(async e=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),n=e.querySelector("bdi:last-child")?.firstChild||e.firstChild,first=n.length-12,g=[],owner=e.closest("button"),b=owner.getBoundingClientRect();for(let i=first;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);g.push(...q.getClientRects());}return {count:g.length,full:g.every(v=>v.width>0&&v.height>0&&v.left>=Math.max(r.left,clip.left)-.5&&v.right<=Math.min(r.right,clip.right)+.5&&v.top>=Math.max(b.top,clip.top)-.5&&v.bottom<=Math.min(b.bottom,clip.bottom)+.5),hits:g.every(v=>owner.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2))),rect:r.toJSON(),clip,boxes:g.map(v=>v.toJSON())};});console.log("INBOX_DECISION_LABEL_GEOMETRY",JSON.stringify({width,labelGeometry}));assert.ok(labelGeometry.count===11&&labelGeometry.full&&labelGeometry.hits,JSON.stringify(labelGeometry));
  latest[0].title="Changed unique question";await p.clock.fastForward(16000);await p.waitForFunction(()=>document.querySelector('[data-thread="decision:13"] .copy small')?.textContent==="Decision needed · Changed unique question");
  const after=await observe();assert.equal(after[1].label,"Decision needed · Release review");assert.ok(after[1].focus);assert.deepEqual(after.map(r=>r.thread),latest.map(r=>r.thread));assert.deepEqual(posts,[]);
 });
@@ -69355,4 +69355,336 @@ test("Knowledge · system colors keep the current command clear of its content "
  }
  await trigger.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
  assert.equal(await trigger.getAttribute("aria-expanded"),"false");assert.deepEqual(posts,[]);
+});
+
+// A native glyph's side bearing may overlap its neighbour's Range by a
+// CSS pixel. Compare the actual visual placement with an independent
+// same-font native direction reference and the exact opposite control.
+function nativeAuthoredPunctuationGeometry(e,{title,mark,authored}){
+  function find(value){const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;while(n=w.nextNode())if(n.data.includes(value))return {n,at:n.data.indexOf(value)};}
+  function rect(part,start,end){const r=document.createRange();r.setStart(part.n,part.at+start);r.setEnd(part.n,part.at+end);return r.getBoundingClientRect();}
+  const a=find(title),b=find(mark);if(!a||!b)return null;
+  function shape(part){
+    const word=rect(part,0,title.length-1),punct=rect(part,title.length-1,title.length);
+    return {word:{left:word.left,right:word.right,top:word.top,width:word.width,height:word.height},
+      punct:{left:punct.left,right:punct.right,top:punct.top,width:punct.width,height:punct.height},
+      delta:(punct.left+punct.right-word.left-word.right)/2,
+      valid:word.width>0&&word.height>0&&punct.width>0&&punct.height>0&&word.top===punct.top};
+  }
+  const actual=shape(a),style=getComputedStyle(a.n.parentElement);
+  function reference(direction){
+    const sample=document.createElement("span");sample.dir=direction;sample.textContent=title;
+    sample.style.cssText="position:fixed;left:0;top:0;visibility:hidden;display:inline-block;white-space:nowrap;pointer-events:none";
+    for(const key of ["font-family","font-size","font-style","font-weight","font-stretch","font-variant","font-kerning",
+        "font-feature-settings","font-variation-settings","font-optical-sizing","font-synthesis","letter-spacing",
+        "word-spacing","line-height","text-transform","text-rendering","writing-mode","text-orientation","text-size-adjust","-webkit-text-size-adjust"]){
+      sample.style.setProperty(key,style.getPropertyValue(key));
+    }
+    document.body.append(sample);
+    try{return shape({n:sample.firstChild,at:0});}finally{sample.remove();}
+  }
+  const hit=[actual.word,actual.punct].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint((r.left+r.right)/2,r.top+r.height/2)));
+  const letters=[];for(let j=0;j<mark.length;j++){const r=rect(b,j,j+1);if(mark[j]!==" ")letters.push({ch:mark[j],x:r.x,y:r.y,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}
+  return {actual,native:reference(authored),opposite:reference(authored==="rtl"?"ltr":"rtl"),hit,letters,
+    direction:style.direction,titleTag:a.n.parentElement.localName,titleDir:a.n.parentElement.dir,
+    marker:b.n.parentElement.textContent,markerIsolate:b.n.parentElement.localName==="bdi"&&b.n.parentElement.dir==="ltr"};
+}
+function matchesNativeAuthoredPunctuation(g,authored,mark){
+  if(!g||!g.hit||!g.actual.valid||!g.native.valid||!g.opposite.valid)return false;
+  const sign=authored==="rtl"?-1:1;
+  return g.direction===authored&&Math.sign(g.native.delta)===sign&&Math.sign(g.opposite.delta)===-sign&&
+    Math.abs(g.actual.delta-g.native.delta)<=.5&&
+    Math.abs(g.actual.delta-g.native.delta)<Math.abs(g.actual.delta-g.opposite.delta)&&
+    g.markerIsolate&&g.marker===mark&&g.letters.length>0&&g.letters.every(r=>r.hit)&&
+    g.letters.map(r=>r.ch).join("")===mark.replace(/\s/gu,"");
+}
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Inbox passive channel subtitle authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const latest=[
+  {thread:"group:7",id:24,title:"مرحبا!",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:8",id:23,title:"مرحبا!",sender:"eng",count:1,kind:"reply"},
+  {thread:"group:9",id:22,title:"Ready!",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:10",id:21,title:"Ready!",sender:"eng",count:1,kind:"reply"}
+ ];
+ handlers.inbox=()=>({unread:4,latest});await open("/#activity");await p.setViewportSize({width,height:600});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(3).waitFor();const observed=[];
+ for(const [i,item] of latest.entries()){
+  const row=rows.nth(i),sub=row.locator(".copy small"),title=item.title,mark="Channel #"+item.thread.slice(6);await sub.scrollIntoViewIfNeeded();
+  const authored=i<2?"rtl":"ltr",glyphs=await sub.evaluate(nativeAuthoredPunctuationGeometry,{title,mark,authored});
+  const expected=(item.kind==="mention"?"Mentioned you in ":"Replied in ")+title+" · "+mark;
+  const text=await sub.textContent(),ax=(await row.ariaSnapshot()).split("\n")[0];assert.equal(text,expected);assert.ok(ax.includes(expected));
+  observed.push({thread:item.thread,authored,mark,glyphs,text,ax});
+ }
+ console.log("INBOX_CHANNEL_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,4);assert.deepEqual(posts,[]);
+ assert.ok(observed.every(({glyphs:g,authored,mark})=>matchesNativeAuthoredPunctuation(g,authored,mark)&&g.titleTag==="bdi"),JSON.stringify(observed));
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Chat passive Knowledge citation title authored punctuation direction "+width+" "+dir,async t=>{
+ const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+ const items=[{key:"peer:5:2",title:"مرحبا!"},{key:"peer:6:2",title:"مرحبا!"},{key:"peer:7:2",title:"Ready!"},{key:"peer:8:2",title:"Ready!"}];
+ const line=item=>item.key+" · "+item.title+" · Revision 2";
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,body:items.map(line).join("\n")}]});
+ const requested=[];handlers.knowledge=(_m,_b,_j,q)=>{requested.push(q.toString());return {items:[],total:0,disputed:0,before:""};};
+ await start();await p.setViewportSize({width,height:640});await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click(aster);
+ const links=p.locator('#messages [data-message="78"] .kb-link');await links.nth(3).waitFor();assert.equal(await links.count(),4);
+ const observed=[];
+ for(const [i,item] of items.entries()){
+  const link=links.nth(i);await link.scrollIntoViewIfNeeded();
+  const authored=i<2?"rtl":"ltr",glyphs=await link.evaluate(nativeAuthoredPunctuationGeometry,{title:item.title,mark:item.key,authored});
+  const visible=await link.textContent(),title=await link.getAttribute("title"),ax=(await link.ariaSnapshot()).split("\n")[0];
+  assert.equal(visible,item.title+" · "+item.key);assert.equal(title,line(item));assert.ok(ax.includes("Open knowledge · "+line(item)));
+  observed.push({authored,item,visible,title,ax,glyphs});
+ }
+ console.log("KNOWLEDGE_CITATION_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.deepEqual(posts,[]);assert.deepEqual(requested,[]);
+ assert.ok(observed.every(({authored,item,glyphs:g})=>matchesNativeAuthoredPunctuation(g,authored,item.key)&&g.titleTag==="span"&&g.titleDir==="auto"),JSON.stringify(observed));
+});
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])test("Inbox decision subtitle · isolate authored title direction "+width+" "+dir,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ await p.setViewportSize({width,height:600});
+ const latest=[
+   {thread:"decision:13",id:18,kind:"decision",sender:"eng",title:"مرحبا!",count:1},
+   {thread:"decision:12",id:17,kind:"decision",sender:"eng",title:"Decision needed · مرحبا!",count:1},
+   {thread:"decision:11",id:16,kind:"decision",sender:"eng",title:"Ready!",count:1},
+   {thread:"decision:10",id:15,kind:"decision",sender:"eng",title:"Decision needed · Ready!",count:1},
+ ];
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await open("/#activity");await p.evaluate(dir=>document.documentElement.dir=dir,dir);await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(3).waitFor();
+ const observed=[];
+ for(const [i,row] of latest.entries()){
+   const item=rows.nth(i),subtitle=item.locator(".copy small"),title=i<2?"مرحبا!":"Ready!",authored=i<2?"rtl":"ltr";
+   await subtitle.scrollIntoViewIfNeeded();
+   const glyphs=await subtitle.evaluate((e,title)=>{
+     const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);let n;
+     while(n=walker.nextNode())if(n.data.includes(title))break;
+     if(!n)return null;
+     const start=n.data.indexOf(title),end=start+title.length,w=document.createRange(),p=document.createRange();
+     w.setStart(n,start);w.setEnd(n,end-1);p.setStart(n,end-1);p.setEnd(n,end);
+     const a=w.getBoundingClientRect(),b=p.getBoundingClientRect();
+     return {word:{left:a.left,right:a.right,top:a.top},punct:{left:b.left,right:b.right,top:b.top},
+       isolate:n.parentElement.localName==="bdi",hit:[a,b].every(r=>r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))};
+   },title);
+   const expected="Decision needed · "+title+" · Decision #"+row.thread.slice(9);
+   const text=await subtitle.textContent(),ax=(await item.ariaSnapshot()).split("\n")[0];
+   observed.push({thread:row.thread,authored,glyphs,text,ax});
+   assert.equal(text,expected);assert.ok(ax.includes(expected),JSON.stringify({ax,expected}));
+ }
+ console.log("INBOX_DECISION_TITLE_DIRECTION",JSON.stringify({width,dir,observed}));
+ assert.equal(new Set(observed.map(r=>r.ax)).size,4);assert.deepEqual(posts,[]);
+ // Adjacent Range boxes can share a rounded pixel. The punctuation's
+ // hit point must still be outside the entire word on the authored side.
+ assert.ok(observed.every(({glyphs:g,authored})=>{
+   if(!g?.isolate||!g.hit||g.word.top!==g.punct.top)return false;
+   const center=(g.punct.left+g.punct.right)/2;
+   return authored==="rtl"?center<g.word.left:center>g.word.right;
+ }),JSON.stringify(observed));
+});
+
+// History's ordinary navigation controls remain distinct and readable at
+// high contrast and enlarged text without opening a conversation.
+for(const [width,height,scale,dir] of [[320,560,1,"ltr"],[1180,640,1,"rtl"],[320,240,3,"rtl"],[568,180,3,"ltr"]])
+test("Conversation History passive controls high contrast aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width,rasterScreenshot:scale===1});
+ user.briefing=true;user.conversations=true;
+ const threads=Array.from({length:8},(_,i)=>({thread:"group:"+(i+1),title:"Release "+(i+1),preview:"Ordinary note",created_at:now-i*60}));
+ handlers.briefing=()=>({items:[],threads,retired:[]});
+ await open("/#activity");await enterHistory(p);
+ const dialog=p.locator("#chat-history"),back=p.locator("#history-close"),more=p.locator("#chat-more");
+ await more.waitFor();await pauseAfterSetup(p);
+ await p.emulateMedia({forcedColors:"active",colorScheme:dir==="rtl"?"light":"dark",reducedMotion:"reduce"});
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const pane=document.getElementById("chat-history"),nodes=[pane,...pane.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});await p.setViewportSize({width,height});
+ const sample=target=>target.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g.rect,c=g.clip,s=getComputedStyle(e),n=e.firstChild;
+   const glyphs=[];if(n?.nodeType===Node.TEXT_NODE)for(const m of n.data.matchAll(/\S+/gu)){
+     const boxes=[];for(let i=0;i<m[0].length;i++){
+       const q=new Range();q.setStart(n,m.index+i);q.setEnd(n,m.index+i+1);const b=q.getBoundingClientRect();
+       boxes.push({top:b.top,full:b.width>0&&b.left>=Math.max(r.left,c.left)-.5&&b.right<=Math.min(r.right,c.right)+.5&&b.top>=Math.max(r.top,c.top)-.5&&b.bottom<=Math.min(r.bottom,c.bottom)+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});
+     }
+     glyphs.push({word:m[0],lines:new Set(boxes.map(b=>b.top)).size,full:boxes.every(b=>b.full&&b.hit)});
+   }
+   const pad=parseFloat(s.outlineOffset)+parseFloat(s.outlineWidth);
+   return {id:e.id||e.dataset.kind,label:e.textContent,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:c,glyphs,pressed:e.getAttribute("aria-pressed"),decoration:s.textDecorationLine,
+    outline:[s.outlineStyle,parseFloat(s.outlineWidth),parseFloat(s.outlineOffset)],outlineFull:r.top-pad>=c.top-.5&&r.bottom+pad<=c.bottom+.5&&r.left-pad>=c.left-.5&&r.right+pad<=c.right+.5,
+    horizontal:document.getElementById("chat-history").scrollWidth-document.getElementById("chat-history").clientWidth};
+ });
+ await p.locator("#work-history-title").focus();await p.keyboard.press("Tab");
+ assert.ok(await back.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await p.clock.runFor(80);const records=[await sample(back)];
+ const controls=[...await p.locator("#new-group:visible, #chat-filter button:visible, #chat-more:visible").all()];
+ for(const target of controls){
+   for(let i=0;i<14&&!await target.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+   assert.ok(await target.evaluate(e=>e===document.activeElement),await target.evaluate(e=>e.id||e.dataset.kind));
+   await p.clock.runFor(80);records.push(await sample(target));
+ }
+ console.log("PASS150_HISTORY_CONTROL_APERTURE",JSON.stringify({width,height,scale,dir,records}));
+ if(scale===1){
+   const {rasterChange}=require("./support/static_raster.cjs"),snap=()=>more.screenshot({animations:"disabled",caret:"hide"});
+   const marked=await snap();await more.evaluate(e=>e.style.setProperty("outline","none","important"));
+   const bare=await snap();await more.evaluate(e=>e.style.removeProperty("outline"));
+   const r=records.at(-1).rect,region={left:8,right:Math.floor(r.width)-8,top:Math.floor(r.height)-5,bottom:Math.ceil(r.height)+1};
+   const raster=await rasterChange(p,bare,marked,region);
+   console.log("PASS150_HISTORY_PAGER_RING",JSON.stringify({width,height,dir,raster,region}));
+   assert.ok(raster.sameSize&&raster.insideChanged>=12&&raster.insideMaxRGB>=20,JSON.stringify(raster));
+ }
+ for(const x of records)assert.ok(x.focus&&x.keyboard&&x.full&&x.hit&&x.outline[0]!=="none"&&x.outline[1]>=2&&x.horizontal<=1&&x.glyphs.every(g=>g.lines===1&&g.full),JSON.stringify(x));
+ assert.ok(records.at(-1).outlineFull,JSON.stringify(records.at(-1)));
+ assert.equal(records.filter(x=>x.pressed==="true").length,1);
+ for(const x of records.filter(x=>x.pressed!==null))assert.equal(x.decoration,x.pressed==="true"?"underline":"none");
+ await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Inbox passive same-name former conversation exact head identity "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width),latest=[
+  {thread:"dm:former-1",id:22,sender:"former-1",count:1,kind:"dm"},
+  {thread:"dm:former-2",id:21,sender:"former-2",count:1,kind:"dm"},
+  {thread:"dm:eng",id:20,sender:"eng",count:1,kind:"dm"}
+ ];
+ handlers.inbox=()=>({unread:3,latest});await open("/#activity");await p.setViewportSize({width,height:600});await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(2).waitFor();
+ const observed=[];
+ for(let i=0;i<3;i++){
+  const row=rows.nth(i),sub=row.locator(".copy small");await sub.scrollIntoViewIfNeeded();
+  const name=await row.locator("strong").innerText(),subtitle=await sub.innerText(),count=await row.locator(":scope > .count").innerText(),full=await row.innerText(),ax=(await row.ariaSnapshot()).split("\n")[0];
+  const marker=await sub.evaluate(e=>{const m=e.querySelector("bdi");if(!m)return null;const n=m.firstChild,r=document.createRange(),glyph=[];for(let i=0;i<n.length;i++){r.setStart(n,i);r.setEnd(n,i+1);for(const box of r.getClientRects())if(box.width&&box.height)glyph.push(e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));}return {text:m.textContent,count:glyph.length,all:glyph.every(Boolean)};});
+  observed.push({thread:await row.getAttribute("data-thread"),name,subtitle,count,full,ax,marker});
+ }
+ console.log("INBOX_FORMER_HEAD_IDENTITY",JSON.stringify({width,observed}));
+ assert.deepEqual(observed.map(x=>x.thread),latest.map(x=>x.thread));assert.deepEqual(observed.map(x=>x.name),["Former member","Former member","Sam"]);
+ assert.deepEqual(observed.map(x=>x.count),["1","1","1"]);assert.deepEqual(posts,[]);
+ assert.deepEqual(observed.map(x=>x.subtitle),["Direct message · Message #22","Direct message · Message #21","Direct message"]);
+ assert.ok(observed.slice(0,2).every((x,i)=>x.marker?.text==="Message #"+latest[i].id&&x.marker.count>=10&&x.marker.all));
+ assert.equal(new Set(observed.map(x=>x.ax)).size,3);assert.ok(observed.every(x=>x.ax.includes(x.name+" "+x.subtitle+" "+x.count)));
+});
+for(const [where,width] of [["Inbox",320],["Inbox",1180],["Overview",1180]])
+for(const replace of [false,true])
+test("Direct message held Space across a same-name sibling read · "+[where,width,replace?"new head":"same head"].join(" "),async t=>{
+ const overview=where==="Overview";
+ const {p,open,start,handlers,reads,posts}=overview?await chatDesk(t,width):await inboxFixture(t,width);
+ const first={thread:"dm:former-1",id:22,sender:"former-1",count:1,kind:"dm"};
+ const peer={thread:"dm:former-2",id:21,sender:"former-2",count:1,kind:"dm"};
+ const other={thread:"dm:eng",id:20,sender:"eng",count:1,kind:"dm"};
+ let latest=[first,peer,other];
+ handlers.inbox=()=>({unread:latest.reduce((n,row)=>n+row.count,0),latest});
+ const opened=[];
+ handlers.conversation=thread=>{
+   opened.push(thread);
+   return {thread,items:[17,22].map(id=>({id,member_id:"former-1",body:"Fictional note "+id,created_at:now-22+id}))};
+ };
+ handlers.seen=body=>body;
+ if(overview)await start();else await open("/#activity");
+ await pauseAfterSetup(p);
+ if(!overview)await p.locator("#open-inbox").press("Enter");
+ const selector=overview?"#rail-summary button[data-inbox]":"#inbox-items button[data-thread]";
+ const rows=p.locator(selector),target=rows.first();
+ await rows.nth(2).waitFor();
+ const labels=()=>rows.evaluateAll(es=>es.map(e=>[e.dataset.thread||e.dataset.inbox,e.querySelector("strong").textContent,e.querySelector(".copy small").textContent]));
+ const before=await labels();
+ assert.deepEqual(before.map(x=>x.slice(0,2)),[[first.thread,"Former member"],[peer.thread,"Former member"],[other.thread,"Sam"]]);
+ const original=await target.elementHandle();
+ await target.focus();
+ assert.ok(await original.evaluate(e=>e===document.activeElement));
+ await p.evaluate(selector=>{
+   window.heldDirectClicks=[];
+   document.addEventListener("click",event=>{
+     const row=event.target.closest(selector);
+     if(event.isTrusted&&row)heldDirectClicks.push(row.dataset.thread||row.dataset.inbox);
+   },true);
+ },selector);
+ await p.keyboard.down("Space");
+ // Another tab has read just the older, identically named conversation.
+ // A new head for the pressed conversation must still cancel the press.
+ latest=[replace?{...first,id:23,count:2}:first,other];
+ const accepted=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(5200);await (await accepted).finished();
+ await rows.nth(2).waitFor({state:"detached"});
+ const after=await labels(),held=await original.evaluate(e=>({attached:e.isConnected,focused:e===document.activeElement}));
+ assert.deepEqual(after.map(x=>x[0]),[first.thread,other.thread]);
+ assert.deepEqual(await p.evaluate(()=>heldDirectClicks),[]);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ await p.keyboard.up("Space");await p.clock.runFor(32);
+ const clicks=await p.evaluate(()=>heldDirectClicks);
+ console.log("DIRECT_HELD_SIBLING",JSON.stringify({where,width,replace,before,after,held,clicks}));
+ assert.deepEqual(clicks,replace?[]:[first.thread]);
+ assert.deepEqual(held,{attached:!replace,focused:!replace});
+ if(!replace){
+   await p.locator('#messages article[data-message="22"]:focus').waitFor();
+   await p.locator('#open-inbox[aria-label="Inbox, 1 unread"]').waitFor({state:"attached"});
+ }
+ assert.deepEqual(opened,replace?[]:[first.thread]);
+ assert.deepEqual(posts,replace?[]:[{op:"seen",body:{thread:first.thread,through:first.id}}]);
+ assert.ok(!reads.includes("messages"));
+ const plain="Direct message",suffix=overview?" · 1 unread":"";
+ assert.deepEqual(before.map(x=>x[2]),[plain+" · Message #22"+suffix,plain+" · Message #21"+suffix,plain+suffix]);
+ assert.deepEqual(after.map(x=>x[2]),[plain+(overview&&replace?" · 2 unread":suffix),plain+suffix]);
+});
+
+test("Chats · use the names available on opening the overview after Work resolves a former member",async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,1180);
+ const former={thread:"dm:former-1",id:22,sender:"former-1",kind:"dm"};
+ const peer={thread:"dm:eng",id:20,sender:"eng",kind:"dm",count:2};
+ let count=2;
+ handlers.inbox=()=>({unread:peer.count+count,latest:[{...former,count},peer]});
+ handlers.briefing=()=>({items:[],threads:[],retired:[{id:former.sender,name:"Sam"}]});
+ await pauseBeforeOpen(p,1);await open("/#activity");
+ await p.waitForSelector("#activity:not([aria-busy])");await p.click("#show-chats");
+ const rows=p.locator("#rail-summary button[data-inbox]");await rows.nth(1).waitFor();
+ const labels=()=>rows.evaluateAll(items=>items.map(e=>[e.querySelector("strong").textContent,e.querySelector(".copy small").textContent]));
+ const label=(id,n)=>"Direct message · Message #"+id+" · "+n+" unread";
+ assert.deepEqual(await labels(),[["Sam",label(22,2)],["Sam",label(20,2)]]);
+ const head=rows.first(),reference=await head.locator("bdi").elementHandle();
+ await head.focus();
+ count=1;await p.clock.fastForward(5200);await head.getByText(label(22,1),{exact:true}).waitFor();
+ assert.deepEqual(await labels(),[["Sam",label(22,1)],["Sam",label(20,2)]]);
+ assert.ok(await reference.evaluate(b=>b.isConnected&&b.closest("button")===document.activeElement&&b.textContent==="Message #22"));
+ assert.ok((await head.ariaSnapshot()).includes("Message #22 · 1 unread"));assert.deepEqual(posts,[]);
+});
+
+for(const driver of ["Space","pointer stays","pointer follows"])
+test("Inbox · newer sibling clears above a held message · "+driver,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,1180);
+  const dm=(sender,id)=>({thread:"dm:"+sender,sender,id,kind:"dm",count:1});
+  const earlier=dm("former-2",21),later=dm("former-1",22),neighbor=dm("eng",20);
+  let latest=[later,earlier,neighbor];
+  handlers.inbox=()=>({unread:latest.length,latest});
+  const opened=[];
+  handlers.conversation=thread=>{
+    opened.push(thread);
+    return {thread,items:[{id:21,member_id:earlier.sender,body:"Fictional review",created_at:now}]};
+  };
+  handlers.seen=body=>body;
+  await pauseBeforeOpen(p,1);await open("/#activity");await p.locator("#open-inbox").press("Enter");
+  const row=p.locator('#inbox-items [data-thread="dm:former-2"]');
+  await row.focus();const original=await row.elementHandle();
+  const point=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return [r.left+r.width/2,r.bottom-8];});
+  const hit=pt=>p.evaluate(([x,y])=>document.elementFromPoint(x,y)?.closest("#inbox-items button")?.dataset.thread,pt);
+  const from=await point();assert.equal(await hit(from),earlier.thread);
+  if(driver==="Space")await p.keyboard.down("Space");
+  else{await p.mouse.move(...from);await p.mouse.down();}
+  latest=[earlier,neighbor];
+  await p.clock.fastForward(5200);
+  await p.locator('#inbox-items [data-thread="dm:former-1"]').waitFor({state:"detached"});
+  assert.ok(await original.evaluate((e,keyboard)=>e.isConnected&&(!keyboard||e===document.activeElement),driver==="Space"));
+  assert.equal(await row.locator(".copy small").textContent(),"Direct message");
+  assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+  const to=await point();assert.equal(await hit(to),earlier.thread);
+  if(driver==="pointer stays")assert.equal(await hit(from),neighbor.thread);
+  if(driver==="Space")await p.keyboard.up("Space");
+  else{if(driver==="pointer follows")await p.mouse.move(...to);await p.mouse.up();}
+  await p.clock.runFor(32);
+  if(driver==="pointer stays"){
+    assert.ok(await p.isVisible("#chat-inbox[open]"));assert.deepEqual(opened,[]);assert.deepEqual(posts,[]);
+  }else{
+    await p.waitForSelector('#messages article[data-message="21"]:focus');
+    await p.locator('#open-inbox[aria-label="Inbox, 1 unread"]').waitFor({state:"attached"});
+    assert.deepEqual(opened,[earlier.thread]);assert.deepEqual(posts,[{op:"seen",body:{thread:earlier.thread,through:21}}]);
+  }
+  assert.ok(!reads.includes("messages"));
 });

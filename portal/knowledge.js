@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, authoredDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
+import { $, node, text, memberDisplayName, authoredDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchFreshTabLanding, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -41,7 +41,10 @@ export function linkReferences(body,open){
       if([...title].length>240)continue;
       const b=button("",()=>open(key),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
-      const caption=node("span","",title);
+      const caption=node("span"),authored=node("span","",title);
+      // Keep title punctuation in the authored direction, separately from
+      // the exact LTR identity marker appended to the surrounding caption.
+      authored.dir="auto";caption.append(authored);
       b.append(icon("book"),caption);
       links.push({id:key,title,caption});
       content.push(value.slice(offset,match.index),b);
@@ -1069,34 +1072,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   // An oversized result can receive native focus at its summary rather
   // than its title. Use the existing result reveal only for the exact
   // fresh Tab landing; a later reader gesture or focus takes precedence.
-  let resultTitleVisit;
-  function cancelResultTitleVisit(){resultTitleVisit?.abort();resultTitleVisit=null;}
-  document.addEventListener("keydown",event=>{
-    cancelResultTitleVisit();
-    if(!valid()||!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
-    const from=event.target,visit=resultTitleVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
-    let entered;
-    for(const type of ["wheel","touchstart","pointerdown"])
-      document.addEventListener(type,e=>{if(e.isTrusted)cancelResultTitleVisit();},options);
-    window.addEventListener("blur",cancelResultTitleVisit,{signal:visit.signal});
-    document.addEventListener("focusin",e=>{
-      if(entered&&entered!==e.target||!box.contains(e.target))cancelResultTitleVisit();
-      else if(e.target!==from)entered=e.target;
-    },options);
-    document.addEventListener("focusout",e=>{if(e.target===entered)cancelResultTitleVisit();},options);
-    document.addEventListener("keyup",release=>{
-      if(release.key!=="Tab")return;
-      const target=document.activeElement;cancelResultTitleVisit();
-      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!valid()||
-         target!==release.target||!list.contains(target)||!target.matches(".kb-card:focus-visible"))return;
-      const title=target.querySelector("strong"),place=elementPlacement(target);
-      if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
-      const range=new Range();range.selectNodeContents(title);
-      const first=[...range.getClientRects()].find(r=>r.width>0&&r.height>0);
-      if(first&&(first.top<place.clip.top-.5||first.bottom>place.clip.bottom+.5))
-        resultFocus.focus(target);
-    },options);
-  },true);
+  watchFreshTabLanding(document,{start:valid,current:valid,within:target=>box.contains(target),
+    capture:true,trustedMotion:true,accept:target=>list.contains(target)&&target.matches(".kb-card:focus-visible")},target=>{
+    const title=target.querySelector("strong"),place=elementPlacement(target);
+    if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=[...range.getClientRects()].find(r=>r.width>0&&r.height>0);
+    if(first&&(first.top<place.clip.top-.5||first.bottom>place.clip.bottom+.5))
+      resultFocus.focus(target);
+  });
   // A fresh native Tab into the short scrolling header may leave the
   // input's last line clipped. Do not follow a programmed, parked reader.
   let searchTab,searchReveal;

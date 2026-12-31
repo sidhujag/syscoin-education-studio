@@ -364,6 +364,35 @@ export function pageListOption(list,option,direction,label){
   list.scrollTo({top:target,behavior:"instant"});
 }
 
+// Track a fresh native Tab landing without reclaiming a parked or newer reader.
+export function watchFreshTabLanding(events,{start=()=>true,current=()=>true,within=()=>true,accept,
+  capture=false,allowAlt=false,trustedMotion=false,close=false},land){
+  let visit;
+  const cancel=()=>{visit?.abort();visit=null;};
+  events.addEventListener("keydown",event=>{
+    cancel();
+    if(!start(event)||!event.isTrusted||event.key!=="Tab"||(!allowAlt&&event.altKey)||event.ctrlKey||event.metaKey)return;
+    const from=event.target,guard=visit=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+    for(const type of ["wheel","touchstart","pointerdown"])
+      events.addEventListener(type,e=>{if(!trustedMotion||e.isTrusted)cancel();},options);
+    if(close)events.addEventListener("close",cancel,options);
+    window.addEventListener("blur",cancel,{signal:guard.signal});
+    let entered;
+    events.addEventListener("focusin",e=>{
+      if(entered&&entered!==e.target||!within(e.target))cancel();
+      else if(e.target!==from)entered=e.target;
+    },options);
+    events.addEventListener("focusout",e=>{if(e.target===entered)cancel();},options);
+    document.addEventListener("keyup",release=>{
+      if(release.key!=="Tab")return;
+      const target=document.activeElement;cancel();
+      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!current()||
+         target!==release.target||!accept(target))return;
+      land(target);
+    },options);
+  },capture);
+}
+
 // A temporarily disabled or replaced control can lose focus to the body.
 // An actual newer interaction cancels the original operation's handoff.
 export function followFocus(prior,wheel=false){

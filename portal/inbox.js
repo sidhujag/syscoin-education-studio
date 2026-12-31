@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader, statusText } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, watchFreshTabLanding, ownedReader, statusText, authoredDisplayName } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -167,33 +167,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   // A fresh keyboard traversal of an oversized Inbox row should begin at its
   // actual first name line, not the browser's center of the entire wrapped row.
-  let tabVisit;
-  function cancelTabVisit(){tabVisit?.abort();tabVisit=null;}
-  dialog.addEventListener("keydown",event=>{
-    cancelTabVisit();
-    if(!event.isTrusted||event.key!=="Tab"||event.ctrlKey||event.metaKey)return;
-    const from=event.target,visit=tabVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
-    for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelTabVisit,options);
-    window.addEventListener("blur",cancelTabVisit,{signal:visit.signal});
-    let entered;
-    dialog.addEventListener("focusin",e=>{
-      if(entered&&entered!==e.target)cancelTabVisit();
-      else if(e.target!==from)entered=e.target;
-    },options);
-    dialog.addEventListener("focusout",e=>{if(e.target===entered)cancelTabVisit();},options);
-    document.addEventListener("keyup",release=>{
-      if(release.key!=="Tab")return;
-      const target=document.activeElement;
-      cancelTabVisit();
-      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!dialog.open||
-         target!==release.target||!target.matches("#inbox-items > .lineitem:focus-visible"))return;
-      const title=target.querySelector(":scope > .copy > strong"),clip=readingClip(),r=target.getBoundingClientRect();
-      if(!title||r.height<=clip.bottom-clip.top)return;
-      const range=new Range();range.selectNodeContents(title);
-      const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
-      if(!first||first.top>=clip.top&&first.bottom<=clip.bottom)return;
-      title.scrollIntoView({block:title.getBoundingClientRect().height<=clip.bottom-clip.top?"center":"start",inline:"nearest",behavior:"instant"});
-    },options);
+  watchFreshTabLanding(dialog,{current:()=>dialog.open,close:true,allowAlt:true,
+    accept:target=>target.matches("#inbox-items > .lineitem:focus-visible")},target=>{
+    const title=target.querySelector(":scope > .copy > strong"),clip=readingClip(),r=target.getBoundingClientRect();
+    if(!title||r.height<=clip.bottom-clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+    if(!first||first.top>=clip.top&&first.bottom<=clip.bottom)return;
+    title.scrollIntoView({block:title.getBoundingClientRect().height<=clip.bottom-clip.top?"center":"start",inline:"nearest",behavior:"instant"});
   });
   // An offscreen keyboard selection is not the record the reader is
   // looking at. Retain a unique, actually visible, unchanged head only.
@@ -246,7 +227,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const messages=total-decisions.length;
     const pending=decisions.length?decisions.length+" open decision"+(decisions.length===1?"":"s"):"";
     const label=["Inbox",messages?messages+" unread":"",pending].filter(Boolean).join(", ");
-    unread?.(total===null?null:{messages,decisions,rows:current,offpage,label,name,jump});
+    unread?.(total===null?null:{messages,decisions,rows:current,offpage,label,name,jump,directLabels});
     for(const [id,n] of [["work-count",decisions.length],["inbox-count",total]]){
       $(id).hidden=!n;text(id,n>99?"99+":n||"");
     }
@@ -284,6 +265,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       return;
     }
     rendered=key;
+    const {directMarks,directLabel}=directLabels(current);
     // Keep decisions reachable above the newest conversations without
     // reordering the notification watermark's source.
     const groups=channelDisambiguators(current.filter(row=>row.thread.startsWith("group:"))
@@ -295,18 +277,26 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const decisionMarks=identitySuffixes(decisionRows,row=>decisionLabel(row.title),row=>"Decision #"+row.thread.slice(9),{
       labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
     });
-    const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map((row,i)=>{
-      const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
-        row.title||"channel #"+row.thread.slice(6);
+    const owned=focused&&document.activeElement===prior;
+    const ordered=[...decisions,...current.filter(row=>row.kind!=="decision")];
+    // A receipt can remove earlier rows and expose older ones at the end.
+    // Drop only the vanished rows when the survivors still lead the list.
+    const live=new Set(ordered.map(row=>row.thread)),before=[...list.children];
+    const kept=before.filter(el=>live.has(el.dataset.thread));
+    if(kept.length<before.length&&kept.every((el,i)=>ordered[i]?.thread===el.dataset.thread))
+      for(const el of before)if(!live.has(el.dataset.thread))el.remove();
+    const rows=ordered.map((row,i)=>{
+      const groupId=row.thread.startsWith("group:")?row.thread.slice(6):"",groupMark=groups.get(groupId);
+      const group=groupId?channelTitle(row.title,groupId,"",groupMark):row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
       const sender=name(row.sender),fields=[row.thread,row.id,row.sender,sender,row.kind,row.title,decision||group];
-      const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count]);
-      // An older read receipt changes the displayed count, not this exact
-      // head's native action. Reading anchors still require the complete
-      // unchanged display projection, including that count.
+      // A receipt can change the count or remove another same-name head.
+      // Keep the held action while reading anchors track the full label.
+      const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count,directMarks.get(row.thread)]);
       const previous=list.children[i],saved=readingMarks.get(previous);
       if(previous&&saved?.action===action){
         if(saved.reading!==mark){
+          if(row.kind==="dm")directLabel(previous.querySelector(".copy small"),row);
           const badge=previous.querySelector(":scope > .count");
           if(badge)statusText(badge,String(row.count));
           readingMarks.set(previous,{action,reading:mark});
@@ -319,15 +309,27 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // may continue a keyboard visit only for the same exact question.
       if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
       readingMarks.set(button,{action,reading:mark});
-      copy.append(setMemberName(node("strong"),sender),node("small","",
-        row.kind==="decision"?decision:
-          row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
+      const subtitle=node("small");
+      if(row.kind==="dm")directLabel(subtitle,row);
+      else if(row.kind==="decision"){
+        const caption=decisionLabel(row.title),prefix="Decision needed";
+        subtitle.append(prefix);
+        if(caption.length>prefix.length)subtitle.append(" · ",node("bdi","",caption.slice(prefix.length+3)));
+        const marker=decisionMarks.get(row.thread);
+        if(marker){const exact=node("bdi","",marker);exact.dir="ltr";subtitle.append(" · ",exact);}
+      }else if(groupId){
+        const prefix=row.kind==="mention"?"Mentioned you in ":"Replied in ",title=authoredDisplayName(row.title||"");
+        subtitle.append(prefix);
+        if(title)subtitle.append(node("bdi","",channelTitle(title,groupId,"")));
+        const mark=title?groupMark:group;
+        if(mark){const exact=node("bdi","",mark);exact.dir="ltr";if(title)subtitle.append(" · ");subtitle.append(exact);}
+      }else subtitle.textContent=(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group;
+      copy.append(setMemberName(node("strong"),sender),subtitle);
       button.append(copy);
       if(row.kind!=="decision")button.append(node("small","count",row.count));
       button.onclick=()=>jump(row);
       return button;
     });
-    const owned=focused&&document.activeElement===prior;
     const next=rows.length?rows:[node("p","empty",offpage?"No unread conversations in this list.":"You’re caught up.")];
     // A held Inbox action belongs to its exact head. Keep unchanged rows
     // attached while another conversation changes; a new head or decision
@@ -356,6 +358,29 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         target.addEventListener("blur",()=>rowMotion.delete(target),{once:true});
       }
     }else if(!prior&&dialog.open&&document.activeElement===active)restoreReadingMarker(rows,markers);
+  }
+  // A briefing can resolve a former name between the two views' draws.
+  // Compute the marks against the names each view is rendering now.
+  function directLabels(rows){
+    // Former members do not participate in the live roster's name marks.
+    // Give otherwise identical direct conversation heads the existing
+    // exact message reference, regardless of the changing unread count.
+    const caption="Direct message",directRows=rows.filter(row=>row.kind==="dm").map(row=>({id:row.thread,message:row.id,sender:row.sender}));
+    const directMarks=identitySuffixes(directRows,row=>memberDisplayName(name(row.sender)),row=>"Message #"+row.message,{
+      labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(caption,mark)]
+    });
+    function directLabel(subtitle,row,withCount=false){
+      const mark=directMarks.get(row.thread),count=withCount?" · "+row.count+" unread":"";
+      if(subtitle.textContent===line(caption,mark)+count)return;
+      // A count-only receipt preserves a selected message reference.
+      if(withCount&&mark&&subtitle.querySelector("bdi")?.textContent===mark){
+        subtitle.lastChild.data=count;return;
+      }
+      subtitle.textContent=caption;
+      if(mark){const exact=node("bdi","",mark);exact.dir="ltr";subtitle.append(" · ",exact);}
+      if(count)subtitle.append(count);
+    }
+    return {directMarks,directLabel};
   }
   function seen(){
     presence();

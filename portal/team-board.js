@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,countLabel,departmentName,departmentKeyMark,evidenceLabels,operatorGroupEvidence,elementPlacement,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,visibleName,watchReaderScroll} from "./ui.js";
+import {$,button,countLabel,departmentName,departmentKeyMark,evidenceLabels,operatorGroupEvidence,elementPlacement, watchFreshTabLanding,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,visibleName,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -159,36 +159,16 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   // Native Tab can center a card larger than the viewport and hide its
   // exact task title. Follow only the new keyboard landing; a subsequent
   // wheel, pointer or different focus keeps its own reading position.
-  let titleVisit;
-  function cancelTitleVisit(){titleVisit?.abort();titleVisit=null;}
-  document.addEventListener("keydown",event=>{
-    cancelTitleVisit();
-    if(!visible()||!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey||
-       event.target.closest?.("dialog"))return;
-    const from=event.target,visit=titleVisit=new AbortController(),options={capture:true,passive:true,signal:visit.signal};
-    for(const type of ["wheel","touchstart","pointerdown"])document.addEventListener(type,cancelTitleVisit,options);
-    window.addEventListener("blur",cancelTitleVisit,{signal:visit.signal});
-    let entered;
-    document.addEventListener("focusin",e=>{
-      if(entered&&entered!==e.target||!root.contains(e.target))cancelTitleVisit();
-      else if(e.target!==from)entered=e.target;
-    },options);
-    document.addEventListener("focusout",e=>{if(e.target===entered)cancelTitleVisit();},options);
-    document.addEventListener("keyup",release=>{
-      if(release.key!=="Tab")return;
-      const target=document.activeElement;
-      cancelTitleVisit();
-      if(!release.isTrusted||event.defaultPrevented||target!==entered||target===from||!visible()||
-         target!==release.target||!target.matches(".team-card:focus-visible")||!root.contains(target))return;
-      const title=target.querySelector(":scope > .team-objective"),place=elementPlacement(target);
-      if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
-      const range=new Range();range.selectNodeContents(title);
-      const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
-      if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
-      title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
-        inline:"nearest",behavior:"instant"});
-      rememberLayout();
-    },options);
+  watchFreshTabLanding(document,{start:event=>visible()&&!event.target.closest?.("dialog"),current:visible,
+    within:target=>root.contains(target),accept:target=>target.matches(".team-card:focus-visible")&&root.contains(target)},target=>{
+    const title=target.querySelector(":scope > .team-objective"),place=elementPlacement(target);
+    if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    const range=new Range();range.selectNodeContents(title);
+    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+    if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+    title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
+      inline:"nearest",behavior:"instant"});
+    rememberLayout();
   });
   // Native Tab can reveal the target after focusin but defer the scroll
   // event until the next layout. Record the result while it is still current.

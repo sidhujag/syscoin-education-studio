@@ -196,18 +196,14 @@ goal that asks for clarification or declines is held for the operator; create
 a new approved goal when the required input is known. Device-only authorization
 does not travel with an exported goal.
 
-An ordinary worker from before this feature skips an iterative goal in its
-automatic queue, and cannot acquire its lease even when explicitly named.
-The database checks a one-use lease claim from the compatible runtime.
-Archives containing iterative history use a distinct transfer format so an
-older reader cannot mistake them for ordinary runnable goals. The compatible
-reader preserves recorded results but cannot restore the original allowance.
-Use a compatible worker when exporting as well: previous exporters do not
-know about this history, and the current reader rejects an old-format archive
-containing it. Portable copies never carry external inference authority.
-Archives containing only ordinary goals keep their existing format. Composite
+The database checks a one-use lease claim for iterative execution. The current
+portable archive format is `studio.agent/2` for both ordinary and iterative
+goals. A restored copy preserves recorded results and checkpoints, but portable
+copies never carry external inference authority. Runnable iterative goals are
+held rather than resumed with the original device's allowance. Unresolved
+receipts stay unknown for reconciliation. Composite
 attempts are recorded under an iteration task, separate from single-model
-decisions, including when a previous worker reads the accounting records.
+decisions.
 
 This opt-in is independent of `--decide`, which still selects only the first
 step of an ordinary goal. It currently supports locally owned, tested,

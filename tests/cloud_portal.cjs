@@ -63423,9 +63423,18 @@ for(const width of [320,1180])for(const direction of ["forward","backward"])for(
  });
  if(mode==="parked"){
    const start=await scope.evaluate(el=>el.scrollTop),b=await scope.boundingBox();
-   await scope.evaluate(el=>{window.correctionTrustedWheel=false;el.addEventListener("wheel",e=>{window.correctionTrustedWheel=e.isTrusted;},{once:true});});
+   // WebKit can cross the distance threshold with several pixels of wheel
+   // travel left. Snapshot the parked message after native scrolling stops.
+   await scope.evaluate(el=>{
+     let wheel=false;
+     window.correctionSettled=null;
+     el.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY>0)wheel=true;},{passive:true});
+     el.addEventListener("scrollend",e=>{
+       if(e.target===el&&e.isTrusted&&wheel)window.correctionSettled=el.scrollTop;
+     });
+   });
    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,780);
-   await p.waitForFunction(start=>window.correctionTrustedWheel&&document.getElementById("messages").scrollTop>=start+760,start);
+   await p.waitForFunction(start=>window.correctionSettled>=start+760&&document.getElementById("messages").scrollTop===window.correctionSettled,start);
    await p.clock.runFor(100);
    assert.ok(await correction.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el).visible));
    parked=await marker();assert.ok(parked&&Number(parked.id)>10&&parked.scroll>500,JSON.stringify(parked));

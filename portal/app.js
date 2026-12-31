@@ -1548,7 +1548,12 @@ function memberFocus(button=document.activeElement){
   const id=(task?button.previousElementSibling:button)?.dataset.member;
   if(id){
     const r=task&&button.getBoundingClientRect();
-    return {section,id,task,taskVisible:!!r&&r.top>=0&&r.bottom<=innerHeight};
+    const taskVisible=!!r&&r.top>=0&&r.bottom<=innerHeight;
+    // The exact parked owner task is a keyboard stop, not the visible
+    // passage being read. Capture its current surviving People landmarks.
+    const parkedTask=task&&!taskVisible&&section.id==="people"&&owner()&&hasRail()&&button===document.activeElement?
+      {control:button,reading:directoryReadingMarker(button,true),scroll:scrollY,scope:directoryReaderScope()}:null;
+    return {section,id,task,taskVisible,parkedTask};
   }
 }
 function memberControl(anchor){
@@ -1593,8 +1598,16 @@ function restoreMemberFocus(anchor,fromChat=false){
     (rows.find(b=>b.dataset.group===anchor.group)||rows.find(b=>b.dataset.group===filter)||$("find")).focus({preventScroll:true});
     return;
   }
-  const target=memberControl(anchor)||$("find");
+  const target=memberControl(anchor)||$("find"),parked=!fromChat&&anchor.parkedTask;
+  if(parked&&![parked.control,document.body,target].includes(document.activeElement))return;
   target.focus({preventScroll:true});
+  if(parked&&document.activeElement===target&&target.dataset.taskKey===anchor.task&&owner()&&hasRail()&&
+     parked.scope===directoryReaderScope()){
+    if(!parked.reading.some(reading=>restoreDirectoryReading(target,reading,true))){
+      const top=Math.min(parked.scroll,Math.max(0,document.scrollingElement.scrollHeight-innerHeight));
+      if(scrollY!==top)scrollTo({top,behavior:"instant"});
+    }
+  }
   // The viewport can shrink while a conversation is open. Reveal the
   // returning member once. Passive roster updates only follow a visible task.
   if((fromChat||anchor.task&&anchor.taskVisible)&&document.activeElement===target&&!elementPlacement(target)?.full)
@@ -1621,8 +1634,9 @@ $("people").addEventListener("focusout",e=>directoryReading.delete(e.target));
 // A parked viewer reading a different card owns the visible card, not the
 // numeric page offset. Keep its original top through native pixel rounding
 // only while the same focus, scope, viewport and actual offset survive.
-function directoryReadingMarker(focused){
-  const scope=JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]);
+function directoryReaderScope(){return JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]);}
+function directoryReadingMarker(focused,all=false){
+  const scope=directoryReaderScope();
   const prior=directoryReading.get(focused);
   const rows=[...$("people").querySelectorAll("button.person[data-member]")];
   const visible=row=>{
@@ -1630,21 +1644,28 @@ function directoryReadingMarker(focused){
     return directoryFocusVisible(row)&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
   };
   const retained=prior&&prior.scope===scope&&prior.scroll===scrollY&&rows.find(row=>row.dataset.member===prior.id&&row.textContent===prior.label&&visible(row));
+  if(all){
+    const candidates=rows.filter(row=>row!==focused&&visible(row)&&rows.filter(other=>other.dataset.member===row.dataset.member).length===1);
+    return [...(retained&&candidates.includes(retained)?[retained]:[]),...candidates.filter(row=>row!==retained)].map(marker=>({
+      id:marker.dataset.member,label:marker.textContent,scope,top:marker===retained?prior.top:marker.getBoundingClientRect().top}));
+  }
   const marker=retained||rows.find(row=>row!==focused&&visible(row));
   if(!marker||rows.filter(row=>row.dataset.member===marker.dataset.member).length!==1){directoryReading.delete(focused);return;}
   return {id:marker.dataset.member,label:marker.textContent,scope,top:retained?prior.top:marker.getBoundingClientRect().top};
 }
-function restoreDirectoryReading(target,reading){
+function restoreDirectoryReading(target,reading,ownerTask=false){
   directoryReading.delete(target);
-  if(owner()||hasRail()||document.activeElement!==target||reading.scope!==JSON.stringify([filter,$("find").value,onlyWorking,rosterMode,innerWidth,innerHeight]))return;
+  if((ownerTask?!(owner()&&hasRail()&&target.matches("#people .task-jump[data-task-key]")):owner()||hasRail())||
+     document.activeElement!==target||reading.scope!==directoryReaderScope())return;
   const matches=[...$("people").querySelectorAll("button.person[data-member]")].filter(row=>row.dataset.member===reading.id);
   if(matches.length!==1||matches[0].textContent!==reading.label)return;
   const marker=matches[0],ideal=scrollY+marker.getBoundingClientRect().top-reading.top;
   const max=document.scrollingElement.scrollHeight-innerHeight;
   if(ideal<0||ideal>max)return;
   if(Math.abs(ideal-scrollY)>.5)scrollTo({top:Math.round(ideal),behavior:"instant"});
-  if(Math.abs(marker.getBoundingClientRect().top-reading.top)<=1)
-    directoryReading.set(target,{...reading,scroll:scrollY});
+  if(Math.abs(marker.getBoundingClientRect().top-reading.top)<=1){
+    directoryReading.set(target,{...reading,scroll:scrollY});return true;
+  }
 }
 function watchDirectoryReaders(){
   const filters=$("filters");

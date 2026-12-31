@@ -42,6 +42,7 @@ class Apps(TestCase):
     def setUp(self):
         self.room = room = setup_fixture(self,test_org_people_chat.HumanChat())
         self.p, self.service, self.agent = room.p, room.p.service, room.t.a
+        self.service.pool = self.service.swarm.db_path.pool
         # Write test messages after the fixture's placement, even on earlier wall clocks.
         for module in (cloud_apps, cloud_people, cloud_briefing, cloud_view):
             self.enterContext(patch.object(module, "time", SimpleNamespace(time=lambda: self.p.now)))

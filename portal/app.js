@@ -4353,7 +4353,9 @@ $("send").onsubmit=e=>{
   const recipients=thread?[...audience.members]:[member];
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member})};
   let signature=JSON.stringify(fields);
-  if(pendingPost?.signature!==signature){
+  // Identical payloads can belong to independently composed drafts.
+  // Only the active original/explicitly restored copy can retry its ID.
+  if(pendingPost?.signature!==signature||pendingPost?.draft.separateDraft()){
     // Editing the restored unconfirmed message is not an ordinary new
     // draft. The first delivery may already have committed. A separately
     // composed next draft has its original copy parked and identified.

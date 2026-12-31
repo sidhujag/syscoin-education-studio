@@ -1963,8 +1963,15 @@ export function createApps(host){
       return result;
     }
     function item(hit){
-      if(!hit.kind)return row(hit.name,line(appSource(hit),appPreference(hit),hit.description),
-        ()=>openApp(hit),hit.name);
+      if(!hit.kind){
+        // Installation and enabled state identify the actual opening.
+        // Only the description is a lossy preview.
+        const entry=row(hit.name,line(appSource(hit),appPreference(hit)),()=>openApp(hit),hit.name);
+        const copy=entry.querySelector(".ap-copy");
+        copy.querySelector("small").classList.add("ap-catalog-source");
+        if(hit.description)copy.append(node("small","",hit.description));
+        return entry;
+      }
       const {kind,id,app,revision,operation,version}=hit;
       const ref={kind,id,app,revision,operation,version};
       // Native results already show the exact source and description. An

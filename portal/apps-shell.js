@@ -474,10 +474,11 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           seen.add(app.id);
           const row=action("",()=>launch(app,plus),"apps-result");
           row.dataset.app=String(app.id);
-          const mark=node("span","apps-letter",displayMark(app.name));
+          const title=authoredDisplayName(app.name)||String(app.id);
+          const mark=node("span","apps-letter",displayMark(title));
           mark.ariaHidden="true";
-          row.append(mark,node("strong","",app.name),node("small","",appSource(app)));
-          row.title=app.name+" · "+appSource(app);
+          row.append(mark,node("strong","",title),node("small","",appSource(app)));
+          row.title=title+" · "+appSource(app);
           list.append(row);
         }
         if(page.warming||page.partial){

@@ -770,12 +770,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             boundary_thread=None
             changed=False
             snapshots=[]
-            def wrapped(query,ids):
+            def wrapped(query,ids,**kwargs):
                 nonlocal boundary_thread
                 if ids:
                     boundary_thread=get_ident()
                 try:
-                    return callback(query,ids)
+                    return callback(query,ids,**kwargs)
                 finally:
                     boundary_thread=None
             self.live.private_input_context=wrapped

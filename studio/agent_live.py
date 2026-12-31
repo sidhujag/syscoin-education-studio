@@ -97,9 +97,9 @@ def _child_slot(parent, cfg, record, *, socket=False):
         row = next((r for r in hiring._slots(db) if r["identity"] == record["identity"]), None)
         _require(row and row["voice"] and row["state"] == "placed" and row["terms"] == hiring._terms(cfg)
                  and row["workspace"] == who["workspace"] and row["parent_ref"] == who["reference"]
-                 and dict(row).get("live_route") == cfg.live_route and row["public_key"] == record["public_key"])
+                 and row["live_route"] == cfg.live_route and row["public_key"] == record["public_key"])
         if socket:
-            _require(cfg.voice_socket is True and dict(row).get("voice_socket") == 1)
+            _require(cfg.voice_socket is True and row["voice_socket"] == 1)
         return row["slot"], row["actor"]
 
 
@@ -112,6 +112,12 @@ def _source(db, agent, cfg):
     keys, pin = pools.resolve(row["key_env"], row["route"])
     _require(keys and pin == row["pin"])
     return row, keys
+
+
+def _private_keys(db, agent, cfg, extra=()):
+    """Known current actor-local credentials at a private input/effect boundary."""
+    row, keys = _source(db, agent, cfg)
+    return (*ai._disclosure_keys(db, row, keys), *extra)
 
 
 def funding(db, agent, cfg):
@@ -140,12 +146,13 @@ def _authorization(db, agent, cfg, record, child, media_id=""):
     _, _, epoch = hiring._authority(db, cfg)
     row, keys = _source(db, agent, cfg)
     instructions = _private(db) if record["channel"] == "Studio call" else ""
-    _require(not any(key in instructions for key in keys))
     _require(not media_id or media_id.startswith("anam-"))  # Reference worker installs only Anam.
     account = agent_anam_account.current(db) if media_id else None
     media = agent_anam_account.selected(db,account,media_id) if account else None
     _require(not media_id or account and media)
-    _require(not account or account.key not in instructions)
+    if instructions:
+        from .client_json import contains_key
+        _require(not contains_key(instructions,(*ai._disclosure_keys(db,row,keys),*((account.key,) if account else ()))))
     # The signed call's opaque voice ID selects only an already approved
     # identity on this exact agent's private renderer account.
     voice = media_id or client_live.MODEL
@@ -261,7 +268,8 @@ class Grant:
             if (style:=agent_memory.performance(db)) is not None:
                 # The declared direction is public-safe prose, not a place
                 # for account tokens. Also screen the exact local credentials.
-                if not any(key in encode(style) for key in (*keys, *((account.key,) if account else ()))):
+                from .client_json import contains_key
+                if not contains_key(style,(*ai._disclosure_keys(db,row,keys),*((account.key,) if account else ()))):
                     return voice, dict(mood or {},performance=style)
             return voice, mood
 
@@ -338,6 +346,11 @@ class Grant:
                 WHERE actor=? AND request_id=?""", (int(time.time()) + seconds + 1, self._agent.actor,
                                                     call["request"])).rowcount)
 
+    def private_keys(self,db=None):
+        """Current actor-local keys for the final private provider boundary."""
+        with (self._agent.store() if db is None else nullcontext(db)) as db:
+            return _private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+
     def self_status(self,db=None):
         """The already approved private call's own current local work, never room data."""
         from .agent_context import self_status_text,ALLOWANCE_GUIDE
@@ -349,9 +362,9 @@ class Grant:
             now=int(time.time())
             limits=ai.own_allowance(db,self._agent.actor,now,live_route=self._cfg.live_route)
             text=self_status_text(db,self._agent.actor,now,allowance=limits)+ALLOWANCE_GUIDE
-            row,keys=_source(db,self._agent,self._cfg)
             from .client_json import contains_key
-            return "" if contains_key(text,(*ai._disclosure_keys(db,row,keys),*((self._anam.key,) if self._anam else ()))) else text
+            keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+            return "" if contains_key(text,keys) else text
 
     def live_context(self, query="",seen=None):
         """Fresh actor-owned context for an actual worker-owned reasoning turn."""
@@ -393,9 +406,9 @@ class Grant:
             if not selected and not profile:
                 return None
             frame=replace(frame,cards=tuple(selected),profile=frame.profile if profile else "")
-            _,keys=_source(db,self._agent,self._cfg)
-            encoded=encode(frame.projection())
-            if any(key in encoded for key in (*keys,*((self._anam.key,) if self._anam else ()))):
+            from .client_json import contains_key
+            keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+            if contains_key(frame.projection(),keys):
                 return None
             return frame,pins
 
@@ -458,8 +471,9 @@ class Grant:
             except (KeyError,TypeError,ValueError,RecursionError):
                 return {"result":"Choose a bounded local query or exact source reference."}
             approved=authority[1]
-            _,keys=_source(db,self._agent,self._cfg)
-            _require(not any(key in encode(result) for key in (*keys,*((self._anam.key,) if self._anam else ()))))
+            from .client_json import contains_key
+            keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+            _require(not contains_key(result,keys))
             pins={item["id"]:agent_context.recall_pin(db,self._agent,approved,item)
                   for item in result["items"]}
             result["items"]=[item for item in result["items"] if pins[item["id"]]]
@@ -516,10 +530,14 @@ class Grant:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
             if not authority:
                 return unavailable
+            from .client_json import contains_key
+            account=getattr(self,"_anam",None)
+            keys=_private_keys(db,self._agent,self._cfg,(account.key,) if account else ())
             def allowed(item):
                 ident=item["id"]
                 pin=pins.get(ident)
-                return bool(pin and pin==agent_context.recall_pin(db,self._agent,authority[1],item))
+                return bool(pin and not contains_key(item,keys)
+                            and pin==agent_context.recall_pin(db,self._agent,authority[1],item))
             return dict(value,items=[item for item in value["items"] if allowed(item)])
 
     def reminder_tools(self):
@@ -545,9 +563,9 @@ class Grant:
                     return {"result":{"error":"Local reminder is unavailable."}}
                 normalized=agent_models.native_turn("",dict(id=call_id,name=name,arguments=arguments),(offered,)).call
                 args=normalized["arguments"]
-                _,keys=_source(db,self._agent,self._cfg)
                 from .client_json import contains_key
-                _require(not contains_key(args,(*keys,*((self._anam.key,) if self._anam else ()))))
+                keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+                _require(not contains_key(args,keys))
                 receipt=call["request"]
                 result=agent_reminders.settle(db,self._agent.actor,self._reminder_generation,
                     "live:"+digest([self.ticket,call_id]),receipt,call_id,name,args,
@@ -571,9 +589,9 @@ class Grant:
                 offered=agent_notepad.contract(db,self._agent.actor)
                 normalized=agent_models.native_turn("",dict(id=call_id,name=agent_notepad.NAME,arguments=arguments),offered).call
                 args=normalized["arguments"]
-                _,keys=_source(db,self._agent,self._cfg)
                 from .client_json import contains_key
-                _require(not contains_key(args,(*keys,*((self._anam.key,) if self._anam else ()))))
+                keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+                _require(not contains_key(args,keys))
                 from . import agent_local_effects
                 at=int(time.time())
                 result=agent_notepad.write(db,self._agent.actor,args,now=at)

@@ -125,6 +125,61 @@ class Reminders(TestCase):
             self.assertEqual(self.a.run()["state"],"idle")
             self.assertEqual(self.provider.call_count,2)
 
+    def _interrupted_timer(self, *, unknown):
+        self.approve()
+        now=1800000000
+        with self.a.store(write=True) as db:
+            gen,_=agent_reminders.approval(db,self.a.actor)
+            def schedule(key,due):
+                return agent_reminders.schedule(db,self.a.actor,gen,key,dict(at=due,reason="Recheck status"),now=now)
+            first,later=schedule("first",now+1),schedule("later",now+60)
+        cold=Agent(self.path)
+        def interrupt(route,prompt,**kw):
+            cold.pause()
+            if unknown:
+                raise TimeoutError("Lost response")
+            return self.response("answer","Reviewed once.")
+        with patch.object(agent_local,"now",return_value=now+1):
+            self.provider.side_effect=interrupt
+            self.assertEqual(self.a.run()["state"],"unknown" if unknown else "interrupted")
+            cold.resume()
+            with cold.store(write=True) as db:
+                self.assertEqual([r["id"] for r in agent_reminders.pending(db)],[later])
+                self.assertFalse(agent_reminders.cancel(db,cold.actor,gen,dict(id=first)))
+                self.assertFalse(agent_reminders.cancel(db,cold.actor,"stale",dict(id=later)))
+                self.assertTrue(agent_reminders.cancel(db,cold.actor,gen,dict(id=later)))
+            resumed=Agent(self.path).run(goal=first)
+            self.assertEqual(resumed["state"],"unknown" if unknown else "completed")
+            if not unknown:
+                self.assertEqual(resumed["text"],"Reviewed once.")
+            self.provider.assert_called_once()
+
+    def test_interrupted_reminder_keeps_its_completed_turn(self):
+        self._interrupted_timer(unknown=False)
+
+    def test_interrupted_reminder_keeps_its_unknown_turn(self):
+        self._interrupted_timer(unknown=True)
+
+    def test_interrupted_before_reservation_is_still_cancelable(self):
+        from studio import agent_inference
+        self.approve()
+        now=1800000000
+        with self.a.store(write=True) as db:
+            gen,_=agent_reminders.approval(db,self.a.actor)
+            timer=agent_reminders.schedule(db,self.a.actor,gen,"due",dict(at=now+1,reason="Recheck"),now=now)
+        cold=Agent(self.path)
+        infer=agent_inference.infer
+        def interrupt(*args,**kw):
+            cold.pause()
+            return infer(*args,**kw)
+        with patch.object(agent_local,"now",return_value=now+1), patch.object(agent_inference,"infer",interrupt):
+            self.assertEqual(self.a.run()["state"],"interrupted")
+        self.provider.assert_not_called()
+        cold.resume()
+        with cold.store(write=True) as db:
+            self.assertEqual([r["id"] for r in agent_reminders.pending(db)],[timer])
+            self.assertTrue(agent_reminders.cancel(db,cold.actor,gen,dict(id=timer)))
+
     def test_no_approval_and_replaced_standing_cannot_schedule_or_wake(self):
         now=1800000000
         with patch.object(agent_local,"now",return_value=now) as clock:

@@ -7,7 +7,7 @@ const threadTitle=source.slice(source.indexOf("function threadTitle("),source.in
 const begin=source.indexOf("  const channels=new Map();",source.indexOf("if(!historyOpen())return;",source.indexOf("let workProjection,historyProjection;")));
 const end=source.indexOf("  // Only the current History projection",begin);
 assert.ok(threadTitle.includes("row.thread.split")&&begin>=0&&end>begin);
-const project=Function("next","chatKind","maxChats","memberName","channelDisambiguators","channelTitle","identitySuffixes","line",
+const project=Function("next","chatKind","maxChats","memberName","channelDisambiguators","channelTitle","identitySuffixes","line","revealChats=false",
  threadTitle+"\n"+source.slice(begin,end)+"\nreturn presented;");
 const key=n=>"member-"+n.toString(16).padStart(32,"0");
 const dm=n=>"dm:"+key(n),pair=(a,b)=>"pair:"+[key(a),key(b)].sort().join(":");

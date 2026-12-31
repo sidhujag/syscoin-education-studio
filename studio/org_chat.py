@@ -212,7 +212,7 @@ def seen(db, data):
     return {"through":key}
 
 
-def index(db, now, *, kind="", page=1):
+def index(db, now, *, kind="", page=1, thread=None):
     """Include quiet and brand-new groups, regardless of other threads' activity."""
     if kind not in ("","dm","pair","group","stale","archived"):
         raise ValueError("Unknown conversation type.")
@@ -242,6 +242,10 @@ def index(db, now, *, kind="", page=1):
     else:
         items=[i for i in items if not i.get("archived") and (not kind or i["thread"].startswith(kind+":"))]
     items.sort(key=lambda i:(i["created_at"], i["last"]==0, i["last"] or i["id"]), reverse=True)
+    # Back follows the exact key in this authorized, filtered order. A
+    # withdrawn conversation leaves the requested page unchanged.
+    if thread:
+        page=next((i//per_page+1 for i,row in enumerate(items) if row["thread"]==thread),page)
     start=(page-1)*per_page
     more=len(items)>start+per_page
     items=items[start:start+per_page]
@@ -261,7 +265,7 @@ def index(db, now, *, kind="", page=1):
         if item["last"] in previews:
             item["preview"]=previews[item["last"]]
     retired = [dict(r) for r in db.execute("SELECT id,name FROM org_members WHERE active=0 ORDER BY ordinal")]
-    return {"items":items,"retired":retired,"more":more,**counts}
+    return {"items":items,"retired":retired,"more":more,"page":page,**counts}
 
 
 def _group(db, group_id):

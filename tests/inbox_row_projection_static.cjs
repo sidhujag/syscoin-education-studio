@@ -34,6 +34,7 @@ async function fixture(){
   addEventListener(){}
   querySelectorAll(){return this.children;}
   querySelector(selector){
+   if(selector===":scope > button:active")return this.children.find(n=>n.tagName==="button"&&n.matches(":active"))||null;
    if(selector===".copy small")return this.children.find(n=>n.className==="copy")?.children.find(n=>n.tagName==="small")||null;
    if(selector===":scope > .count")return this.children.find(n=>n.className==="count")||null;
    if(selector==="bdi")return this.children.find(n=>n.tagName==="bdi")||null;

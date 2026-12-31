@@ -68609,3 +68609,79 @@ test("Community held exact owner "+action+" · "+width+" "+driver+" "+mode,async
  }
  assert.deepEqual(posts,[]);
 });
+
+// The latest private report is separate from the message page. A native
+// selection of the same exact report must survive unrelated accepted reads.
+for(const width of [320,1180])for(const mode of ["identical","sibling message","changed report","same title new report","removed report","authorization retired","newer selection"])
+test("Profile latest report · native selected title "+width+" "+mode,async t=>{
+ const {p,start,handlers,reads,posts,user}=await chatDesk(t,width);
+ const reports=[{id:70,title:"Release evidence remains available for review.",kind:"progress",created_at:now-90}];
+ const rows=[{id:78,member_id:"eng",body:"A fictional private note.",created_at:now-10}];
+ handlers.messages=member=>({member,items:rows,reports});
+ await start();await p.click('#rail-dms [data-thread="dm:eng"]');await p.waitForSelector('#messages [data-message="78"]');
+ await p.click("#profile-toggle");await pauseAfterSetup(p);
+ const report=p.locator("#recent > p:not(.member-email)"),description=p.locator("#description");
+ await report.filter({hasText:reports[0].title}).waitFor();assert.equal(await report.textContent(),reports[0].title);
+ await p.evaluate(()=>{window.latestReportDoubles=[];document.addEventListener("dblclick",e=>{if(e.isTrusted)latestReportDoubles.push(e.target.closest("#recent,#description")?.id);},true);});
+ async function selectWord(target,key){
+   await target.scrollIntoViewIfNeeded();
+   const point=await target.evaluate(e=>{
+     const n=e.firstChild,match=typeof n?.data==="string"&&n.data.match(/\p{L}{3,}/u);
+     if(!match)return null;
+     const i=match.index+Math.floor(match[0].length/2),r=new Range();r.setStart(n,i);r.setEnd(n,i+1);
+     const b=r.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+     return {x,y,word:match[0],hit:e.contains(document.elementFromPoint(x,y)),width:b.width,height:b.height,select:getComputedStyle(e).userSelect};
+   });
+   assert.ok(point?.hit&&point.width>0&&point.height>0&&point.select!=="none",JSON.stringify(point));
+   await p.mouse.dblclick(point.x,point.y);
+   const selection=await target.evaluate((e,key)=>{
+     const s=getSelection();
+     window[key]={el:e,anchor:s.anchorNode,focus:s.focusNode,a:s.anchorOffset,f:s.focusOffset,text:s.toString()};
+     return {text:s.toString(),owned:e.contains(s.anchorNode)&&e.contains(s.focusNode),collapsed:s.isCollapsed};
+   },key);
+   assert.ok(selection.owned&&!selection.collapsed&&selection.text.trim()===point.word,JSON.stringify({point,selection}));
+   return selection.text;
+ }
+ const original=await selectWord(report,"savedLatestReport");
+ assert.deepEqual(await p.evaluate(()=>latestReportDoubles),["recent"]);
+ let newer;
+ if(mode==="newer selection"){
+   newer=await selectWord(description,"savedLatestNewer");
+   assert.deepEqual(await p.evaluate(()=>latestReportDoubles),["recent","description"]);
+ }
+ if(mode==="sibling message")rows.push({id:79,member_id:"eng",body:"Another fictional private note.",created_at:now});
+ if(mode==="changed report")reports.unshift({id:80,title:"Revised evidence requires an independent check.",kind:"blocked",created_at:now});
+ if(mode==="same title new report")reports.unshift({...reports[0],id:80});
+ if(mode==="removed report")reports.length=0;
+ const stamp=await p.textContent("#sync"),prior=reads.filter(op=>op==="messages").length;
+ if(mode==="authorization retired"){
+   const navigation=p.waitForEvent("framenavigated",{predicate:frame=>frame===p.mainFrame()});
+   user.role="viewer";user.email="viewer@example.invalid";
+   await p.clock.fastForward(5200);await navigation;await p.waitForSelector("#account:has-text('viewer@example.invalid')");
+   await p.waitForSelector("#detail",{state:"hidden"});
+   const after=await p.evaluate(()=>({old:!!window.savedLatestReport?.el?.isConnected,oldRealm:"savedLatestReport" in window,privateText:document.getElementById("recent")?.textContent||"",selected:getSelection()?.toString()||""}));
+   assert.equal(after.old,false);assert.equal(after.oldRealm,false);assert.equal(after.privateText,"");assert.notEqual(after.selected,original);assert.deepEqual(posts,[]);return;
+ }
+ const accepted=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="messages"&&q.get("member")==="eng"&&!q.has("before");});
+ await p.clock.fastForward(4100);await (await accepted).finished();
+ await p.waitForFunction(prior=>document.getElementById("sync").textContent!==prior,stamp);
+ if(mode==="sibling message")await p.waitForSelector('#messages [data-message="79"]');
+ if(mode==="changed report")await report.filter({hasText:reports[0].title}).waitFor();
+ if(mode==="removed report")assert.equal(await report.count(),0);else assert.equal(await report.textContent(),reports[0].title);
+ const after=await p.evaluate(()=>{
+   const s=getSelection(),old=savedLatestReport,next=window.savedLatestNewer;
+   return {selected:s.toString(),oldConnected:old.el.isConnected,oldSame:old.el===document.querySelector("#recent > p:not(.member-email)"),
+     oldOwned:old.el.contains(s.anchorNode)&&old.el.contains(s.focusNode),sameEndpoints:old.anchor===s.anchorNode&&old.focus===s.focusNode&&old.a===s.anchorOffset&&old.f===s.focusOffset,
+     newerSame:next?next.anchor===s.anchorNode&&next.focus===s.focusNode&&next.a===s.anchorOffset&&next.f===s.focusOffset&&next.el.isConnected:false,
+     current:document.querySelector("#recent > p:not(.member-email)")?.textContent};
+ });
+ console.log("PROFILE_REPORT_NATIVE_SELECTION",JSON.stringify({width,mode,original,newer,after}));
+ if(mode==="identical"||mode==="sibling message")assert.ok(after.oldConnected&&after.oldSame&&after.oldOwned&&after.sameEndpoints&&after.selected===original,JSON.stringify(after));
+ if(["changed report","same title new report","removed report"].includes(mode)){
+   assert.ok(!after.oldConnected&&!after.oldSame&&!after.oldOwned&&!after.sameEndpoints&&after.selected!==original,JSON.stringify(after));
+   assert.equal(after.current,reports[0]?.title);
+ }
+ if(mode==="newer selection")assert.ok(after.newerSame&&after.selected===newer,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="messages").length,prior+1);
+ assert.deepEqual(posts,[]);
+});

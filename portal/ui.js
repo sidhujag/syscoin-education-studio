@@ -1580,34 +1580,28 @@ export function citation(raw,title=""){
 
 function linkEnd(text,start,wrapper){
   const pairs={")":"(","]":"[","}":"{","）":"（","］":"［","｝":"｛","】":"【","」":"「","』":"『","》":"《","〉":"〈"};
-  // A closer before a path, query or fragment may be literal. Keep it as
-  // the boundary unless a later outer closer finishes the same URL.
-  const openers=Object.values(pairs);
-  let end=start,depth=0,boundary;
-  // Include NEL, which Python treats as whitespace but JavaScript does not.
+  const openers=Object.values(pairs),depth={};
+  // Pair brackets in reading order. A literal closer earlier in the path
+  // must not unpair a later suffix.
+  let end=start,cut=start,boundary;
   for(;end<text.length&&!/[\s\u0085<>"\x60]/.test(text[end]);end++){
-    const c=text[end];
-    // Stop before a separate wrapped link, even in a run without spaces.
-    if(boundary!==undefined&&openers.includes(c)&&/^https?:\/\//i.test(text.slice(end+1,end+9)))break;
-    if(c===wrapper)depth++;
-    if(pairs[c]===wrapper){
-      if(depth)depth--;
-      else{
-        boundary=end;
-        if(!"/?#".includes(text[end+1]))break;
+    const c=text[end],open=pairs[c];
+    if(openers.includes(c)){
+      if(boundary!==undefined&&/^https?:\/\//i.test(text.slice(end+1,end+9)))break;
+      depth[c]=(depth[c]||0)+1;
+    }else if(open){
+      if(!depth[open]){
+        if(open===wrapper){
+          boundary=cut;
+          if(!"/?#".includes(text[end+1]))break;
+        }
+        continue;
       }
-    }
+      depth[open]--;
+    }else if(/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c))continue;
+    cut=end+1;
   }
-  let raw=text.slice(start,boundary??end);
-  if(wrapper==="<"&&text[end]===">")return raw;
-  const balance={};
-  for(const c of raw)balance[c]=(balance[c]||0)+1;
-  while(raw){
-    const c=raw.at(-1),open=pairs[c];
-    if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
-    balance[c]--;raw=raw.slice(0,-1);
-  }
-  return raw;
+  return text.slice(start,wrapper==="<"&&text[end]===">"?end:(boundary??cut));
 }
 
 export function answerWithSources(answer){

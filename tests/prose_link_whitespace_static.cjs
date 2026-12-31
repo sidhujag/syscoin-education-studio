@@ -49,7 +49,8 @@ const cases=(()=>{
    [wrapped(nested)+"and"+wrapped(other),[nested,other]],[wrapped(literal)+"完",[literal]],
    [wrapped(url)+"/"+wrapped(other),[url,other]],[wrapped("https://@example.invalid/bad")+"、"+wrapped(other),[other]]);
   for(const separator of ["/","?","#"]){
-   const path=url+close+separator+wrapped("part")+"-2";
+   const suffix=url+close+separator+wrapped("part"),path=suffix+"-2";
+   cases.push([wrapped(suffix)+"後續",[suffix]],[suffix+"。",[suffix]]);
    cases.push([wrapped(path)+"後續",[path]],[wrapped(url)+separator+"details",[url]],
     [wrapped(url)+separator+"【"+other+"】後續",[url,other]]);
   }

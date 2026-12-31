@@ -24,38 +24,34 @@ def _links(body):
     while match := _URL.search(body, cursor):
         start, cursor = match.span()
         wrapper = body[start-1] if start else ""
-        # Only a later outer closer can make the previous one literal.
-        boundary = None
-        depth = 0
+        # Pair brackets in reading order. Remember where the URL would end
+        # if a possible wrapper before a path, query or fragment is final.
+        depth = Counter()
+        cut, boundary = cursor, None
         while cursor < len(body):
             c = body[cursor]
             if c.isspace() or c in '\ufeff<>"\x60':
                 break
-            if boundary is not None and c in _OPEN.values() and _URL.match(body, cursor+1):
-                break
-            if c == wrapper:
-                depth += 1
-            if _OPEN.get(c) == wrapper:
-                if depth:
-                    depth -= 1
-                else:
-                    boundary = cursor
-                    if not body.startswith(("/", "?", "#"), cursor+1):
-                        break
             cursor += 1
-        if boundary is not None:
-            cursor = boundary
-        raw = body[start:cursor]
-        counts = Counter(raw)
-        end = len(raw)
-        explicit = wrapper == "<" and body.startswith(">", cursor)
-        while end and not explicit:
-            c = raw[end-1]
-            if c not in ".,!?:;’”»'。，、！？،؛؟۔" and not (c in _OPEN and counts[c] > counts[_OPEN[c]]):
-                break
-            counts[c] -= 1
-            end -= 1
-        url = raw[:end]
+            if c in _OPEN.values():
+                if boundary is not None and _URL.match(body, cursor):
+                    break
+                depth[c] += 1
+            elif c in _OPEN:
+                opener = _OPEN[c]
+                if not depth[opener]:
+                    if opener == wrapper:
+                        boundary = cut
+                        if not body.startswith(("/", "?", "#"), cursor):
+                            break
+                    continue
+                depth[opener] -= 1
+            elif c in ".,!?:;’”»'。，、！？،؛؟۔":
+                continue
+            cut = cursor
+        if not (wrapper == "<" and body.startswith(">", cursor)):
+            cursor = boundary if boundary is not None else cut
+        url = body[start:cursor]
         if "\\" in url or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in url):
             continue
         if len(url.encode("utf-16-le")) > 4096:

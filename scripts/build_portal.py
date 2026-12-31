@@ -42,6 +42,7 @@ def build():
     license_source = ROOT / "LICENSE"
     if not plain_file(license_source):
         raise SystemExit("Expected the original repository license.")
+    stage_call_assets.preflight(portal)
     output = ROOT / "public"
     output.mkdir(exist_ok=True)
     if output.is_symlink() or any(p.name not in ASSETS | {LICENSE_ASSET} or not plain_file(p)

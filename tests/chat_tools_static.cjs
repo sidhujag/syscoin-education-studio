@@ -39,9 +39,9 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     const end=chatSize.indexOf("export function sizeChat(",start);
     if(start<0||end<0)throw Error("Compact tools source boundary changed");
     const readerStart=ui.indexOf("export function watchReaderScroll(");
-    const readerEnd=ui.indexOf("export function watchFocusedReader(",readerStart);
+    const readerEnd=ui.indexOf("\n}",readerStart);
     if(readerStart<0||readerEnd<0)throw Error("Reader source boundary changed");
-    const watchReaderScroll=Function(ui.slice(readerStart,readerEnd).replace("export function","function")+"\nreturn watchReaderScroll;")();
+    const watchReaderScroll=Function(ui.slice(readerStart,readerEnd+2).replace("export function","function")+"\nreturn watchReaderScroll;")();
     const compactTools=Function("$","watchReaderScroll",chatSize.slice(start,end)+"\nreturn compactTools;")(
       id=>document.getElementById(id),watchReaderScroll);
     compactTools(d);d.showModal();

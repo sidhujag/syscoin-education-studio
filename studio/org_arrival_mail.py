@@ -487,11 +487,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     posted = "FALSE"
     if _installed(db, "org_arrival_mail"):
         posted = "EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND starts_with(m.operation,'post:'))"
-    requested = "FALSE"
-    if org_replies._installed(db):
-        extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
-            WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
-        requested = _requested_reply("e.id", "e.peer_id")
+    extra += """ AND NOT EXISTS(SELECT 1 FROM org_chat_routes r
+        WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
+    requested = _requested_reply("e.id", "e.peer_id")
     # Signed replay orders committed events by ID. The timestamp is a
     # descriptive source label, not a reason to permanently skip an event.
     # Normal inbox reads retain their existing current-time bound.
@@ -907,7 +905,7 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_adm
     # A current, source-bound requested reply has its own exact request
     # lifecycle and operation receipt. Keep unsolicited backlog backpressure,
     # but never let it prevent answering the recipient's pending question.
-    requested = (reply is not None and org_replies._installed(db) and db.execute(
+    requested = (reply is not None and db.execute(
         "SELECT " + _requested_reply("%s", "%s"), (reply, actor)).fetchone()[0])
     if not requested and db.execute("SELECT " + _full_pair("%s", "%s"), (actor, recipient)).fetchone()[0]:
         raise store.Conflict("Two messages are already waiting with this person.")

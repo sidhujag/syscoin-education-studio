@@ -18,7 +18,22 @@ for(const width of [320,1180])for(const scale of [1,2])for(const variant of ["pl
    const el=variant==="plain"?answerWithSources(text):node("p","thread-excerpt",text);
    if(variant==="plain")bubble.append(el);else{bubble.remove();article.className="thread-origin";article.append(el);}
    if(scale===2)el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px";
-   function measure(e,start,end){const n=e.firstChild,a=new Range(),b=new Range();a.setStart(n,start);a.setEnd(n,start+1);b.setStart(n,end-1);b.setEnd(n,end);const first=a.getBoundingClientRect(),last=b.getBoundingClientRect(),box=e.getBoundingClientRect();return {order:Math.sign(last.left+last.right-first.left-first.right),top:first.top,sameLine:Math.min(first.bottom,last.bottom)>Math.max(first.top,last.top)+.5,contained:[first,last].every(x=>x.left>=box.left-.5&&x.right<=box.right+.5)};}
+   // A range at a paragraph boundary can include the previous line's
+   // zero-width caret. Compare only the boxes occupied by the glyphs.
+   function glyph(text,offset){
+     const range=new Range();
+     range.setStart(text,offset);
+     range.setEnd(text,offset+1);
+     const boxes=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+     if(boxes.length!==1)throw Error("Expected one visible character at offset "+offset);
+     return boxes[0];
+   }
+   function measure(e,start,end){
+     const first=glyph(e.firstChild,start),last=glyph(e.firstChild,end-1),box=e.getBoundingClientRect();
+     return {order:Math.sign(last.left+last.right-first.left-first.right),top:first.top,
+       sameLine:Math.min(first.bottom,last.bottom)>Math.max(first.top,last.top)+.5,
+       contained:[first,last].every(x=>x.left>=box.left-.5&&x.right<=box.right+.5)};
+   }
    let offset=0;const results=[];
    for(const {text,rtl} of lines){const actual=measure(el,offset,offset+text.length),control=el.cloneNode(false);control.dir=rtl?"rtl":"ltr";control.style.unicodeBidi="normal";control.textContent=text;el.after(control);const expected=measure(control,0,text.length);control.remove();results.push({actual,expected});offset+=text.length+1;}
    const selection=new Range();selection.selectNodeContents(el);getSelection().removeAllRanges();getSelection().addRange(selection);const copied=getSelection().toString();getSelection().removeAllRanges();

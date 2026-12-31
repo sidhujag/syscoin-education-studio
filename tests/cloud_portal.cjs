@@ -68786,3 +68786,75 @@ test("Discussion logical reply alignment and exact keyboard return "+[width,heig
  assert.ok(await launch.evaluate(e=>e===document.activeElement));
  assert.equal(await p.inputValue("#draft"),"Keep this channel draft");assert.deepEqual(posts,[]);
 });
+
+// A current unread channel remains recognizable on native keyboard landing.
+for(const [width,height,scale,dir] of [[320,560,1,"ltr"],[390,640,1,"rtl"],[320,240,3,"ltr"],[390,280,3,"rtl"]])
+test("Chats rail · exact unread channel title on native landing "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const title="Release review notes and supporting observations for the next handoff";
+ const channels=[{id:7,title:"Prior",updated_at:now},{id:25,title,updated_at:now-1},{id:31,title:"Next",updated_at:now-2}];
+ handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+ handlers.inbox=()=>({unread:100,latest:[{thread:"group:25",id:104,title,sender:"eng",count:100,kind:"mention"}]});
+ await start();await pauseAfterSetup(p);
+ const prior=p.locator('#rail-channels [data-thread="group:7"]'),target=p.locator('#rail-channels [data-thread="group:25"]'),next=p.locator('#rail-channels [data-thread="group:31"]');
+ await target.getByText("99+",{exact:true}).waitFor();
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const rail=document.getElementById("chat-rail"),nodes=[rail,...rail.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ await p.setViewportSize({width,height});
+ const sample=()=>target.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),text=e.querySelector(".rail-name").firstChild,clip=g.clip;
+  const glyphs=[];for(const m of text.data.matchAll(/\S/gu)){const q=new Range();q.setStart(text,m.index);q.setEnd(text,m.index+m[0].length);const r=q.getBoundingClientRect();if(r.width&&r.height)glyphs.push({ch:m[0],top:r.top,full:r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}
+  const line=glyphs.filter(x=>Math.abs(x.top-glyphs[0].top)<1);
+  const firstWord=line.slice(0,7);
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),rect:g.rect.toJSON(),clip,full:g.full,visible:g.visible,
+   title:e.querySelector(".rail-name").textContent,first:firstWord.length,visibleFirst:firstWord.filter(x=>x.full&&x.hit).length,scroll:[e.closest(".rail-scroll").scrollTop,document.getElementById("chat-rail").scrollTop],unread:e.querySelector(".count").textContent};
+ });
+ await prior.focus();await p.keyboard.press("Tab");assert.ok(await target.evaluate(e=>e===document.activeElement));await p.clock.runFor(80);const forward=await sample();
+ await p.keyboard.press("Tab");assert.ok(await next.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Shift+Tab");await p.clock.runFor(80);const reverse=await sample();
+ console.log("PASS142_RAIL_TITLE_APERTURE",JSON.stringify({width,height,scale,dir,forward,reverse}));
+ for(const x of [forward,reverse])assert.ok(x.focus&&x.keyboard&&x.visible&&x.first>0&&x.visibleFirst===x.first&&x.title===title&&x.unread==="99+",JSON.stringify(x));
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,dir,mode] of [[320,240,"ltr","wheel"],[390,280,"rtl","newer focus"]])
+test("Chats rail · oversized channel held Tab preserves reader intent "+mode+" "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width,{wheel:mode==="wheel"});
+ const title="Release review notes and supporting observations for the next handoff";
+ const newerTitle="Separate project notes and review observations for this current release";
+ const channels=[{id:7,title:"Prior",updated_at:now},{id:25,title,updated_at:now-1},{id:31,title:"Next",updated_at:now-2},{id:32,title:newerTitle,updated_at:now-3}];
+ handlers.conversations=()=>({channels,recent:["eng","coordinator"],before:null});
+ handlers.inbox=()=>({unread:200,latest:[{thread:"group:25",id:104,title,sender:"eng",count:100,kind:"mention"},{thread:"group:32",id:103,title:newerTitle,sender:"eng",count:100,kind:"mention"}]});
+ await start();await pauseAfterSetup(p);
+ const prior=p.locator('#rail-channels [data-thread="group:7"]'),target=p.locator('#rail-channels [data-thread="group:25"]'),next=p.locator('#rail-channels [data-thread="group:31"]'),newer=p.locator('#rail-channels [data-thread="group:32"]');
+ await target.getByText("99+",{exact:true}).waitFor();
+ await p.evaluate(dir=>{
+   document.documentElement.dir=dir;const rail=document.getElementById("chat-rail"),nodes=[rail,...rail.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);await p.setViewportSize({width,height});
+ await prior.focus();await p.keyboard.press("Tab");await p.keyboard.press("Tab");assert.ok(await next.evaluate(e=>e===document.activeElement));
+ await p.keyboard.down("Shift");await p.keyboard.down("Tab");await p.keyboard.up("Shift");assert.ok(await target.evaluate(e=>e===document.activeElement));
+ await p.clock.resume();
+ const sample=()=>p.evaluate(()=>({thread:document.activeElement.dataset.thread,keyboard:document.activeElement.matches(":focus-visible"),scroll:[document.getElementById("rail-scroll").scrollTop,document.getElementById("chat-rail").scrollTop,scrollY]}));
+ const landed=await sample();
+ if(mode==="wheel"){
+   const b=await p.locator("#rail-scroll").boundingBox(),x=Math.max(0,b.x)+Math.min(width,b.width)/2,y=Math.max(0,b.y)+Math.min(height-Math.max(0,b.y),b.height)/2;
+   // Compare the complete native wheel, not its first asynchronous movement.
+   await p.locator("#rail-scroll").evaluate(el=>{
+     window.titleHeldWheel={deltas:[],ends:[]};
+     el.addEventListener("wheel",e=>{if(e.isTrusted)titleHeldWheel.deltas.push(e.deltaY);},{capture:true,passive:true});
+     el.addEventListener("scrollend",e=>{if(e.isTrusted&&e.target===el&&titleHeldWheel.deltas.length)titleHeldWheel.ends.push(el.scrollTop);});
+   });
+   await p.mouse.move(x,y);await p.mouse.wheel(0,-75);
+   await p.waitForFunction(expected=>titleHeldWheel.deltas.includes(-75)&&titleHeldWheel.ends.includes(expected),landed.scroll[0]-75);
+   const wheel=await p.evaluate(()=>titleHeldWheel);
+   assert.deepEqual(wheel.deltas,[-75]);assert.equal(wheel.ends.at(-1),landed.scroll[0]-75);
+   console.log("ACTUAL_TITLE_HELD_WHEEL_FULL",JSON.stringify(wheel));
+ }else{await newer.focus();assert.ok(await newer.evaluate(e=>e===document.activeElement));}
+ const parked=await sample();await p.keyboard.up("Tab");await p.waitForTimeout(120);const after=await sample();
+ console.log("PASS142_RAIL_TITLE_HELD",JSON.stringify({width,mode,landed,parked,after}));
+ assert.deepEqual(after,parked);assert.equal(after.thread,mode==="wheel"?"group:25":"group:32");
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

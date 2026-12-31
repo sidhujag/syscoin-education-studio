@@ -26,9 +26,8 @@ try{
  await p.setContent('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+style+'</style>'+(location==="team"?team:'<main><section class="panel" id="work-tools"><div class="row"><h2>Tasks &amp; updates</h2></div>'+embedded+'</section></main>'));
  await p.evaluate(async ({location,ui,formSource})=>{
   // Use the same UI module as Work, including its reader geometry dependencies.
-  const url=URL.createObjectURL(new Blob([ui],{type:"text/javascript"}));
+  const url="data:text/javascript;charset=utf-8,"+encodeURIComponent(ui);
   const {node,searchResultFocus,readerBounds,fullyInReader,trimUnicodeWhitespace}=await import(url);
-  URL.revokeObjectURL(url);
   const embedded=location==="embedded",root=document.querySelector(embedded?"#directory-work":"#team-task-work"),dialog=root.closest("dialog");
   if(dialog)dialog.showModal();
   const scroller=embedded?document.scrollingElement:root,current=()=>root.isConnected&&(!dialog||dialog.open);

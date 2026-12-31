@@ -73,9 +73,10 @@ ends a pending invitation, even when staffing or SMTP is off. It cannot recall
 mail already handed to the relay. Disconnecting the sender pauses queued work.
 Revoke any unwanted invitations before reconnecting.
 
-Until the first coordinator joins, only the currently selected email invitation
-can be reissued. Choosing a new recipient or creating a manual code retires
-earlier invitations. Expired entries remain visible for your records.
+Until the first coordinator joins, you can reissue only the selected email
+invitation. To invite someone else or switch to a manual code, revoke the
+pending email invitation or wait for it to expire. Expired invitations remain
+visible for your records.
 
 The queue limits each stage to three messages per inbox and 100 per workspace
 in a rolling 24 hours. Each invitation has one recipient.

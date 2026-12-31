@@ -65,6 +65,8 @@ export function portraitPicker({api,refresh,person,members}){
       const opener=returnTo?.opener,focused=document.activeElement;
       if(opener&&!opener.getClientRects().length&&
          (focused===document.body||focused===opener||modal.contains(focused)))returnTo.restore();
+      else if(opener&&focused===opener&&!elementPlacement(opener)?.full)
+        opener.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
     modal.oncancel=e=>{e.preventDefault();dismiss();};
     const title=node("h2","",human?"Your portrait":name);

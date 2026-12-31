@@ -61412,3 +61412,32 @@ test("Work passive · storyboard format chooser "+width+" "+mode,async t=>{
  if(mode==="sibling"||mode==="quiet"){assert.ok(exact.focus&&sameCard);}
  else assert.equal(exact.focus,false);
 });
+
+// Explicit neutral portrait Cancel/Escape after native modal resize, no save.
+for(const scope of ["settings","profile"])for(const [width,height,scale,method] of [[320,180,1,"Escape"],[568,180,2,"Cancel"],[1180,760,1,"Escape"]])
+test(`Portrait explicit dismiss launcher aperture ${scope} ${width} ${height} ${scale} ${method}`,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,owner_portrait:"p01",members:snapshot.members.map(m=>({...m,portrait:"p02"}))});
+ let opener;
+ if(scope==="settings"){
+  await open("/#settings");await p.locator("#portraits > summary").press("Enter");opener=p.locator("#portraits button");
+ }else{
+  await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this fictional unrelated draft.");await p.locator("#profile-toggle").press("Enter");opener=p.locator("#person-more .portrait-profile button");
+ }
+ await opener.waitFor();await opener.scrollIntoViewIfNeeded();await opener.focus();
+ const sample=()=>opener.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect;
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!g?.full,visible:!!g?.visible,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r?.toJSON(),clip:g?.clip,scroll:scrollY,profileScroll:document.querySelector("#person-more")?.scrollTop,active:document.activeElement.id||document.activeElement.tagName};});
+ const before=await sample();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ await opener.press("Enter");const dialog=p.locator(".portrait-picker[open]");await dialog.waitFor();
+ const original=await dialog.locator("input:checked").getAttribute("value");await p.keyboard.press("ArrowRight");assert.notEqual(await dialog.locator("input:checked").getAttribute("value"),original);
+ if(scale!==1){const font=await opener.evaluate(e=>parseFloat(getComputedStyle(e).fontSize));await p.evaluate(font=>{const s=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));s.insertRule(`#portraits button,#portraits select,#person-more .portrait-profile button{font-size:${font*2}px!important}`,s.cssRules.length);},font);assert.equal(await opener.evaluate(e=>parseFloat(getComputedStyle(e).fontSize)),font*2);}
+ await p.setViewportSize({width,height});await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const underlying=await sample();
+ if(method==="Escape")await p.keyboard.press("Escape");else {const close=dialog.getByRole("button",{name:"Cancel",exact:true});await close.scrollIntoViewIfNeeded();await close.press("Enter");}
+ await dialog.waitFor({state:"detached"});const immediate=await sample();await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));const settled=await sample();
+ console.log("PORTRAIT_RESIZE_DISMISS",JSON.stringify({scope,width,height,scale,method,before,underlying,immediate,settled}));
+ assert.ok(immediate.focus&&immediate.full&&immediate.hit&&settled.focus&&settled.full&&settled.hit,JSON.stringify({immediate,settled}));
+ if(width===1180){assert.deepEqual(immediate.rect,before.rect);assert.equal(immediate.scroll,before.scroll);assert.equal(immediate.profileScroll,before.profileScroll);}
+ else assert.ok(!underlying.full,JSON.stringify(underlying));
+ if(scope==="profile")assert.equal(await p.inputValue("#draft"),"Keep this fictional unrelated draft.");assert.deepEqual(posts,[]);
+});

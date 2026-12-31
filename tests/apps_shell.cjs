@@ -1557,6 +1557,98 @@ test("Apps inputs · a recovered receipt releases only its own exit warning",asy
   assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);assert.equal(actions[0].request_id,actions[1].request_id);
 });
 
+test("Saved result retry returns to the pin or chat that opened it",async t=>{
+  const {p,app,tool,card,state,requests,writes,dm}=await mount(t);
+  app.pinned=true;
+  for(const key of ["choice","choices","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Posted checks",data:{checks:24}});
+  const items=["11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222211111111"].map((id,i)=>({
+    app:app.id,revision:app.revision,tool:tool.name,version:tool.version,request_id:id,state:"succeeded",
+    summary:"Build checked",updated:1800000000,present:true,data:{observation:"Build "+i}
+  }));
+  const id=items[1].request_id,reads=[];
+  state.hook=d=>d.action==="results"?{items,next:null}:
+    d.action==="receipt"?{item:items.find(item=>item.request_id===d.request_id)}:
+    d.action==="preview"?{title:items[1].summary,choices:[],stamp:"fresh",audience:card.audience}:null;
+  let lose;
+  await p.route("**/api/studio?op=apps",route=>{
+    const d=route.request().postDataJSON();
+    if(d.action==="receipt"){
+      reads.push(d.request_id);
+      if(lose){
+        lose=false;
+        return route.fulfill({status:503,json:{error:"Unavailable"}});
+      }
+    }
+    return route.fallback();
+  });
+
+  const panel=p.locator(".apps-host[open]"),find=button(p,"Find & apps");
+  const back=button(panel,"Back"),close=button(panel,"Close Apps"),results=button(panel,"My results");
+  const open=button(panel,"Open app privately"),share=button(panel,"Share…");
+  const focused=el=>el.evaluate(e=>e===document.activeElement);
+  const expectFocus=el=>el.and(p.locator(":focus")).waitFor();
+  const saved=panel.locator('.ap-row[data-return-key="'+id+'"]');
+  const post=panel.locator('.ap-row[data-return-key="'+card.event+'"]');
+  await find.press("Enter");await panel.locator(".ap-row").first().waitFor();await close.press("Enter");
+  for(const shared of [false,true]){
+    const launcher=p.locator(shared?"#send .apps-add":'#nav .apps-pin[data-app="lab"]');
+    if(shared){
+      await dm();await launcher.press("Enter");await p.locator(".apps-chooser .apps-result").first().waitFor();
+      await p.locator(".apps-chooser .apps-shared").press("Enter");await post.press("Enter");
+      await open.press("Enter");
+    }else{
+      await find.focus();await nextAction(p);assert.ok(await focused(launcher));await p.keyboard.press("Enter");
+    }
+    await results.press("Enter");
+    lose=true;reads.length=0;await saved.press("Enter");
+    const retry=button(panel,"Try again");
+    await retry.waitFor();
+    assert.equal(await panel.locator(".ap-receipt-key").textContent(),"Receipt #"+id);
+    await back.focus();
+    for(let i=0;i<12&&!await focused(retry);i++)await nextAction(p);
+    assert.ok(await retry.evaluate(async e=>e===document.activeElement&&e.matches(":focus-visible")&&
+      (await import("/ui.js")).elementPlacement(e)?.full));
+    assert.deepEqual(reads,[id]);
+    await p.keyboard.press("Enter");await panel.getByText("Build 1",{exact:true}).waitFor();
+    assert.deepEqual(reads,[id,id]);
+    assert.equal(await panel.locator(".ap-private").innerText(),"Saved result · Only you in Studio");
+    assert.equal(await share.count(),shared?1:0);
+    if(shared){
+      await share.press("Enter");await button(panel,"Share snapshot").waitFor();
+      await back.press("Enter");await expectFocus(share);
+      assert.deepEqual(reads,[id,id,id,id]);
+      assert.equal(await panel.locator(".ap-private").innerText(),"Saved result · Only you in Studio");
+    }
+    await back.press("Enter");await expectFocus(saved);
+    await back.press("Enter");await expectFocus(results);
+    if(shared){
+      await resizeViewport(p,820,640);
+      await back.press("Enter");await expectFocus(open);
+      assert.ok(await open.evaluate(async el=>el.matches(":focus-visible")&&(await import("/ui.js")).elementPlacement(el)?.full));
+      assert.equal(await button(panel,"Unpin app").count(),1);
+      assert.equal(await panel.getByText("Build 1",{exact:true}).count(),0);
+      // The next return must respect a newer keyboard choice while the post loads.
+      await p.keyboard.press("Enter");await results.waitFor();
+      const reply=Promise.withResolvers();t.after(()=>reply.resolve({items:[]}));
+      state.hook=d=>d.action==="shared"&&d.events?reply.promise:null;
+      await back.press("Enter");await panel.locator(".ap-heading:focus").waitFor();
+      await close.focus();reply.resolve({items:[card]});await open.waitFor();await expectFocus(close);
+
+      // A changed post can now offer only access review. Never move focus to that new command.
+      await open.press("Enter");await results.waitFor();
+      state.hook=d=>d.action==="shared"&&d.events?{items:[{...card,data:null,can_enable:true}]}:null;
+      await back.press("Enter");await button(panel,"Review app access").waitFor();
+      assert.equal(await open.count(),0);await panel.locator(".ap-heading:focus").waitFor();
+      await back.press("Enter");await expectFocus(post);
+    }
+    await close.press("Enter");await panel.waitFor({state:"hidden"});await expectFocus(launcher);
+  }
+  assert.deepEqual(requests.filter(d=>d.action==="preview").map(d=>[d.source,d.destination]),[[id,card.destination]]);
+  assert.ok(requests.every(d=>["catalog","tools","describe","shared","results","receipt","preview"].includes(d.action)));
+  assert.deepEqual(writes,[]);
+});
+
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");

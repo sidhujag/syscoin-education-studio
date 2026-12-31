@@ -3684,6 +3684,7 @@ export function createApps(host){
     }
     offerProvider(main,app,c,{event:c.event,stamp:c.stamp});
     const open=button("Open app privately",()=>openApp(app));
+    open.dataset.returnKey="open-app";
     open.ariaDescription=appSource(c);
     bar.append(open,hint("Your private runs won’t change this post."));
   }

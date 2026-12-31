@@ -320,6 +320,34 @@ test("Snapshot, update feed and shared history stay distinct from private change
   assert.equal((await calls(p,"vote")).length,0);
 });
 
+for(const mode of ["current","missing","newer focus"])
+test("Back to a shared snapshot restores only its current private opener · "+mode,async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.shared=[{event:8,app:fx.app.id,revision:fx.app.revision,name:fx.app.name,provider:fx.app.provider,
+      author:"Alma",mode:"snapshot",summary:"Build passed",data:{checks:24},updated:1800000000,
+      destination:fx.ctx.destination,audience:"Release thread",stamp:"v0"}];
+    fx.panel.shared();
+  });
+  const open=byName(p,"Open app privately"),close=byName(p,"Close Apps");
+  await p.locator('.ap-row[data-return-key="8"]').press("Enter");
+  await open.press("Enter");await byName(p,"Run privately").waitFor();
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="shared"?new Promise(resolve=>{fx.resume=items=>resolve({items});}):null;
+  });
+  await byName(p,"Back").press("Enter");await p.waitForFunction(()=>!!fx.resume);
+  if(mode==="newer focus")await close.focus();
+  await p.evaluate(missing=>fx.resume(missing?[]:fx.shared),mode==="missing");
+  if(mode==="missing"){
+    await p.getByText("This shared item is no longer available.",{exact:true}).waitFor();
+    assert.equal(await open.count(),0);
+  }else await open.waitFor();
+  const target=mode==="missing"?p.locator(".ap-heading"):mode==="newer focus"?close:open;
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  assert.deepEqual((await calls(p,"shared")).filter(d=>d.events).map(d=>d.events),[[8],[8]]);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
 test("Read-only fallback is text only, author and audience survive, no background action",async t=>{
   const p=await mount(t,320,568,{guest:true});
   await p.evaluate(()=>{

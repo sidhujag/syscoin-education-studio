@@ -39408,6 +39408,54 @@ test("Team Work · a short touch tablet keeps the blocked owner visible",async t
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const scale of [1,2])for(const side of ["East","West"])
+test("Team Work · distinguish printable task and decision departments at 320 "+scale+"x "+side,async t=>{
+  const {p,board,members,cards,ready,posts,reads}=await boardDesk(t,320);
+  const key="Community education and technical release outreach team "+side;
+  assert.equal(key.length,60);
+  for(const m of members)if(m.sector==="community")m.sector=key;
+  await p.setViewportSize({width:320,height:640});
+  await pauseBeforeOpen(p,2);await ready();
+  const card=board.locator('[data-task-key="peer:33"]'),decision=board.locator('[data-decision-id="13"]');
+  await board.evaluate((root,scale)=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.fontSize=sizes[i]*scale+"px");
+  },scale);
+  const suffix=async (button,selector)=>{
+    const label=button.locator(selector);
+    assert.equal(await label.textContent(),key);
+    assert.equal(await label.getAttribute("title"),key);
+    await button.focus();
+    const result=await label.evaluate((el,side)=>{
+      const text=el.lastChild,r=new Range();
+      r.setStart(text,text.length-side.length);r.setEnd(text,text.length);
+      const owner=el.closest("button"),b=r.getBoundingClientRect();
+      window.scrollBy({top:b.top+b.height/2-innerHeight/2,behavior:"instant"});
+      const glyphs=[];
+      for(let i=text.length-side.length;i<text.length;i++){
+        r.setStart(text,i);r.setEnd(text,i+1);
+        const g=r.getBoundingClientRect(),x=g.x+g.width/2,y=g.y+g.height/2;
+        glyphs.push({x,y,hit:g.width>0&&g.height>0&&el.contains(document.elementFromPoint(x,y))});
+      }
+      return {glyphs,focused:document.activeElement===owner,
+        spill:Math.max(document.documentElement.scrollWidth-innerWidth,owner.scrollWidth-owner.clientWidth)};
+    },side);
+    assert.ok(result.focused&&result.spill<=1&&result.glyphs.every(g=>g.hit),JSON.stringify(result));
+    return result.glyphs[0];
+  };
+  await suffix(card,".team-place");
+  await card.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
+  assert.equal(await p.innerText("#team-task .task-title"),cards[2].title);
+  await p.keyboard.press("Escape");await p.waitForSelector('[data-task-key="peer:33"]:focus');
+  const point=await suffix(decision,".decision-place");
+  await p.touchscreen.tap(point.x,point.y);
+  const dialog=p.getByRole("dialog",{name:"Owner decision"});
+  await dialog.getByRole("button",{name:"Later"}).click();
+  assert.ok(await decision.evaluate(el=>el===document.activeElement));
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 for(const width of [320,820,1180])
 test("Team Work · task and decision keep the same readable department through refresh at "+width,async t=>{
   const {p,board,members,ready,posts,reads}=await boardDesk(t,width);

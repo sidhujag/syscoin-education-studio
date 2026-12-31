@@ -4071,7 +4071,7 @@ for(const width of [320,390,1280]){
     const row=p.locator(".ph-main [data-message='39']");
     assert.equal(await p.locator(".ph-preview").count(),4);
     assert.deepEqual(await previewCalls(p),[]);
-    await button(row,"Video still 2 of 4").click();
+    await button(row,"Video still 2 of 4 · Message #39").click();
     await row.locator("img").waitFor();
     await fits(p);
     const digest=await p.evaluate(()=>fixture.digest);
@@ -4079,12 +4079,12 @@ for(const width of [320,390,1280]){
     assert.match(await row.locator("img").getAttribute("alt"),/Video still/);
     assert.match(await row.locator("img").getAttribute("src"),/^blob:/);
     assert.equal(await p.locator("#participant-home audio,#participant-home video,#participant-home [download]").count(),0);
-    await button(row,"Image preview 1 of 4").click();
+    await button(row,"Image 1 of 4 · Message #39").click();
     await row.getByRole("img",{name:"Image preview 1 of 4"}).waitFor();
     assert.equal(await urls(p),1);
     await row.locator(".ph-reply").click();
     const root=p.locator(".ph-side [data-message='39']");
-    await button(root,"Image preview 3 of 4").click();
+    await button(root,"Image 3 of 4 · Message #39").click();
     await root.locator("img").waitFor();
     assert.equal(await urls(p),1);
     await fits(p);
@@ -4098,7 +4098,7 @@ for(const width of [320,390,1280]){
 test("A refreshed attachment from an older page is checked without downloading more bytes",async t=>{
   const p=await mount(t,1280);await visualPost(p);
   const row=p.locator("[data-message='39']");
-  await button(row,"Video still 2 of 4").click();
+  await button(row,"Video still 2 of 4 · Message #39").click();
   await row.locator("img").waitFor();
   await p.evaluate(async()=>{
     for(let j=0;j<5;j++){
@@ -4118,7 +4118,7 @@ for(const change of ["switch","membership","expiry","logout"]){
   test("Ignore an unresolved preview after "+change,async t=>{
     const p=await mount(t,1280);await visualPost(p);
     await p.evaluate(()=>{fixture.delayPreview=true;});
-    await button(p,"Image preview 1 of 4").click();
+    await button(p,"Image 1 of 4 · Message #39").click();
     await p.waitForFunction(()=>fixture.finishPreview);
     if(change==="switch")await p.locator(".ph-nav").filter({hasText:"Design"}).click();
     await p.evaluate(async change=>{
@@ -4138,8 +4138,8 @@ test("A rotated preview retries only the selected image after a fresh tap",async
   const p=await mount(t,320,undefined,{height:641});await visualPost(p);
   const row=p.locator(".ph-main [data-message='39']");
   await p.evaluate(()=>{fixture.failedPreview=503;});
-  await button(row,"Image preview 3 of 4").focus();await p.keyboard.down("Enter");
-  const retry=button(row,"Try again · Image preview 3 of 4");await retry.waitFor();
+  await button(row,"Image 3 of 4 · Message #39").focus();await p.keyboard.down("Enter");
+  const retry=button(row,"Try again · Image 3 of 4 · Message #39");await retry.waitFor();
   await p.setViewportSize({width:320,height:180});
   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
   await p.evaluate(()=>{fixture.failedPreview=0;});
@@ -4164,12 +4164,12 @@ test("A rotated preview retries only the selected image after a fresh tap",async
 test("Preview bytes must match the selected digest, fit the allowance and survive a fresh permission check",async t=>{
   const p=await mount(t,390);await visualPost(p);
   const row=p.locator(".ph-main [data-message='39']");
-  const open=button(row,"Image preview 1 of 4");
+  const open=button(row,"Image 1 of 4 · Message #39");
   await p.evaluate(()=>{fixture.good=fixture.bytes;fixture.bytes=fixture.good.slice(0,40)+"AA"+fixture.good.slice(42);});
   await open.click();
   await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
   assert.equal(await urls(p),0);
-  const retry=button(row,"Try again · Image preview 1 of 4");
+  const retry=button(row,"Try again · Image 1 of 4 · Message #39");
   await p.evaluate(()=>{fixture.bytes="A".repeat(65540);});
   await retry.click();
   await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
@@ -4184,7 +4184,7 @@ test("Preview bytes must match the selected digest, fit the allowance and surviv
 test("Expiry clears an already decoded JPEG without another poll",async t=>{
   const p=await mount(t,390);await p.clock.install();await visualPost(p);
   await p.evaluate(()=>{fixture.auth.expires_at=(Date.now()+5000)/1000;});
-  await button(p,"Image preview 1 of 4").click();
+  await button(p,"Image 1 of 4 · Message #39").click();
   await p.locator(".ph-frame img").waitFor();
   assert.equal(await urls(p),1);
   await p.clock.fastForward(6000);
@@ -4196,10 +4196,10 @@ test("A superseded JPEG cannot replace the user's selection, even through a new 
   const p=await mount(t,390);await visualPost(p);
   const row=p.locator(".ph-main [data-message='39']");
   await p.evaluate(()=>{fixture.delayPreview=true;});
-  await button(row,"Video still 2 of 4").click();
+  await button(row,"Video still 2 of 4 · Message #39").click();
   await p.waitForFunction(()=>fixture.finishPreview);
   await p.evaluate(()=>{fixture.delayPreview=false;});
-  await button(row,"Image preview 1 of 4").click();
+  await button(row,"Image 1 of 4 · Message #39").click();
   const picture=row.getByRole("img",{name:"Image preview 1 of 4"});
   await picture.waitFor();
   const src=await picture.getAttribute("src");
@@ -4211,14 +4211,14 @@ test("A superseded JPEG cannot replace the user's selection, even through a new 
   assert.equal(await picture.getAttribute("src"),src);
   assert.equal(await urls(p),1);
   assert.equal((await previewCalls(p)).length,2);
-  await button(row,"Image preview 1 of 4").click();
+  await button(row,"Image 1 of 4 · Message #39").click();
   assert.equal(await urls(p),0);
 });
 
 test("Removed metadata cancels an unresolved image even with no new post or membership change",async t=>{
   const p=await mount(t,1280);await visualPost(p);
   await p.evaluate(()=>{fixture.delayPreview=true;});
-  await button(p,"Video still 4 of 4").click();
+  await button(p,"Video still 4 of 4 · Message #39").click();
   await p.waitForFunction(()=>fixture.finishPreview);
   await p.evaluate(async()=>{
     fixture.owner.previews.pop();
@@ -4228,7 +4228,7 @@ test("Removed metadata cancels an unresolved image even with no new post or memb
   });
   assert.equal(await urls(p),0);
   assert.equal(await p.locator(".ph-frame img").count(),0);
-  assert.equal(await button(p,"Video still 4 of 4").count(),0);
+  assert.equal(await button(p,"Video still 4 of 4 · Message #39").count(),0);
   assert.equal((await previewCalls(p)).length,1);
 });
 
@@ -4335,7 +4335,7 @@ test("A slow guest preview clears on dismissal without losing the draft",async t
   const p=await mount(t,320);await visualPost(p);
   await p.clock.install();await p.clock.pauseAt(new Date(Date.now()+3000));
   await p.evaluate(()=>fixture.delayPreview=true);
-  const draft=typed(p,"Message #Release planning"),toggle=button(p,"Image preview 1 of 4");
+  const draft=typed(p,"Message #Release planning"),toggle=button(p,"Image 1 of 4 · Message #39");
   await draft.fill("An unsent idea");await toggle.click();
   await p.waitForFunction(()=>!!fixture.finishPreview);
   await p.clock.fastForward(1999);
@@ -6403,7 +6403,7 @@ test("Public task row held native Space · "+width+" "+surface+" "+mode,async t=
 for(const width of [320,1280])for(const route of ["denial","verify"])for(const mode of ["current","newer"])
 test("Public preview denial retires only current keyboard focus "+width+" "+route+" "+mode,async t=>{
  const p=await mount(t,width);await visualPost(p);
- const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+ const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image 1 of 4 · Message #39"),draft=typed(p,"Message #Release planning");
  await draft.fill("Keep this draft");
  if(route==="denial")await p.evaluate(()=>{fixture.delayPreview=true;fixture.failedPreview=409;});
  await toggle.focus();await p.keyboard.press("Enter");
@@ -6427,7 +6427,7 @@ test("Public preview denial retires only current keyboard focus "+width+" "+rout
 
 for(const width of [320,1280])test("Public preview denial preserves a parked keyboard reader "+width,async t=>{
  const p=await mount(t,width,undefined,{height:440,mouse:true});await visualPost(p);
- const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image preview 1 of 4"),feed=p.locator(".ph-main .ph-feed"),draft=typed(p,"Message #Release planning");
+ const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image 1 of 4 · Message #39"),feed=p.locator(".ph-main .ph-feed"),draft=typed(p,"Message #Release planning");
  await draft.fill("Keep this draft");await p.evaluate(()=>{fixture.delayPreview=true;fixture.failedPreview=403;});
  await toggle.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fixture.finishPreview);
  const origin=await feed.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2,scroll:e.scrollTop};});
@@ -6444,7 +6444,7 @@ for(const width of [320,1280])test("Public preview denial preserves a parked key
 
 for(const width of [320,1280])for(const refocus of [false,true])test("Preview retirement pressure current reader motion "+width+" "+refocus,async t=>{
  const p=await mount(t,width,undefined,{height:440,mouse:true});await visualPost(p);
- const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image preview 1 of 4"),feed=p.locator(".ph-main .ph-feed"),draft=typed(p,"Message #Release planning");
+ const row=p.locator(".ph-main [data-message='39']"),toggle=button(row,"Image 1 of 4 · Message #39"),feed=p.locator(".ph-main .ph-feed"),draft=typed(p,"Message #Release planning");
  await draft.fill("Keep this draft");await draft.evaluate(e=>e.setSelectionRange(2,6));await p.evaluate(()=>{fixture.delayPreview=true;fixture.failedPreview=403;});
  await toggle.focus();await p.keyboard.press("Enter");await p.waitForFunction(()=>!!fixture.finishPreview);
  if(refocus){await draft.focus();await toggle.focus();}
@@ -6876,7 +6876,7 @@ test("Public task directory · compact origin then wide Back "+width+" "+mode,as
 
 for(const width of [320,1180])for(const mode of ["closed","open","parked","newer","changed metadata"])test("Participant preview focus survives exact message update "+width+" "+mode,async t=>{
  const p=await mount(t,width,undefined,{height:760,mouse:mode==="parked"});await visualPost(p);
- const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=main.locator("textarea").first();
+ const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image 1 of 4 · Message #39"),draft=main.locator("textarea").first();
  await toggle.focus();await toggle.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
  const first=await toggle.elementHandle();
  const placement=locator=>locator.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom};});
@@ -7926,7 +7926,7 @@ test(`Participant terminal composer keyboard retirement ${width} ${mode}`,async 
 for(const width of [320,1180])for(const mode of ["newer failure","newer mismatch","changed current","current failure","current mismatch"])
 test("Participant preview · obsolete verification after accepted page "+width+" "+mode,async t=>{
   const p=await mount(t,width);await visualPost(p);
-  const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+  const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image 1 of 4 · Message #39"),draft=typed(p,"Message #Release planning");
   await toggle.focus();await p.keyboard.press("Enter");
   const image=row.locator(".ph-frame img");await image.waitFor();
   const original=await image.elementHandle(),opener=await toggle.elementHandle(),src=await image.getAttribute("src"),before=await previewCalls(p);
@@ -7986,7 +7986,7 @@ test("Participant preview · obsolete verification after accepted page "+width+"
 for(const width of [320,1180])for(const mode of ["failure","mismatch"])
 test("Participant preview · obsolete verification same-generation later check "+width+" "+mode,async t=>{
  const p=await mount(t,width);await visualPost(p);
- const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=typed(p,"Message #Release planning");
+ const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image 1 of 4 · Message #39"),draft=typed(p,"Message #Release planning");
  await toggle.focus();await p.keyboard.press("Enter");
  const image=row.locator(".ph-frame img");await image.waitFor();
  const original=await image.elementHandle(),src=await image.getAttribute("src"),before=await previewCalls(p);
@@ -8040,4 +8040,174 @@ test("Participant preview · obsolete verification same-generation later check "
    if(!pageReleased)await p.evaluate(()=>fixture.release?.());
    if(!verificationReleased)await p.evaluate(()=>fixture.releasePreviewVerification?.());
  }
+});
+
+for(const width of [320,1280])test("Participant preview actions identify exact visible event and ordinal at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(async()=>{
+   const f=fixture,digest="a".repeat(64),multi=[{slot:0,mime:"image/png",preview:digest},{slot:2,mime:"video/mp4",preview:digest}],single=[{slot:0,mime:"image/png",preview:digest}];
+   f.messages[1].find(m=>m.id===39).previews=multi;
+   for(const [id,previews] of [[43,multi],[44,single],[45,single]]){
+     f.add(1,id,"owner","Fictional visual attachment.");f.messages[1].at(-1).previews=previews;
+   }
+   f.info.channels[0].updated_at++;await home.refresh("chat");
+ });
+ const panel=p.locator(".ph-main"),buttons=panel.locator(".ph-preview");await buttons.nth(5).waitFor();
+ const read=()=>buttons.evaluateAll(es=>es.map(e=>({event:e.closest("[data-message]").dataset.message,visible:e.textContent,name:e.ariaLabel,expanded:e.getAttribute("aria-expanded")})));
+ const actual=await read();console.log("PARTICIPANT_PREVIEW_LABELS",JSON.stringify({width,actual}));
+ const expected=[39,43].flatMap(event=>["Image 1","Video still 2"].map(visible=>({event:String(event),visible,name:visible+" of 2 · Message #"+event,expanded:"false"})))
+   .concat([44,45].map(event=>({event:String(event),visible:"Image preview",name:"Image preview · Message #"+event,expanded:"false"})));
+ assert.deepEqual(actual,expected);
+ for(const item of expected){
+   const exact=button(panel,item.name);assert.equal(await exact.count(),1);assert.match(await exact.ariaSnapshot(),new RegExp("Message #"+item.event));
+   await exact.focus();assert.ok(await exact.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   if(item.visible==="Image 1"){await p.keyboard.press("Tab");assert.ok(await button(panel,"Video still 2 of 2 · Message #"+item.event).evaluate(e=>e===document.activeElement));await p.keyboard.press("Shift+Tab");assert.ok(await exact.evaluate(e=>e===document.activeElement));}
+ }
+ assert.deepEqual(await previewCalls(p),[]);
+ // The fixture refuses before any photo bytes are provided. Separate
+ // failed previews retain their exact read-only event/ordinal identity.
+ await p.evaluate(()=>fixture.failedPreview=503);
+ for(const event of [39,43]){
+   const open=button(panel,"Image 1 of 2 · Message #"+event);await open.focus();await p.keyboard.press("Enter");
+   const retry=button(panel,"Try again · Image 1 of 2 · Message #"+event);await retry.waitFor();
+   assert.ok(await retry.evaluate(e=>e===document.activeElement&&e.textContent==="Try again"&&e.getAttribute("aria-expanded")==="false"));
+ }
+ assert.deepEqual((await previewCalls(p)).map(({event,slot})=>[event,slot]),[[39,0],[43,0]]);
+ assert.equal(await panel.locator(".ph-frame img").count(),0);assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read","channel-preview"].includes(c.op))));
+});
+
+// The current workspace already supplies agent and account portraits. Only a
+// changed channel projection (including its other-human portrait revision)
+// needs another signed-off conversation read. No user operation occurs.
+const portraitSyncCalls=p=>p.evaluate(()=>fixture.calls.map(({op,query})=>[op,query]));
+const portraitOnlyRefresh=(p,kind)=>p.evaluate(async kind=>{
+  fixture.calls.length=0;
+  if(kind==="outside")fixture.info.members.find(m=>m.id==="outside").portrait="p03";
+  else if(kind==="visible"){
+    fixture.info.members.find(m=>m.id==="ana").portrait="p04";
+    fixture.info.owner_portrait="p05";fixture.info.portrait="p06";
+  }else if(kind==="remove"){
+    delete fixture.info.members.find(m=>m.id==="ana").portrait;
+    delete fixture.info.owner_portrait;delete fixture.info.portrait;
+  }else if(kind==="older"){
+    fixture.info.members.find(m=>m.id==="kai").portrait="p08";
+  }else if(kind==="guest"){
+    fixture.people.find(m=>m.id===fixture.joined.id).portrait="p07";
+    fixture.info.channels[0].portrait_revision="new-guest-image";
+  }else if(kind==="rename"){
+    fixture.info.members.find(m=>m.id==="outside").name="Ana Cruz";
+  }
+  await home.refresh();
+},kind);
+test("Participant portrait-only overview · unrelated image does not reread either visible conversation",async t=>{
+  const p=await mount(t,1280,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.members.push({id:"outside",name:"Outside member",role:"Independent agent"});
+    await home.refresh();
+  });
+  await main.locator('[data-message="40"] .ph-reply').click();
+  const root=side.locator('[data-message="40"]'),message=main.locator('[data-message="40"]');
+  await root.waitFor();
+  const prior=await root.elementHandle(),original=await message.elementHandle(),draft=side.locator("textarea");
+  await draft.fill("Unsaved exact reply");await draft.focus();
+  await draft.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+  await portraitOnlyRefresh(p,"outside");
+  assert.ok(await prior.evaluate(e=>e.isConnected)&&await original.evaluate(e=>e.isConnected));
+  assert.ok(await draft.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Unsaved exact reply",2,8,"backward"]);
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+for(const width of [320,1280])test("Participant portrait-only overview · repaint exact retained authors without another read at "+width,async t=>{
+  const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const ana=main.locator('[data-message="40"] .ph-face'),owner=main.locator('[data-message="39"] .ph-face'),me=main.locator('[data-message="41"] .ph-face');
+  await ana.waitFor();const original=await ana.elementHandle();
+  if(width===1280){await main.locator('[data-message="40"] .ph-reply').click();await side.locator('[data-message="40"] .ph-face').waitFor();}
+  const faces=width===1280?[ana,owner,me,side.locator('[data-message="40"] .ph-face'),side.locator('[data-message="41"] .ph-face')]:[ana,owner,me];
+  const values=()=>Promise.all(faces.map(face=>face.getAttribute("data-portrait")));
+  await portraitOnlyRefresh(p,"visible");
+  assert.deepEqual(await values(),width===1280?["p04","p05","p06","p04","p06"]:["p04","p05","p06"]);
+  assert.ok(await original.evaluate(e=>e.isConnected));
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+  await portraitOnlyRefresh(p,"remove");
+  assert.deepEqual(await values(),faces.map(()=>null));
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+test("Participant portrait-only overview · other-human revision and global name change still reread authorized panes",async t=>{
+  const p=await mount(t,1280,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.info.members.push({id:"outside",name:"Outside member",role:"Independent agent"});
+    fixture.people.push(fixture.joined);
+    fixture.info.channels[0].revision++;
+    fixture.add(1,43,fixture.joined.id,"Guest note");
+    await home.refresh();
+  });
+  await main.locator('[data-message="40"] .ph-reply').click();
+  await side.locator('[data-message="40"]').waitFor();
+  await portraitOnlyRefresh(p,"guest");
+  assert.equal(await main.locator('[data-message="43"] .ph-face').getAttribute("data-portrait"),"p07");
+  const changed=[["channel-list",""],["channel-read","&member=group:1"],["channel-read","&member=group:1&root=40"]];
+  assert.deepEqual(await portraitSyncCalls(p),changed);
+  await portraitOnlyRefresh(p,"rename");
+  assert.deepEqual(await portraitSyncCalls(p),changed);
+  // The newly identical global name must still change both displayed author labels.
+  assert.match(await main.locator('[data-message="40"] .ph-author').textContent(),/Ana Cruz · ana/);
+  assert.match(await side.locator('[data-message="40"] .ph-author').textContent(),/Ana Cruz · ana/);
+});
+
+test("Participant portrait-only overview · repaint older mounted history without latest-page reread",async t=>{
+  const p=await mount(t,1280,"UTC"),feed=p.locator(".ph-main .ph-feed");
+  await feed.getByRole("button",{name:"Earlier messages",exact:true}).press("Enter");
+  const old=feed.locator('[data-message="1"] .ph-face'),latest=feed.locator('[data-message="42"] .ph-face');
+  await old.waitFor();const prior=await old.elementHandle();
+  await portraitOnlyRefresh(p,"older");
+  assert.equal(await old.getAttribute("data-portrait"),"p08");
+  assert.equal(await latest.getAttribute("data-portrait"),"p08");
+  assert.ok(await prior.evaluate(e=>e.isConnected));
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+for(const width of [320,1280])test("Participant portrait-only overview · retained author changes during failed history read at "+width,async t=>{
+  const p=await mount(t,width,"UTC"),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
+  const refresh=portrait=>p.evaluate(async portrait=>{
+    fixture.info.members.find(m=>m.id==="kai").portrait=portrait;
+    await home.refresh();
+  },portrait);
+  const face=feed.locator('[data-message="42"] .ph-face');
+  await refresh("p04");
+  assert.equal(await face.getAttribute("data-portrait"),"p04");
+  const prior=await face.elementHandle();
+  await p.evaluate(()=>{fixture.calls.length=0;fixture.wait=true;});
+  await button(feed,"Earlier messages").press("Enter");
+  await p.waitForFunction(()=>!!fixture.release);
+  await refresh("p06");
+  assert.equal(await face.getAttribute("data-portrait"),"p06");
+  await p.evaluate(()=>{fixture.channelError=503;fixture.release();});
+  const retry=button(main.locator(".ph-chat > .ph-notice"),"Try again");
+  await retry.waitFor();
+  assert.equal(await face.getAttribute("data-portrait"),"p06");
+  await p.evaluate(()=>{fixture.channelError=null;});
+  await retry.press("Enter");
+  const earlier=feed.locator('[data-message="1"] .ph-face');
+  await earlier.waitFor();
+  assert.equal(await earlier.getAttribute("data-portrait"),"p06");
+  assert.equal(await face.getAttribute("data-portrait"),"p06");
+  assert.ok(await prior.evaluate(e=>e.isConnected));
+  const read=["channel-read","&member=group:1&before=3"];
+  assert.deepEqual(await portraitSyncCalls(p),[read,["channel-list",""],read]);
+  await noParticipantWrites(p);
+});
+test("Participant portrait-only overview · re-exposed phone conversation repaints while retaining draft",async t=>{
+  const p=await mount(t,320,"UTC"),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const ana=main.locator('[data-message="40"] .ph-face'),draft=main.locator("textarea"),original=await ana.elementHandle();
+  await draft.fill("Saved only in this browser");
+  await main.locator('[data-message="40"] .ph-reply').click();
+  await side.locator('[data-message="40"] .ph-face').waitFor();
+  await portraitOnlyRefresh(p,"visible");
+  assert.equal(await side.locator('[data-message="40"] .ph-face').getAttribute("data-portrait"),"p04");
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+  await button(side,"Back").click();
+  await ana.waitFor();
+  assert.equal(await ana.getAttribute("data-portrait"),"p04");
+  assert.ok(await original.evaluate(e=>e.isConnected));
+  assert.equal(await draft.inputValue(),"Saved only in this browser");
+  assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
 });

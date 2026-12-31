@@ -75,6 +75,7 @@ class ActiveCallContext(TestCase):
         self.assertFalse(unused)
         view=status(private_status)
         self.assertEqual(view["status"],"working")
+        self.assertEqual(view["local_live_session"],dict(channel="Meet",state="open"))
         self.assertEqual(view["allowance"][experience.ROUTE]["remaining_calls"],cap)
         live_route=call._cfg.live_route
         # A known accepted provider-managed session consumes its rolling call
@@ -96,6 +97,7 @@ class ActiveCallContext(TestCase):
             body=json.loads(prompt)
             present=status(kwargs["instructions"])
             self.assertEqual(present["status"],"working")
+            self.assertEqual(present["local_live_session"],dict(channel="Meet",state="open"))
             self.assertEqual(present["allowance"],{experience.ROUTE:dict(
                 remaining_calls=cap-model.call_count+1,remaining_micros=None,state="ready")})
             self.assertIn("Prepare the private lilac invoice.",str(present["active_objectives"]))

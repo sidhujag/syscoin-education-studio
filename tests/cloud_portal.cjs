@@ -60442,3 +60442,45 @@ test("Work project page · explicit keyboard reader "+width+" "+mode,async t=>{
    assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
  }finally{held=false;gate.resolve(targetPage===2?older:currentPage);}
 });
+
+for(const width of [320,1180])for(const ok of [true,false])for(const mode of ["newer validation","newer copy"])
+test(`Channel People clipboard receipt owns exact status ${width} ${mode} ${ok}`,async t=>{
+  const {p,state,enter,handlers,posts}=await channelFixture(t,width,false,{nativeClock:true});
+  state.group.people=[{id:"human-"+"1".repeat(32),name:"Existing person"}];
+  handlers["channel-people"]=()=>({status:400,error:"Synthetic validation only"});
+  await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+  await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+  const status=p.locator("#people-status"),copy=p.locator("#people-copy"),field=p.locator("#people-name"),save=p.locator("#people-add");
+  await copy.waitFor();
+  await p.evaluate(()=>{window.peopleCopyCalls=[];window.peopleCopySettlers=[];
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:value=>{
+      peopleCopyCalls.push(value);return new Promise((resolve,reject)=>peopleCopySettlers.push(ok=>ok?resolve():reject(Error("Denied"))));
+    }}});});
+  const exactUrl=await p.evaluate(()=>location.origin+"/");
+  const settle=async(index,value)=>{
+    await p.evaluate(([i,ok])=>peopleCopySettlers[i](ok),[index,value]);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  };
+  await copy.press("Enter");await p.waitForFunction(()=>peopleCopyCalls.length===1);
+  let expected,focus;
+  if(mode==="newer validation"){
+    await field.fill("Duplicate person");await p.fill("#people-email","fixture-duplicate@example.invalid");
+    await save.press("Enter");expected="Check the Google email and choose a distinct display name.";
+    await status.filter({hasText:expected}).waitFor();
+    await p.waitForFunction(()=>document.activeElement===document.getElementById("people-name"));focus=field;
+    assert.equal(await field.inputValue(),"Duplicate person");assert.equal(await p.inputValue("#people-email"),"fixture-duplicate@example.invalid");
+    assert.deepEqual(posts.map(x=>x.op),["channel-people"]);
+  }else{
+    await copy.press("Enter");await p.waitForFunction(()=>peopleCopyCalls.length===2);
+    // The newer ordinary success or denied clipboard must still show its actual result.
+    await settle(1,!ok);expected=ok?"Share "+exactUrl+" so they can sign in.":"Studio link copied.";focus=copy;
+    assert.equal(await status.textContent(),expected);assert.deepEqual(posts,[]);
+  }
+  await settle(0,ok);
+  const actual=await status.textContent();console.log("CHANNEL_PEOPLE_COPY",JSON.stringify({width,mode,ok,expected,actual}));
+  assert.equal(actual,expected);assert.ok(await focus.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await p.evaluate(()=>peopleCopyCalls),mode==="newer validation"?[exactUrl]:[exactUrl,exactUrl]);
+  assert.equal(await p.locator("#people-list .contact").count(),1);
+  if(mode==="newer validation"){assert.deepEqual(posts.map(x=>x.op),["channel-people"]);assert.equal(await field.inputValue(),"Duplicate person");}
+  else assert.deepEqual(posts,[]);
+});

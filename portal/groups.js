@@ -193,11 +193,14 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       if(!saving&&editing()&&allowed()&&confirmPeople(group.id,!!(person.value||email.value)))resetPeople();
     };
     copy.onclick=async()=>{
-      const here=epoch,room=group,url=location.origin+"/";
+      const here=epoch,room=group,url=location.origin+"/",status=$("people-status");
+      // Preserve the current text, but only this clipboard request owns its node.
+      // A later access validation or another Copy can replace it.
+      const receipt=document.createTextNode(status.textContent);status.replaceChildren(receipt);
       let note="Studio link copied.";
       try{await navigator.clipboard.writeText(url);}
       catch{note="Share "+url+" so they can sign in.";}
-      if(here===epoch&&room===group&&editing()&&!saving)text("people-status",note);
+      if(here===epoch&&room===group&&editing()&&!saving&&status.firstChild===receipt)receipt.data=note;
     };
   }
   function count(){

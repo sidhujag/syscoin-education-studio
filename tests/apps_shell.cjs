@@ -7567,3 +7567,44 @@ test("Pinned Apps · exact held shortcut through sibling catalog redraw "+width+
  assert.deepEqual(clicks,["lab"]);
  assert.ok(!requests.some(r=>["call","share","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
 });
+
+// A retained pin can acquire a different action or visible name without
+// moving. Space belongs to the shortcut the reader actually pressed.
+for(const width of [320,1180])for(const change of ["revision","provider","rename","duplicate","reverted","removed"])
+test("Pinned Apps · retire a changed shortcut during Space "+width+" "+change,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ app.pinned=true;
+ const peer={...app,id:"peer",name:"Another app"};
+ let items=[app,peer];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ const directory=button(p,"Find & apps"),pin=p.locator('#nav .apps-pin[data-app="lab"]');
+ await directory.click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ await directory.focus();await nextAction(p);
+ const original=await pin.elementHandle();
+ await p.keyboard.down("Space");
+ assert.ok(await pin.evaluate(b=>b===document.activeElement&&b.matches(":active")));
+ async function redraw(next){
+   items=next;
+   const read=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="catalog");
+   channel.app_revision++;await p.clock.fastForward(6500);await read;
+   await p.waitForFunction(name=>document.querySelector('#nav .apps-pin[data-app="peer"]')?.title.startsWith(name+" · "),next.at(-1).name);
+ }
+ const next=change==="rename"?{...app,name:"Revised name"}:change==="provider"?{...app,provider:"New provider"}:
+   change==="duplicate"?app:{...app,revision:"r2"};
+ await redraw([...(change==="removed"?[]:[next]),{...peer,name:change==="duplicate"?app.name:"Updated peer"}]);
+ if(change==="reverted")await redraw([app,peer]);
+ if(change==="removed"){
+   assert.ok(!await original.evaluate(b=>b.isConnected));
+   assert.ok(await directory.evaluate(b=>b===document.activeElement));
+ }else assert.ok(await pin.evaluate((b,old)=>b===old&&b===document.activeElement,original));
+ await p.keyboard.up("Space");await p.clock.runFor(34);
+ assert.equal(await p.locator(".apps-host[open]").count(),0);
+ const opened=()=>requests.filter(r=>r.action==="tools").map(r=>[r.app,r.revision]);
+ assert.deepEqual(opened(),[]);
+ if(change!=="removed"){
+   await pin.press("Space");await p.locator(".apps-host[open] .ap-form").waitFor();
+   assert.deepEqual(opened(),[[app.id,items[0].revision]]);
+ }
+ assert.ok(!requests.some(r=>["call","share","vote","respond","preferences"].includes(r.action)));
+ assert.deepEqual(writes,[]);
+});

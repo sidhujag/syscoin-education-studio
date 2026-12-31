@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, buttonAction, setButtonDestination, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
 import { appQueryError, appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -67,7 +67,6 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   // Native focus can leave a partially visible shortcut clipped. Keep a
   // pressed target still and respect the reader's scroll on catalog refresh.
   let restoringPin=false,readingPin,movedPin;
-  const pinKeys=new WeakMap();
   const mast=owner?$("nav"):null;
   // Team scrolls the nested row; other mast views scroll the outer nav.
   // Sample the current port while the mast captures either reader's input.
@@ -135,10 +134,11 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       // Keep the same button (also the return target of an open panel),
       // but never keep an outdated catalog item in its click handler.
       b.onclick=()=>launch(app,b);
-      const title=line(authoredDisplayName(app.name),marks.get(id)),mark=JSON.stringify([app,title]);
-      // Hold only the same current shortcut through an unrelated reorder.
-      if(b===focused&&b.matches(":active")&&pinKeys.get(b)===mark)held=b;
-      pinKeys.set(b,mark);
+      const title=line(authoredDisplayName(app.name),marks.get(id)),action=buttonAction(b);
+      // A retained button can change destination without moving. Only an
+      // unchanged action may keep a press through a sibling reorder.
+      setButtonDestination(b,JSON.stringify([app,title]));
+      if(b===focused&&b.matches(":active")&&buttonAction(b)===action)held=b;
       if(!b.firstChild)b.append(glyph("pin"),node("span","",title));
       else if(b.lastElementChild.textContent!==title)b.lastElementChild.textContent=title;
       b.title=app.name+" · "+appSource(app);

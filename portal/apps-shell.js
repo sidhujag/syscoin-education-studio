@@ -1,5 +1,5 @@
 import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line } from "./ui.js";
-import { appSource, createApps } from "./apps.js";
+import { appQueryError, appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
 // receives an audience, never a draft, attachment, quote or session token.
@@ -270,7 +270,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       file.prepend(glyph("file"));menu.append(file);
     }
     const search=node("input"),list=node("div","apps-found");
-    search.type="search";search.maxLength=160;search.autocomplete="off";
+    search.type="search";search.autocomplete="off";
     search.ariaLabel=search.placeholder="Find an app";
     list.setAttribute("aria-live","polite");
     const browse=action("Browse apps",()=>panel.open(null,plus),"apps-browse");
@@ -443,6 +443,13 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }
     async function find(){
       const query=search.value.trim(),turn=++serial;
+      const error=appQueryError(query);
+      if(error){
+        const focused=beforeReading();
+        list.replaceChildren(node("small","",error));
+        restoreReading(focused);
+        return;
+      }
       const valid=()=>view===picker&&turn===serial&&current(scope);
       const retry=()=>{
         if(!valid())return;

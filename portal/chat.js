@@ -1674,6 +1674,17 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }):posts;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
+    const occurrences=new Map();
+    // Passive readouts have no message action, but their selected text also
+    // belongs to the reader. Retain only the same exact caption/occurrence.
+    function passiveMarker(kind,identity,caption,title=""){
+      const signature=JSON.stringify([kind,identity,caption]),number=occurrences.get(signature)||0;
+      occurrences.set(signature,number+1);
+      const key=signature+":"+number,marker=previous.get(key)||node("p",kind,caption);
+      marker.key=key;
+      if(marker.title!==title)marker.title=title;
+      return marker;
+    }
     const lines=rows.map((item,i)=>{
       const {discussion,app_card,tasks,...content}=item;
       const original=revision(item)?.original||item.id;
@@ -1710,10 +1721,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const verb=change.action==="created"?"created the channel"+(names?" with "+names:""):
         change.action==="left"?"left the channel":change.action==="removed"?
         (names?"removed "+names:"left the channel"):(names?"added "+names:"joined the channel");
-      const marker=node("p","membership",change.action==="concluded"?
+      const caption=change.action==="concluded"?
         (change.actor?"Concluded · Everyone agreed":"Concluded · Everyone left"):
-        change.action==="checked"?who+" asked "+names+" for an update":who+" "+verb);
-      marker.title=new Date(change.created_at*1000).toLocaleString();
+        change.action==="checked"?who+" asked "+names+" for an update":who+" "+verb;
+      const marker=passiveMarker("membership",[change.revision,change.after_event,change.created_at,change.actor,change.action,change.members],
+        caption,new Date(change.created_at*1000).toLocaleString());
       const position=rows.findIndex(item=>item.id>change.after_event);
       lines.splice(position<0?rows.length:position,0,marker);
     }
@@ -1724,7 +1736,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const date=new Date(rows[index++].created_at*1000);
         if(Number.isFinite(date.getTime())&&date.toDateString()!==day){
           day=date.toDateString();
-          entries.push(node("p","message-day",date.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})));
+          entries.push(passiveMarker("message-day",day,date.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})));
         }
       }
       entries.push(line);

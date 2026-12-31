@@ -340,6 +340,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-invitations article>div:first-child{flex:1 1 20rem}
 #email-invitations small{display:block;margin-top:3px}
 #email-invitations button{padding:8px 12px}
+@media(any-pointer:coarse){#email-invitations button{min-width:44px;min-height:44px}}
 #invitation-value{max-height:10em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 #resources details summary{font-size:19px;cursor:pointer}
 #resources .buttons{flex-wrap:wrap;margin-top:15px}

@@ -21,6 +21,8 @@ for(const width of [320,390,1180])for(const scale of [1,2])for(const dir of ['lt
  },{roles,reason,scale});
  const select=p.locator('#invite-proposal'),button=p.locator('#dismiss-proposal'),notice=p.locator('#invite-reason'),role=p.locator('#invite-selected-role');
  await select.scrollIntoViewIfNeeded();await select.focus();
+ const overflow=()=>p.evaluate(()=>[...document.querySelectorAll('#invite-suggestions,#invite-suggestions .invite-entry,#invite-suggestions .invite-choice,#invite-suggestions select,#invite-suggestions button,#invite-selected-role')].map(e=>({tag:e.tagName,id:e.id,cls:e.className,rect:e.getBoundingClientRect().toJSON(),scrollWidth:e.scrollWidth,clientWidth:e.clientWidth,overflow:getComputedStyle(e).overflowX,documentWidth:document.scrollingElement.scrollWidth})));
+ console.log('SUGGESTION_NATIVE_LAYOUT',JSON.stringify({width,scale,dir,layout:await overflow()}));
  const metrics=()=>select.evaluate(e=>{const r=e.getBoundingClientRect(),b=document.querySelector('#dismiss-proposal').getBoundingClientRect(),section=document.querySelector('#invite-suggestions');return {value:e.value,selected:e.selectedOptions[0]?.textContent,options:[...e.options].map(o=>({value:o.value,text:o.textContent})),dir:getComputedStyle(e).direction,font:getComputedStyle(e).fontSize,rect:r.toJSON(),button:b.toJSON(),reason:document.querySelector('#invite-reason').textContent,focus:e===document.activeElement,full:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,hit:e===document.elementFromPoint(r.x+r.width/2,r.y+r.height/2),spill:Math.max(document.scrollingElement.scrollWidth-innerWidth,section.scrollWidth-section.clientWidth),scroll:[scrollX,scrollY]};});
  const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
  const shot=async()=>{const data=await metrics(),r=data.rect,clip={x:Math.ceil(r.x),y:Math.ceil(r.y),width:Math.floor(r.right)-Math.ceil(r.x),height:Math.floor(r.bottom)-Math.ceil(r.y)};assert.ok(clip.width>0&&clip.height>0&&data.full&&data.hit);return {data,clip,image:await p.screenshot({clip,animations:'disabled',caret:'hide',scale:'css'}),ax:await select.ariaSnapshot()};};
@@ -51,6 +53,16 @@ for(const width of [320,390,1180])for(const scale of [1,2])for(const dir of ['lt
    const compare=b=>{let full=0,ink=0;for(let y=0;y<a.h;y++)for(let x=0;x<a.w;x++){const j=(y*a.w+x)*4,d=Math.max(...[0,1,2].map(k=>Math.abs(a.data[j+k]-b.data[j+k])));if(d>16){full++;if(y>=3&&y<a.h-3&&(dir==='rtl'?x>=24&&x<a.w-3:x>=3&&x<a.w-24))ink++;}}return {full,ink};};return decoded.slice(1).map(compare);
  },{images:[north,south,restored,positive,positiveRestored].map(s=>[...s.image]),dir});
  assert.equal(diffs[1].full,0,'same selected role should paint identically');assert.equal(diffs[3].full,0,'positive control restored exact paint');assert.ok(diffs[2].ink>0,'native selected text region must paint real differing content');
+ // Actual native keyboard focus and reachable full Dismiss remain intact.
+ const focusWitness=async(target)=>{
+   await settle();
+   const data=await target.evaluate(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e),clip=e.closest('.invite-choice')?.getBoundingClientRect()||{left:0,top:0,right:innerWidth,bottom:innerHeight},padding=Math.max(0,parseFloat(s.outlineOffset)+parseFloat(s.outlineWidth));return {rect:r.toJSON(),focus:e===document.activeElement&&e.matches(':focus-visible'),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight,outline:s.outlineStyle,outlineWidth:parseFloat(s.outlineWidth),outlineOffset:parseFloat(s.outlineOffset),ring:r.left-padding>=Math.max(0,clip.left)-.5&&r.top-padding>=Math.max(0,clip.top)-.5&&r.right+padding<=Math.min(innerWidth,clip.right)+.5&&r.bottom+padding<=Math.min(innerHeight,clip.bottom)+.5};});
+   assert.ok(data.focus&&data.hit&&data.full&&data.ring&&data.outline!=='none'&&data.outlineWidth>=2,JSON.stringify(data));
+   return data;
+ };
+ await p.keyboard.press('Tab');const dismissFocus=await focusWitness(button);
+ await p.keyboard.press('Shift+Tab');const selectFocus=await focusWitness(select);
+ console.log('SUGGESTION_NATIVE_FOCUS',JSON.stringify({width,scale,dir,dismissFocus,selectFocus,layout:await overflow()}));
  // Native keyboard navigation can select the exact alternative. A headless
  // DOM/AX snapshot does not establish pixels of the operating-system popup;
  // report its complete native option labels and actual selected semantics.

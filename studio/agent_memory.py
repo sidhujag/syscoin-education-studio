@@ -197,13 +197,15 @@ def _historical_work_record(db,key,expected):
     """Authenticate a raw work reference, not a coincident note identifier."""
     assignment=("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id AND json_type(l.config,'$.assignment')='object')"
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
+    # An exact read can include work with explicit notes or minimal input.
+    # A withdrawal follows that receipt regardless of automatic recall policy.
     row=db.execute(f"""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase,{assignment} AS assigned FROM goals g
         JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
-        WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
-        AND g.memories='[]' AND c.phase IN ('iterate','answer','decision','summarize')""",(key,)).fetchone()
+        WHERE g.id=? AND g.state='completed' AND g.phase='done'
+        AND c.phase IN ('iterate','answer','decision','summarize')""",(key,)).fetchone()
     if row:
-        parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
-        record=agent_recall._record(key,"work",row["recorded"],parts,{"assignment":True} if row["assigned"] else {})
+        parts,meta=agent_recall._completed_work(row["objective"],row["brief"],row["result"],row["assigned"])
+        record=agent_recall._record(key,"work",row["recorded"],parts,meta)
         if agent_recall._record_stamp(record)==expected:
             return row
 

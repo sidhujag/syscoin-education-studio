@@ -688,22 +688,24 @@ class Mailbox(TestCase):
             self.assertIsNone(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
         self.assertFalse(self.sent)
 
-    def test_saved_outgoing_excerpt_restores_original_recipient_presentation(self):
+    def test_saved_outgoing_excerpt_requires_the_original_recipient(self):
         from studio import agent_recall as recall
         self.configure()
         self.assertEqual(self.send(text="A short cedar report.",subject="Cedar update")["state"],"accepted")
         selector=dict(query="cedar",cursor="",open=[])
         sources=recall._sources
-        def earlier(*args,**kwargs):
+        def without_recipient(*args,**kwargs):
             for key,source,at,order,fields,meta in sources(*args,**kwargs):
                 yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!="recipient"}
         with self.agent.store() as db:
-            with patch.object(recall,"_sources",earlier):
+            with patch.object(recall,"_sources",without_recipient):
                 old,pin=recall.capture_page(db,self.agent,selector)
             row,=old["items"]
             self.assertNotIn("recipient",row)
-            self.assertEqual(recall.restore_page(db,self.agent,selector,pin),old)
-            fresh=recall.model_page(db,self.agent,selector)
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,pin)
+            fresh,current=recall.capture_page(db,self.agent,selector)
+            self.assertEqual(recall.restore_page(db,self.agent,selector,current),fresh)
             self.assertEqual(fresh["items"],[dict(row,recipient=CONTACT)])
             exact=recall.exact_record(db,row["id"],self.agent)
             self.assertNotEqual(recall._record_stamp(exact),recall._record_stamp(dict(exact,recipient="else@example.org")))

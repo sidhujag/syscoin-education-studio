@@ -1073,6 +1073,35 @@ class IterativeMemory(TestCase):
     def test_explicit_forget_crosses_a_completed_response_bridge(self):
         self._completed_response_bridge(withdraw=False)
 
+    def test_withdrawn_explicit_history_retires_later_private_work(self):
+        from studio.agent_connector import Binding
+        note=self.a.remember("A private reference for the first worksheet.")
+        for options in (dict(memories=[note]),dict(context="minimal")):
+            with self.subTest(options=options):
+                # Both are valid explicit history, outside automatic work recall.
+                seed=self.a.goal("Which package failed?",text="The amber package failed.",**options)
+                self.provider.return_value=("The amber package failed.",(30,8))
+                self.assertEqual(self.a.run(goal=seed,route=loops.A)["state"],"completed")
+                bridge=self.a.goal("Inspect the worksheet.",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+                self.provider.return_value=self.choice("reconsider",dict(query="",cursor="",open=[seed]))
+                self.assertEqual(self.a.run(goal=bridge)["state"],"ready")
+                self.provider.return_value=self.choice("answer","Bridge finding.")
+                self.assertEqual(self.a.run(goal=bridge)["state"],"completed")
+                self.assertIn("amber package",self.provider.call_args.args[1])
+                child=self.a.goal("Review another worksheet.")
+                self.provider.return_value=self.choice("answer","Derived answer.",memories.lesson("Worksheet","Derived lesson."))
+                self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
+                self.assertIn("Bridge finding.",self.provider.call_args.args[1])
+                self.assertIn("Derived lesson.",str(self.a.reflections()))
+                self.a._binding=Binding("offline-workspace",self.a.actor,self.a.identity,1)
+                self.assertFalse(self.a.withdraw(self.a.share("result",seed)))
+                cold=Agent(self.f.path)
+                self.assertFalse(cold.reflections())
+                with cold.store() as db:
+                    page=agent_recall.model_page(db,cold,dict(query="",cursor="",open=[seed,bridge,child]))
+                    self.assertFalse(page["items"])
+                    self.assertTrue(agent_recall.record_pin(db,child))
+
     def test_withdrawn_result_hides_learning_across_completed_response_bridge(self):
         self._completed_response_bridge(withdraw=True)
 

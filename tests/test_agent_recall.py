@@ -128,7 +128,7 @@ class Recall(TestCase):
             prior["binding"]=pin["binding"]
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,a,selector,prior)
-            for field in ("view","labels","ranking"):
+            for field in ("view","linked","ranking"):
                 malformed=dict(pin)
                 malformed.pop(field)
                 with self.assertRaises(ValueError):

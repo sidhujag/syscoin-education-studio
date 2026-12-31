@@ -1399,6 +1399,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .photo-preview:has(>.photo-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
 .shelf-list .photo-preview>:is(.photo-retry,small:has(>[role=status])){grid-area:1/1;max-width:100%}
 .shelf-list .photo-preview span:is(.photo-retry,[role=status]){position:static;display:block;line-height:normal}
+/* Video and audio recovery labels size their existing gallery tile.
+   Keep the healthy preview and its ordinary square unchanged. */
+.shelf-list .preview:not(.photo-preview,.audio-file):has(>.media-retry,>small>[role=status]){aspect-ratio:auto}
+.shelf-list .preview:not(.photo-preview,.audio-file):has(>.media-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
+.shelf-list .preview:not(.photo-preview)>:is(.media-retry,small:has(>[role=status])){grid-area:1/1;min-width:0;max-width:100%}
+.shelf-list .preview:not(.photo-preview) span:is(.media-retry,[role=status]){position:static;display:block;line-height:normal;max-width:100%;overflow-wrap:anywhere}
+.shelf-list .audio-file:has(>.media-retry,>small>[role=status]){aspect-ratio:auto;grid-template-columns:minmax(0,1fr)}
+.shelf-list .audio-file:has(>.media-retry,>small>[role=status])::before{content:"";grid-area:1/1;width:100%;aspect-ratio:1;pointer-events:none}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}

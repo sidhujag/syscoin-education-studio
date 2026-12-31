@@ -356,6 +356,7 @@ class _Relay:
         self._opening_context=None
         self._opening_until=0
         self.renderer_context=None
+        self._last_chat_inputs={}
         self.recall_sources=set()
         self.recalled=False
         self.recall_results={}  # Only exact source pins, not a second copy of call history.
@@ -1304,9 +1305,15 @@ class _Relay:
         # exact bounded result already retained by the renderer, not a copy.
         return self._probe(self._renderer_context,"",ids)[1]
 
-    def current_renderer_context(self,query,ids,*,presented=(),outputs=None):
+    def current_renderer_context(self,query,ids,*,presented=(),outputs=None,history=()):
         """One exact fresh input boundary for ambient and private tool data."""
-        return self._probe(self._renderer_context,query,ids,presented,outputs or {})
+        return self._probe(self._renderer_context,query,ids,presented,outputs or {},history)
+
+    def _chat_pins(self,db,keys):
+        from . import agent_observation_turn as attention
+        return {item["source_id"]:(item["id"],item["body_stamp"])
+                for item in attention.open_ids(db,self.grant._agent,list(keys))
+                if not item["body"].get("withheld") and not attention.stale(item["body"])}
 
     def _pending_chat(self,db,events):
         """Reopen exact visit inputs in the current agent placement."""
@@ -1319,9 +1326,7 @@ class _Relay:
               if 0<event<2**63}
         if not keys:
             return {}
-        pins={item["source_id"]:(item["id"],item["body_stamp"])
-              for item in attention.open_ids(db,actor,list(keys))
-              if not item["body"].get("withheld") and not attention.stale(item["body"])}
+        pins=self._chat_pins(db,keys)
         # The visit can precede its history copy. A discard leaves a row,
         # and a correction can arrive even before that row exists.
         for ident,event in keys.items():
@@ -1399,46 +1404,70 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _renderer_context(self,query,ids,presented=(),outputs=None):
+    def _renderer_context(self,query,ids,presented=(),outputs=None,history=()):
         import json
         from dataclasses import replace
         from . import agent_memory
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
-        # The renderer reports only the already admitted direct history
-        # that survived this exact request's group/byte fit. Do not reread
-        # those ordinary conversation rows or infer their presence from the
-        # lifetime queue. New direct inputs are checked below as before.
+        # Check only inputs in this exact request. A complete direct input
+        # can also deduplicate a quote. An excerpt cannot.
         events={key for key in ids if type(key) is int}
         prior=set()
-        pending_keys={}
-        if presented or events:
+        event_keys={}
+        if presented or events or history:
             from . import agent_observation_turn as attention
             seat=[self.grant._record[k] for k in ("workspace","reference","member")]
-            pending_keys={event:attention.qualify("studio_chat",event,seat,{}) for event in events}
             prior={attention.qualify("studio_chat",event,seat,{}) for event in presented if event not in events}
             prior.intersection_update(self._chat_inputs)
-        if prior.intersection(ambient):
-            context,sources,ambient,shared=ambient.renderer_view(context,prior)
+            events.update(history)
+            event_keys={event:attention.qualify("studio_chat",event,seat,{}) for event in events}
+        # Only sources in the preceding request can disappear between
+        # turns. A queued event by itself was never supplied to the model.
+        history_keys={event_keys[event] for event in history}
+        updates={}
+        unresolved={}
+        for key,(event,pin) in self._last_chat_inputs.items():
+            if key not in history_keys:
+                updates[key]=pin
+                if pin is None:
+                    unresolved[event]=key
+        if prior.intersection(ambient) or any("unavailable" in body for body in getattr(ambient,"bodies",())):
+            context,sources,ambient,shared=ambient.renderer_view(context,prior,current=lambda body:"id" in body)
         # Even a new response with no private lookup/context is an actual
         # provider request under this call's current local consent.
         if not self._can_deliver() or not self._current():
             raise ValueError("Check the current call authority.")
+        # A spoken question can follow a local commit before the next wake.
+        # Keep the selection request-local and use the same signed proof below.
+        fresh=(ambient.spoken_selection(self.grant,prior)
+               if query and isinstance(ambient,agent_call_memory.ContextPins) else None)
         select=getattr(self.grant,"turn_reminders",None)
         own=getattr(self.grant,"self_status",None)
         personal=select(query,prior) if query and select else None
-        if not context and not ids and not personal:
+        if not context and not fresh and not ids and not personal and not events and not updates:
             def admit_empty():
                 _require(self._current() and self._can_deliver())
                 return agent_context.activity_change(own()) if own else "",set()
             return "",set(),admit_empty
-        # The provider's tool IDs are strings. The visit's event numbers
-        # name messages still waiting for their first reasoning request.
+        # The provider's tool IDs are strings. Visit inputs use event numbers.
         ids=ids-events
+        def direct_inputs(db):
+            # A prior source can still be waiting for its signed history copy.
+            pins=self._chat_pins(db,(event_keys[e] for e in history)) if history else {}
+            if pending:=events-pins.keys():
+                pins.update(self._pending_chat(db,pending))
+            return pins
         direct={}
-        if events:
+        if events or unresolved:
             with self.grant._agent.store() as db:
-                direct=self._pending_chat(db,events)
+                direct=direct_inputs(db)
+                # A visit input can acquire its first stamp as it leaves history.
+                if unresolved and self.grant.context_access({"studio_chat"},db=db):
+                    for event,(key,pin) in self._pending_chat(db,unresolved).items():
+                        if key==unresolved[event] and pin is not None:
+                            updates[key]=pin
+                            del unresolved[event]
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -1449,19 +1478,44 @@ class _Relay:
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
         # Private recall needs the current visit and its exact local pins.
         # Ambient, direct and native input still require fresh signed checks.
-        required=[shared if context else {}]
-        if personal:
-            frame,links=personal
-            if proofs:=agent_context.shared(links):
-                required.append(proofs)
+        required=[]
         if direct:
             required.append({key:pin for key,pin in direct.values() if pin is not None})
+        # A quote can fall out of the recent window while still current.
+        # Recheck previous direct quotes in the same signed read.
+        if updates and (missing:=set(updates).difference(*required)):
+            with self.grant._agent.store() as db:
+                if self.grant.context_access({"studio_chat"},db=db):
+                    required.append({key:pin for key,pin in self._chat_pins(db,sorted(missing)).values()
+                                     if pin==updates[key]})
+        # Never drop a direct input or its preceding withdrawal check.
+        fixed=len(required)
+        if ambient_proofs:=(fresh[0] if fresh else shared):
+            required.append(ambient_proofs)
+        if personal:
+            frame,links=personal
+            for key,pin in links.items():
+                if proofs:=agent_context.shared({key:pin}):
+                    required.append(proofs)
         records=self.native.selected_results(native) if self.native and native else {}
+        limited=False
         visible,valid=({},set())
-        if (self.native and native) or any(required) or groups or (self.grant.context=="meet" and (context or personal)):
+        if (self.native and native) or any(required) or groups or (self.grant.context=="meet" and (context or fresh or personal)):
             checks=self.native.source_checks(records) if self.native else []
-            batch=required if len(required)>1 else required[0]
-            visible,valid=read_current(lambda:self.grant.source_snapshot(batch,checks),self._current)
+            while True:
+                batch=required[0] if not fixed and len(required)==1 else required or {}
+                try:
+                    visible,valid=read_current(lambda:self.grant.source_snapshot(batch,checks),self._current)
+                    break
+                except agent_arrival.RequestTooLarge:
+                    # Only a local refusal can shrink this single signed read.
+                    # A reminder still needs all of its exact sources below.
+                    if len(required)==fixed:
+                        raise
+                    required.pop()
+                    limited=True
+        if fresh:
+            context,sources,ambient,shared=fresh[1](visible)
         def current_pin(key,pin,db):
             proof={key:pin}
             return (agent_context.visible(key,pin,visible)
@@ -1490,10 +1544,10 @@ class _Relay:
             # coexist in one actor-local snapshot. The signed proof is already
             # complete; no provider or workspace I/O occurs in this read.
             with self.grant._agent.store() as db:
-                keys=self.grant.private_keys(db) if (context or personal or outputs) and hasattr(self.grant,"private_keys") else ()
+                keys=self.grant.private_keys(db) if (context or personal or outputs or history or updates) and hasattr(self.grant,"private_keys") else ()
                 allowed=set()
                 if direct:
-                    now=self._pending_chat(db,events)
+                    now=direct_inputs(db)
                     allowed.update(event for event,(key,stamp) in direct.items() & now.items()
                                    if key in self._chat_inputs and (stamp is None or visible.get(key)==stamp))
                 for (page,pins,digest),calls in groups.values():
@@ -1550,9 +1604,9 @@ class _Relay:
                     if selected or profile:
                         reminders=replace(frame,cards=tuple(selected),profile=profile)
                 # A current reminder can already include the exact source.
-                # Rejected pending inputs also cannot return through their
+                # Rejected direct inputs also cannot return through their
                 # cached ambient copies. Retain other independent exact pins.
-                denied={key for event,key in pending_keys.items() if event not in allowed}
+                denied={key for event,key in event_keys.items() if event not in allowed}
                 exclude=admitted|denied|agent_context.projected_ids(selected,complete_only=True)
                 view=current_view(view,exclude,db,keys)
                 accepted,_,pins,_=view
@@ -1575,6 +1629,28 @@ class _Relay:
                             context="\n"+agent_store.encode(projection)+accepted)
                 else:
                     projection=None
+                accepted=agent_context.with_history_hint("",limited,context=accepted)
+                # A retained lookup can still show the source or rely on it.
+                # Qualify only the exact pages admitted in this request.
+                lost=denied & history_keys
+                withdrawn=lost.intersection(self._last_chat_inputs)
+                for (_,proof,_),calls in groups.values():
+                    if lost and not calls.isdisjoint(allowed):
+                        withdrawn.update(lost.intersection(agent_context.shared(proof)))
+                # A first stamp arriving after selection cannot authorize
+                # this request, but its arrival is not a withdrawal.
+                if direct:
+                    withdrawn.difference_update(key for event,(key,pin) in direct.items()
+                                                if pin is None and event in now)
+                if updates and self.grant.context_access({"studio_chat"},db=db):
+                    waiting={key for key,_ in self._pending_chat(db,unresolved).values()} if unresolved else set()
+                    withdrawn.update(key for key,pin in updates.items()
+                                     if key not in pins and key not in admitted
+                                     and (key not in waiting if pin is None else not current_pin(key,pin,db)))
+                if withdrawn:
+                    notice=agent_call_memory.unavailable(sorted(withdrawn))
+                    if not _contains_key(notice,keys):
+                        accepted="\n"+agent_store.encode(notice)+accepted
                 if not self._current(self.grant.current,db) or not self._can_deliver():
                     raise ValueError("Check the current call authority.")
                 if own:
@@ -1585,7 +1661,12 @@ class _Relay:
         def admit():
             # Recheck only the exact already qualified input. One withdrawal
             # cannot erase an independent sibling or expose a new record.
-            fresh,remaining,_=local(initial)
+            fresh,remaining,(_,view,_,_)=local(initial)
+            # Direct history and ambient context are two presentations of
+            # the same source. A direct input may still await its first stamp.
+            supplied={key:(None,pin) for key,pin in view[2].items() if key in self._chat_inputs}
+            supplied.update((key,(event,pin)) for event,(key,pin) in direct.items() if event in remaining)
+            self._last_chat_inputs=supplied
             return fresh,remaining
         return accepted,allowed,admit
 

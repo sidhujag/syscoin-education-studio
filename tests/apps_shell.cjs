@@ -6949,3 +6949,65 @@ for(const [width,height] of [[320,240],[320,260],[568,180],[568,240]])for(const 
  assert.equal(requests.length,count);assert.deepEqual(writes,[]);
  assert.equal(seen.size,after.count,JSON.stringify({after,current,seen:[...seen]}));
 });
+
+for(const [role,width] of [["owner",320],["participant",1180]])
+test("Apps chooser preserves exact FEFF and Python whitespace query · "+role,async t=>{
+ const {p,dm,writes,requests,app,state}=await mount(t,{role,width,height:640});
+ const owner=role==="owner";if(owner)await dm();
+ const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+ await draft.fill("Keep this fictional draft.");await p.locator((owner?"#send":".ph-main")+" .apps-add").click();
+ await menu.locator(".apps-result").first().waitFor();
+ const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result"),queries=[];
+ const ordinary={...app,id:"ordinary",name:"Review"},marked={...app,id:"marked",name:"\ufeffReview"};
+ const ranked=query=>query==="\ufeff"?[marked]:query==="\ufeffReview"?[marked,ordinary]:[ordinary,marked];
+ state.hook=d=>{if(d.action!=="catalog")return;queries.push(d.query);return {items:ranked(d.query),pins:[],next:null};};
+ for(const [raw,query] of [["\ufeffReview","\ufeffReview"],["Review","Review"],["\u0085Review\u0085","Review"],["\ufeff","\ufeff"],["\u0085",""]]){
+  await search.focus();await search.selectText();await p.keyboard.insertText(raw);await p.clock.fastForward(160);
+  await rows.first().waitFor();assert.equal(await search.inputValue(),raw);assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await rows.locator("strong").allTextContents(),ranked(query).map(a=>a.name));
+  assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>e.dataset.app)),ranked(query).map(a=>a.id));
+ }
+ assert.deepEqual(queries,["\ufeffReview","Review","Review","\ufeff",""]);
+ assert.equal(await draft.inputValue(),"Keep this fictional draft.");assert.deepEqual(writes,[]);
+ assert.ok(!requests.some(r=>["call","share","vote","tools"].includes(r.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["FEFF exact","FEFF alone","NEL edges","NEL alone","raw over limit","plain"])
+test("Apps chooser exact Python edge normalization "+width+" "+mode,async t=>{
+ const {p,dm,writes,requests,app,state}=await mount(t,{width,height:640});await dm();
+ const draft=p.locator("#draft"),menu=p.locator(".apps-chooser");await draft.fill("Keep this draft.");
+ await p.locator("#send .apps-add").click();await menu.locator(".apps-result").first().waitFor();
+ const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+ const raw={ "FEFF exact":"\ufeffrelease","FEFF alone":"\ufeff","NEL edges":"\u0085release\u0085","NEL alone":"\u0085","raw over limit":" "+"R".repeat(160),"plain":" release "}[mode];
+ const expected={"FEFF exact":"\ufeffrelease","FEFF alone":"\ufeff","NEL edges":"release","NEL alone":"","plain":"release"}[mode];
+ state.hook=d=>d.action==="catalog"?{items:[app],pins:[],next:null}:null;
+ const n=requests.length;await search.focus();await p.keyboard.insertText(raw);assert.equal(await search.inputValue(),raw);
+ await p.clock.fastForward(160);
+ if(mode==="raw over limit"){
+  const rejected=await menu.getByText("Use up to 160 characters.",{exact:true}).count();
+  console.log("PICKER_RAW_LIMIT",JSON.stringify({width,rejected,requests:requests.slice(n)}));
+  assert.equal(rejected,1);assert.equal(await rows.count(),0);assert.equal(requests.length,n);
+ }else{
+  await rows.first().waitFor();const observed=requests.slice(n);
+  console.log("PICKER_EDGE",JSON.stringify({width,mode,raw,observed}));
+  assert.deepEqual(observed.map(d=>[d.action,d.query]),[["catalog",expected]]);
+ }
+ assert.equal(await search.inputValue(),raw);assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,1180])for(const [mode,raw] of [["raw VT","\x0brelease"],["raw FF","release\x0c"]])
+test("Apps chooser raw validation before normalization "+width+" "+mode,async t=>{
+ const {p,dm,writes,requests,app,state}=await mount(t,{width,height:640});await dm();
+ const draft=p.locator("#draft"),menu=p.locator(".apps-chooser");await draft.fill("Keep this draft.");
+ await p.locator("#send .apps-add").click();await menu.locator(".apps-result").first().waitFor();
+ const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+ state.hook=d=>d.action==="catalog"?{items:[app],pins:[],next:null}:null;
+ const n=requests.length;await search.focus();await p.keyboard.insertText(raw);assert.equal(await search.inputValue(),raw);
+ await p.clock.fastForward(160);
+ const status=menu.getByText("Use plain text for search.",{exact:true});
+ console.log("PICKER_RAW_VALIDATION",JSON.stringify({width,mode,raw,requests:requests.slice(n),status:await status.count()}));
+ assert.equal(await status.count(),1);assert.equal(await rows.count(),0);assert.equal(requests.length,n);assert.ok(await search.evaluate(e=>e===document.activeElement));
+ await search.selectText();await p.keyboard.insertText(" release ");await p.clock.fastForward(160);
+ await rows.first().waitFor();assert.deepEqual(requests.slice(n).map(d=>[d.action,d.query]),[["catalog","release"]]);
+ assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});

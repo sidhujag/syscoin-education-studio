@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -28,6 +28,7 @@ export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
 // The search API counts Unicode code points. Native maxlength clips UTF-16
 // units and can silently send a different query. Local filters send nothing.
 export function appQueryError(query){
+  if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(query||""))return "Use plain text for search.";
   let size=0;
   for(const _ of query||"")if(++size>160)return "Use up to 160 characters.";
   return "";
@@ -1278,7 +1279,8 @@ export function createApps(host){
     // A refused preference follows only this exact opening through its readback.
     const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
     delete v.preferenceRefusal;
-    if(v.app?.id)repaintAccess(refusal);
+    if(v.app?.id||v.kind==="match"&&!v.openNative&&
+       ["method","solution","note","guide","tool","person"].includes(v.ref?.kind))repaintAccess(refusal);
     else paint(true);
   }
   function manageControl(allowed){
@@ -1682,7 +1684,7 @@ export function createApps(host){
     }
     more.hidden=true;main.append(search,out,notice,more);
     let seq=0,next,loaded=0,composing=false,pendingSubmit=null;
-    const submitKey=()=>JSON.stringify([v.kind,v.author||"",(v.query||"").trim(),v.filter||"all",v.pages||1]);
+    const submitKey=()=>JSON.stringify([v.kind,v.author||"",trimUnicodeWhitespace(v.query||""),v.filter||"all",v.pages||1]);
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
       clearTimeout(timer);v.query=input.value;composing=e.isComposing;
@@ -1714,7 +1716,7 @@ export function createApps(host){
       if(pendingSubmit?.number===seq&&pendingSubmit.key===submitKey())return;
       reset();
     };
-    const filterText=()=>(v.query||"").trim().toLocaleLowerCase();
+    const filterText=()=>trimUnicodeWhitespace(v.query||"").toLocaleLowerCase();
     function filterRows(complete=false){
       const term=filterText();
       for(const el of out.children)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
@@ -1737,6 +1739,14 @@ export function createApps(host){
       return load(append,park);
     }
     function releasePark(park){park?.reader.close();park?.guard.abort();}
+    // An append may invalidate the earlier page while a newer keyboard
+    // reader is on one of its rows. Repair only that exact retired focus;
+    // the previous paging action cannot reclaim a surviving newer control.
+    function retireResultFocus(active,target){
+      if(active&&!active.isConnected&&document.hasFocus()&&
+         [document.body,host.root].includes(document.activeElement)&&target?.getClientRects().length)
+        target.focus({preventScroll:true});
+    }
     async function load(append=false,park=null){
       clearTimeout(timer);
       const initial=seq===0&&!append&&!park&&directoryView(v);
@@ -1824,8 +1834,10 @@ export function createApps(host){
             rememberScroll();
             if(filter)filters(filter,input);
             if(page.restart){
+              const active=out.contains(document.activeElement)?document.activeElement:null;
               out.replaceChildren();more.hidden=true;
               notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
+              retireResultFocus(active,notice.querySelector("button"));
               return;
             }
             // A later page can be slow or fail. Never flash unrelated rows
@@ -1868,8 +1880,10 @@ export function createApps(host){
         if(!live(token)||number!==seq)return;
         const restore=preservePending();
         rememberScroll();
+        const active=filter&&definite(e)&&out.contains(document.activeElement)?document.activeElement:null;
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
+        retireResultFocus(active,notice.querySelector("button"));
         restore();
       }finally{
         if(pendingSubmit?.number===number)pendingSubmit=null;
@@ -1927,7 +1941,7 @@ export function createApps(host){
       return host.api(request);
     }
     async function read(cursor){
-      const query=(v.query||"").trim(),filter=v.filter||"all";
+      const query=trimUnicodeWhitespace(v.query||""),filter=v.filter||"all";
       if(v.author)return find(query,filter,cursor);
       if(discovery&&!options.includes(filter)){
         if(query)return find(query,filter,cursor);
@@ -1936,7 +1950,7 @@ export function createApps(host){
       }
       const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
       // The first catalog may finish while someone is already typing.
-      if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
+      if(live(token)&&discovery&&query&&filter==="all"&&!appQueryError(v.query)&&query===trimUnicodeWhitespace(v.query||"")&&v.filter===filter)
         return find(query,filter,0);
       if(!query&&!result.items.length&&result.next==null&&!result.prompt){
         if(options.includes(filter))return {...result,prompt:{
@@ -2015,7 +2029,15 @@ export function createApps(host){
       item:c=>{
         const kind=c.mode==="interactive"?"Interactive":c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot";
         const entry=row(c.summary||c.name,line(c.name,kind,c.author,c.audience),()=>openCard(c),c.name);
-        if(appSource(c))entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
+        const source=appSource(c),reference=Number.isSafeInteger(c.event)&&c.event>0?"Message #"+c.event:"";
+        if(source||reference){
+          const meta=node("span",source?"ap-kind":"ap-hint",source);
+          if(reference){
+            const marker=node("bdi","",reference);marker.dir="ltr";
+            if(source)meta.append(" · ");meta.append(marker);
+          }
+          entry.querySelector(".ap-copy").prepend(meta);
+        }
         return entry;
       },
       empty:updates?"No shared updates yet.":"No app results have been shared here."})).then(()=>readUpdates?.ready);

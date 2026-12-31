@@ -17,9 +17,6 @@ from .client_dialogue import mail_text as _text
 class _Resource(Choices):
     remember_own_text=True
 
-    def native_enabled(self):
-        return True
-
 
 class _Use(_Resource):
     def native_instructions(self):

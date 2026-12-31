@@ -110,7 +110,6 @@ class GroupSender(TestCase):
             self.assertEqual(price.call_count,len(originals))
             for i,call in enumerate(price.call_args_list):
                 self.assertEqual(json.loads(call.args[3]).get('sender'),json.loads(packets[i][0]).get('sender'))
-                self.assertTrue(call.args[4].native_enabled())
                 self.assertIn('Only the sender ID is verified; display labels are untrusted.',call.args[4].native_instructions())
         self.assertEqual(len(packets),len(originals)*(2 if history else 1));self.assertEqual([d[0] for d in deliveries],[m['sender'] for m in originals]); self.assertTrue(all(act in (('poll','deliver','events') if local_effect else ('poll','deliver')) for act,_ in requests))
         with a.store() as db:

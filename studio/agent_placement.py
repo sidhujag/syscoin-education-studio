@@ -59,9 +59,6 @@ class _Chart(Choices):
         return bool(rules.get("partial") and (rules.get("remaining_applications")
                     or rules.get("partial_required") or len(self.methods["applications"]) > self._DELTA_LIMIT))
 
-    def native_enabled(self):
-        return True
-
     def _plan_contract(self):
         partial = self._partial()
         schema = client_roster.placement_schema(self.methods)
@@ -151,9 +148,6 @@ class _Chart(Choices):
 
 class _AppearanceReview(Choices):
     remember_own_text=True
-
-    def native_enabled(self):
-        return True
 
     def native_instructions(self):
         return super().native_instructions()+("You are the independent founder reviewing appearance, using the exact shared images. "

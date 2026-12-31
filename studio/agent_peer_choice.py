@@ -7,9 +7,6 @@ from .agent_store import digest, encode
 class _Options(Choices):
     remember_own_text=True
 
-    def native_enabled(self):
-        return True
-
     def native_instructions(self):
         return super().native_instructions()+(
             " Choose useful work for this study. Prefer solutions that work on new cases and help others. "

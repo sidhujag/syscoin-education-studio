@@ -501,7 +501,6 @@ class LocalHistoryAccounting(TestCase):
             offer=infer.call_args.kwargs["personal"]
             self.assertTrue(offer.history_parent)
             self.assertEqual(offer.methods,{})
-            self.assertTrue(offer.native_enabled())
             actions=[tool["name"] for tool in offer.native_contract()]
             self.assertEqual(actions,["local_recall"])
             self.assertNotIn(action,actions)

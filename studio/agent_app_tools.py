@@ -127,9 +127,6 @@ class Offer(Choices):
     schema: dict | None = None
     evidence: dict | None = None
 
-    def native_enabled(self):
-        return True
-
     def native_instructions(self):
         return _BASE + self.guide
 

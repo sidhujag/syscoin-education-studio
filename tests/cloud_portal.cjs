@@ -62872,7 +62872,7 @@ test("Owner shared Work · held exact readout action "+width+" "+mode,async t=>{
  let key=timeline?"event:10":"project:20",actor="eng";
  await open("/#activity");const rowFor=k=>p.locator('#'+surface+' button[data-shared-row="'+k+'"]');
  const focal=rowFor(key),sibling=rowFor(timeline?"event:9":"project:19");
- await sibling.waitFor();await focal.scrollIntoViewIfNeeded();await pauseAfterSetup(p);
+ await sibling.waitFor();await pauseAfterSetup(p);await focal.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
  const old=await focal.elementHandle(),oldSibling=await sibling.elementHandle();const oldAge=await focal.locator(":scope > small").textContent();
  const point=await focal.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {
   x,y,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:e.contains(document.elementFromPoint(x,y))};});

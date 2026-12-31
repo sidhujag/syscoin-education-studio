@@ -1530,11 +1530,20 @@ export function graphemeBudget(text,limit){
 function citationTitle(value){
   return graphemeBudget(typeof value==="string"?value.trim():"",140);
 }
-export function citation(raw,title=""){
+// Keep normalization independent of creating the visible citation, so a
+// current read can compare its exact destination before allocating DOM.
+export function citationURL(raw){
   if(typeof raw!=="string"||raw.length>2048||!/^https?:\/\//i.test(raw))return;
   try{
     const url=new URL(raw);
     if(url.username||url.password)return;
+    return url;
+  }catch{return;}
+}
+export function citation(raw,title=""){
+  const url=citationURL(raw);
+  if(!url)return;
+  try{
     const shown=citationTitle(title),label=shown?shown+" · "+url.host:raw;
     const a=node("a","citation",label);
     a.href=url.href;a.target="_blank";a.rel="noopener noreferrer";

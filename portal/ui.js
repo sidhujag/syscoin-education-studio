@@ -1373,13 +1373,23 @@ export function memberLookup(input,members){
     // clipped. Keep the same current roster disambiguation in the wrapping
     // selected status after the option list closes.
     selectedProjection=person?projectMemberLabels(roster.values(),selectedProjection):null;
-    const label=person?line("Selected",memberDisplayName(person.name),
-      selectedProjection.labels.get(person.id)||memberRole(person)):"";
+    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
+    if(input.validity.valid)input.removeAttribute("aria-invalid");
+    const error=input.hasAttribute("aria-invalid")?input.validationMessage:"";
+    selected.classList.toggle("invalid",!!error);
+    const label=error||(person?line("Selected",memberDisplayName(person.name),
+      selectedProjection.labels.get(person.id)||memberRole(person)):"");
     if(selected.textContent!==label)selected.textContent=label;
     selected.hidden=!label;
-    input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
     return input.validity.valid;
   };
+  input.addEventListener("invalid",event=>{
+    // Keep native form validation. Its popup can cover the next match
+    // after a paste, so report the error in the field's status instead.
+    event.preventDefault();
+    input.setAttribute("aria-invalid","true");validate();
+    if(!input.form||input.form.querySelector("input:invalid,select:invalid,textarea:invalid")===input)input.focus();
+  });
   function close(){
     list.hidden=true;input.setAttribute("aria-expanded","false");
     input.removeAttribute("aria-activedescendant");index=-1;
@@ -1418,7 +1428,9 @@ export function memberLookup(input,members){
       option.append(setMemberName(node("strong"),person.name),node("span","",line(memberRole(person),person.id)));
       option.dataset.member=person.id;
       option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
-      option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
+      // Keep focus in the field on mouse down. Canceling the touch pointer
+      // itself can suppress the click that confirms the choice in WebKit.
+      option.onmousedown=e=>e.preventDefault();option.onclick=()=>select(person);
       return option;
     });
     list.replaceChildren(...(options.length?options:[node("p","ap-hint",!roster?"Loading members…":"No matching members.")]));
@@ -1430,7 +1442,10 @@ export function memberLookup(input,members){
   list.addEventListener("wheel",fitPopup,{passive:true});
   list.addEventListener("touchstart",fitPopup,{passive:true});
   input.addEventListener("focus",()=>{validate();show();});input.addEventListener("blur",close);
-  input.addEventListener("input",()=>{validate();if(document.activeElement===input)show();});
+  input.addEventListener("input",()=>{
+    input.removeAttribute("aria-invalid");validate();
+    if(document.activeElement===input)show();
+  });
   function revealField(){
     // Keyboard traversal can scroll the focused field away while bringing an
     // option into view. Only an explicit keyboard close owns its return.

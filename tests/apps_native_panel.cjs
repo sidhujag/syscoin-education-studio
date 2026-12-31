@@ -2203,6 +2203,44 @@ for(const width of [320,1320])test("Native member references autocomplete to exa
   assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"aster-001"}]);
 });
 
+for(const submit of [false,true])test("Native member picker accepts a tap after "+
+  (submit?"blocked submission and pasted search":"typing a new search"),async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{
+      recipient:{type:"string",title:"Member name or ID","x-studio-picker":"member"}}};
+    fx.open();
+  });
+  await text(p,"Check availability").click();
+  const input=p.getByRole("combobox",{name:"Member name or ID"});
+  await input.fill("missing");
+  await p.getByText("No matching members.").waitFor();
+  const status=p.locator(".ap-member-selected");
+  if(submit){
+    await click(p,"View privately");
+    assert.deepEqual(await calls(p,"call"),[]);
+    assert.equal(await input.evaluate(e=>e===document.activeElement&&!e.validity.valid),true);
+    assert.equal(await input.getAttribute("aria-invalid"),"true");
+    assert.equal(await input.getAttribute("aria-describedby"),await status.getAttribute("id"));
+    assert.equal(await status.innerText(),"Choose a current member from the matches.");
+    // Replacing the query without a keydown used to leave the native popup
+    // intercepting the tap even after the new options finished rendering.
+    await input.fill("coordinator");
+    assert.equal(await status.isVisible(),false);
+  }else{
+    await input.fill("");await input.pressSequentially("coordinator");
+  }
+  await p.getByRole("option").tap();
+  assert.match(await status.innerText(),/Aster Venn.*Coordinator/);
+  assert.equal(await input.getAttribute("aria-invalid"),null);
+  assert.equal(await input.evaluate(e=>e.validity.valid),true);
+  assert.equal(await input.inputValue(),"aster-001");
+  assert.equal(await p.getByRole("listbox").count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+  await click(p,"View privately");await text(p,"Private detail").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{recipient:"aster-001"}]);
+});
+
 test("Member annotation is not a participant roster discovery permission",async t=>{
   const p=await mount(t,390,844,true);
   await p.evaluate(()=>{

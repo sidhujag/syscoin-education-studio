@@ -137,6 +137,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
   let sourceFocus,readerTransfer,authorContact,displayed,failedReturn;
+  let detailScrolling=false,pendingAuthor;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -154,7 +155,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   detail.addEventListener("focusin",rememberSourceFocus);
   detail.addEventListener("focusout",()=>{sourceFocus=null;});
+  detail.addEventListener("scrollend",()=>{
+    detailScrolling=false;
+    const pending=pendingAuthor;
+    pendingAuthor=null;
+    if(pending&&pending===authorContact)pending.refresh();
+  });
   detail.addEventListener("scroll",()=>{
+    detailScrolling="onscrollend" in detail;
     // A resize can fire a scroll through browser anchoring. Do not replace
     // the previous viewport's visibility with that intermediate geometry.
     if(!sourceFocus||sourceFocus.width===innerWidth&&sourceFocus.height===innerHeight)rememberSourceFocus();
@@ -315,7 +323,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function resetDetail(preserveInline=false){
     returnVisible=false;
-    sourceFocus=authorContact=displayed=null;
+    sourceFocus=authorContact=displayed=pendingAuthor=null;
+    detailScrolling=false;
     if(!preserveInline)resetInline();
     pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
@@ -529,6 +538,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           // Use the mounted paragraph, including a retained native selection.
           const body=feedback.nextElementSibling,place=elementPlacement(actions);
           const reading=place&&place.rect.bottom<=place.clip.top;
+          // Writing scrollTop during a native gesture cancels its remaining
+          // travel. Recheck the current author after the reader comes to rest.
+          if(reading&&detailScrolling){
+            pendingAuthor=authorContact;
+            return;
+          }
           // Compare rounded content coordinates. Repeated fractional changes
           // must cancel when a long caption becomes short again.
           const start=()=>Math.round(body.getBoundingClientRect().top+detail.scrollTop);

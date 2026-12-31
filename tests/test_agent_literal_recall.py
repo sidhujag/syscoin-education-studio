@@ -74,6 +74,24 @@ class LiteralRecall(TestCase):
                 self.assertEqual(agent_recall.restore_page(db,a,query,pin),page)
         self.assertFalse(a.history("cision")["personal"]["items"])
 
+    def test_literal_window_reserves_a_whole_word_or_uses_the_next_match(self):
+        a=self.agent
+        query=dict(query="resume forecast",cursor="",open=[])
+        for size in (330,331,497,498,600):
+            token="re"+"\u0301"*size+"sume"
+            body="Straße "*80+token+" extra context "*90+"forecast confirmed"
+            key=a.remember(body)
+            with self.subTest(size=size),a.store() as db:
+                page,pin=agent_recall.capture_page(db,a,query)
+                rows={item["id"]:item for item in page["items"]}
+                self.assertIn(key,rows)
+                row=rows[key]
+                expected=token if len(token.encode())<=agent_recall._FIELD else "forecast confirmed"
+                self.assertIn(expected,row["text"])
+                self.assertIn(row["text"],body)
+                self.assertLessEqual(len(row["text"].encode()),agent_recall._FIELD)
+                self.assertEqual(agent_recall.restore_page(db,a,query,pin),page)
+
     def test_pagination_and_exact_current_source_receipts(self):
         a=self.agent
         key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")

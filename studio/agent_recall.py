@@ -943,23 +943,31 @@ def _literal_window(text,terms):
     # as an excerpt; exact source continuation can recover the rest.
     if not terms:
         return text[:_FIELD].encode()[:_FIELD].decode(errors="ignore")
-    # Locate whole words on the same projection as ranking. Splitting the
-    # original first can break an accented word at a combining mark.
+    # Ranking folds whole words. Walk the original only once, even when
+    # expansion or combining marks give a match different source offsets.
+    source=enumerate(text)
+    position=folded=0
+    def original(index):
+        nonlocal position,folded
+        if text.isascii():
+            return index
+        while folded<=index:
+            position,char=next(source)
+            folded+=len(client_terms._normalized(char))
+        return position
+
     for match in client_terms._WORD.finditer(client_terms._normalized(text)):
         if match.group() not in terms:
             continue
-        start=match.start()
-        if not text.isascii():
-            # Folding can expand a character or remove a combining mark.
-            # Count the same projection to locate the original source span.
-            offset=0
-            for i,char in enumerate(text):
-                offset+=len(client_terms._normalized(char))
-                if offset>start:
-                    start=i
-                    break
-        left=text[:start].encode()[-_FIELD//3:].decode(errors="ignore")
-        return (left+text[start:]).encode()[:_FIELD].decode(errors="ignore")
+        start=original(match.start())
+        end=original(match.end()-1)+1
+        size=len(text[start:end].encode())
+        if size>_FIELD:
+            continue
+        # Fit the whole source word before spending space on nearby text.
+        lead=min(_FIELD//3,_FIELD-size)
+        left=text[max(0,start-lead):start].encode()[-lead:] if lead else b""
+        return (left+text[start:start+_FIELD].encode())[:_FIELD].decode(errors="ignore")
     return ""
 
 

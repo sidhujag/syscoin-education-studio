@@ -65206,3 +65206,77 @@ test("Shared settings unavailable status aperture · "+[width,height,scale,dir].
  assert.ok(await p.isDisabled("#shared-save"));
  assert.deepEqual(posts,[]);
 });
+
+// Two active submissions can have the same visible title, version,
+// author, body, assessment and source host but distinct exact citations.
+for(const width of [320,1180])test("Work submissions · exact visible source identities "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog;
+ const sample={id:61,actor:"eng",name:"Sam",created:now-61,title:"Fictional identical result",version:1,body:"Fictional identical summary",
+   source:"https://example.invalid/first",checks:0,uses:0,contested:false,recommended:false};
+ const outputs=[sample,{...sample,id:62,source:"https://example.invalid/second"},
+   {...sample,id:63,title:"Fictional distinct result",source:"https://example.invalid/third"}];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,outputs,outputs_before:0}:page;};
+ await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();await card.focus();await p.keyboard.press("Enter");
+ const links=root.locator("article.task-update a.citation");await links.nth(2).waitFor();
+ const actual=await links.evaluateAll(rows=>rows.map(el=>({text:el.textContent,name:el.ariaLabel,href:el.href,marker:el.querySelector("bdi")?.textContent??null,key:el.dataset.workControl})));
+ console.log("WORK_SUBMISSION_EXACT_SOURCE",JSON.stringify({width,actual}));
+ assert.deepEqual(actual,outputs.map((out,i)=>{
+   const exact="Submission #"+out.id+" · v"+out.version,label="Open source · example.invalid";
+   return {text:label+(i<2?" · "+exact:""),name:exact+" · "+label,href:out.source,marker:i<2?exact:null,key:"detail:source:"+JSON.stringify([out.id,out.version,out.source])};
+ }));
+ for(const [i,out] of outputs.entries()){
+   const link=links.nth(i);await link.focus();assert.ok(await link.evaluate(e=>e===document.activeElement));
+   assert.equal(await link.getAttribute("href"),out.source);
+   if(i<2){
+     const marker=link.locator("bdi");assert.ok(await marker.isVisible());assert.equal(await marker.getAttribute("dir"),"ltr");
+     await marker.scrollIntoViewIfNeeded();
+     assert.ok(await marker.evaluate(e=>{
+       const n=e.firstChild,range=new Range();
+       for(let i=0;i<n.length;i++){
+         if(/\s/.test(n.data[i]))continue;
+         range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
+         if(!(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))return false;
+       }
+       return true;
+     }));
+   }
+ }
+ assert.deepEqual(posts,[]);
+});
+
+// The linked list distinguishes equal captions by exact message ID.
+// The ordinary Work detail must retain that chosen identity too.
+for(const width of [320,1180])test("Work linked discussion detail · exact selected message "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.worklog,conversation=handlers.conversation;
+ const room=conversation("group:7").group;
+ const links=[{...conversation("group:7").items[0],body:"Fictional same reply",title:"Fictional same channel"},
+   {...conversation("group:7").items[0],id:45,thread:"group:8",body:"Fictional same reply",title:"Fictional same channel"}];
+ handlers.worklog=(...args)=>{const page=base(...args);return page.card?{...page,links:{items:links}}:page;};
+ handlers.conversation=thread=>{
+   const source=links.find(x=>x.thread===thread);
+   return source?{thread,group:{...room,id:Number(thread.split(":")[1]),title:source.title},items:[source]}:conversation(thread);
+ };
+ await open();await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");
+ await card.waitFor();await card.focus();await p.keyboard.press("Enter");
+ const observed=[];
+ for(const source of links){
+   const chosen=root.locator('.task-conversation[data-source="'+source.thread+':'+source.id+'"]');
+   await chosen.waitFor();assert.equal(await chosen.locator(".task-source-id").textContent(),"Message #"+source.id);
+   await chosen.focus();await p.keyboard.press("Enter");
+   const action=root.locator(".task-open");await action.waitFor();await root.locator(".task-target").waitFor();
+   const marker=root.locator(".task-nav .task-kicker");
+   const text=await root.locator(".task-page").innerText(),description=await action.getAttribute("aria-description");
+   observed.push({id:source.id,text,description,key:await action.getAttribute("data-work-control"),mark:await marker.count()?await marker.textContent():null});
+   assert.equal(await root.locator(".task-target .task-copy").textContent(),"Fictional same reply");
+   await root.locator(".task-back").press("Enter");await chosen.waitFor();assert.ok(await chosen.evaluate(el=>el===document.activeElement));
+ }
+ console.log("WORK_LINKED_DETAIL_EXACT_MESSAGE",JSON.stringify({width,observed}));
+ assert.notEqual(observed[0].text,observed[1].text);
+ for(const row of observed){
+   const exact="Linked message #"+row.id;
+   assert.equal(row.mark,exact);assert.equal(row.description,exact);
+   assert.ok(row.text.includes(exact));assert.ok(row.key.endsWith(":"+row.id));
+ }
+ assert.deepEqual(posts,[]);
+});

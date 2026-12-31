@@ -371,6 +371,9 @@ class Scenarios:
             actor=self.ids["Ada"]
             exact=org_coord_events.current_placements(db,[actor])
             self.assertEqual(set(exact),{actor})
+            fields=("id","batch","sponsor","identity","public_key","state","member","placed","placed_after","reference")
+            full=db.execute("SELECT * FROM org_arrivals WHERE member=%s ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
+            self.assertEqual(dict(exact[actor]),{field:full[field] for field in fields})
             self.assertEqual(org_coord_events.current_placements(db,[actor,actor,"missing-member",archived]),exact)
             roster,_,siblings,_=org_arrival_mail._contact_roster(db)
             self.assertIn(actor,siblings)

@@ -15,13 +15,13 @@ _PLACED = org_arrivals.LATEST_MEMBERS + """
 
 
 def current_placements(db, actors):
-    """Raw current placement rows for a supplied active roster, not authority."""
+    """Current signing and placement facts for supplied active seats, not authority."""
     actors = list(actors)
     if not actors:
         return {}
     # First choose the latest application for each requested member. An
     # older placed row must not survive a later non-placed application.
-    return {row["member"]:row for row in db.execute("SELECT a.* "+_PLACED+"""
+    return {row["member"]:row for row in db.execute("SELECT a.id,a.batch,a.sponsor,a.identity,a.public_key,a.state,a.member,a.placed,a.placed_after,a.reference "+_PLACED+"""
         AND a.identity!='' AND a.public_key!='' ORDER BY a.id""", (actors,))}
 
 

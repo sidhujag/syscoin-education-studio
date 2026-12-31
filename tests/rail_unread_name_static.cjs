@@ -7,7 +7,10 @@ const portal=path.resolve(__dirname,"../portal"),read=n=>fs.readFileSync(path.jo
 const css=[read("style.css"),read("portraits.css")].join("\n"),nav=read("chat-nav.js");
 assert.match(nav,/const name=node\("span","rail-name",channelName\)/);
 assert.match(nav,/copy\.append\(name,identity\);b\.append\(copy\)/);
-assert.match(nav,/if\(unread\)b\.append\(node\("span","count",count\)\)/);
+const unread=nav.match(/  function updateUnread\(b,row,person,detail\)\{[\s\S]*?\n  \}/)?.[0];
+assert.ok(unread,"actual unread badge projection");
+assert.match(unread,/if\(unread\)\{\s*if\(badge\)statusText\(badge,String\(count\)\);\s*else b\.append\(node\("span","count",count\)\);\s*\}else badge\?\.remove\(\);/);
+assert.match(nav,/updateUnread\(b,row,person,detail\);\s*b\.onclick=/);
 const rail=read("index.html").match(/<aside id="chat-rail"[\s\S]*?<\/aside>/)[0]
  .replace('aria-label="Chats" hidden','aria-label="Chats"').replace(/(<img) src="[^"]+"/g,"$1");
 const icon='<svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M3 9h18M2 15h18"/></svg>';

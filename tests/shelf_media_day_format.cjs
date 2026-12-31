@@ -3,7 +3,17 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path");
 
 const read=name=>fs.readFileSync(path.join(__dirname,"../portal",name+".js"),"utf8");
-const source=read("thread-files"),mediaSource=read("media");
+const source=read("thread-files"),mediaSource=read("media"),ui=read("ui");
+function take(text,start,end){
+  const a=text.indexOf(start),b=text.indexOf(end,a+start.length);
+  assert.ok(a>=0&&b>a,start);
+  return text.slice(a,b);
+}
+const linkLabels=take(source,"function linkLabelChanges(","function button(");
+const labels=take(ui,"export const visibleName=","// Keep readable schema keys")
+  .replace("export const visibleName=","const visibleName=")
+  .replace("export function identitySuffixes(","function identitySuffixes(");
+const line=ui.match(/^export const line=.*$/m)[0].replace("export const line=","const line=");
 const render=source.slice(source.indexOf("  function render(items){"),source.indexOf("  async function load(path,"));
 const constants=source.match(/^const endings=.*$/m)[0]+source.match(/^const positive=.*$/m)[0];
 const validation=mediaSource.slice(mediaSource.indexOf("const chunk="),mediaSource.indexOf("const normalize="))+
@@ -37,7 +47,7 @@ function fixture(category="media",Intl=globalThis.Intl){
   const save=(_title,_name,_original)=>new Element(),workFile=row=>row.append(new Element());
   const args={Intl,list,node,button,viewer,save,workFile,validMedia,category,name:id=>id,request:null,jump:null,
     rememberReaderScroll(){},entryControl:()=>false,document:{activeElement:null},readingAnchor:()=>{changes.anchor++;return null;}};
-  const run=Function(...Object.keys(args),constants+";let entries=new Map();\n"+render+"\nreturn render;")(...Object.values(args));
+  const run=Function(...Object.keys(args),constants+";\n"+line+"\n"+labels+"\n"+linkLabels+"\nlet entries=new Map();\n"+render+"\nreturn render;")(...Object.values(args));
   return {run,list,changes};
 }
 const now=Date.UTC(2026,10,2,3,4)/1000;

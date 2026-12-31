@@ -489,7 +489,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #group-status button[aria-disabled=true]{opacity:.52;cursor:default}
 #group-status small[role=status]:empty{display:none}
 #group-status small[role=status]:not(:empty){display:block;line-height:1.2}
-#quiet-list{max-height:35dvh;overflow:auto;margin-bottom:10px}
+/* Keep a full channel title line readable before an archive selection. */
+#quiet-list{max-height:max(35dvh,calc(1lh + 6px));overflow:auto;margin-bottom:10px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
 #initiatives>.initiative>strong,#initiatives>.initiative>.trace>div>p{unicode-bidi:plaintext}

@@ -271,6 +271,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
   const notice=status(),filter=node("label","ph-search"),input=node("input");
+  const directoryStatus=node("div","sr ph-directory-status");
+  directoryStatus.setAttribute("role","status");directoryStatus.setAttribute("aria-atomic","true");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
   const space=node("div","ph-space");
   let directoryReader;
@@ -312,7 +314,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   input.type="search";input.placeholder="Search workspace";
   input.setAttribute("aria-label","Search channels, members and tasks");
   filter.append(icon("search"),input);
-  sidebar.setAttribute("aria-label","Workspace");sidebar.append(identity,filter,list);
+  sidebar.setAttribute("aria-label","Workspace");sidebar.append(identity,filter,directoryStatus,list);
   space.append(sidebar,base,side);
   const drafts=new Map();
   let checkingDrafts=false;
@@ -506,7 +508,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
     main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();taskMarks.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
-    for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
+    for(const el of [root,base,side,identity,list,notice,directoryStatus])el.replaceChildren();
     notice.removeAttribute("tabindex");
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
@@ -858,6 +860,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager());
     replaceDirectory(list,rows,input,directoryReader);
+    // Keep search focus in the input while exposing the local result count.
+    // A stable live region avoids announcing every rebuilt directory row.
+    // The task list may be paged; never claim a global absence from this page.
+    if(q){
+      const total=channels.length+members.length+tasks.length;
+      statusText(directoryStatus,total+(total===1?" match":" matches")+(pages.length||overview.before?" on this page.":"."));
+    }else if(directoryStatus.textContent)statusText(directoryStatus,"Workspace search cleared.");
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
   input.onkeydown=e=>{if(e.key==="Escape"&&!e.repeat&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!input.value)showMenu(false);};

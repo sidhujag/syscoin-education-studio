@@ -285,27 +285,18 @@ export function communityPanel(api){
     info.replaceChildren(node("span","",copy));
     if(link)info.append(link);
     const multiple=unconfirmed.size>1;
-    const preview=value=>{
-      const text=String(value||"").replace(/\s+/gu," ").trim(),chars=[...text];
-      return chars.length>80?chars.slice(0,80).join("")+"…":text;
-    };
-    const entries=Array.from(unconfirmed,([signature,entry])=>{
-      const {action,project,label,email,member,post,brief,body,credit,baseline,source}=entry.payload;
+    for(const [signature,entry] of unconfirmed){
+      const {action,project,label,email,member,post,brief,body,credit,baseline,source,revision}=entry.payload;
       const title=({answer:"Share reply",question:"Question",proposal:"Proposal",join:"Join voluntarily",
         decline:"Decline invitation",return:"Record return",resolve:"Confirm resolution",
         reopen:"Request more help",revoke:"Remove participant or invitation",withdraw:"Withdraw"})[action]||action;
       const destination=action==="invite"?line(project?"Project "+project:label,email):
         line("Contributor #"+member,post&&"Post #"+post);
-      // Keep the original invitation caption for a single pending invitation.
-      // Multiple or non-invitation updates need more context than a destination.
-      const description=action==="invite"&&!multiple?destination:
-        line(action==="invite"?"Invite in Studio":title,destination,
-          preview(brief||body||credit),baseline&&"Earlier cohort "+baseline,preview(source));
-      return {id:entry.request.request_id,signature,entry,description,action};
-    });
-    const marks=identitySuffixes(entries,row=>row.description,row=>"Request "+row.id);
-    for(const {signature,entry,id,description,action} of entries){
-      const context=line(description,marks.get(id));
+      // The actual authored context identifies a pending update without a
+      // transport UUID or a clipped preview that changes on sibling settle.
+      const context=line(action==="invite"?"Invite in Studio":title,destination,
+        brief||body||credit,baseline&&"Earlier cohort "+baseline,source,
+        revision&&"Revision "+revision);
       const check=button("Retry original update",()=>{
         if(unconfirmed.get(signature)===entry&&entry.control===check)update(entry.payload,false,"",true);
       },"quiet");
@@ -316,6 +307,7 @@ export function communityPanel(api){
       const original=node("small","",action==="invite"?"Original invitation · ":"Original update · ");
       original.append(node("bdi","",context));
       original.style.overflowWrap="anywhere";
+      original.style.whiteSpace="pre-wrap";
       info.append(" ",check," ",original);
     }
   }
@@ -343,7 +335,7 @@ export function communityPanel(api){
     const source=replaying?previous.control:!payload&&!passive?refreshControl():null;
     const reader=source?ownedReader(source,{
       current:()=>seq===call&&!!account&&root.open&&!root.hidden}):null;
-    let hiddenOwned=null;
+    let hiddenOwned=null,retiredRead=null;
     if(reader){
       const tab=parking.getAttribute("tabindex");
       reader.park(parking,()=>{
@@ -390,6 +382,21 @@ export function communityPanel(api){
       if(payload&&(!e.status||e.status===408||e.status===429||e.status>=500))
         unconfirmed.set(signature,entry);
       reader?.beforeApply();
+      if(!payload&&[401,403].includes(e?.status)){
+        // An authoritative reader refusal retires this private projection,
+        // unlike a connection failure or refusal of one attempted write.
+        const active=document.activeElement,launcher=refreshControl()||refreshButton();
+        if(panel.contains(active)&&active!==launcher&&active!==readInfo)
+          retiredRead={control:active,reveal:elementPlacement(active)?.full};
+        projectMotion.reset();last="";unconfirmed.clear();info.replaceChildren();
+        readInfo.textContent="Community access is unavailable. Refresh to check your access.";
+        root.hidden=false;
+        if(panel.childNodes.length!==2||panel.firstChild!==readInfo||panel.lastChild!==launcher){
+          if(active===launcher)retiredRead={control:active,reveal:elementPlacement(active)?.full};
+          panel.replaceChildren(readInfo,launcher);
+        }
+        return;
+      }
       const fieldReading=!payload&&passive?parkedFieldReading(projectMotion.snapshot()):null;
       const feedback=payload?info:readInfo;
       const restoreRead=!payload&&readInfo.contains(document.activeElement);
@@ -428,6 +435,8 @@ export function communityPanel(api){
         const active=document.activeElement;
         if(hiddenOwned&&root.hidden&&(active===document.body||active===hiddenOwned&&!active.getClientRects().length)){
           const heading=$("heading");heading.tabIndex=-1;restoreFocus(heading,active);
+        }else if(retiredRead&&[retiredRead.control,document.body].includes(active)){
+          restoreFocus(refreshControl(),active,retiredRead.reveal);
         }else reader?.handoff(replaying&&unconfirmed.get(signature)?.control||refreshControl());
       }
       reader?.close();

@@ -40,7 +40,6 @@ class Pages(TestCase):
         with self.team.db() as db:
             db.executemany(org_roster._INSERT, ((member, "coordinator", "studio", "staff", name,
                             "Reviewer", "Global", "", "", now) for member, name in members))
-            org_attendance._install(db)
             db.execute("""INSERT INTO org_attendance(actor,room,binding,expires,cleanup_until,checked,
                     state,ticket) SELECT id,'room',id,%s,%s,%s,'ready',id FROM org_members
                     WHERE id LIKE 'worker-%%'""", (now+600, now+660, now))

@@ -399,14 +399,14 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
         if grant["key_env"].startswith("~"):
             if (not isinstance(agent.path,agent_store.Slot) or pools.separate(pin)
                     or not (key:=pools.select(db,agent.actor,ref,keys))):
-                return ai._hold(route,"Use the approved encrypted same-project credential pool.")
+                return ai._hold(route,"Use a managed slot with an approved same-project key pool.")
         elif len(keys)==1:
             key=keys[0]
         else:
             return ai._hold(route,"Check the approved image credential.")
         if source and not canonical:
             original=_asset(db,agent.actor,source["usage_ref"],source["sha256"])
-        # Bound retained local outputs in the same encrypted personal store.
+        # Limit how many image bytes this agent keeps in SQLite.
         _assets(db)
         if db.execute("SELECT coalesce(sum(length(bytes)),0) FROM agent_image_assets").fetchone()[0]>16*_LIMIT-_LIMIT:
             return ai._hold(route,"The local image asset store is full.")

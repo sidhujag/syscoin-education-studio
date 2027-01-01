@@ -1391,7 +1391,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if row["key_env"].startswith("~"):
             if isinstance(store, sqlite3.Connection) or not (key := pools.select(db, actor, ref, keys,
                                                                                accounts=accounts)):
-                return _hold(target, "Check the encrypted personal worker and its current permission.")
+                return _hold(target, "Check the managed slot and its current model permission.")
             if accounts:
                 if retry_at:=pools.cooling(db, actor, row["key_env"], now):
                     return dict(_hold(target, "Wait for the provider cooldown before starting more work."),

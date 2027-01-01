@@ -183,23 +183,23 @@ def _card_events(board, roots):
     direct = [k not in board.outputs and k not in board.claims for k in roots]
     closed = [board.records[k]["state"] == "closed" for k in roots]
     return scope.db.execute("""
+        WITH seats AS (
+            SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]) AS s(actor,seat,sector)
+        )
         SELECT e.*, s.activity,s.workers,s.first_two,s.departments
         FROM unnest(%s::bigint[], %s::boolean[], %s::boolean[]) AS root(id,direct,closed)
         LEFT JOIN LATERAL (
-        WITH seats AS (
-            SELECT * FROM unnest(%s::text[], %s::text[], %s::text[]) AS s(actor,seat,sector)
-        ), history AS (
+        WITH history AS (
             SELECT id,actor,seat,at,step,member,recipient,output,submission,reservation,progress,
-                   coalesce(nullif(member,''),actor) AS person
+                   coalesce(nullif(member,''),actor) COLLATE "C" AS person
             FROM org_peer_task_events e
             WHERE root.direct AND e.target=root.id
               AND EXISTS (SELECT 1 FROM org_peer_task_events WHERE target=root.id OFFSET 3)
         ), linked AS (
-            SELECT DISTINCT unnest(ARRAY[actor,member]) AS person
+            SELECT unnest(ARRAY[actor,member]) AS person
             FROM history WHERE step IN ('offer','transfer','accept')
         ), people AS (
-            SELECT e.person, l.person IS NOT NULL AS linked,
-                   max(CASE WHEN e.member='' THEN a.sector ELSE m.sector END) AS sector,
+            SELECT e.person, (e.person IN (SELECT person FROM linked)) IS TRUE AS linked,
                    max(e.at) AS activity, max(e.id) AS latest, (array_agg(e.step ORDER BY e.id DESC))[1] AS step,
                    max(e.id) FILTER (WHERE e.step!='approve') AS personal,
                    max(e.id) FILTER (WHERE e.progress IS NOT NULL OR e.step IN ('volunteer','decline')) AS report,
@@ -208,14 +208,13 @@ def _card_events(board, roots):
                    max(e.id) FILTER (WHERE e.step='submit') AS submitted,
                    max(e.submission) FILTER (WHERE e.step='approve') AS reviewed,
                    count(*) FILTER (WHERE e.step='approve') AS reviews,
-                   bool_and((a.seat=e.seat) IS TRUE AND e.reservation='' AND e.output=0 AND (
+                   bool_and(e.reservation='' AND e.output=0
+                       AND (e.actor,e.seat) IN (SELECT actor,seat FROM seats) AND (
                        (e.member='' AND e.step IN ('volunteer','update','submit','decline','accept')) OR
-                       (e.step IN ('approve','offer','transfer') AND e.member!=e.actor AND (m.seat=e.recipient) IS TRUE))) AS valid
+                       (e.step IN ('approve','offer','transfer') AND e.member!=e.actor
+                        AND (e.member,e.recipient) IN (SELECT actor,seat FROM seats)))) AS valid
             FROM history e
-            LEFT JOIN linked l ON l.person=e.person
-            LEFT JOIN seats a ON a.actor=e.actor
-            LEFT JOIN seats m ON m.actor=e.member
-            GROUP BY e.person, l.person
+            GROUP BY e.person
         ), heads AS (
             SELECT people.*,
                    CASE WHEN root.closed THEN step='approve'
@@ -241,14 +240,15 @@ def _card_events(board, roots):
                    array_agg(personal) FILTER (WHERE NOT linked AND retained AND approval IS NOT NULL) ||
                    ARRAY(SELECT id FROM history WHERE step!='update'
                          AND person IN (SELECT person FROM linked)) AS keep
-            FROM ranked HAVING bool_and(valid AND (linked OR matched IS TRUE))
+            FROM ranked LEFT JOIN seats ON seats.actor=ranked.person
+            HAVING bool_and(valid IS TRUE AND (linked OR matched IS TRUE))
         ) s ON TRUE
         CROSS JOIN LATERAL (
             SELECT * FROM org_peer_task_events WHERE s.keep IS NULL AND target=root.id
             UNION ALL
             SELECT * FROM org_peer_task_events WHERE id=ANY(s.keep)
-        ) e ORDER BY e.id""", (roots, direct, closed, list(actors), list(actors.values()),
-                 [scope._members[m]["sector"] for m in actors]))
+        ) e ORDER BY e.id""", (list(actors), list(actors.values()),
+                 [scope._members[m]["sector"] for m in actors], roots, direct, closed))
 
 
 def _peers(view, start, end, lane, add_tool=None):

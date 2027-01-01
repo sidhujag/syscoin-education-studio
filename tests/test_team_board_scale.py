@@ -150,6 +150,42 @@ class TeamBoardScale(TestCase):
         act(target, sender, "update")
         compare()
 
+    def test_plain_and_handoff_cards_share_a_page_across_a_seat_change(self):
+        from studio import org_peer_access, org_peer_tasks
+
+        team = setup_fixture(self, bench.Placement())
+        day = (team.now // bench.DAY + 2) * bench.DAY
+        members = bench.roster(team, 24, departments=True)
+        tasks = bench.dense_tasks(team, members[:-1], day)
+        sender, recipient = members[1], members[-1]
+        key = int(tasks["attention"][0].split(":")[1])
+
+        def full(board, roots):
+            return board.scope.db.execute("""SELECT *, NULL AS workers FROM org_peer_task_events
+                WHERE target=ANY(%s::bigint[]) ORDER BY id""", (roots,))
+
+        def compare():
+            with org_store.database(team.path) as db:
+                first = bench.read(db, day)
+                before = next(lane["before"] for lane in first["lanes"] if lane["id"] == "attention")
+                more = bench.read(db, day, expanded={"attention": before})
+                with patch.object(org_team_board, "_card_events", full):
+                    self.assertEqual(first, bench.read(db, day))
+                    self.assertEqual(more, bench.read(db, day, expanded={"attention": before}))
+
+        # The same person reports independently on the other dense roots.
+        # Only this one needs the sender and recipient's exact history.
+        for actor, step, member in ((sender, "transfer", recipient), (recipient, "accept", "")):
+            with team.db() as db:
+                board = org_peers.Board(org_peer_access.Scope(db, day+5, actor), opportunities=[key])
+                task = org_peer_tasks.summary(board, key)
+                org_peer_tasks.apply(board, dict(target=key, step=step, member=member,
+                    body="Review the next build.", stamp=task["stamp"]))
+            compare()
+        with team.db() as db:
+            db.execute("UPDATE org_members SET role='New reviewer' WHERE id=%s", (recipient,))
+        compare()
+
     def test_dense_submissions_skip_unrelated_transfer_scans(self):
         import sys
         from studio import org_peer_access, org_peer_tasks

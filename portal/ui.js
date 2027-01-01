@@ -503,7 +503,10 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
-    intent={row,dir,y:from,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
+    // With a previous gesture in flight, only movement after this
+    // input can establish that the new gesture has also finished.
+    const start=motion===row||intent?.row===row?y:from;
+    intent={row,dir,y:from,start,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   const wheel=e=>{if(e.isTrusted)stopParkRestore();if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
@@ -543,15 +546,17 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
   const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
+  const rebase=()=>{lastScroll=null;if(touch)touch.scroll=viewport;};
   // A response may reflow the page. Confirm real input before rendering,
   // then discard its transient intent without erasing the focus lifetime.
-  const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
+  const snapshot=()=>{const row=currentMotion();intent=null;rebase();return row;};
   return {focused:currentMotion,snapshot,
-    // A previous scroll can end after the next key has been pressed.
-    // Release the completed movement while keeping any unobserved input.
+    // A previous scroll can end after the next input. Its last movement
+    // may already have been visible when that input arrived.
     settle(){
-      motion=lastScroll=null;
-      if(intent?.y!==viewport)intent=null;
+      motion=null;viewport=position();rebase();
+      if(intent?.start===viewport)intent.y=viewport;
+      else intent=null;
     },
     get pendingKey(){confirm();return intent?.input?.key;},
     // Transfer a parked reading visit synchronously to its exact replacement.

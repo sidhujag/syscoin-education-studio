@@ -176,3 +176,27 @@ for(const delivered of [true,false])test("PageUp settles in history after its fi
   box.resize([560,391,4851,3803],-12);assert.equal(box.scrollTop,3791);
   box.resize([760,591,4867,3791],12);assert.equal(box.scrollTop,3803);
 });
+
+for(const travel of [-4,16])test("A previous scrollend cannot consume pending wheel travel "+travel,async t=>{
+  const box=await log(t,[760,557,3071,2514],-426);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2071;box.emit("scroll");
+  box.scrollTop=2068;box.emit("wheel",{deltaY:travel});box.emit("scrollend");
+  const next=2068+travel;
+  box.resize([560,399,3071,next]);assert.equal(box.scrollTop,next);
+  box.resize([760,557,3071,next]);assert.equal(box.scrollTop,next);
+});
+
+for(const early of [false,true])test("An isolated wheel settles when movement "+(early?"precedes":"follows")+" the input",async t=>{
+  const box=await log(t,[760,557,3071,2072]);
+  if(early)box.scrollTop=2068;
+  box.emit("wheel",{deltaY:-4});box.scrollTop=2068;box.emit("scrollend");
+  box.resize([560,399,3055,2064],-12);assert.equal(box.scrollTop,2056);
+});
+
+test("A gesture starting before scrollend uses the settled position when movement begins",async t=>{
+  const box=await log(t,[760,557,3071,2514],-426);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2071;box.emit("scroll");
+  box.scrollTop=2068;box.emit("touchstart",{touches:[{clientY:100}]});box.emit("scrollend");
+  box.emit("touchmove",{touches:[{clientY:99}]});box.emit("touchend",{touches:[]});
+  box.resize([560,399,3071,2069]);assert.equal(box.scrollTop,2069);
+});

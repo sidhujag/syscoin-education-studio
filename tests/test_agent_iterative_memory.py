@@ -1503,6 +1503,49 @@ class IterativeMemory(TestCase):
                 self.assertIn(result,seen[key])
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],3)
 
+    def test_old_result_reopens_as_a_method_input_after_the_window_moves(self):
+        from studio import agent_models
+        from tests.test_agent_tools import module
+        authored=self.a.author(dict(name="shorten",purpose="Drop the last ASCII character.",
+            contract=dict(input="string",output="string"),
+            source=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (i32.sub (local.get 0) (i32.const 1))"),
+            tests=[dict(input="plate A",output="plate "),dict(input="door",output="doo")]),objective="Shorten text")
+        self.assertTrue(authored["ok"],authored)
+        raw="Line\n" + '"'*3800 + "0123456789"
+        goal=self.a.goal("Check short prefixes.",args=raw,
+            loop=dict(route=loops.A,effort="low",steps=22,budget_micros=0))
+        key=agent_recall.work_observation_id(goal,1)
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            n=self.provider.call_count
+            sources={v["source"]:k for k,v in body["methods"].items() if v["name"]=="shorten"}
+            if n<=9:
+                action=sources["input" if n==1 else f"result:{2*n-3}"]
+                call=dict(id="shorten",name="work_tool",arguments=dict(choice=action,text="",next="keep"))
+                return agent_models.NativeTurn(f"Check {n}. "+"Prefix of interest. "*43,call),(30,8)
+            if n==10:
+                self.assertNotIn("result:1",sources)
+                own=[r for r in body["observations"] if r.get("source_kind")=="authored_text"]
+                self.assertTrue(0<len(own)<9)
+                self.assertIn("Check 9.",own[-1]["text"])
+                self.assertNotIn("result:1",[r["source"] for r in body["observations"]])
+                self.assertEqual(body["observations"][-1]["value"],raw[:-9])
+                return self.choice("reconsider",dict(query="",cursor="",open=[key]))
+            if n==11:
+                self.assertIn(key,prompt)
+                return self.choice(sources["result:1"],"Use the original measurement.")
+            self.assertEqual(body["observations"][-1]["value"],raw[:-2])
+            return self.choice("answer","Checked.")
+        self.provider.side_effect=choose
+        for steps in [2]*9+[1,1,1]:
+            result=Agent(self.f.path).run(goal=goal,steps=steps)
+            self.assertEqual(result["state"],"ready",result)
+        self.assertEqual(Agent(self.f.path).run(goal=goal,steps=1)["state"],"completed")
+        with self.a.store() as db:
+            self.assertIn(raw[:-1],agent_recall.exact_record(db,key)["text"])
+            self.assertIn("Check 1.",agent_recall.exact_record(db,agent_recall.work_observation_id(goal,0))["text"])
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],10)
+
     def test_pure_tool_model_switch_terminal_reflection_survives_restart(self):
         self.f.tools()
         goal=self.a.goal("Quartz length calculation.",text="Measure the Quartz input.",

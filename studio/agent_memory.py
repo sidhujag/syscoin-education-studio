@@ -6,6 +6,7 @@ remain in their own stores. Reconstruct detail from the identified source.
 """
 from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import zip_longest
 import json
 import math
 import re
@@ -2173,11 +2174,12 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
     return cards
 
 
-def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False):
+def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False, current_only=False):
     """Read the bounded, receipt-bound private lineage, never a saved prompt.
 
     Prior checkpoints bind their exact context. A just-paid decision's pin
     may be present at the active step before its outcome is checkpointed.
+    current_only keeps just that pin after verifying every earlier source.
     """
     from . import agent_local, agent_iterative
     memo = {} if memo is None else memo
@@ -2186,55 +2188,75 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         if not 0 <= end <= agent_iterative._MAX_STEPS:
             return None
         identity,actor = db.execute("SELECT identity,actor FROM person").fetchone()
-        receipts = {r["step"]:json.loads(r["receipt"]) for r in db.execute("""SELECT step,receipt
-                    FROM checkpoints WHERE goal=? AND phase='iterate' AND step<?""",(goal,end))}
-        saved = {n:receipt.get("memory_context") for n,receipt in receipts.items()}
+        staged = pending(db,agent_local.decision_key(identity,goal,step)) if active else None
+        if staged and not context_current(db,staged):
+            return None
+        expected = (staged or {}).get("iteration_context")
+        limit = ITERATION_CONTEXT_REFERENCES*end
         pins = {}
         sources = {k:{} for k in ("parents","notes","observations","local_records","recent","studio_reads")}
-        # Explicit operator evidence is a direct input, independent of the
-        # optional memory settings. Join its exact pins into the same receipt
-        # lineage so later recall/learning follows the original source.
-        for receipt in receipts.values():
-            for key,pin in receipt.get("provided_inputs",{}).items():
-                if not isinstance(pin,str) or sources["local_records"].get(key,pin)!=pin:
-                    return None
-                sources["local_records"][key]=pin
+        # Stream the ordered checks, skipping receipts with no relevant
+        # inputs. An actual checkpoint supersedes any pending step.
+        def checkpoints():
+            last = -1
+            for last,raw in db.execute("""SELECT step,receipt FROM checkpoints
+                    WHERE goal=? AND phase='iterate' AND step<? AND (step=? OR
+                    CASE WHEN json_valid(receipt) THEN json_type(receipt)!='object'
+                     OR json_type(receipt,'$.memory_context') IS NOT NULL
+                     OR json_type(receipt,'$.provided_inputs') IS NOT NULL ELSE 1 END)
+                    ORDER BY step""", (goal,end,step)):
+                receipt = json.loads(raw)
+                # Explicit answers are required even with optional memory off.
+                if not isinstance(receipt,dict) or not isinstance(receipt.get("provided_inputs",{}),dict):
+                    raise ValueError("Review the original checkpoint.")
+                for key,pin in receipt.get("provided_inputs",{}).items():
+                    if not isinstance(pin,str) or sources["local_records"].get(key,pin)!=pin:
+                        raise ValueError("Review the original operator input.")
+                    sources["local_records"][key]=pin
+                if receipt.get("provided_inputs") and sum(map(len,sources.values()))>limit:
+                    raise ValueError("Review the bounded decision context.")
+                if receipt.get("memory_context") is not None:
+                    yield last,receipt["memory_context"]
+            # Before checkpointing the paid step is bound by its pending
+            # reflection in the same transaction as the original inference.
+            if expected is not None and last != step:
+                yield step,expected
+
+        rows=()
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
-            for n,request,raw,retired in db.execute("""SELECT step,request,sources,retired FROM agent_iteration_context
-                         WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
-                if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n) or (retired and not _receipt_links):
-                    return None
-                source=json.loads(raw)
-                if (not {"parents","notes"}<=set(source)<=sources.keys() or
-                        not all(isinstance(v,dict) for v in source.values()) or
-                        sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES):
-                    return None
-                pin = _iteration_context_pin(db,goal,n,actor,request,source)
-                if n in saved and saved[n]!=pin or n not in saved and (not active or n!=step):
-                    return None
+            rows=db.execute("""SELECT x.step,x.request,x.sources,x.retired,r.digest,s.usage_ref
+                FROM agent_iteration_context x
+                LEFT JOIN agent_model_runs r ON r.actor=? AND r.request_id=x.request AND r.state='completed'
+                LEFT JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
+                    AND s.goal=x.goal AND s.task='iteration'
+                WHERE x.goal=? AND x.step<? ORDER BY x.step""",(actor,goal,end))
+        used=False
+        for check,row in zip_longest(checkpoints(),rows):
+            if not check or not row or row["usage_ref"] is None:
+                return None
+            n,pin=check
+            request=row["request"]
+            if (not 0 <= n < end or n!=row["step"] or request!=agent_local.decision_key(identity,goal,n)
+                    or row["retired"] and not _receipt_links):
+                return None
+            source=json.loads(row["sources"])
+            if (not {"parents","notes"}<=set(source)<=sources.keys() or
+                    not all(isinstance(v,dict) for v in source.values()) or
+                    sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES or
+                    _context_stamp(goal,n,request,row,source)!=pin):
+                return None
+            used=True
+            if not current_only or n==step:
                 pins[n]=pin
-                for category,known in sources.items():
-                    for k,v in source.get(category,{}).items():
-                        if known.get(k,v)!=v or not isinstance(v,dict if category=="observations" else str):
-                            return None
-                        known[k]=v
-        if any(pin is not None and pins.get(n)!=pin for n,pin in saved.items()):
-            return None
-        if active:
-            # The completed inference and its staged context share one writer.
-            # Before checkpointing, the pending reflection binds the expected
-            # source pin even if that row no longer exists. No sourceful
-            # corrected answer can recover as an unbound, source-free one.
-            staged=pending(db,agent_local.decision_key(identity,goal,step)) or {}
-            # A profile is a private input even when the turn read no cards.
-            # Use the same revision check as a direct or choice reply.
-            if staged and not context_current(db,staged):
+            for category,values in source.items():
+                known=sources[category]
+                for k,v in values.items():
+                    if known.get(k,v)!=v or not isinstance(v,dict if category=="observations" else str):
+                        return None
+                    known[k]=v
+            if sum(map(len,sources.values()))>limit:
                 return None
-            if staged.get("iteration_context")!=pins.get(step):
-                return None
-        if sum(map(len,sources.values()))>ITERATION_CONTEXT_REFERENCES*end:
-            return None
-        if active and pins and not settings(db):
+        if active and (expected!=pins.get(step) or used and not settings(db)):
             return None
         if _receipt_links:
             # Preserve receipt-authenticated links for retirement and the

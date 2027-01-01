@@ -118,6 +118,29 @@ class Loops(TestCase):
             self.assertFalse(attempt.eligible)
             self.assertEqual(len(attempt.costs),5)
 
+    def test_recent_input_survives_large_results_without_history(self):
+        tool=self.a.author(dict(name="shorten",purpose="Drop the final ASCII character.",
+            contract=dict(input="string",output="string"),
+            source=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (i32.sub (local.get 0) (i32.const 1))"),
+            tests=[dict(input="red",output="re"),dict(input="blue",output="blu")]),objective="Shorten")
+        self.assertTrue(tool["ok"],tool)
+        raw="Survey station. "*250
+        goal=self.goal(args=raw,steps=9)
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            n=self.provider.call_count
+            sources={v["source"]:k for k,v in body["methods"].items() if v["name"]=="shorten"}
+            if n==4:
+                self.assertNotIn("local_recall",[f["name"] for f in kw["functions"]])
+                self.assertNotIn("result:1",[v["source"] for v in body["observations"]])
+            if n<=4:
+                return self.response(sources[("input","result:1","result:3","result:1")[n-1]])
+            self.assertEqual(body["observations"][-1]["value"],raw[:-2])
+            return self.response("answer","Verified.")
+        self.provider.side_effect=choose
+        self.assertEqual(self.a.run(goal=goal,steps=9)["state"],"completed")
+        self.assertEqual(self.provider.call_count,5)
+
     def test_private_authoring_is_a_separate_resumable_choice(self):
         from studio import agent_wasm
         from tests.test_agent_authoring import program

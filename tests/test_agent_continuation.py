@@ -132,6 +132,46 @@ class Standing(TestCase):
         self.assertEqual(Agent(self.path).run(goal=goal),done)
         self.assertEqual(remaining,list(range(18,0,-1)))
 
+    def test_long_goal_rechecks_early_context_in_one_ordered_read(self):
+        from studio import agent_memory
+        self.grant(A,calls=48)
+        self.approve(steps=42)
+        self.a.memory(enabled=True)
+        self.a.memory(core=[self.a.remember("Review the fictional plan.")])
+        goal=self.a.goal("Check milestones on the fictional plan.")
+        self.provider.return_value=self.response("reconsider")
+        for count in (16,16,9):
+            self.assertEqual(Agent(self.path).run(goal=goal,steps=count)["state"],"ready")
+        with self.a.store(write=True) as db:
+            def check():
+                return agent_memory.iteration_context(db,goal,41,active=True,current_only=True)
+            queries=[]
+            db.set_trace_callback(queries.append)
+            try:
+                current=check()
+            finally:
+                db.set_trace_callback(None)
+            self.assertEqual(current["pins"],{})
+            self.assertEqual(sum("agent_model_steps" in sql for sql in queries),1)
+            full=agent_memory.iteration_context(db,goal,41)
+            self.assertEqual(len(full["pins"]),41)
+            self.assertEqual(current["cards"],full["cards"])
+            for sql in ("DELETE FROM agent_iteration_context WHERE goal=? AND step=0",
+                        "DELETE FROM checkpoints WHERE goal=? AND step=0",
+                        "UPDATE agent_iteration_context SET retired=1 WHERE goal=? AND step=0",
+                        "UPDATE agent_model_steps SET task='other' WHERE goal=?"):
+                db.execute("SAVEPOINT edit")
+                self.assertGreater(db.execute(sql,(goal,)).rowcount,0)
+                self.assertIsNone(check())
+                db.execute("ROLLBACK TO edit")
+                db.execute("RELEASE edit")
+                self.assertEqual(check(),current)
+        self.provider.return_value=self.response("answer","Done.")
+        done=Agent(self.path).run(goal=goal)
+        self.assertEqual(done["state"],"completed")
+        self.assertEqual(Agent(self.path).run(goal=goal),done)
+        self.assertEqual(self.provider.call_count,42)
+
     def test_smaller_goal_limit_survives_poll_boundary(self):
         self.approve(steps=18)
         goal = self.a.goal("A shorter review.",loop=dict(route=A,effort="low",steps=2,budget_micros=0))

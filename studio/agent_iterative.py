@@ -838,6 +838,29 @@ def _source(db, row, actor, cards, public=None):
     return values, observations, assets, observed_tools, created
 
 
+def _work_window(goal, observations, values, opened):
+    """Project recent work only. Always bind the full receipt chain separately."""
+    from . import agent_context, agent_memory, agent_recall
+    # Supplied evidence remains mandatory, even with private memory disabled.
+    fixed={i:item for i,item in enumerate(observations) if item.get("source_kind")=="provided_input"}
+    recent=((i,observations[i]) for i in reversed(range(len(observations))) if i not in fixed)
+    packed,omitted=agent_context.pack(recent,budget=agent_recall._BUDGET,
+                                      limit=agent_memory.RECENT_OBSERVATIONS,keep_first=True)
+    if not omitted:
+        return observations,values,None
+    fixed.update(packed)
+    rows=[fixed[i] for i in sorted(fixed)]
+    sources={"input",*(item["source"] for item in rows)}
+    # A large result can leave the text budget before its source leaves the
+    # recent window. Keep the exact local input selectable without a reread.
+    sources.update(item["source"] for item in observations[-agent_memory.RECENT_OBSERVATIONS:])
+    # Only actual results in this goal's selected exact page can re-enter
+    # the tool menu. Execute with the original typed value, never page text.
+    sources.update(f"result:{key[1]}" for item in opened
+                   if (key:=agent_recall._work_observation_key(item["id"])) and key[0]==goal)
+    return rows,{key:value for key,value in values.items() if key in sources},digest(rows)
+
+
 def _menu(row, cards, values, created=()):
     methods = {}
     # One capability per exact source. Search signals only bound the menu;
@@ -937,7 +960,7 @@ class Iterative(agent_local.Personal):
         if row["step"] >= config["steps"]:
             raise _Wait("held", "The total step allowance is exhausted.")
         from . import agent_memory
-        if agent_memory.iteration_context(db,self.goal,row["step"],active=True) is None:
+        if agent_memory.iteration_context(db,self.goal,row["step"],active=True,current_only=True) is None:
             raise _Wait("held","The original private reminder source changed. Start a new goal without that context.")
         return row, saved, config, routes
 
@@ -1105,6 +1128,15 @@ class Iterative(agent_local.Personal):
                 studio_menu = studio_turn.menu(db,row,config,studio_records,local_page=local_page)
             return studio_menu
 
+        # Bind the complete verified history and the exact view shown to the model.
+        source=digest(material)
+        total=len(observations)
+        if not public:
+            opened=memory_page["items"] if lookup and lookup.get("open") else ()
+            observations,values,window=_work_window(self.goal,observations,values,opened)
+            if window:
+                source=digest([source,window])
+
         if not saved["offer"]:
             pure = remaining >= 3 and not public and not config.get("local_attention")
             methods = _menu(row, cards, values, created) if pure else {}
@@ -1136,7 +1168,7 @@ class Iterative(agent_local.Personal):
                 # inference route. Never switch provider after a Studio choice.
                 prefs={}
             offer = dict(methods=methods, preferences=prefs, again=remaining >= (3 if public else 2),
-                         source=digest(material), step=row["step"])
+                         source=source, step=row["step"])
             if memory_page_pin is not None:
                 offer["history_page"]=memory_page_pin
             if standing:
@@ -1150,7 +1182,7 @@ class Iterative(agent_local.Personal):
                     offer["attention"]=pending
             db.execute("UPDATE agent_goal_loops SET offer=? WHERE goal=?",
                        (encode(offer), self.goal))
-        if (offer["step"] != row["step"] or offer["source"] != digest(material)
+        if (offer["step"] != row["step"] or offer["source"] != source
                 or any(r not in routes or e not in routes[r]["efforts"] for r, e in offer["preferences"].values())):
             raise _Wait("held", "The original decision inputs or permissions changed.")
         try:
@@ -1216,6 +1248,10 @@ class Iterative(agent_local.Personal):
             return dict(name=v["tool"]["name"],source=v["source"],purpose=v["purpose"],contract=v["contract"])
         prompt.update(observations=observations,remaining_steps=remaining,
                       methods={k:describe(v) for k,v in choices.methods.items() if not v.get("authoring")})
+        if total>len(observations):
+            prompt["older_observations"]=total-len(observations)
+            if choices.memory_history and not choices.local_ids:
+                prompt["result_lookup"]=f"To reuse an earlier pure result:N, open work:{self.goal}:N with local_recall."
         if studio_records:
             # The result projection is local to this private inference and
             # never part of the transferable checkpoint.
@@ -1636,10 +1672,9 @@ class Iterative(agent_local.Personal):
             public=agent_public_scope.scope(db,self.goal)
             if step.kind == "model":
                 from . import agent_memory
-                lineage=agent_memory.iteration_context(db,self.goal,row["step"],active=True)
-                if lineage is None:
-                    raise _Wait("held","The original private reminder source changed.")
-                if pin:=lineage["pins"].get(str(row["step"])):
+                # _current just matched the staged pin to this paid step
+                # under the same write transaction.
+                if pin:=(agent_memory.pending(db,step.key) or {}).get("iteration_context"):
                     usage=dict(usage,memory_context=pin)
                 if "standing" in config:
                     usage = dict(usage,standing=True)

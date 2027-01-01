@@ -13,6 +13,7 @@ again under a new request.
 import json
 
 from . import agent_store
+from .agent_core import POLL_STEPS
 from .agent_store import digest, encode
 
 ACTIONS = ("apps", "channels", "changes", "services")
@@ -803,7 +804,8 @@ class NativeReader:
         self.stopped=Event()
         self.records=[]
         self._delivery={}
-        self.limit=(config["steps"]-1)//2
+        # A live reader is one bounded turn, not a resumable private goal.
+        self.limit=(min(config["steps"],POLL_STEPS)-1)//2
 
     def close(self):
         self.stopped.set()

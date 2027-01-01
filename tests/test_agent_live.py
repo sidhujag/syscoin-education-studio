@@ -907,6 +907,34 @@ class NativeAcquisition(TestCase):
         self.assertTrue(call.current() and call.observer_current())
         call.settle({"seconds":1},final=True)
 
+    def test_long_approval_keeps_meet_reads_within_one_poll(self):
+        self.agent.continuation(dict(route=self.live.cfg.live_route,effort="low",steps=41,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        call=self.live.open("Meet")
+        self.live.outside(call.ticket,state="live",seconds=0,channel="Meet")
+        reader=call.native_reader()
+        self.assertIsNotNone(reader)
+        self.addCleanup(reader.close)
+        ids=set()
+        for i,name in enumerate(["catalog","inspect_app","inspect_operation"]+["search"]*4):
+            choice="catalog"
+            if i:
+                choice,=[v["id"] for v in result["choices"] if v["name"]==name and
+                         (name!="inspect_operation" or v["operation"]=="search")]
+            key=f"read-{i}"
+            result=reader.choose(choice,key,{"query":f"build {i}"} if name=="search" else None)
+            self.assertEqual(result["state"],"read",result)
+            reader.finish_delivery(key,True)
+            ids.add(key)
+        self.assertEqual(result["choices"],[])
+        self.assertEqual(reader.choose(choice,"extra",{"query":"another build"}),{"state":"unavailable"})
+        # A later response must still be able to prove all delivered results together.
+        self.assertEqual(len(reader.source_checks(reader.selected_results(ids))),4)
+        self.assertEqual(reader.current_results(ids),ids)
+        self.assertTrue(call.current() and call.observer_current())
+        self.assertEqual(self.agent.continuation()["steps"],41)
+        call.settle({"seconds":1},final=True)
+
     def test_private_fresh_search(self):
         self.exercise("Studio call",False)
 

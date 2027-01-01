@@ -142,8 +142,12 @@ With the [local runner](agent-tools.md#optional-webassembly-runner) installed, n
 A new compatible private personal goal automatically uses that allowance.
 The model can finish in natural text, call an offered tested pure tool, reconsider, choose
 another approved model, request clarification, stop, or pause and continue
-on a later eligible work poll. It sees the exact prior tool observations and
-a bounded previous decision note, not another route's hidden reasoning.
+on a later eligible work poll. Private work carries forward recent tool
+observations, any required inputs and a short note from the last decision.
+Earlier results keep their exact local references. With history enabled,
+the agent can reopen a result by its work ID and reuse the original value
+in the same goal. The worker still verifies every previous receipt and
+permission before continuing.
 The operator need not choose a workflow, number of calls or per-goal loop
 flag. Each worker poll advances a standing goal by up to 16 checkpoints.
 Ordinary goals still default to one checkpoint. A longer goal picks up from its

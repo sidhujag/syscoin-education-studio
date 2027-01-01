@@ -9430,3 +9430,45 @@ test("Public participant task directory native retained row allocation "+width,a
  console.log("PASS317_NATIVE_TASK_COLLISION",JSON.stringify({width,changed,collision}));
  assert.deepEqual(state.created,["div","strong","small","span","h3"],"Only existing profile and section heading are constructed");
 });
+for(const [width,height] of [[360,640],[820,640],[1180,760]])for(const mode of ["member removed from match","task added to match"])
+test("Pass333 Integrated mixed local member task result keyboard continuity "+[width,height,mode].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height,passiveDirectory:["Review Alpha member one","Review Beta member two","Review Alpha member three","Review Beta member four"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{fixture.info.tasks=Array.from({length:8},(_,i)=>({key:"task:"+i,title:"Review "+(i%2?"Alpha":"Beta")+" note "+i,state:"open",workers:["reader-0"],links:[]}));await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),members=list.locator("[data-anchor^=member]"),tasks=list.locator("[data-anchor^='task:']"),current=list.locator('[data-anchor="task:task:3"]');
+ await search.focus();await p.keyboard.insertText("review");assert.equal(await members.count(),4);assert.equal(await tasks.count(),8);
+ await p.evaluate(()=>window.pass333Rows=new Map([...document.querySelectorAll(".ph-list [data-anchor]")].map(e=>[e.dataset.anchor,e])));
+ await p.keyboard.insertText(" alpha");assert.equal(await members.count(),2);assert.equal(await tasks.count(),4);
+ const narrow=await p.evaluate(()=>({kept:[...document.querySelectorAll(".ph-list [data-anchor]")].every(e=>pass333Rows.get(e.dataset.anchor)===e),order:[...document.querySelectorAll(".ph-list [data-anchor]")].map(e=>e.dataset.anchor),selection:[document.activeElement.selectionStart,document.activeElement.selectionEnd],input:document.activeElement.matches('input[type="search"]')}));
+ assert.deepEqual(narrow,{kept:true,order:["member:reader-0","member:reader-2","task:task:1","task:task:3","task:task:5","task:task:7"],selection:[12,12],input:true});
+ for(let i=0;i<10&&!await current.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const sample=()=>current.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect;return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:at.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),label:e.textContent,same:e===pass333Rows.get(e.dataset.anchor)};});
+ await p.waitForTimeout(250);const geometry=()=>current.evaluate(async e=>{const {elementPlacement,fullyInReader,readerBounds}=await import("/ui.js"),p=e.closest(".ph-list"),at=elementPlacement(e);return {rect:at.rect.toJSON(),clip:at.clip,scroll:p.scrollTop,max:p.scrollHeight-p.clientHeight,reader:readerBounds(p),fullyInReader:fullyInReader(e,p)};});const before=await sample();const shapeBefore=await geometry();await p.evaluate(()=>{window.pass333Input=[];for(const type of ["wheel","touchmove","pointerdown","keydown","focusin"])document.querySelector(".ph-list").addEventListener(type,e=>{if(e.isTrusted)pass333Input.push({type,key:e.key||""});},true);});assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.same,JSON.stringify(before));
+ await p.evaluate(async mode=>{if(mode==="member removed from match")fixture.info.members[2].name="Review Beta member three";else fixture.info.tasks[2].title="Review Alpha note 2";await home.refresh();},mode);
+ await p.waitForTimeout(250);const after=await sample();console.log("PASS333_GEOMETRY",JSON.stringify({width,height,mode,before,after,shapeBefore,shapeAfter:await geometry(),input:await p.evaluate(()=>pass333Input)}));assert.deepEqual(await p.evaluate(()=>pass333Input),[]);assert.deepEqual(after,before);assert.equal(await members.count(),mode==="member removed from match"?1:2);assert.equal(await tasks.count(),mode==="member removed from match"?4:5);
+ const expected=mode==="member removed from match"?"task:task:1":"task:task:2";
+ await p.keyboard.press("Shift+Tab");assert.ok(await list.locator('[data-anchor="'+expected+'"]').evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.keyboard.press("Tab");await p.waitForTimeout(250);assert.deepEqual(await sample(),before);
+ for(let i=0;i<14&&!await search.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+ assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await search.inputValue(),"review alpha");await search.press("Control+a");await p.keyboard.press("Backspace");
+ assert.equal(await search.inputValue(),"");assert.equal(await tasks.count(),0);assert.equal(await members.count(),4);assert.ok(await list.locator('[data-anchor="tasks"]').isVisible());
+ const calls=await p.evaluate(()=>fixture.calls.map(c=>({op:c.op,body:c.body??null})));assert.deepEqual(calls,[{op:"channel-list",body:null}]);
+ console.log("PASS333_MIXED_DIRECTORY",JSON.stringify({width,height,mode,narrow,before,after,expected,calls}));
+});
+
+for(const [width,height] of [[360,640],[820,640]])test("Pass333 mixed directory trusted parked task reader survives sibling insertion "+width,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const p=await mount(t,width,"UTC",{height,mouse:true,passiveDirectory:["Review Alpha member one","Review Beta member two"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{fixture.info.tasks=Array.from({length:24},(_,i)=>({key:"task:"+i,title:"Review "+(i%2?"Alpha":"Beta")+" note "+i,state:"open",workers:["reader-0"],links:[]}));await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),current=list.locator('[data-anchor="task:task:3"]');
+ await search.focus();await p.keyboard.insertText("review alpha");
+ for(let i=0;i<10&&!await current.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ await current.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await p.waitForTimeout(250);assert.ok(await current.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e)?.full));
+ const exact=await current.elementHandle();
+ const g=()=>current.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect,port=e.closest(".ph-list");return {focus:e===document.activeElement,full:a.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clip:a.clip,scroll:port.scrollTop};});
+ const first=await g();await p.evaluate(()=>{window.trustedWheel=0;document.querySelector(".ph-list").addEventListener("wheel",event=>{if(event.isTrusted)trustedWheel++;});});
+ await wheelReader(p,list,600);const parked=await g();assert.ok(parked.focus&&!parked.full&&!parked.hit&&parked.bottom<parked.clip.top&&parked.scroll>first.scroll+200,JSON.stringify({first,parked}));
+ const marker=await list.evaluate(e=>{const b=e.getBoundingClientRect(),top=b.top+e.clientTop,bottom=top+e.clientHeight;return Array.from(e.querySelectorAll("[data-anchor^='task:']")).map(row=>({key:row.dataset.anchor,top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom})).find(r=>r.top>=top&&r.bottom<=bottom);});assert.ok(marker);
+ await p.evaluate(async()=>{fixture.info.tasks[2].title="Review Alpha note 2";await home.refresh();});
+ await p.waitForTimeout(250);const after=await g(),currentMarker=await list.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))}));
+ assert.ok(await p.evaluate(()=>trustedWheel>0));assert.ok(await exact.evaluate(e=>e.isConnected&&document.activeElement===e));assert.ok(after.focus&&!after.full&&!after.hit&&after.bottom<after.clip.top);assert.ok(currentMarker.hit&&Math.abs(currentMarker.top-marker.top)<=1,JSON.stringify({marker,currentMarker}));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ console.log("PASS333_TRUSTED_PARKED",JSON.stringify({width,height,first,parked,after,marker,currentMarker}));
+});

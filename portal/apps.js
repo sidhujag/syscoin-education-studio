@@ -254,7 +254,7 @@ function resultBody(result,choose,restoreDetails=false){
     if(full){
       // A summary can be a clipped copy of the full text. Keep a distinct
       // abstract, but don't make the reader wade through the same text twice.
-      if(!fields.body.replace(/\s+/g," ").trim().startsWith(summary.replace(/…$/,"")))
+      if(summary!==fields.body&&!fields.body.replace(/\s+/g," ").trim().startsWith(summary.replace(/…$/,"")))
         row.append(node("p","",summary));
       row.append(node("p","",fields.body));
       delete fields.body;

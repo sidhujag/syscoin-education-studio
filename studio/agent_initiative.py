@@ -357,7 +357,7 @@ def _notice_actions(row, actor, settled=(), *, oversee=False):
     """
     task = row.get("task",{})
     options = task.get("offers",{})
-    reviewers = None
+    reviewers = recipients = None
     for item in task.get("commitments",()):
         if item["member"]==actor:
             if _transferring(task,actor):
@@ -374,8 +374,11 @@ def _notice_actions(row, actor, settled=(), *, oversee=False):
         else:
             if oversee:
                 yield item.get("help_id",0),("reply",),None
-            if "useful" in options or "offer" in options:
-                yield item.get("interest",0),("offer",),item
+            if item.get("interest") and ("useful" in options or "offer" in options):
+                if recipients is None:
+                    recipients = set(options.get("offer",()))
+                # Interest stays visible even while a transfer prevents an offer.
+                yield item["interest"], ("offer",) if item["member"] in recipients else (), item
             if reviewers is None:
                 reviewers = _reviewable(options)
             if item["member"] in reviewers:
@@ -388,16 +391,29 @@ def _notice_actions(row, actor, settled=(), *, oversee=False):
         yield note["id"],steps,None
 
 
-def _decline_only(signal):
-    return digest([signal,"decline-only"])
+def _limited(signal):
+    return digest([signal,"limited"])
+
+
+def _decision_key(signal, available, seen):
+    """A read with fewer choices cannot settle a later, fully actionable decision."""
+    return signal if available or signal in seen else _limited(signal)
 
 
 def _invitation(scope, ticket, options, seen):
-    """A decision covers only choices that were available to the recipient."""
-    full = digest([scope,ticket])
-    if "accept" in options or full in seen:
-        return full
-    return _decline_only(full)
+    return _decision_key(digest([scope,ticket]), "accept" in options, seen)
+
+
+def _activity_keys(row, actor, seen, *, team, oversee, after=0):
+    for event, steps, recipient in _notice_actions(row,actor,seen,oversee=oversee):
+        if event<=after:
+            continue
+        key = _activity(event,team)
+        if recipient is not None:
+            key = _decision_key(key, bool(steps), seen)
+        elif "accept" in steps:
+            key = _decision_key(key, "accept" in row["task"]["offers"], seen)
+        yield key
 
 
 def _assignment(row, spec, invited, seen, recheck):
@@ -491,7 +507,7 @@ def _handled(packet, cfg, offered, proposal, decision):
                 remaining.add(signal)
                 if selected and decision=="stale" and step=="accept" and signal in offered:
                     # A stale acceptance already considered declining this offer.
-                    limited.append(_decline_only(signal))
+                    limited.append(_limited(signal))
             if steps==_REVIEW and (delivery:=_delivery(recipient,team)):
                 remaining.add(delivery)
     return [key for key in offered if key not in remaining]+limited
@@ -505,15 +521,16 @@ def _pending_help(row, seen, *, team, oversee):
 
 
 def _pending_reviews(row, seen, *, team, after=0):
-    """Only unconsidered submissions with a current signed review action."""
-    task=row["task"]
-    commitments=task["commitments"]
-    if isinstance(commitments,(list,tuple)) and not commitments:
-        return set()
-    reviewers=_reviewable(task["offers"])
-    return {i["member"] for i in commitments if i["member"] in reviewers
-            and ((i.get("submission",0)>after and _activity(i["submission"],team) not in seen)
-                or ((delivery:=_delivery(i,team)) and delivery not in seen))}
+    """Prioritize unanswered notices for members with a current signed action."""
+    pending = set()
+    for event, steps, item in _notice_actions(row,None):
+        if not steps or item is None:
+            continue
+        delivery = _delivery(item,team) if steps==_REVIEW else None
+        if ((event>after and _activity(event,team) not in seen) or
+                (delivery and delivery not in seen)):
+            pending.add(item["member"])
+    return pending
 
 
 def _review(row, actor, seen, *, oversee):
@@ -533,17 +550,18 @@ def _review(row, actor, seen, *, oversee):
     if not task["offers"] and not task.get("reply"):
         return None
     if oversee:
-        signals = [("opening",row["id"])] if row["actor"]!=actor else []
         displayed = dict(row,task=dict(row["task"],commitments=task["commitments"]))
-        signals.extend(("activity",i) for i in _notices(displayed,actor,oversee=True) if i)
-        signals.extend(("delivery",i["output"]) for i in task["commitments"]
+        signals = set(_activity_keys(displayed,actor,seen,team=True,oversee=True))
+        if row["actor"]!=actor:
+            signals.add(digest(["team",("opening",row["id"])]))
+        signals.update(_delivery(i,True) for i in task["commitments"]
                        if i["output"] and i["member"]!=actor)
     else:
         # Only the curator's exact outstanding question belongs to a private
         # author response, not other people's ordinary work updates.
         note = task.get("curation")
-        signals = [("activity",note["id"])] if note and "answer" in task["offers"] else []
-    pending = sorted({digest(["team",signal]) for signal in signals}-seen)
+        signals = {_activity(note["id"],True)} if note and "answer" in task["offers"] else set()
+    pending = sorted(signals-seen)
     if pending:
         return task,pending
 
@@ -631,16 +649,10 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
     def unseen(card):
-        pending = {_activity(i,False) for i in _notices(card,actor,reviewed,oversee=spec.get("oversee",False)) if i>seen}
+        pending = set(_activity_keys(card,actor,reviewed,team=False,after=seen,
+                                     oversee=spec.get("oversee",False)))
         task = card.get("task",{})
         options = task.get("offers",{})
-        if pending and "decline" in options:
-            # Who can accept may change while the public card stays claimed.
-            ticket = next((i.get("offer_id") for i in task["commitments"]
-                           if i["member"]==actor and i["state"]=="offered"),None)
-            if ticket and (key:=_activity(ticket,False)) in pending:
-                pending.remove(key)
-                pending.add(_invitation("public",ticket,options,reviewed))
         reviewers = _reviewable(options)
         if reviewers:
             pending.update(key for i in task["commitments"] if i["member"]!=actor
@@ -1307,8 +1319,12 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 from . import agent_assignment
                 agent_assignment.hold(db,agent,run,"The original assigned work is no longer active.")
             agent_memory.commit(db,key,now,accepted=False)
-            completed = receipt["state"]=="completed"
-            if (public and completed and not separate and decision!="local" or exhausted) and _has_checks(db):
+            proposal=receipt.get("proposal") or {}
+            action=proposal.get("action","")
+            # Only a posted choice or deliberate pass supersedes a future board check.
+            # Suppressed proposals also report "skip" without reaching the board.
+            decided = decision=="posted" or decision=="skip" and action=="skip"
+            if (public and decided or result_check or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
             if not exhausted:
                 if result_check:
@@ -1317,16 +1333,14 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     _install_checks(db)
                     _followup(db,operation,run,0,None,purpose=receipt["proposal"]["title"].strip(),
                               **result_check)
-                elif revisit and decision in ("posted","skip"):
-                    _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
-            # A local-only turn consumed its budget and saw the ordinary
-            # board, but did not settle a single offered decision.
-            proposal=receipt.get("proposal") or {}
-            action=proposal.get("action","")
+                elif revisit and decided:
+                    _schedule(db,operation,run,proposal,posted,undertaking)
             # A deliberate skip considers the page. A restriction applies to one exact target.
             reviews = [stamp for target,stamp in run.get("review",{}).items()
                        if decision=="skip" and action=="skip"
                        or decision in ("restricted","revoked") and action==target]
+            # A local-only turn consumed its budget and saw the ordinary
+            # board, but did not settle a single offered decision.
             stamps = [] if separate or decision=="local" else [*reviews,*run.get("stamps",{}).get("reviews",())]
             if stamps and "review" not in run:
                 stamps=_handled(packet,cfg,stamps,proposal,decision)
@@ -1336,7 +1350,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             if assignment and (decision in ("stale","failed","invalid") or decision=="skip" and action!="skip"):
                 stamps=[s for s in stamps if s!=assignment]
                 if decision=="stale" and action.startswith("accept_"):
-                    stamps.append(_decline_only(assignment))
+                    stamps.append(_limited(assignment))
             # Only an acknowledged undertaking or explicitly requested
             # continuation under this approval can rearm the exact event.
             if undertaking:

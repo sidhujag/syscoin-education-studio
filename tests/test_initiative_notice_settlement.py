@@ -66,6 +66,32 @@ class BoardNotices(TestCase):
         with patch.object(initiative.ai, "infer", side_effect=choose):
             return initiative.idle(self.agent)
 
+    def test_cancelled_transfer_restores_public_interest(self):
+        self._cancelled_transfer(False)
+
+    def test_cancelled_transfer_restores_team_interest(self):
+        self._cancelled_transfer(True)
+
+    def _cancelled_transfer(self,team):
+        worker=dict(member="ben",state="working",at=2,output=0)
+        interest=dict(member="dan",state="interested",at=3,interest=3,output=0)
+        task=self.add(team=team,commitments=[
+            dict(member="ann",state="working",at=1,help_id=1,output=0),worker,
+            dict(interest,state="offered",offer_id=4,from_member="ben",at=4),
+            dict(member="cal",state="submitted",at=6,submission=6,output=0)],
+            offers=dict(offer=["eli"],changes=["cal"],approve=["cal"]))
+        self.assertEqual(self.wake("reply_1","Help for Ann"),"ready")
+        self.assertEqual(self.wake(),"ready")  # skip the outstanding review
+        self.assertEqual(self.wake(),"waiting")
+        # The sender withdrew. Only now can the manager invite Dan.
+        worker.update(state="declined",at=7)
+        task["commitments"][2]=interest
+        task["offers"]["offer"].append("dan")
+        task.update(stamp="new")
+        self.assertEqual(self.wake("offer_1","dan"),"ready")
+        self.assertEqual(self.writes,[(1,"Help for Ann"),(1,"offer")])
+        self.assertEqual(self.wake(),"waiting")
+
     def test_stale_team_answer_rechecks_the_current_question(self):
         task = self.add(team=True, author="me", offers={"answer":[""]},
             curation=dict(id=7, step="question", actor="manager"))
@@ -363,26 +389,74 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(self.wake(), "waiting")
         self.assertEqual(self.model.call_count, 2)
 
-    def test_private_attempt_leaves_a_future_public_check_due_once(self):
-        from studio import agent_local
-
+    def start_check(self, calls=4):
         initiative.status(self.agent, "test", stop=True)
         with self.agent.store(write=True) as db:
             initiative._save(db, "check", dict(member="me", grant="board", goal="build",
-                objective="Check the build", focus="Read the log", oversee=True, calls=4,
+                objective="Check the build", focus="Read the log", oversee=True, calls=calls,
                 allow_paid=False, link=["workspace","slot"], revisit=True))
         check = ("schedule_revisit", dict(minutes=30, purpose="Check the log again"))
         self.assertEqual(self.wake(check), "ready")
         due = initiative.status(self.agent, "check")["revisit_at"]
         self.assertEqual(due, 1800001800)
-        self.add(offers={"useful":[""]})
-        self.assertEqual(self.wake(("schedule_reminder", {})), "ready")
+        return self.add(offers={"useful":[""]}), due
+
+    def check_due_once(self, due):
+        from studio import agent_local
+
         self.assertEqual(initiative.status(self.agent, "check")["revisit_at"], due)
         self.assertEqual(self.wake(), "waiting")
         with patch.object(agent_local, "now", return_value=due):
             self.assertEqual(self.wake(), "ready")
             self.assertEqual(self.wake(), "waiting")
         self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.writes)
+
+    def test_private_attempt_leaves_a_future_public_check_due_once(self):
+        _,due = self.start_check()
+        self.assertEqual(self.wake(("schedule_reminder", {})), "ready")
+        self.check_due_once(due)
+
+    def test_valid_private_timer_leaves_a_future_public_check_due_once(self):
+        _,due = self.start_check()
+        self.assertEqual(self.wake(self.timer()), "ready")
+        self.assertEqual(initiative.status(self.agent, "check")["last"], "local")
+        self.check_due_once(due)
+
+    def test_invalid_recipient_preserves_future_public_check(self):
+        _,due = self.start_check()
+        action = dict(choice="useful_1", title="Unlisted", text="Checked.", revisit=None)
+        self.assertEqual(self.wake(("board_action", action)), "ready")
+        self.assertEqual(initiative.status(self.agent, "check")["last"], "invalid")
+        self.check_due_once(due)
+
+    def test_stale_action_preserves_future_public_check(self):
+        task,due = self.start_check()
+        def changed(*args, **kwargs):
+            task["stamp"] = "changed during decision"
+            return self.model.return_value
+        self.model.side_effect = changed
+        action = dict(choice="useful_1", title="", text="Checked.", revisit=None)
+        self.assertEqual(self.wake(("board_action", action)), "ready")
+        self.model.side_effect = None
+        self.assertEqual(initiative.status(self.agent, "check")["last"], "stale")
+        self.check_due_once(due)
+
+    def test_suppressed_action_is_not_a_deliberate_pass(self):
+        _,due = self.start_check()
+        self.enterContext(patch.object(initiative.agent_memory, "advice", return_value="Private guidance"))
+        action = dict(choice="reply_1", title="From notes", text="Private guidance", revisit=None)
+        self.assertEqual(self.wake(("board_action", action)), "ready")
+        self.assertEqual(initiative.status(self.agent, "check")["last"], "skip")
+        self.check_due_once(due)
+
+    def test_invalid_last_action_cannot_extend_the_allowance(self):
+        self.start_check(calls=2)
+        action = dict(choice="useful_1", title="Unlisted", text="Checked.", revisit=None)
+        self.assertEqual(self.wake(("board_action", action)), "completed")
+        self.assertEqual(initiative.status(self.agent, "check")["revisit_at"], 0)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
         self.assertFalse(self.writes)
 
     def test_private_turns_cannot_extend_the_board_limit(self):
@@ -411,26 +485,14 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(self.model.call_count, 4)
 
     def test_failed_public_response_cannot_replace_an_existing_check(self):
-        from studio import agent_local, agent_models
+        from studio import agent_models
         from studio.agent import Agent
 
-        initiative.status(self.agent, "test", stop=True)
-        with self.agent.store(write=True) as db:
-            initiative._save(db, "check", dict(member="me", grant="board", goal="build",
-                objective="Check the build", focus="Read the log", oversee=True, calls=4,
-                allow_paid=False, link=["workspace","slot"], revisit=True))
-        self.assertEqual(self.wake(("schedule_revisit", dict(minutes=30, purpose="Check the log again"))), "ready")
-        self.add(offers={"useful":[""]})
+        _,due = self.start_check()
         self.model.return_value = agent_models.NativeTurn(""), (30,8)
         self.assertEqual(initiative.idle(Agent(self.path)), "ready")
-        status = initiative.status(self.agent, "check")
-        self.assertEqual((status["last"], status["revisit_at"]), ("failed", 1800001800))
-        self.assertEqual(self.wake(), "waiting")
-        with patch.object(agent_local, "now", return_value=status["revisit_at"]):
-            self.assertEqual(self.wake(), "ready")
-            self.assertEqual(self.wake(), "waiting")
-        self.assertEqual(self.model.call_count, 3)
-        self.assertFalse(self.writes)
+        self.assertEqual(initiative.status(self.agent, "check")["last"], "failed")
+        self.check_due_once(due)
 
     def resource_pair(self):
         self.notice.return_value = dict(offered={"event:3":"use","grant:5":"cpu"},
@@ -464,3 +526,24 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(set(tools["restrict_resource"]["target"]["enum"]), {"event:3","grant:5"})
         self.assertEqual(self.wake(), "ready")
         self.assertEqual(self.wake(), "waiting")
+
+    def test_older_eligible_interests_reach_both_review_pages(self):
+        import json
+        names = [f"worker-{i}" for i in range(6)]
+        for team, start in ((True,10),(False,20)):
+            items = [dict(member=name,state="interested",at=i+1,interest=start+i,output=0)
+                     for i,name in enumerate(names)]
+            # An old expression of interest can outlive eligibility for an offer.
+            items.append(dict(member="former",state="declined",at=0,interest=start+6,output=0))
+            items.append(dict(member="author",state="submitted",at=9,submission=start+7,output=0))
+            self.add(team=team,commitments=items,
+                     offers=dict(offer=names,changes=["author"],approve=["author"]))
+        shown = {1:set(),2:set()}
+        for _ in range(4):
+            self.assertEqual(self.wake(), "ready")
+            card, = json.loads(self.model.call_args.args[1])["records"]
+            self.assertEqual(card["task"]["offers"]["approve"], ["author"])
+            shown[card["id"]].update(item["member"] for item in card["task"]["commitments"])
+        self.assertEqual(shown, {key:set(names)|{"author"} for key in shown})
+        self.assertEqual(self.wake(), "waiting")
+        self.assertFalse(self.writes)

@@ -74883,3 +74883,147 @@ test("Knowledge filters native focus preserves label ink "+[width,height,scale,d
  for(const kind of ["writing","tool",""]){await p.keyboard.press("Shift+Tab");await p.waitForTimeout(100);assert.ok(await filter(kind).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));}
  assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
+
+// Passive History: nonempty groups created during one second are ordered by
+// latest event ID within that creation-second tie. The actual briefing
+// projection omits the sort ID; only emitted read-only fields are modeled.
+for(const width of [390,1180])for(const size of [2,18])for(const mode of ["stationary survivor","shifted survivor"])
+test("Pass592 mounted passive History exact tied reorder "+[width,size,mode].join(" "),async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});
+ Object.assign(user,{briefing:true,conversations:false});
+ const row=(id,created_at)=>({thread:"group:"+id,preview:"Ordinary reading "+id,created_at,title:"Reference group "+id,
+  revision:1,unread:0,stale:false,archived:false,concluded:false});
+ // The strictly newer creation date leaves the leading row stationary;
+ // the rest are a legal equal-time nonempty cohort of positive group IDs.
+ const stationary=row(size+1,now-29),cohort=Array.from({length:size},(_,i)=>row(size-i,now-30));
+ const initial=[stationary,...cohort];let data={items:[],retired:[],threads:initial,more_threads:false,thread_page:1,more_projects:false,stale_groups:0,archived_groups:0};
+ handlers.briefing=()=>data;const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=()=>{throw Error("Unexpected conversation history read")};handlers.conversation=()=>{throw Error("Unexpected conversation read")};
+ await p.setViewportSize({width,height:480});await open("/#activity");await pauseAfterSetup(p);await enterHistory(p);
+ const list=p.locator("#conversations"),rows=list.locator(":scope > [data-thread]");await rows.first().waitFor();
+ while(await rows.count()<initial.length){const more=p.locator('#chat-more[data-older="false"]');await more.waitFor();await more.press("Enter");}
+ assert.equal(await rows.count(),initial.length);assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>e.dataset.thread)),initial.map(r=>r.thread));
+ const target=mode==="stationary survivor"?stationary:cohort[Math.floor((size-1)/2)],selected=list.locator('[data-thread="'+target.thread+'"]'),preview=selected.locator(".copy small").first();
+ await selected.focus();await selected.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const exact=await selected.elementHandle();assert.ok(exact);const exactPreview=await preview.elementHandle();assert.ok(exactPreview);
+ const before=await exact.evaluate(e=>{const box=e.closest("#chat-history"),r=e.getBoundingClientRect(),d=box.getBoundingClientRect(),preview=e.querySelector(".copy small"),text=preview.firstChild;
+  const selection=getSelection();selection.setBaseAndExtent(text,text.data.length,text,0);
+  window.pass592History={prior:[...e.parentElement.children],held:e,preview,text,selection:{anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset},created:[],mutations:[]};
+  const create=document.createElement;document.createElement=function(...args){const n=create.apply(this,args);pass592History.created.push(n);return n;};
+  new MutationObserver(rs=>pass592History.mutations.push(...rs.map(m=>({type:m.type,added:m.addedNodes.length,removed:m.removedNodes.length})))).observe(e.parentElement,{childList:true,subtree:true,characterData:true});
+  return {focus:e===document.activeElement,top:r.top-d.top,bottom:r.bottom-d.top,scroll:box.scrollTop,max:box.scrollHeight-box.clientHeight,
+   full:r.top>=d.top&&r.bottom<=d.bottom&&r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),copy:selection.toString(),backward:selection.anchorOffset>selection.focusOffset};
+ });
+ assert.ok(before.focus&&before.full&&before.hit&&before.backward&&before.copy===target.preview,JSON.stringify(before));
+ const sample=()=>p.evaluate(()=>{const old=pass592History,box=document.getElementById("chat-history"),list=document.getElementById("conversations"),current=[...list.children],e=current.find(n=>n.dataset.thread===old.held.dataset.thread),r=e.getBoundingClientRect(),d=box.getBoundingClientRect(),s=getSelection(),p=e.querySelector(".copy small"),made=old.created.filter(n=>n.matches?.(".lineitem[data-thread]"));
+  return {order:current.map(n=>n.dataset.thread),retained:current.map(n=>old.prior.includes(n)),rows:made.length,elements:old.created.filter(n=>made.some(row=>row.contains(n))).length,
+   mutations:old.mutations.length,focus:e===document.activeElement,focusExact:old.held===document.activeElement,held:old.held.isConnected&&old.held===e,
+   preview:old.preview.isConnected&&old.preview===p,text:old.text.isConnected&&old.text===p.firstChild,
+   endpoints:s.anchorNode===old.selection.anchor&&s.focusNode===old.selection.focus&&s.anchorOffset===old.selection.a&&s.focusOffset===old.selection.f,copy:s.toString(),
+   top:r.top-d.top,scroll:box.scrollTop,max:box.scrollHeight-box.clientHeight,full:r.top>=d.top&&r.bottom<=d.bottom&&r.top>=0&&r.bottom<=innerHeight,
+   hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ const count=reads.filter(op=>op==="briefing").length;data={...data,threads:initial.map(r=>({...r}))};await passiveBriefingTick(p);
+ const equal=await sample();assert.ok(equal.rows===0&&equal.elements===0&&equal.mutations===0&&equal.retained.every(Boolean)&&equal.focusExact&&equal.endpoints&&equal.copy===before.copy,JSON.stringify(equal));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);await p.evaluate(()=>{pass592History.created.length=pass592History.mutations.length=0;});
+ const changed={...cohort.at(-1),preview:"Updated reading "+cohort.at(-1).thread.slice(6),unread:1},next=[stationary,changed,...cohort.slice(0,-1)];
+ data={...data,threads:next};await passiveBriefingTick(p);await list.locator('[data-thread="'+changed.thread+'"]').getByText(changed.preview,{exact:true}).waitFor();
+ const after=await sample(),exactFocus=await exact.evaluate(e=>e.isConnected&&e===document.activeElement),exactText=await exactPreview.evaluate(e=>e.isConnected&&e.firstChild===pass592History.text);
+ console.log("PASS592_HISTORY_MOUNTED",JSON.stringify({width,size,mode,before,equal,after,exactFocus,exactText}));
+ assert.deepEqual(after.order,next.map(r=>r.thread));assert.equal(reads.filter(op=>op==="briefing").length,count+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assert.equal(after.rows,1);assert.equal(after.elements,6);assert.deepEqual(after.retained,[true,false,...cohort.slice(0,-1).map(()=>true)]);
+ assert.ok(exactFocus&&exactText&&after.focus&&after.focusExact&&after.held&&after.preview&&after.text&&after.endpoints&&after.copy===before.copy&&after.full&&after.hit,JSON.stringify(after));
+ // Preserve the prior exact row's relative reading position, allowing only
+ // the actual scroll range clamp when a short page cannot reach that anchor.
+ const needed=Math.min(after.max,Math.max(0,after.scroll+after.top-before.top));assert.ok(Math.abs(after.scroll-needed)<=1,JSON.stringify({before,after,needed}));
+});
+
+// Native read-only cross-row selection: a passive tied-time reorder may keep
+// both endpoint nodes while its interior passage changes. The selected Text
+// and direction are actual browser state; no clipboard write or row action.
+for(const width of [390,1180])for(const backward of [false,true])for(const mode of ["interior moved out","interior entered","changed endpoint","unchanged consecutive","outside","newer selection"])
+test("Pass592 History native selected contribution "+[width,backward,mode].join(" "),async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});Object.assign(user,{briefing:true,conversations:false});
+ const row=(id,created_at)=>({thread:"group:"+id,preview:"Ordinary reading "+id,created_at,title:"Reference group "+id,
+  revision:1,unread:0,stale:false,archived:false,concluded:false});
+ const stationary=row(6,now-29),cohort=[5,4,3,2,1].map(id=>row(id,now-30)),initial=[stationary,...cohort];
+ let data={items:[],retired:[],threads:initial,more_threads:false,thread_page:1,more_projects:false,stale_groups:0,archived_groups:0};
+ handlers.briefing=()=>data;const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=()=>{throw Error("Unexpected conversation history read")};handlers.conversation=()=>{throw Error("Unexpected conversation read")};
+ await p.setViewportSize({width,height:640});await open("/#activity");await pauseAfterSetup(p);await enterHistory(p);
+ const list=p.locator("#conversations"),current=id=>list.locator('[data-thread="group:'+id+'"]');await current(1).waitFor();
+ assert.deepEqual(await list.locator(":scope > [data-thread]").evaluateAll(els=>els.map(e=>e.dataset.thread)),initial.map(r=>r.thread));
+ const [first,last,changed,focused]=mode==="interior moved out"?[5,2,4,5]:mode==="interior entered"?[6,4,1,6]:
+  mode==="changed endpoint"?[4,2,4,6]:mode==="unchanged consecutive"?[5,4,1,5]:mode==="outside"?[6,6,1,6]:[5,3,4,5];
+ await current(focused).focus();const focus=await current(focused).elementHandle();assert.ok(await focus.evaluate(e=>e===document.activeElement));
+ async function select(a,b,outside=false){return p.evaluate(({a,b,backward,outside})=>{
+  const get=id=>document.querySelector('#conversations [data-thread="group:'+id+'"] .copy small').firstChild;
+  const start=outside?document.querySelector("#work-history-title").firstChild:get(a),end=outside?start:get(b),s=getSelection(),lo=2,hi=end.data.length-2;
+  if(backward)s.setBaseAndExtent(end,hi,start,lo);else s.setBaseAndExtent(start,lo,end,hi);
+  window.pass592NativeSelection={anchor:s.anchorNode,a:s.anchorOffset,focus:s.focusNode,f:s.focusOffset,copy:s.toString()};
+  return {copy:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,direction:s.anchorNode=== (backward?end:start)&&s.anchorOffset===(backward?hi:lo)};
+ },{a,b,backward,outside});}
+ let before=await select(first,last,mode==="outside");assert.ok(before.range===1&&!before.collapsed&&before.direction&&before.copy.length>4,JSON.stringify(before));
+ if(mode==="interior moved out"||mode==="changed endpoint")assert.ok(before.copy.includes("Reference group 3"),before.copy);
+ if(mode==="interior entered")assert.ok(before.copy.includes("Reference group 5")&&!before.copy.includes("Reference group 1"),before.copy);
+ const oldFocus=focus,count=reads.filter(op=>op==="briefing").length,change={...cohort.find(r=>r.thread==="group:"+changed),preview:"Updated reading "+changed,unread:1};
+ data={...data,threads:[stationary,change,...cohort.filter(r=>r.thread!==change.thread)]};
+ let newestFocus=oldFocus;
+ if(mode==="newer selection"){
+  const started=Promise.withResolvers(),pending=Promise.withResolvers();handlers.briefing=()=>{started.resolve();return pending.promise;};
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"),tick=p.clock.fastForward(16000);
+  await started.promise;await current(2).focus();newestFocus=await current(2).elementHandle();before=await select(2,2);
+  assert.ok(before.range===1&&!before.collapsed&&before.direction&&before.copy.length>4,JSON.stringify(before));
+  pending.resolve(data);await tick;await (await response).finished();await p.clock.fastForward(100);handlers.briefing=()=>data;
+ }else await passiveBriefingTick(p);
+ await current(changed).getByText(change.preview,{exact:true}).waitFor();
+ const after=await p.evaluate(()=>{const old=pass592NativeSelection,s=getSelection();return {copy:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,
+  exact:s.anchorNode===old.anchor&&s.anchorOffset===old.a&&s.focusNode===old.focus&&s.focusOffset===old.f,
+  connected:old.anchor.isConnected&&old.focus.isConnected,order:[...document.querySelectorAll("#conversations > [data-thread]")].map(e=>e.dataset.thread)};});
+ const exactFocus=await newestFocus.evaluate(e=>e.isConnected&&e===document.activeElement);
+ console.log("PASS592_HISTORY_SELECTED_CONTRIBUTION",JSON.stringify({width,backward,mode,before,after,exactFocus}));
+ assert.deepEqual(after.order,data.threads.map(r=>r.thread));assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);assert.ok(exactFocus);
+ if(["interior moved out","interior entered","changed endpoint"].includes(mode))assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
+ else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.connected&&after.copy===before.copy,JSON.stringify(after));
+});
+
+// The exact History page can remain equal while the accepted workspace clock
+// changes one embedded date caption. An unchanged native passage outside
+// that caption must survive; a passage that copied its old age must retire.
+for(const width of [390,1180])for(const backward of [false,true])for(const focusKind of ["Close","filter"])
+for(const mode of ["changed age inside","changed age outside"])
+test("Pass592 History selected clock-only passage "+[width,backward,focusKind,mode].join(" "),async t=>{
+ const {p,clock,threads,handlers,reads,posts}=await passiveCurrentBriefing(t,width);
+ const row=(id,created_at)=>({thread:"group:"+id,preview:"Ordinary reading "+id,created_at,title:"Reference group "+id,
+  revision:1,unread:0,stale:false,archived:false,concluded:false});
+ threads.splice(0,threads.length,row(3,now-20),row(2,now-59),row(1,now-100));
+ handlers.messages=()=>{throw Error("Unexpected conversation history read")};handlers.conversation=()=>{throw Error("Unexpected conversation read")};
+ await passiveBriefingTick(p);await enterHistory(p);await p.setViewportSize({width,height:640});
+ const list=p.locator("#conversations"),rows=list.locator(":scope > [data-thread]"),stamp=id=>list.locator('[data-thread="group:'+id+'"] > small');
+ await stamp(2).filter({hasText:"Just now"}).waitFor();assert.equal(await rows.count(),3);assert.deepEqual(await Promise.all([3,2,1].map(id=>stamp(id).textContent())),["Just now","Just now","1m ago"]);
+ const target=focusKind==="Close"?p.locator("#history-close"):p.locator('#chat-filter [data-kind=""]');await target.focus();const focus=await target.elementHandle();assert.ok(focus&&await focus.evaluate(e=>e===document.activeElement));
+ const before=await list.evaluate((el,{mode,backward})=>{
+  const get=id=>el.querySelector('[data-thread="group:'+id+'"] .copy small').firstChild,start=get(3),end=get(mode==="changed age inside"?1:2),s=getSelection();
+  if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+  window.pass592Age={rows:[...el.children],anchor:s.anchorNode,a:s.anchorOffset,focus:s.focusNode,f:s.focusOffset,copy:s.toString(),guardQueries:0,mutations:[]};
+  const native=document.getSelection;document.getSelection=function(...args){if(new Error().stack?.includes("historyReadingGuard"))pass592Age.guardQueries++;return native.apply(this,args);};
+  new MutationObserver(rs=>pass592Age.mutations.push(...rs.map(r=>({type:r.type,target:r.target.parentElement?.dataset.thread||r.target.closest?.('[data-thread]')?.dataset.thread||null})))).observe(el,{childList:true,subtree:true,characterData:true});
+  return {copy:s.toString(),direction:s.anchorNode===(backward?end:start),range:s.rangeCount,collapsed:s.isCollapsed};
+ },{mode,backward});
+ assert.ok(before.copy&&before.direction&&before.range===1&&!before.collapsed,JSON.stringify(before));assert.ok(await focus.evaluate(e=>e===document.activeElement));
+ if(mode==="changed age inside")assert.ok(before.copy.includes("Reference group 2")&&before.copy.includes("Reference group 1"));
+ else assert.ok(before.copy.includes("Reference group 2")&&!before.copy.includes("Reference group 1"));
+ const sample=()=>list.evaluate(el=>{const old=pass592Age,s=getSelection();return {copy:s.toString(),collapsed:s.isCollapsed,range:s.rangeCount,
+  exact:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,rows:[...el.children].every((e,i)=>e===old.rows[i]),
+  guardQueries:old.guardQueries,mutations:old.mutations,ages:[...el.children].map(e=>e.lastElementChild.textContent)};});
+ const count=reads.filter(op=>op==="briefing").length;await passiveBriefingTick(p);const equal=await sample();
+ assert.ok(equal.exact&&equal.copy===before.copy&&equal.rows&&equal.guardQueries===0&&equal.mutations.length===0,JSON.stringify(equal));
+ clock.now=now+5;await passiveBriefingTick(p);await stamp(2).filter({hasText:"1m ago"}).waitFor();
+ const after=await sample(),exactFocus=await focus.evaluate(e=>e.isConnected&&e===document.activeElement);
+ console.log("PASS592_HISTORY_AGE_SELECTION",JSON.stringify({width,backward,focusKind,mode,before,equal,after,exactFocus}));
+ assert.deepEqual(after.ages,["Just now","1m ago","1m ago"]);assert.ok(after.rows&&exactFocus);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="changed age inside")assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
+ else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
+});

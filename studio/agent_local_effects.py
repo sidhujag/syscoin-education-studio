@@ -32,6 +32,16 @@ def for_step(db, usage):
     return {}
 
 
+def settle_position(db,proposal,name,at):
+    """Order a local result when it settles, including a rejected staged edit."""
+    from .agent_store import observation_position
+    position=observation_position(db)
+    for attempt in proposal.get("own_requests",()):
+        if attempt["name"]==name:
+            attempt.update(position=position,at=at)
+    return position
+
+
 def record(db, actor, request, call, name, result, *, at, source, origins):
     """Record one exact completed local effect in the same writer as its action."""
     if (source not in SOURCES or type(at) is not int or not isinstance(origins,dict)
@@ -54,11 +64,7 @@ def record(db, actor, request, call, name, result, *, at, source, origins):
             if prior["name"]!=name or prior["result"]!=result or prior["source"]!=source:
                 raise ValueError("The original local tool result changed.")
             return
-    from .agent_store import observation_position
-    position=observation_position(db)
-    for attempt in proposal.get("own_requests",()):
-        if attempt["name"]==name:
-            attempt["position"]=position
+    position=settle_position(db,proposal,name,at)
     effects.append(dict(key=key,name=name,result=result,at=at,source=source,origins=origins,position=position))
     db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                (encode(proposal),actor,request))

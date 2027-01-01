@@ -318,6 +318,36 @@ class Reminders(TestCase):
                     self.assertFalse(self.pending())
         self.assertEqual(self.provider.call_count,5)
 
+    def test_rejected_edit_follows_the_intervening_note_after_restart(self):
+        from studio import agent_iterative, agent_notepad, agent_recall
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        note=dict(id="edit",name="write_notepad",arguments=dict(text="Original draft."))
+        self.provider.return_value=agent_models.NativeTurn("Checking.",note),(30,8)
+        for delay in (0,2):
+            with self.subTest(delay=delay),patch.object(agent_local,"now",return_value=now) as clock:
+                goal=self.a.goal("Review the draft")
+                self.provider.reset_mock()
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                    with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                        self.a.run(goal=goal,steps=1)
+                clock.return_value=now+delay
+                correction=f"Revised draft {delay}."
+                with self.a.store(write=True) as db:
+                    agent_notepad.write(db,self.a.actor,dict(text=correction),now=clock.return_value)
+                cold=Agent(self.path)
+                self.assertEqual(cold.run(goal=goal,steps=1)["state"],"ready")
+                self.provider.assert_called_once()
+                with cold.store() as db:
+                    rows=agent_recall.page(db,"",limit=20,agent=cold,current_work=True)["items"]
+                ident="effect:"+agent_local.decision_key(self.a.identity,goal,0)+":0"
+                current,=[row for row in rows if row["id"]==agent_notepad.ID]
+                rejected,=[row for row in rows if row["id"]==ident]
+                self.assertEqual((current["text"],rejected["ok"]),(correction,False))
+                self.assertEqual((current["at"],rejected["at"]),(now+delay,now+delay))
+                self.assertLess(rows.index(rejected),rows.index(current))  # Newest first.
+
     def test_tool_only_work_answers_from_settled_results_after_restart(self):
         from studio import agent_inference, agent_iterative
         self.approve()

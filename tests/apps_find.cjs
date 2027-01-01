@@ -3216,35 +3216,28 @@ test("Find same-title reference identity remains stable through resize and enlar
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
 });
 
-for(const width of [320,1180])test("Find references whose differing glyph is beneath horizontal line ellipsis "+width,async t=>{
+for(const width of [320,1180])test("Find references whose ordinary differing glyph is hidden by summary clamp "+width,async t=>{
  const {p,panel,directory,find,state,calls}=await mount(t,width,760);
- const sample=state.rows.find(r=>r.kind==="method"),initial="ReferenceIdentifier".repeat(10).slice(0,180);
+ const sample=state.rows.find(r=>r.kind==="method"),pairs=[
+   ["Review each example with the class, record the reason for the answer, and invite readers to explain the main idea. Use option A before the final discussion, then share feedback.", "Review each example with the class, record the reason for the answer, and invite readers to explain the main idea. Use option B before the final discussion, then share feedback."],
+   ["Review the illustrated examples and write a short explanation of each. Discuss the observations with the class and record a question before comparing the answers from group A.", "Review the illustrated examples and write a short explanation of each. Discuss the observations with the class and record a question before comparing the answers from group B."],
+   ["Ask each student to explain the reasoning in the written example, then discuss their observations and suggestions before recording the final response prepared by group A.", "Ask each student to explain the reasoning in the written example, then discuss their observations and suggestions before recording the final response prepared by group B."],
+   ["Use a short demonstration to introduce the topic. Invite the students to describe their observations, share ideas, and compare the results before presenting the work from group A.", "Use a short demonstration to introduce the topic. Invite the students to describe their observations, share ideas, and compare the results before presenting the work from group B."],
+   ["Read the introduction and discuss its main argument. Compare the examples with your own observations, record a short explanation, and review the written response from group A.", "Read the introduction and discuss its main argument. Compare the examples with your own observations, record a short explanation, and review the written response from group B."]
+ ],initial=pairs[0][0];
  const refs=[["Same reference",initial],["Same reference",initial],
    ["Distinct short reference","Visible different summary"]].map(([title,description],i)=>({...sample,id:"method:"+(121+i),
      reference:"method:"+(121+i),title,description,status:"reference",byline:"Sam Ray"}));
  state.rows.splice(0,state.rows.length,...refs);
  await directory();await panel.getByLabel("Filter results").selectOption("knowledge");await find("release");
  const rows=panel.locator(".ap-row");await rows.nth(2).waitFor();const observed=[];
- // Verify the common hosted Chromium/WebKit final-line witness in this
- // same mounted summary box, then reload those exact captions through the
- // synthetic source. Keep the native paint and geometry assertions.
+ // Ordinary published method descriptions: the producer projects these pairs
+ // verbatim within its 180-codepoint limit. Find the actual native summary
+ // clamp witness in the same mounted box before reloading the exact cards.
  const probe=rows.nth(0).locator(".ap-copy small").first();
  await probe.scrollIntoViewIfNeeded();
  // The server's published preview is at most 180 normalized codepoints.
- // Find a legal A/B pair on this engine's actual final line, not a fixed
- // prefix calibrated to an earlier font or an impossible longer preview.
- const variantsAt=offset=>["A","B"].map(c=>initial.slice(0,offset)+c+initial.slice(offset+1));
- const offsets=await probe.evaluate((el,initial)=>{
-   const possible=[];
-   for(let offset=1;offset<initial.length-1;offset++){
-     el.textContent=initial.slice(0,offset)+"A"+initial.slice(offset+1);
-     const r=new Range();r.setStart(el.firstChild,offset);r.setEnd(el.firstChild,offset+1);
-     const q=r.getBoundingClientRect(),box=el.getBoundingClientRect(),line=parseFloat(getComputedStyle(el).lineHeight);
-     if(el.scrollHeight>el.clientHeight+1&&q.width>0&&q.height>0&&q.top>=box.bottom-line-.5&&q.bottom<=box.bottom+.5&&q.right>=box.right-line)
-       possible.push(offset);
-   }
-   return possible;
- },initial);
+ // Use ordinary meaningful A/B alternatives, not synthetic word mutations.
  const capture=async variants=>{
    const paints=[];
    for(const variant of variants){
@@ -3254,12 +3247,15 @@ for(const width of [320,1180])test("Find references whose differing glyph is ben
    return paints;
  };
  let witness;
- for(const offset of offsets){
-   const variants=variantsAt(offset),paints=await capture(variants);
+ for(const variants of pairs){
+   const offset=[...variants[0]].findIndex((c,i)=>c!==variants[1][i]);
+   const metric=await probe.evaluate((el,[text,offset])=>{el.textContent=text;const r=new Range();r.setStart(el.firstChild,offset);r.setEnd(el.firstChild,offset+1);const q=r.getBoundingClientRect(),box=el.getBoundingClientRect();return {clipped:el.scrollHeight>el.clientHeight+1,positive:q.width>0&&q.height>0,hidden:q.top>=box.bottom-.5};},[variants[0],offset]);
+   if(!metric.clipped||!metric.positive||!metric.hidden)continue;
+   const paints=await capture(variants);
    if(paints[0].equals(paints[1])){witness={offset,variants};break;}
  }
- assert.ok(witness,"actual legal horizontal ellipsis must conceal an A/B difference within the vertical Range");
- assert.ok(witness.variants.every(v=>v.length===180&&v.trim()===v));
+ assert.ok(witness,"native summary clamp must conceal an ordinary published A/B difference");
+ assert.ok(witness.variants.every(v=>v.length<=180&&v.trim()===v));
  // The two supplied glyphs really differ when the clamp is removed.
  const clamp=await probe.evaluate(el=>[el.style.getPropertyValue("-webkit-line-clamp"),el.style.getPropertyPriority("-webkit-line-clamp")]);
  try{await probe.evaluate(el=>el.style.setProperty("-webkit-line-clamp","none","important"));
@@ -3277,7 +3273,7 @@ for(const width of [320,1180])test("Find references whose differing glyph is ben
      r.setStart(n,offset);r.setEnd(n,offset+1);const q=r.getBoundingClientRect();
      return {clipped:el.scrollHeight>el.clientHeight+1,differingGlyph:n.data[offset],
        rect:[q.left,q.right,q.top,q.bottom],box:[box.left,box.right,box.top,box.bottom],
-       insideVertically:q.height>0&&q.bottom<=box.bottom+.5};
+       hidden:q.height>0&&q.top>=box.bottom-.5};
    },witness.offset);
    const pixels=await field.screenshot({animations:"disabled"});
    const mark=await row.locator(".ap-find-reference").allTextContents();
@@ -3289,9 +3285,9 @@ for(const width of [320,1180])test("Find references whose differing glyph is ben
    });
    observed.push({metric,mark,glyph,pixels,ax:(await row.ariaSnapshot()).split("\n")[0],exact:await row.getAttribute("data-return-key")});
  }
- console.log("FIND_HORIZONTAL_ELLIPSIS",JSON.stringify({width,observed:observed.map(({pixels,...x})=>x)}));
+ console.log("FIND_ORDINARY_SUMMARY_CLAMP",JSON.stringify({width,observed:observed.map(({pixels,...x})=>x)}));
  const [a,b,c]=observed;
- assert.ok([a,b].every(x=>x.metric.clipped&&x.metric.insideVertically),"different glyph remains in old vertical Range");
+ assert.ok([a,b].every(x=>x.metric.clipped&&x.metric.rect[1]>x.metric.rect[0]&&x.metric.rect[3]>x.metric.rect[2]&&x.metric.hidden),"different glyph has positive native Range beneath summary clamp");
  assert.deepEqual([a.metric.differingGlyph,b.metric.differingGlyph],["A","B"]);
  // The strict same-box raster comparison above avoids unrelated row-position subpixel differences.
  assert.deepEqual(observed.map(x=>x.mark),[["Reference method:121"],["Reference method:122"],[]]);

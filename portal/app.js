@@ -1872,11 +1872,17 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   pause.hidden=!outside||onboarding||!sharedPaused()||!(view==="team"||compact);
   const nextToGoal=enabled&&view==="team"&&savedGoal;
   const noticeHost=compact?$("sync").parentNode:nextToGoal?$("workspace-goal"):$("workspace");
-  if(!pause.hidden&&pause.parentNode!==noticeHost){
+  const movePause=!pause.hidden&&pause.parentNode!==noticeHost;
+  // Keep the full explanation and the current visible link cue in its name.
+  const pauseCue=movePause?(compact||nextToGoal?"Shared work paused · Settings":"Settings"):pauseLink.textContent;
+  const pauseContext="Shared work is paused. Agents can still exchange messages. Review shared work in Settings.";
+  const pauseName=pauseCue==="Settings"?pauseContext:pauseCue+". "+pauseContext;
+  if(!pause.hidden&&pauseLink.ariaLabel!==pauseName)pauseLink.ariaLabel=pauseName;
+  if(movePause){
     if(compact)$("sync").after(pause);
     else if(nextToGoal)noticeHost.prepend(pause);
     else $("team").before(pause);
-    pauseLink.textContent=compact||nextToGoal?"Shared work paused · Settings":"Settings";
+    pauseLink.textContent=pauseCue;
     if(keepPause&&document.activeElement===document.body&&pauseLink.getClientRects().length)
       pauseLink.focus({preventScroll:true});
   }

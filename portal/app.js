@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -3281,11 +3281,7 @@ function drawBriefing(next){
       retained=true;
       return old;
     }
-    // Native buttons suppress preview selection in some engines. Keep a
-    // single selectable row and keyboard stop for the whole conversation.
     const btn=node("div","lineitem"),copy=node("span","copy");
-    btn.setAttribute("role","button");
-    btn.tabIndex=0;
     btn.dataset.thread=row.thread;
     historyRowMarks.set(btn,JSON.stringify([row,identity,title]));
     const caption=node("strong","",title);
@@ -3303,20 +3299,8 @@ function drawBriefing(next){
     const stamp=node("small","",row.created_at?elapsed(row.created_at):"New");
     if(row.created_at)stamp.dataset.workConversationAt=row.created_at;
     btn.append(copy,stamp);
-    // A press inside selected text can leave the old range intact. Only
-    // selecting new text consumes the click, regardless of pointer travel.
-    const selected=()=>{
-      const s=document.getSelection();
-      if(s?.rangeCount&&!s.isCollapsed&&(btn.contains(s.anchorNode)||btn.contains(s.focusNode)))
-        return s.getRangeAt(0);
-    };
-    let pressed;
-    btn.onpointerdown=()=>{pressed=selected()?.cloneRange();};
-    btn.onclick=e=>{
+    selectableButton(btn,e=>{
       if(!historyOpen())return;
-      const range=e.detail&&selected();
-      if(range&&(!pressed||range.compareBoundaryPoints(Range.START_TO_START,pressed)||
-                           range.compareBoundaryPoints(Range.END_TO_END,pressed)))return;
       if(conversation()===row.thread){closeHistory();return;}
       const reason=switchReason();
       if(reason){historyNotice(reason);$("history-notice").scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});return;}
@@ -3324,7 +3308,8 @@ function drawBriefing(next){
       closeHistory(false);
       showConversation(identity?{...row,identity}:row);returnHistory=row.thread;
       if(!e.detail)chat.focusComposer();
-    };return btn;
+    });
+    return btn;
   });
   // A retained local filter can reopen on an incomplete unfiltered page.
   // An empty slice cannot establish that no older matching chats exist.

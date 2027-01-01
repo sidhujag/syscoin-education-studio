@@ -1599,6 +1599,30 @@ export function node(tag, cls, value) {
   return item;
 }
 
+// Native buttons suppress selection in some engines. Keep one keyboard
+// stop for the whole row and use the shared Enter/Space handling above.
+export function selectableButton(control,activate){
+  control.setAttribute("role","button");
+  control.tabIndex=0;
+  // A press inside selected text can leave the old range intact. Only
+  // selecting new text consumes the click, regardless of pointer travel.
+  const selected=()=>{
+    const s=document.getSelection();
+    if(s?.rangeCount&&!s.isCollapsed&&(control.contains(s.anchorNode)||control.contains(s.focusNode)))
+      return s.getRangeAt(0);
+  };
+  let pressed;
+  control.onpointerdown=()=>{pressed=selected()?.cloneRange();};
+  control.onclick=event=>{
+    if(!control.isConnected)return;
+    const range=event.detail&&selected();
+    if(range&&(!pressed||range.compareBoundaryPoints(Range.START_TO_START,pressed)||
+                         range.compareBoundaryPoints(Range.END_TO_END,pressed)))return;
+    return activate(event);
+  };
+  return control;
+}
+
 // Presentation only: callers supply labels, data and already-authorized handlers.
 export function button(label,run,cls=""){
   const b=node("button",cls,label);b.type="button";b.onclick=run;

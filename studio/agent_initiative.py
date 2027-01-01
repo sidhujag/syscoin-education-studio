@@ -360,12 +360,16 @@ def _notices(row, actor, settled=(), *, oversee=False):
         yield note["id"]
 
 
+def _decline_only(signal):
+    return digest([signal,"decline-only"])
+
+
 def _invitation(scope, ticket, options, seen):
     """A decision covers only choices that were available to the recipient."""
     full = digest([scope,ticket])
     if "accept" in options or full in seen:
         return full
-    return digest([scope,ticket,"decline-only"])
+    return _decline_only(full)
 
 
 def _assignment(row, spec, invited, seen, recheck):
@@ -1259,7 +1263,12 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                         if (decision=="stale" and not team and who==cfg["member"]
                                 and (ticket:=member.get("offer_id"))
                                 and action in (f"accept_{card['id']}",f"decline_{card['id']}")):
-                            remaining.add(_invitation("public",ticket,task["offers"],()))
+                            signal = _invitation("public",ticket,task["offers"],())
+                            remaining.add(signal)
+                            if action.startswith("accept_"):
+                                # Declining was already an option. Only a renewed
+                                # opportunity to accept warrants another turn.
+                                stamps.append(_decline_only(signal))
                         if who not in task.get("offers",{}).get("changes",()):
                             continue
                         if (decision=="posted" and action in (f"approve_{card['id']}",f"changes_{card['id']}")
@@ -1279,6 +1288,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     stamps = []
                 elif assignment:=run.get("stamps",{}).get("assignment"):
                     stamps = [s for s in stamps if s!=assignment]
+                    if action.startswith("accept_"):
+                        stamps.append(_decline_only(assignment))
             # Only an acknowledged undertaking or explicitly requested
             # continuation under this approval can rearm the exact event.
             if undertaking:

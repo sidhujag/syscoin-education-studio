@@ -641,6 +641,44 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(p.frames().length,1);
     assert.equal(log("call").length,1);assert.deepEqual(log("share"),[]);
   });
+  for(const action of ["selection","Tab","blur"])test(role+" Parcel planner across docks after "+action,async t=>{
+    const {p,tool,state,log}=await mount(t,role,width,"on",false);
+    state.html=require("node:fs").readFileSync(path.join(__dirname,"../ops/apps/parcel-planner/view.html"),"utf8");
+    const names=["length_cm","width_cm","height_cm","weight_g"];
+    Object.assign(tool,{name:"compare_parcels",title:"Compare parcel weights",provider_view:true,provider_stamp:"b".repeat(32),
+      inputSchema:{type:"object",required:names,properties:Object.fromEntries(names.map(n=>[n,{type:"integer",minimum:1,maximum:n==="weight_g"?100000:200}]))}});
+    await pick(p,role==="owner");await button(p,"Open interactive view").click();
+    const frame=p.frameLocator(".ap-view-frame").frameLocator("iframe"),field=n=>frame.locator('[name="'+n+'"]');
+    await frame.locator("#steps:enabled").waitFor();
+    for(const [name,n] of Object.entries({length_cm:40,width_cm:30,height_cm:20}))await field(name).fill(String(n));
+    await frame.locator("#next").click();
+    const weight=field("weight_g");
+    await weight.fill("2500");
+    await button(p,"Expand app").click();await button(p,"Return to panel").click();
+    await weight.click();await weight.evaluate(i=>i.setSelectionRange(0,2,"backward"));
+    if(action==="Tab")await p.keyboard.press("Tab");
+    if(action==="blur")await weight.evaluate(i=>i.blur());
+    const check=async()=>{
+      const state=await weight.evaluate(async i=>{
+        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+        const active=document.activeElement;
+        return [document.hasFocus(),active.name||active.id||active.tagName,i.value,i.selectionStart,i.selectionEnd,i.selectionDirection];
+      });
+      assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action==="blur"?"BODY":"weight_g","2500"]);
+      if(action==="selection")assert.deepEqual(state.slice(3),[0,2,"backward"]);
+    };
+    await check();
+    for(const w of [width===320?1320:390,width]){
+      await p.setViewportSize({width:w,height:w===width?840:710});
+      await p.locator(w<600?".apps-host:modal":".apps-host[open]:not(:modal)").waitFor();
+      await check();
+    }
+    if(action==="selection"){
+      await p.keyboard.type("36");assert.equal(await weight.inputValue(),"3600");
+    }
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    for(const key of ["call","share","receipt","respond","preview"])assert.deepEqual(log(key),[]);
+  });
   test(role+" provider view can retain its own focused input through expand, restore and changing docks",async t=>{
     const {p,state,frame,log,start}=await interactive(t,role,width);
     await start();

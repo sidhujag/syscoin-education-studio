@@ -129,13 +129,26 @@ progress::-moz-progress-bar{background:currentColor}
 "use strict";
 const get = id => document.getElementById(id);
 const version = "2026-01-26";
-// Keep the cursor in the same step when the host changes from a dialog to a panel.
-let lastField;
-document.addEventListener("focusin", event => {
-  lastField = event.target.matches("input") ? event.target : null;
+// A dock change blurs the focused control, then the frame. A blur that
+// settles in this document leaves no control to return to.
+let leaving, resume;
+document.addEventListener("focusout", event => {
+  if (event.relatedTarget) return;
+  leaving = event;
+  requestAnimationFrame(() => {
+    if (leaving === event && document.hasFocus()) leaving = null;
+  });
+});
+document.addEventListener("focusin", () => { leaving = resume = null; });
+addEventListener("blur", () => {
+  resume = leaving?.target;
+  leaving = null;
 });
 addEventListener("focus", () => {
-  if (document.activeElement === document.body) lastField?.focus({preventScroll:true});
+  const control = resume;
+  resume = null;
+  if (control?.isConnected && document.activeElement === document.body)
+    control.focus({preventScroll:true});
 });
 const kg = grams => grams / 1000 + " kg";
 let origin = "*", sequence = 1, timer, pending = null, ready = false, canCall = false, edited = false;

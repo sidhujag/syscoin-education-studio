@@ -613,14 +613,15 @@ export function threadFiles({root,api,name,jump}){
     const recovering=keep&&!retry.hidden;
     const parked=pager||link?parkReaderFocus(active,active===revealTarget):null;
     if(parked)parked.followPager=followPager;
+    const categoryLabel=category==="media"?"files and media":category;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
-      showProgress(status,"Loading…","Still loading "+category+"…",{announce:false});
+      showProgress(status,"Loading…","Still loading "+categoryLabel+"…",{announce:false});
     }else if(recovering){
       // A passive recovery owns this previously failed read. Do not leave
       // the old refusal displayed beside a temporarily hidden Retry.
-      showProgress(status,"Checking "+category+"…","Still checking "+category+"…",{announce:false});
+      showProgress(status,"Checking "+categoryLabel+"…","Still checking "+categoryLabel+"…",{announce:false});
     }
     const current=scope,before=path.at(-1)||0,readAt=conversationReadOrder();
     pendingRead=readAt;pruneObserved();
@@ -641,13 +642,13 @@ export function threadFiles({root,api,name,jump}){
       // Keep the existing live root, with no new visible summary or poll echo.
       if(entries.size&&explicitTab&&document.hasFocus()&&document.activeElement===explicitTab&&
          explicitTab.dataset.category===category&&explicitTab.getAttribute("aria-selected")==="true"){
-        const unit=category==="links"?(entries.size===1?"link":"links"):(entries.size===1?"media item":"media items");
+        const unit=category==="links"?(entries.size===1?"link":"links"):(entries.size===1?"attachment":"attachments");
         status.classList.add("sr");status.textContent=entries.size+" "+unit+" on this page.";
       }else status.textContent=entries.size?"":"No "+(category==="media"?"files or media":category)+(before||next?" on this page.":" yet.");
     }catch{
       if(scope!==current||again)return;
       finishPassage=render([]);next=0;
-      status.textContent="Couldn’t load "+category+".";
+      status.textContent="Couldn’t load "+categoryLabel+".";
       retry.hidden=false;
     }finally{
       if(scope===current){

@@ -298,13 +298,41 @@ def _linked_answer(db,now,event,member,answer):
         (origin["event"],member,post["room"],origin["question"],answer))
 
 
-def inbox_routes(db, now, actor, limit, position, events):
+_PRIORITY = "e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
+
+
+def inbox_checkpoint(db, now, actor, priority, ordinary):
+    """The visited prefix ends at a different event in each lane."""
+    lower,upper = sorted((priority,ordinary))
+    row = db.execute(f"""WITH prefix AS (
+            SELECT r.room,max(r.event) AS latest,max(e.created_at) AS newest_at,count(*) AS n
+            FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+            JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=r.member
+            WHERE r.member=%s AND r.answer IS NULL AND r.room IS NOT NULL
+              AND c.joined_after<r.event AND e.created_at<=%s
+              AND NOT EXISTS (SELECT 1 FROM org_chat_corrections WHERE target=r.event)
+              AND r.event<=%s AND (r.event<=%s OR ({_PRIORITY})=%s)
+            GROUP BY r.room)
+        SELECT max(p.latest),max(p.newest_at),sum(p.n)::text,sum(g.revision)::text,
+               max(CASE WHEN n.room IS NOT NULL THEN a.id END)
+        FROM prefix p JOIN org_chat_groups g ON g.id=p.room
+        LEFT JOIN org_agent_channels n ON n.room=g.id
+        LEFT JOIN LATERAL (
+            SELECT id,action FROM org_group_actions
+            WHERE room=g.id AND action IN ('archived','restored')
+            ORDER BY id DESC LIMIT 1) a ON TRUE
+        WHERE n.room IS NULL OR a.action IS DISTINCT FROM 'archived'""",
+        (actor,now,upper,lower,priority>ordinary)).fetchone()
+    return list(row)
+
+
+def inbox_routes(db, now, actor, limit, position, events, *, through=None):
     """Page by the actual sort key, including older non-priority posts.
 
     Advance over the raw batch even if later lineage checks hide every row.
     Do not load the whole backlog and its ancestry for a 12-message poll.
     """
-    page = dict(position=position, limit=limit)
+    page = dict(position=None, visited=position, through=through, limit=limit)
     while True:
         yield from pending(db, now, actor=actor, incoming_groups=True, events=events, page=page)
         if not page.get("next"):
@@ -362,14 +390,23 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         # nested requests until their exact author/return-room join below.
         cursor += """ AND (r.question IS NOT NULL OR r.room IN
             (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb)))"""
-    priority="e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
+    priority=_PRIORITY
     seek = ""
     params = {}
     if page:
         params["limit"] = page["limit"]
+        if page.get("through"):
+            params["through"] = page["through"]
+            cursor += " AND r.event<=%(through)s"
+        if page.get("visited"):
+            owner,ordinary = page["visited"]
+            params["lower"],params["upper"] = sorted(page["visited"])
+            params["behind"] = owner<ordinary
+            cursor += " AND r.event>%(lower)s"
+            seek = f" AND (r.event>%(upper)s OR ({priority})=%(behind)s)"
         if page["position"]:
             params["normal"], params["key"] = not page["position"][0], page["position"][1]
-            seek = f" AND (NOT ({priority}),r.event) > (%(normal)s,%(key)s)"
+            seek += f" AND (NOT ({priority}),r.event) > (%(normal)s,%(key)s)"
     # Resolve the exact open queue before joining recipient or event
     # metadata. A parent is a single (event, member) lookup per open route.
     rows=db.execute(f"""WITH open_routes AS MATERIALIZED (

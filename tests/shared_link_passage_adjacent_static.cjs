@@ -18,16 +18,31 @@ test(`Shared Links detached adjacent passage ${width} ${backward?'backward':'for
   const rewritten=shelf.replace('"./ui.js"',JSON.stringify(helper)).replace('"./media.js"',JSON.stringify(media));
   const {threadFiles,conversationReadOrder}=await import(module(rewritten));
   const ids=[84,82,80,78],members=['eng','dev-1','coordinator','dev-2'],names=['Sam','Alex Reed','Aster','Lee'];
-  const rows=ids.map((id,i)=>({id,member_id:members[i],created_at:1799999900-i*2,byline:names[i],links:[`https://example.invalid/reference-${id}`]}));
+  const rows=ids.map((id,i)=>({id,member_id:members[i],created_at:1799999900-i*2,links:[`https://example.invalid/reference-${id}`]}));
   if(mode==='reorder interior')rows[1].links.push('https://example.invalid/reference-82-second');
+  // A readable group may retain events from several active and former agents.
+  // Active agents have no returned byline. An accepted later source can
+  // identify the final stored name of a formerly active author while this
+  // detached reader still holds the prior roster display.
+  const currentAuthors=new Map(members.map((id,i)=>[id,names[i]])),formerAuthors=new Map();
+  const acceptedFormer=member=>{
+   if(!currentAuthors.has(member))throw Error('Expected prior active group author');
+   const finalName='Updated fictional reader';
+   currentAuthors.set(member,finalName);
+   formerAuthors.set(member,currentAuthors.get(member));currentAuthors.delete(member);
+  };
+  const project=row=>{
+   if(!currentAuthors.has(row.member_id)&&!formerAuthors.has(row.member_id))throw Error('Unknown group source');
+   return {...row,links:[...row.links],...(formerAuthors.has(row.member_id)?{byline:formerAuthors.get(row.member_id)}:{})};
+  };
   const calls=[],root=document.getElementById('side-shared');
   const shelfReader=threadFiles({root,name:id=>names[members.indexOf(id)],jump(){throw Error('No message action allowed')},api:async(op,body,query)=>{
    if(op!=='thread_files'||body!==null)throw Error('No operation allowed');
    const args=new URLSearchParams(query.replace(/^&/,'')),category=args.get('category');
-   if(args.get('member')!=='dm:eng'||args.has('before')||!['media','links'].includes(category))throw Error('Unexpected metadata page');
-   calls.push(category);return {thread:'dm:eng',category,items:category==='links'?rows.map(row=>({...row,links:[...row.links]})):[],before:0};
+   if(args.get('member')!=='group:7'||args.has('before')||!['media','links'].includes(category))throw Error('Unexpected metadata page');
+   calls.push(category);return {thread:'group:7',category,items:category==='links'?rows.map(project):[],before:0};
   }});
-  window.fixture={rows,calls,shelfReader,conversationReadOrder};await shelfReader.open('dm:eng');
+  window.fixture={rows,calls,shelfReader,conversationReadOrder,acceptedFormer,formerAuthors,currentAuthors};await shelfReader.open('group:7');
  },{ui,shelf,mode});
  const tab=p.locator('.shelf-tab[data-category="links"]');await tab.focus();await tab.press('Enter');
  const list=p.locator('.shelf-list[data-category="links"]');await list.locator('.shelf-entry').nth(mode==='reorder interior'?4:3).waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
@@ -57,14 +72,18 @@ test(`Shared Links detached adjacent passage ${width} ${backward?'backward':'for
  else if(mode==='outside')assert.deepEqual(before.positives.map(x=>x[0]),['outside']);
  else assert.ok(before.positives.some(x=>x[0]==='84')&&before.positives.some(x=>x[0]==='82')&&before.positives.some(x=>x[0]==='80'),JSON.stringify(before));
  await p.evaluate(async mode=>{
-  const {rows,shelfReader,conversationReadOrder}=fixture;
+  const {rows,shelfReader,conversationReadOrder,acceptedFormer,formerAuthors,currentAuthors}=fixture;
   if(mode==='remove interior')rows.splice(1,1);
-  else if(mode==='insert interior')rows.splice(1,0,{id:83,member_id:'eng',created_at:1799999899,byline:'Sam',links:['https://example.invalid/reference-83']});
+  else if(mode==='insert interior')rows.splice(1,0,{id:83,member_id:'eng',created_at:1799999899,links:['https://example.invalid/reference-83']});
   else if(mode==='reorder interior')rows[1].links.reverse();
   else if(mode==='observed interior'){
-   const {id,member_id,created_at}=rows[1];shelfReader.observe({items:[{id,member_id,created_at}],names:{[member_id]:'Updated fictional reader'}},conversationReadOrder());return;
-  }else if(mode==='external focus unaffected')rows[3].byline='Updated fictional reader';
-  else if(mode!=='equal page')rows[0].byline='Updated fictional reader';
+   const {id,member_id,created_at}=rows[1];acceptedFormer(member_id);
+   // Exact display fields of the accepted group conversation: the
+   // retained event and final former name, never a current member byline.
+   shelfReader.observe({thread:'group:7',group:{id:7,title:'Fictional references',revision:2,members:[...currentAuthors.keys()]},
+    items:[{id,member_id,created_at}],before:null,names:{[member_id]:formerAuthors.get(member_id)}},conversationReadOrder());return;
+  }else if(mode==='external focus unaffected')acceptedFormer(rows[3].member_id);
+  else if(mode!=='equal page')acceptedFormer(rows[0].member_id);
   await shelfReader.refresh(true);
  },mode);
  const after=await list.evaluate(el=>{

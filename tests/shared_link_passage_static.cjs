@@ -18,15 +18,30 @@ test(`Shared Links detached exact copied passage ${width} ${backward?'backward':
   const rewritten=shelf.replace('"./ui.js"',JSON.stringify(helper)).replace('"./media.js"',JSON.stringify(media));
   const {threadFiles}=await import(module(rewritten));
   const ids=[83,82,81,80],members=['eng','dev-1','coordinator','dev-2'],names=['Sam','Alex Reed','Aster','Lee'];
-  const rows=ids.map((id,i)=>({id,member_id:members[i],created_at:1799999900-i,byline:names[i],links:[`https://example.invalid/reference-${id}`]}));
+  const rows=ids.map((id,i)=>({id,member_id:members[i],created_at:1799999900-i,links:[`https://example.invalid/reference-${id}`]}));
+  // A readable group may retain events from several active and former agents.
+  // Active agents have no returned byline. An accepted later source can
+  // identify the final stored name of a formerly active author while this
+  // detached reader still holds the prior roster display.
+  const currentAuthors=new Map(members.map((id,i)=>[id,names[i]])),formerAuthors=new Map();
+  const acceptedFormer=member=>{
+   if(!currentAuthors.has(member))throw Error('Expected prior active group author');
+   const finalName='Updated fictional reader';
+   currentAuthors.set(member,finalName);
+   formerAuthors.set(member,currentAuthors.get(member));currentAuthors.delete(member);
+  };
+  const project=row=>{
+   if(!currentAuthors.has(row.member_id)&&!formerAuthors.has(row.member_id))throw Error('Unknown group source');
+   return {...row,links:[...row.links],...(formerAuthors.has(row.member_id)?{byline:formerAuthors.get(row.member_id)}:{})};
+  };
   const calls=[],root=document.getElementById('side-shared');
   const shelfReader=threadFiles({root,name:id=>names[members.indexOf(id)],jump(){throw Error('No message action allowed')},api:async(op,body,query)=>{
    if(op!=='thread_files'||body!==null)throw Error('No operation allowed');
    const args=new URLSearchParams(query.replace(/^&/,'')),category=args.get('category');
-   if(args.get('member')!=='dm:eng'||args.has('before')||!['media','links'].includes(category))throw Error('Unexpected metadata page');
-   calls.push(category);return {thread:'dm:eng',category,items:category==='links'?rows.map(row=>({...row,links:[...row.links]})):[],before:0};
+   if(args.get('member')!=='group:7'||args.has('before')||!['media','links'].includes(category))throw Error('Unexpected metadata page');
+   calls.push(category);return {thread:'group:7',category,items:category==='links'?rows.map(project):[],before:0};
   }});
-  window.fixture={rows,calls,shelfReader};await shelfReader.open('dm:eng');
+  window.fixture={rows,calls,shelfReader,acceptedFormer};await shelfReader.open('group:7');
  },{ui,shelf});
  const tab=p.locator('.shelf-tab[data-category="links"]');await tab.focus();await tab.press('Enter');
  const list=p.locator('.shelf-list[data-category="links"]');await list.locator('.shelf-entry').nth(3).waitFor();await p.waitForSelector('.shelf-panel[aria-busy="false"]');
@@ -44,7 +59,7 @@ test(`Shared Links detached exact copied passage ${width} ${backward?'backward':
  assert.ok(before.exact&&!before.collapsed&&before.copy&&before.active==='links'&&before.visible.every(Boolean),JSON.stringify(before));
  assert.ok(before.copy.includes('Alex Reed')&&before.copy.includes('reference-81')&&before.positives.some(x=>x[0]==='83'&&x[1].includes('am'))&&before.positives.some(x=>x[0]==='82'&&x[1].includes('Alex Reed'))&&!before.positives.some(x=>x[0]==='80'),JSON.stringify(before));
  const changed=mode==='changed endpoint'?0:mode==='changed interior'?1:3;
- await p.evaluate(async changed=>{fixture.rows[changed].byline='Updated fictional reader';await fixture.shelfReader.refresh(true);},changed);
+ await p.evaluate(async changed=>{fixture.acceptedFormer(fixture.rows[changed].member_id);await fixture.shelfReader.refresh(true);},changed);
  const after=await list.evaluate((el,changed)=>{
   const h=window.held,s=getSelection(),rows=[...el.children],byline=rows.map(row=>row.querySelector('.shelf-jump').firstChild);
   return {copy:s.toString(),collapsed:s.isCollapsed,range:s.rangeCount,exact:s.anchorNode===h.anchor&&s.focusNode===h.focus&&s.anchorOffset===h.a&&s.focusOffset===h.b,active:document.activeElement===h.active,rows:rows.map((row,i)=>row===h.rows[i]&&row.isConnected),byline:byline.map((n,i)=>n===h.byline[i]),urls:rows.map((row,i)=>row.querySelector('.shelf-link small').firstChild===h.url[i]),current:byline[changed].data,callOrder:fixture.calls,hasFocus:document.hasFocus()};

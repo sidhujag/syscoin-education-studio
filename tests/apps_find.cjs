@@ -3421,3 +3421,106 @@ for(const width of [320,1180])test("Find verified shared work keeps a matching r
  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),[first.id,first.id,second.id,skill.id]);
  assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
 });
+
+for(const width of [320,1180])for(const mode of ["nonempty","empty","error","warming"])
+test("Pass290 Find explicit query native live completion "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,search,calls,state}=await mount(t,width,340);
+ const old=Promise.withResolvers(),oldEntered=Promise.withResolvers(),current=Promise.withResolvers(),currentEntered=Promise.withResolvers();
+ state.hook=data=>{
+  if(data.action!=="discover")return null;
+  if(data.query==="old"){oldEntered.resolve();return old.promise;}
+  if(data.query==="current"){currentEntered.resolve();return current.promise;}
+ };
+ t.after(()=>{old.resolve({syntheticReadFailure:true});current.resolve({items:[],next:null});});
+ await directory();await find("old");await oldEntered.promise;
+ const selector=".apps-host .ap-hint[role=status]";
+ const sample=async()=>{
+  const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+  const {nodeIds}=await cdp.send("DOM.querySelectorAll",{nodeId:doc.nodeId,selector});
+  const rows=await p.locator(selector).evaluateAll(els=>els.map(e=>({text:e.innerText,visible:e.getClientRects().length>0})));
+  for(let i=0;i<nodeIds.length;i++){
+   const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId:nodeIds[i],fetchRelatives:true});
+   rows[i].native={ignored:nodes[0].ignored,role:nodes[0].role?.value,live:nodes[0].properties?.find(v=>v.name==="live")?.value?.value,
+     text:nodes.filter(n=>n.role?.value==="StaticText").map(n=>n.name?.value)};
+  }
+  await cdp.detach();return rows;
+ };
+ const a=await sample();
+ await find("current");await currentEntered.promise;const b=await sample();
+ const item=state.rows[1];
+ current.resolve(mode==="error"?{syntheticReadFailure:true}:mode==="empty"?{items:[],next:null}:
+  {items:[item],next:null,...(mode==="warming"?{warming:true}:{})});
+ if(mode==="error")await button("Try again").waitFor();
+ else if(mode==="empty")await panel.getByText("No matches. Try a different search.").waitFor();
+ else {await pick(item.title).waitFor();if(mode==="warming")await button("Search again").waitFor();}
+ const c=await sample(),visible=await panel.locator(".ap-row").count();
+ await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));
+ old.resolve({syntheticReadFailure:true});await p.waitForTimeout(120);
+ const d=await sample();
+ console.log("PASS290_FIND_NATIVE",JSON.stringify({width,mode,a,b,c,d,visible,focus:await search.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection])}));
+ assert.ok(a.length===1&&b.length===1&&c.length===1&&d.length===1);
+ assert.match(a[0].text,/Loading/);assert.match(b[0].text,/Loading/);
+ assert.deepEqual(c,d);assert.ok([a,b].flat().every(x=>x.native.role==="status"&&x.native.live==="polite"));
+ assert.deepEqual(await search.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),[true,1,4,"backward"]);
+ assert.equal(visible,["nonempty","warming"].includes(mode)?1:0);
+ if(mode==="nonempty")assert.match(c[0].text,/1 matching result|1 result/,"accepted nonempty explicit search must announce its page-local result count");
+ else assert.match(c[0].text,mode==="empty"?/No matches/:mode==="warming"?/Text results only/:/Couldn.t|Try again/);
+ assert.ok([c,d].flat().every(x=>x.native.role==="status"&&x.native.live==="polite"));
+ assert.ok(calls.every(r=>["catalog","discover"].includes(r.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["joined","departed","ambient"])
+test("Pass290 Find completion ownership and clear/pager "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,search,calls,state}=await mount(t,width,760);
+ const first=Promise.withResolvers(),entered=Promise.withResolvers();
+ const one=state.rows[1],two=state.rows[2];
+ t.after(()=>first.resolve({items:[],next:null}));
+ state.hook=data=>{
+   if(data.action!=="discover"||data.query!=="current")return;
+   if(data.cursor)return {items:[two],next:null};
+   entered.resolve();return first.promise;
+ };
+ await directory();await pick("Release calendar").waitFor();
+ await search.fill("current");await entered.promise;
+ if(mode!=="ambient")await search.press("Enter");
+ if(mode==="departed"){await panel.getByLabel("Filter results").focus();await search.focus();}
+ first.resolve({items:[one],next:1});await pick(one.title).waitFor();
+ const status=panel.locator(".ap-hint[role=status]");
+ if(mode==="joined"){
+   assert.equal(await status.textContent(),"1 matching result on this page.");
+   assert.ok(await status.evaluate(e=>e.classList.contains("sr")&&e.clientWidth===1&&e.clientHeight===1));
+ }else {
+   assert.equal(await status.textContent(),"");assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+ }
+ assert.equal(calls.filter(d=>d.action==="discover").length,1);
+ assert.ok(await search.evaluate(e=>e===document.activeElement));
+ await button("Show more").press("Enter");await pick(two.title).waitFor();
+ assert.equal(await panel.locator(".ap-row").count(),2);
+ assert.equal(await status.textContent(),"");
+ assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+ await search.fill("");await pick("Release calendar").waitFor();
+ assert.equal(await status.textContent(),"");assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+ assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.cursor),[0,1]);
+});
+
+for(const width of [320,1180])test("Pass290 Find same-query passive refresh does not reannounce "+width,async t=>{
+ const {p,panel,directory,find,pick,search,state,calls}=await mount(t,width,760,false,true);
+ const held=Promise.withResolvers(),entered=Promise.withResolvers(),item=state.rows[1],other=state.rows[2];
+ let reads=0;
+ t.after(()=>held.resolve({items:[],next:null}));
+ state.hook=data=>{
+   if(data.action!=="discover"||data.query!=="current")return;
+   if(++reads===1)return {items:[item],next:null};
+   entered.resolve();return held.promise;
+ };
+ await directory();await pick("Release calendar").waitFor();await find("current");await pick(item.title).waitFor();
+ const status=panel.locator(".ap-hint[role=status]");
+ assert.equal(await status.textContent(),"1 matching result on this page.");
+ await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));
+ state.appRevision++;const tick=p.clock.fastForward(16000);await entered.promise;
+ assert.match(await status.textContent(),/Loading/);assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+ held.resolve({items:[item,other],next:null});await tick;await pick(other.title).waitFor();
+ assert.equal(await status.textContent(),"");assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+ assert.deepEqual(await search.evaluate(e=>[e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),[true,1,4,"backward"]);
+ assert.equal(calls.filter(d=>d.action==="discover").length,2);
+});

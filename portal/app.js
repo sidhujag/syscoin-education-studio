@@ -2526,7 +2526,8 @@ channelReader.addEventListener("focusin",()=>fitProfileControl());
 // Tab can finish before the browser scrolls to a newly focused control.
 // Place that control for the next key, respecting a newer reader gesture.
 channelReader.addEventListener("keyup",event=>{
-  if(event.key==="Tab"&&event.target===profileButton()&&!channelMotion.focused())
+  if(event.key==="Tab"&&(event.target===profileButton()||event.target===$("calendar-tag"))&&
+     event.target===document.activeElement&&!channelMotion.focused())
     revealChannelAction(event.target);
 });
 // Closing a disclosure hides its actions. Don't treat that alone as
@@ -2890,6 +2891,24 @@ function adoptRoster(next,readAt){
 }
 let returningWork,workIntent=false;
 let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null,historyWork=null;
+let historyFilterRead;
+function clearHistoryFilter(){
+  if(!historyFilterRead)return;
+  historyFilterRead.guard.abort();historyFilterRead.loading.remove();historyFilterRead=null;
+}
+function finishHistoryFilter(count,empty){
+  const held=historyFilterRead;
+  if(!held)return;
+  if(held.done||held.version!==version||!held.owned||document.activeElement!==held.filter||
+      !document.hasFocus()||!historyOpen()){
+    clearHistoryFilter();return;
+  }
+  // Keep the same polite root mounted from Loading through its accepted
+  // explicit filter result. The list's visible empty/count context stays put.
+  held.done=true;held.loading.className="sr";
+  const status=held.loading.firstElementChild;status.className="";
+  statusText(status,count?count+" matching conversation"+(count===1?"":"s")+" on this page.":empty);
+}
 // Only this page's exact Work visit has an origin. A fresh link or reload
 // starts at Team; browser Back/Forward restores the original route label.
 const workDocument=crypto.randomUUID();
@@ -2902,7 +2921,7 @@ function closeHistory(refocus=true,{preserveWork=refocus}={}){
   const selection=document.getSelection();
   if(selection&&dialog.contains(selection.anchorNode)&&dialog.contains(selection.focusNode))
     selection.removeAllRanges();
-  dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
+  clearHistoryFilter();dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
   // A pending History read does not retire the accepted Work page.
   if(preserveWork&&historyAllowed()&&view==="activity"&&!briefing&&historyWork?.page===projectPage&&
      !$("briefing").hidden&&!$("briefing").inert)briefing=historyWork.briefing;
@@ -2953,7 +2972,8 @@ function historyStale(value){
       active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
 }
-function historyLoading(){
+function historyLoading(filter=null){
+  clearHistoryFilter();
   // Opening, paging and filtering History all replace the same read.
   // Retain the last visible Work page across repeated requests and retries.
   if(briefing){
@@ -2967,7 +2987,16 @@ function historyLoading(){
     $("work-history-title").focus({preventScroll:true});
     $("work-history-title").scrollIntoView({block:"nearest"});
   }
-  $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
+  const list=$("conversations");
+  const explicit=filter&&document.activeElement===filter&&document.hasFocus();
+  const loading=showProgress(node("p","empty"),"Loading…","Still loading conversations…",{
+    updateSlow:update=>{if(!explicit||historyFilterRead?.loading===loading&&!historyFilterRead.done)update();}
+  });
+  if(explicit){
+    const guard=new AbortController(),held=historyFilterRead={filter,loading,guard,version,owned:true,done:false};
+    filter.addEventListener("blur",()=>{held.owned=false;if(held.done&&historyFilterRead===held)clearHistoryFilter();},{once:true,signal:guard.signal});
+  }
+  list.replaceChildren(loading);
   $("chat-back").hidden=$("chat-more").hidden=true;
 }
 function captureHistoryFocus(){
@@ -2983,6 +3012,7 @@ function captureHistoryFocus(){
   return {dialog,focused,rect,bounds,visible,restoreHistoryFocus};
 }
 function historyFailed(){
+  clearHistoryFilter();
   if(!historyOpen())return;
   if(briefing){historyStale(true);return;}
   const {focused,restoreHistoryFocus}=captureHistoryFocus();
@@ -3169,6 +3199,7 @@ function drawBriefing(next){
   });
   // Only the current History projection can invalidate its selectable rows.
   // An unrelated Work update must not detach a reader's native selection.
+  if(historyFilterRead?.done)clearHistoryFilter();
   const historyKey=JSON.stringify([chatPage,chatKind,maxChats,filterRemote,next.stale_groups||0,
     next.archived_groups||0,!!next.more_threads,filtered.length,presented]);
   if(historyProjection===historyKey&&!revealChats&&$("conversations").childElementCount){
@@ -3254,6 +3285,8 @@ function drawBriefing(next){
   // A retained local filter can reopen on an incomplete unfiltered page.
   // An empty slice cannot establish that no older matching chats exist.
   const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
+  const empty=({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
+      group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.";
   if(retained){
     for(const [i,row] of rows.entries()){
       const old=previous[i];
@@ -3261,9 +3294,12 @@ function drawBriefing(next){
       if(old)old.replaceWith(row);else list.append(row);
     }
     while(list.children.length>rows.length)list.lastElementChild.remove();
-  }else list.replaceChildren(...(rows.length?rows:[node("p","empty",
-    ({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
-      group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.")]));
+  }else if(historyFilterRead?.loading.parentNode===list){
+    // Keep the exact loading root connected while the accepted result
+    // arrives. The usual loading layout remains unchanged until settlement.
+    list.append(...(rows.length?rows:[node("p","empty",empty)]));
+  }else list.replaceChildren(...(rows.length?rows:[node("p","empty",empty)]));
+  finishHistoryFilter(rows.length,empty);
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
@@ -3302,12 +3338,13 @@ function drawBriefing(next){
 }
 for(const b of $("chat-filter").children)b.onclick=()=>{
   if(!historyOpen())return;
+  clearHistoryFilter();
   focusHistory=null;
   for(const item of $("chat-filter").children)item.setAttribute("aria-pressed",String(item===b));
   chatKind=b.dataset.kind;maxChats=6;
   if(!briefing||filterRemote||chatPage>1||briefing.more_threads||["archived","stale"].includes(chatKind)){
     filterRemote=!!chatKind;
-    changePage(1);return;
+    changePage(1,b);return;
   }
   const next=briefing;briefing=null;drawBriefing(next);
 };
@@ -3366,9 +3403,9 @@ $("show-more").onclick=e=>{
     if(first){first.tabIndex=-1;focusWorkRead(first,true);}
   }
 };
-function changePage(next){
+function changePage(next,filter=null){
   chatPage=next;maxChats=12;version++;revealChats=true;
-  historyLoading();
+  historyLoading(filter);
   refresh(undefined,false,undefined,true);
 }
 $("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));

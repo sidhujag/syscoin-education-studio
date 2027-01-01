@@ -1809,16 +1809,16 @@ export function createApps(host){
       search.append(filter);filters(filter,input);
     }
     more.hidden=true;main.append(search,out,notice,more);
-    let seq=0,next,loaded=0,composing=false,pendingSubmit=null;
+    let seq=0,next,loaded=0,composing=false,pendingSubmit=null,explicitSearch=null;
     const submitKey=()=>JSON.stringify([v.kind,v.author||"",trimUnicodeWhitespace(v.query||""),v.filter||"all",v.pages||1]);
-    const reset=()=>{v.pages=1;load();};
+    const reset=(explicit=false)=>{v.pages=1;load(false,null,explicit);};
     input.oninput=e=>{
       clearTimeout(timer);v.query=input.value;composing=e.isComposing;
       // Local filtering does not issue a replacement read. Keep the first
       // page or Show more response, then apply the latest filter to it.
       if(local){filterRows();return;}
-      seq++;
-      out.replaceChildren();more.hidden=true;notice.replaceChildren();
+      seq++;explicitSearch=null;
+      out.replaceChildren();more.hidden=true;notice.classList.remove("sr");notice.replaceChildren();
       v.pages=1;
       // The result reset can temporarily take away the scroll range needed
       // to expose the editing field. Keep this actual edit's reader until
@@ -1828,6 +1828,7 @@ export function createApps(host){
       if(e.isComposing)return;
       timer=setTimeout(reset,250);
     };
+    input.addEventListener("blur",()=>{explicitSearch=null;});
     input.onkeydown=e=>{
       if(e.key==="ArrowDown"&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
         const first=out.querySelector(":scope > :not([hidden])");
@@ -1839,8 +1840,10 @@ export function createApps(host){
       if(local||composing)return;
       // An explicit Enter can follow the debounce while its first page is
       // still in flight. Do not invalidate that very same current search.
-      if(pendingSubmit?.number===seq&&pendingSubmit.key===submitKey())return;
-      reset();
+      if(pendingSubmit?.number===seq&&pendingSubmit.key===submitKey()){
+        explicitSearch={number:seq,key:submitKey()};return;
+      }
+      reset(true);
     };
     const filterText=()=>trimUnicodeWhitespace(v.query||"").toLocaleLowerCase();
     function filterRows(complete=false){
@@ -1874,10 +1877,12 @@ export function createApps(host){
          [document.body,host.root].includes(document.activeElement)&&target?.getClientRects().length)
         target.focus({preventScroll:true});
     }
-    async function load(append=false,park=null){
+    async function load(append=false,park=null,explicit=false){
       clearTimeout(timer);
       const initial=seq===0&&!append&&!park&&directoryView(v);
       const number=++seq;
+      explicitSearch=explicit&&!local?{number,key:submitKey()}:null;
+      notice.classList.remove("sr");
       directoryPendingReader?.close();directoryPendingReader=null;
       const pending=initial?watchReaderScroll({events:frame,scrollEvents:body,
         focused:()=>live(token)&&number===seq&&frame.contains(document.activeElement)?document.activeElement:null,
@@ -2001,6 +2006,16 @@ export function createApps(host){
         more.hidden=next==null;
         if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
         if(local)filterRows(true);
+        // A plain nonempty search leaves the stable live status blank.
+        // Report only the still-owned explicit query, with no visible
+        // duplicate and no replacement of partial/empty/error guidance.
+        if(!local&&!append&&explicitSearch?.number===number&&explicitSearch.key===submitKey()&&
+           document.activeElement===input&&document.hasFocus()&&trimUnicodeWhitespace(v.query||"")&&
+           out.childElementCount&&!notice.textContent){
+          const count=out.childElementCount;
+          notice.classList.add("sr");
+          notice.textContent=count+" matching result"+(count===1?"":"s")+" on this page.";
+        }
         restore();
         if(move&&[more,document.body].includes(document.activeElement)){
           const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);

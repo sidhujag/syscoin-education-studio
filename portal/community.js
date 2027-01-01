@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, watchFreshTabLanding, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace, validateEmailLength } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -151,6 +151,21 @@ export function communityPanel(api){
        const field=document.activeElement,anchor=fieldAnchors.get(field);
        if(anchor&&scrollY!==anchor.scroll)fieldAnchors.delete(field);
      }});
+  // A reverse native Tab can align the last line of an oversized summary.
+  // Show its first title line on the fresh visit only, never on a later wheel
+  // or a new focus choice; a fitting summary keeps native placement.
+  const projectVisible=()=>!!account&&!root.hidden&&root.open&&!panel.inert;
+  watchFreshTabLanding(document,{start:event=>projectVisible()&&!event.target.closest?.("dialog"),current:projectVisible,
+    trustedMotion:true,within:target=>panel.contains(target),
+    accept:target=>target.matches(":focus-visible")&&target.parentElement?.parentElement===panel&&
+      !!target.parentElement.dataset.project&&projectSummary(target.parentElement)===target},target=>{
+    const place=elementPlacement(target);
+    if(!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+    const range=new Range();range.selectNodeContents(target);
+    const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+    if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+    target.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+  });
   panel.addEventListener("focusout",event=>fieldAnchors.delete(event.target));
   panel.addEventListener("input",event=>{
     // A fresh edit resumes the exact form visit, even after reading elsewhere.

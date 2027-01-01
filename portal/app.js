@@ -1962,8 +1962,17 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
       // when a poll changes their ordering or lead.
       const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
         .sort(([,a],[,b])=>b.updated_at-a.updated_at);
-      jobsChanged=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
-        j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
+      const rows=work.map(([kind,j])=>({
+        id:kind+":"+(j.id??j.title),record:j.id,person:roster.get(j.lead_id),
+        title:line(kind==="project"?"Project":"Case",j.title,j.status.replaceAll("_"," ")),at:j.updated_at
+      }));
+      // A live relative age is not a stable distinction between otherwise
+      // identical records. Reserve the actual title, kind, status and lead.
+      const marks=identitySuffixes(rows,row=>row.title,row=>row.record==null?row.id:"#"+row.record,{
+        labels:(row,mark)=>[line(row.title,mark,sharedRowMember(row.id,row.person))]
+      });
+      jobsChanged=sharedRows("jobs",rows.map(row=>[row.id,row.person,line(row.title,marks.get(row.id)),row.at]),
+        "No shared projects or cases yet.");
       if(!sharedFocus&&active?.row&&active.section.id==="jobs"&&jobsChanged)restoreMemberFocus(active);
     }else{
       // Detailed owners already see their projects in the briefing.

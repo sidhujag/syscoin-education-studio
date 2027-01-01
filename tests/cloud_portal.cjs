@@ -74519,7 +74519,7 @@ test("Shared Links focus preserves adjacent URL and byline ink "+[width,height,s
 
 
 for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dark","none"],[390,844,1,"ltr","light","none"],[1180,800,1,"ltr","dark","none"],[1180,800,1,"ltr","light","none"],[320,760,2,"rtl","dark","active"],[240,760,3,"rtl","light","active"],[390,760,3,"rtl","dark","active"]])test("Pass584 mounted ordinary viewer filter focus raster "+[width,height,scale,dir,scheme,forcedColors].join(" "),async t=>{
- const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width,nativeClock:true});
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width,nativeClock:true,rasterScreenshot:true});
  const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
  await p.setViewportSize({width,height});await p.emulateMedia({colorScheme:scheme,forcedColors,reducedMotion:"reduce"});await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  const people=p.locator("#team-people");await people.press("Enter");assert.equal(await people.getAttribute("aria-pressed"),"true");
@@ -74528,9 +74528,9 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dar
  if(scale!==1)await buttons.evaluateAll((els,scale)=>{const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));for(const [i,e] of els.entries()){e.style.setProperty("font-size",sizes[i]*scale+"px","important");e.style.setProperty("line-height","1.5","important");e.style.setProperty("letter-spacing",".12em","important");e.style.setProperty("word-spacing",".16em","important");}},scale);
  const footprint=await buttons.evaluateAll(els=>els.map(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  await p.mouse.move(0,0);
- // Use the established CSP-safe viewport capture on WebKit. Native Tab already
- // settles this passive button paint; retain Chromium screenshot options.
- const shot=()=>controlPixels(p,p,{animations:"disabled",caret:"hide"});
+ // The established synthetic raster harness supports lossless screenshots.
+ // Capture both repeated states; neither initial frame is discarded.
+ const shot=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide"});
  const sample=selector=>p.locator(selector).evaluate(async e=>{const root=e.closest("#directory"),{elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),pl=elementPlacement(e),s=getComputedStyle(e);
   const rgb=v=>(v.match(/[\d.]+/g)||[]).map(Number),lum=x=>x.slice(0,3).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
   const bg=el=>{const layers=[];for(let n=el;n;n=n.parentElement){const c=rgb(getComputedStyle(n).backgroundColor);if(c.length<3)continue;layers.push(c);if((c[3]??1)===1)break;}let b=[255,255,255];for(const c of layers.reverse()){const a=c[3]??1;b=b.map((v,i)=>Math.round(c[i]*a+v*(1-a)));}return b;};
@@ -74545,7 +74545,7 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dar
  });
  const raster=(paint,bare,state)=>p.evaluate(async({paint,bare,state})=>{
   const decode=async bytes=>{const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"})),c=new OffscreenCanvas(im.width,im.height),ctx=c.getContext("2d");ctx.drawImage(im,0,0);im.close();return ctx.getImageData(0,0,c.width,c.height);};
-  const f=await decode(paint),b=await decode(bare),pix=(im,x,y)=>Array.from(im.data.slice((y*im.width+x)*4,(y*im.width+x)*4+3)),lum=x=>x.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(x,y)=>(Math.max(lum(x),lum(y))+.05)/(Math.min(lum(x),lum(y))+.05),delta=(x,y)=>Math.max(...x.map((v,i)=>Math.abs(v-y[i])));
+  const f=await decode(paint),b=await decode(bare);if(f.width!==b.width||f.height!==b.height)throw Error("Raster frame dimensions changed");const pix=(im,x,y)=>Array.from(im.data.slice((y*im.width+x)*4,(y*im.width+x)*4+3)),lum=x=>x.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(x,y)=>(Math.max(lum(x),lum(y))+.05)/(Math.min(lum(x),lum(y))+.05),delta=(x,y)=>Math.max(...x.map((v,i)=>Math.abs(v-y[i])));
   const labels=state.labels.map(l=>({text:l.text,own:l.own,glyphs:l.glyphs.map(g=>{let original=0,replaced=0;const seen=new Set();
    for(const fragment of g.fragments.filter(z=>z.hit)){const r=fragment.rect;for(let y=Math.max(0,Math.ceil(r.top-.5));y<Math.min(f.height,Math.ceil(r.bottom-.5));y++)for(let x=Math.max(0,Math.ceil(r.left-.5));x<Math.min(f.width,Math.ceil(r.right-.5));x++){
     const pos=y*f.width+x;if(seen.has(pos))continue;seen.add(pos);const q=pix(b,x,y),v=pix(f,x,y);
@@ -74563,17 +74563,27 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dar
  const observations=[];for(const [i,selector] of selectors.entries()){
    await p.keyboard.press("Tab");await p.waitForTimeout(180);const target=p.locator(selector),state=await sample(selector);
    assert.ok(state.focus&&state.hit&&state.horizontal.every(v=>v<=1)&&state.labels.filter(l=>l.own).every(l=>l.glyphs.length&&l.glyphs.every(g=>g.contrast>=4.5&&g.fragments.length&&g.fragments.every(f=>f.hit))),JSON.stringify(state));
-   const paint=await shot(),prior=await target.evaluate(e=>{const s=e.style.cssText;e.style.setProperty("outline","none","important");return s;});let bare;
-   try{bare=await shot();}finally{await target.evaluate((e,v)=>e.style.cssText=v,prior);}
-   const ink=await raster(paint,bare,state);
+   const paint=await shot(),paintRepeat=await shot(),prior=await target.evaluate(e=>{const s=e.style.cssText;e.style.setProperty("outline","none","important");return s;});let bare,bareRepeat;
+   try{bare=await shot();bareRepeat=await shot();}finally{await target.evaluate((e,v)=>e.style.cssText=v,prior);}
+   const ink=await raster(paint,bare,state),repeatInk=await raster(paintRepeat,bareRepeat,state);
+   const sameFocus=await raster(paint,paintRepeat,state),sameBare=await raster(bare,bareRepeat,state);
+   const stable=frame=>Object.values(frame.ring).every(n=>n===0)&&
+     frame.labels.every(l=>l.glyphs.every(g=>g.replaced===0));
+   console.log("PASS584_FILTER_RASTER_REPEAT",JSON.stringify({width,height,scale,dir,scheme,forcedColors,selector,
+     first:ink.ring,repeat:repeatInk.ring,sameFocus:sameFocus.ring,sameBare:sameBare.ring,
+     sameFocusStable:stable(sameFocus),sameBareStable:stable(sameBare)}));
+   assert.ok(stable(sameFocus)&&stable(sameBare),JSON.stringify({sameFocus,sameBare}));
+   assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
    assert.ok(Math.abs(state.rect.width-footprint[i].width)<.1&&Math.abs(state.rect.height-footprint[i].height)<.1);
    if(width<500)assert.ok(state.rect.width>=44&&state.rect.height>=44,JSON.stringify(state.rect));
-   assert.ok(ink.labels.filter(l=>l.own).every(l=>l.glyphs.every(g=>g.original>0&&g.replaced===0)),JSON.stringify(ink.labels));
-   assert.ok(ink.labels.every(l=>l.glyphs.every(g=>g.replaced===0)),JSON.stringify(ink.labels));
-   observations.push({selector,ring:ink.ring,rect:state.rect,clip:state.clip,style:state.style,labels:state.labels.map(x=>x.text)});
+   for(const frame of [ink,repeatInk]){
+     assert.ok(frame.labels.filter(l=>l.own).every(l=>l.glyphs.every(g=>g.original>0&&g.replaced===0)),JSON.stringify(frame.labels));
+     assert.ok(frame.labels.every(l=>l.glyphs.every(g=>g.replaced===0)),JSON.stringify(frame.labels));
+   }
+   observations.push({selector,ring:ink.ring,repeatRing:repeatInk.ring,rect:state.rect,clip:state.clip,style:state.style,labels:state.labels.map(x=>x.text)});
  }
  console.log("PASS584_MOUNTED_FILTER_RINGS",JSON.stringify({width,height,scale,dir,scheme,forcedColors,observations,reads:[...new Set(reads)]}));
  assert.deepEqual(await buttons.allTextContents(),["Everyone","Coordination","engineering"]);assert.equal(await buttons.nth(0).getAttribute("aria-pressed"),"true");
  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.ok(await p.locator("#detail").isHidden());
- assert.ok(observations.every(x=>Object.values(x.ring).every(n=>n>0)),JSON.stringify(observations));
+ assert.ok(observations.every(x=>[x.ring,x.repeatRing].every(ring=>Object.values(ring).every(n=>n>0))),JSON.stringify(observations));
 });

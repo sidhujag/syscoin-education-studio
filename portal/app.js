@@ -2805,9 +2805,14 @@ function drawAudience(list,readAt){
   if(next.title)chat.channelIdentity(next.title,rail.channelIdentity(next.id,next.title));
   if(next.members.some(id=>!roster.has(id))){
     audienceReview.remove();
+    const active=document.activeElement;
+    if($("group-status").contains(active))focusChannelDetails();
+    else if([$("audience"),$("manage-group")].includes(active)){
+      if($("messages").checkVisibility())focusMessages();
+      else focusChannelDetails();
+    }
     $("group-status").hidden=true;
     setChannelPost(false);
-    if(document.activeElement===$("audience"))focusMessages();
     $("audience").hidden=true;
     $("manage-group").hidden=true;
     text("description","Refreshing channel members…");

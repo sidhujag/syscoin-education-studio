@@ -119,6 +119,169 @@ class ThreadFiles(TestCase):
         with self.assertRaises(ValueError):
             self.page("trash:"+key)
 
+    def test_former_byline_only_for_returned_sources(self):
+        from unittest.mock import patch
+        from studio import org_people_view
+        with store.database(self.f.path, write=True) as db:
+            author = store.member(db, "rpc")["name"]
+            event = store.event(db, self.f.now, "rpc", "handoff", "Tip", "See https://guide.test",
+                                peer="engineering", notify=True)
+            store.event(db, self.f.now, "engineering", "handoff", "Note", "Plain text", peer="rpc", notify=True)
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='rpc'", (self.f.now,))
+        self.hosted([(event, "a", "image/png", 99)])
+        thread = "pair:engineering:rpc"
+        self.assertEqual(cloud_briefing.conversation(self.f.swarm, thread, None)["names"], {"rpc":author})
+        for category in ("media", "links"):
+            with patch.object(org_people_view, "former_names", wraps=org_people_view.former_names) as lookup:
+                row, = self.page(thread, category)["items"]
+            lookup.assert_not_called()  # Thread validation already loaded both members.
+            self.assertEqual((row["id"], row["member_id"], row["byline"]), (event, "rpc", author))
+            self.assertEqual(self.page(thread, category, before=event)["items"], [])
+
+    def test_group_bylines_only_cover_returned_people_and_retired_members(self):
+        from unittest.mock import ANY, patch
+        from studio import org_people, org_people_chat, org_people_view
+        now = self.f.now
+        with store.database(self.f.path, write=True) as db:
+            author = store.member(db, "rpc")["name"]
+            room = org_chat.change(db, now, dict(action="create_group", title="Guide",
+                                   members=["rpc", "engineering"]))["group_id"]
+            guest = org_people.change(db, now, dict(action="add", group_id=room, revision=1,
+                                      name="Sam Dale", email="sam@example.org"), owner="owner@example.org")
+            person = guest["id"]
+            group = dict(group_id=room, revision=guest["revision"])
+            human = org_people_chat.post(db, now, person, dict(group, request_id="link",
+                                         body="See https://guest.test"))["event_id"]
+            past = org_chat.post(db, now, dict(group, body="See https://guide.test"), actor="rpc")["event_id"]
+            org_chat.post(db, now, dict(group, body="Plain text"), actor="engineering")
+            org_people.change(db, now, dict(group, action="remove", id=person), owner="owner@example.org")
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='rpc'", (now,))
+        thread = f"group:{room}"
+        with patch.object(org_people, "names", wraps=org_people.names) as people, \
+                patch.object(org_people_view, "former_names", wraps=org_people_view.former_names) as former:
+            page = self.page(thread)
+            people.assert_called_once_with(ANY, {person})
+            former.assert_called_once_with(ANY, {"rpc"})
+        self.assertEqual([(r["id"], r["byline"]) for r in page["items"]], [(past, author), (human, "Sam Dale")])
+        self.assertNotIn("sam@example.org", str(page))
+        self.assertEqual(self.page(thread, before=human)["items"], [])
+
+    def test_group_media_and_links_keep_authors_without_restoring_membership(self):
+        from studio import org_people, org_people_chat
+        now = self.f.now
+        with store.database(self.f.path, write=True) as db:
+            rpc = store.member(db, "rpc")["name"]
+            room = org_chat.change(db, now, dict(action="create_group", title="Reference",
+                                   members=["rpc", "engineering"]))["group_id"]
+            guest = org_people.change(db, now, dict(action="add", group_id=room, revision=1,
+                                      name="Morgan Lake", email="morgan@example.org"), owner="owner@example.org")
+            person = guest["id"]
+            group = dict(group_id=room, revision=guest["revision"])
+            shared = org_people_chat.post(db, now, person, dict(group, request_id="source",
+                                          body="See https://participant.test"))["event_id"]
+            past = org_chat.post(db, now, dict(group, body="See https://earlier.test"), actor="rpc")["event_id"]
+            active = org_chat.post(db, now, dict(group, body="See https://current.test"), actor="engineering")["event_id"]
+        self.hosted([(event, "a", "image/png", 99) for event in (shared, past, active)])
+        thread = f"group:{room}"
+
+        def check(expected):
+            for category in ("media", "links"):
+                with self.subTest(category=category, retired=bool(expected)):
+                    page = self.page(thread, category)
+                    self.assertEqual([(row["id"], row["member_id"], row.get("byline")) for row in page["items"]],
+                                     [(active, "engineering", None), (past, "rpc", expected),
+                                      (shared, person, "Morgan Lake")])
+                    self.assertNotIn("byline", page["items"][0])
+                    self.assertNotIn("morgan@example.org", str(page))
+                    self.assertNotIn("synthetic-private-preview", str(page))
+                    self.assertRaises(ValueError, self.page, "dm:" + person, category)
+
+        check(None)
+        with store.database(self.f.path, write=True) as db:
+            org_people.change(db, now, dict(group, action="remove", id=person), owner="owner@example.org")
+            store.retire(db, now, store.member(db, "rpc"), "Finished.", False, owner=True)
+        self.f.restart()
+        revision = self.f.path.revision()
+        check(rpc)
+        conversation = cloud_briefing.conversation(self.f.swarm, thread, None)
+        self.assertEqual(conversation["names"], {person: "Morgan Lake", "rpc": rpc})
+        self.assertEqual(conversation["group"]["members"], ["engineering"])
+        self.assertFalse(conversation["group"].get("people"))
+        self.assertEqual(self.f.path.revision(), revision)
+
+    def test_dm_media_and_links_reuse_member_validation_after_retirement(self):
+        from unittest.mock import patch
+        from studio import org_people, org_people_view
+        now = self.f.now
+        question = self.f.ask("rpc", "Check https://owner.test")
+        with store.database(self.f.path, write=True) as db:
+            rpc = store.member(db, "rpc")["name"]
+            answer = store.event(db, now, "rpc", "owner", "Guide", "See https://agent.test")
+        self.hosted([(event, "a", "image/png", 99) for event in (question, answer)])
+
+        def check(expected):
+            for category in ("media", "links"):
+                with self.subTest(category=category, byline=expected), \
+                        patch.object(store, "member", wraps=store.member) as members, \
+                        patch.object(org_people, "names", wraps=org_people.names) as people, \
+                        patch.object(org_people_view, "former_names", wraps=org_people_view.former_names) as former:
+                    reply, owner = self.page("dm:rpc", category)["items"]
+                    self.assertEqual((reply["id"], reply["member_id"], reply.get("byline")), (answer, "rpc", expected))
+                    self.assertEqual("byline" in reply, expected is not None)
+                    self.assertEqual((owner["id"], owner["member_id"]), (question, "owner"))
+                    self.assertNotIn("byline", owner)
+                    members.assert_called_once()
+                    people.assert_not_called()
+                    former.assert_not_called()
+
+        check(None)
+        with store.database(self.f.path, write=True) as db:
+            store.retire(db, now, store.member(db, "rpc"), "Finished.", False, owner=True)
+        self.f.restart()
+        check(rpc)
+        self.assertEqual(cloud_briefing.conversation(self.f.swarm, "dm:rpc", None)["names"], {"rpc": rpc})
+        # A private reading exercise must not provide a retained author's name.
+        self.f.update("INSERT INTO org_reading(member_id) VALUES('rpc')")
+        check(None)
+
+    def test_open_dm_and_retained_history_use_only_the_current_page_author(self):
+        import json
+        from unittest.mock import patch
+        from studio import cloud, org_people_view
+
+        service = cloud.Service.__new__(cloud.Service)
+        service.swarm, service.pool = self.f.swarm, self.f.path.pool
+
+        def read(op, member="rpc", **data):
+            target = member if op == "messages" else "dm:" + member
+            response = service.owner_action(op, data, target)
+            self.assertEqual(response.status_code, 200)
+            return json.loads(response.body)
+
+        question = self.f.ask("rpc", "Check https://owner.test")
+        self.f.ask("engineering", "A separate conversation.")
+        with store.database(self.f.path, write=True) as db:
+            name = store.member(db, "rpc")["name"]
+            answer = store.event(db, self.f.now, "rpc", "owner", "Source", "See https://guide.test")
+
+        self.assertNotIn("names", read("messages"))
+        with store.database(self.f.path, write=True) as db:
+            store.retire(db, self.f.now, store.member(db, "rpc"), "Finished.", False, owner=True)
+            self.assertNotIn("names", org_chat.history(db, self.f.now, "dm:rpc"))
+        with patch.object(org_people_view, "former_names", side_effect=AssertionError("Reuse validation")):
+            for op in ("messages", "conversation"):
+                page = read(op)
+                self.assertEqual(page["names"], {"rpc": name})
+                self.assertEqual(page["items"][-1]["id"], answer)
+                self.assertNotIn("names", read(op, before=str(answer)))
+                self.assertNotIn("names", read(op, before=str(question)))
+                self.assertNotIn("names", read(op, "engineering"))
+        self.assertEqual(self.page("dm:rpc")["items"][0]["byline"], name)
+        self.f.update("INSERT INTO org_reading(member_id) VALUES('rpc')")
+        for op in ("messages", "conversation"):
+            self.assertNotIn("names", read(op))
+        self.assertNotIn("byline", self.page("dm:rpc")["items"][0])
+
     def test_original_media_metadata_only_beyond_first_page(self):
         key, removed = self.messages(["Clips", "Removed"])
         swarm = self.hosted([(key, "a", "image/png", 100), (key, "b", "video/mp4", 200),

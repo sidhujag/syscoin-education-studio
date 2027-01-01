@@ -304,21 +304,30 @@ def _quotes(db, thread, targets):
            (sorted(targets),thread))}
 
 
-def history(db, now, thread, before=None, *, owner=False, root=None, owner_display=None):
-    parts = thread.split(":")
-    meta = {}
+def thread_source(db, thread):
+    """Validate the thread and reuse direct member checks for retained bylines."""
+    from . import org_readers
+    parts = thread.split(":") if isinstance(thread,str) and len(thread)<=206 else []
     if len(parts)==2 and parts[0]=="group" and re.fullmatch("[1-9][0-9]{0,17}",parts[1]):
-        meta = _group(db,int(parts[1]))
+        return _group(db,int(parts[1])), {}
+    if not ((len(parts)==2 and parts[0]=="dm") or
+            (len(parts)==3 and parts[0]=="pair" and parts[1]<parts[2])):
+        raise ValueError("Select a conversation.")
+    names = {}
+    for key in parts[1:]:
+        if not ID.fullmatch(key):
+            raise ValueError("Select a conversation.")
+        member = store.member(db,key,active=False)
+        if not member["active"] and not org_readers.reading(member):
+            names[key]=member["name"]
+    return {},names
+
+
+def history(db, now, thread, before=None, *, owner=False, root=None, owner_display=None):
+    meta,former = thread_source(db,thread)
+    if meta:
         meta["members"] = [r[0] for r in db.execute("""SELECT c.member_id FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
                                 WHERE c.group_id=%s AND m.active=1 ORDER BY c.ordinal""",(meta["id"],))]
-    elif ((parts[0]=="dm" and len(parts)==2) or
-          (parts[0]=="pair" and len(parts)==3 and parts[1]<parts[2])):
-        for key in parts[1:]:
-            if not ID.fullmatch(key):
-                raise ValueError("Select a conversation.")
-            store.member(db,key,active=False)
-    else:
-        raise ValueError("Select a conversation.")
     discussions = None
     if owner and meta:
         from .org_discussions import Discussions
@@ -361,7 +370,7 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
                 item["title"]=meta["title"]
             else:
                 item["subject"]=item["title"]
-    if parts[0]=="dm":
+    if thread.startswith("dm:"):
         # A decision may itself be the DM answer. Keep the actionable question
         # intact and display any linked delivery failure on that same bubble.
         decisions={i["id"]:i for i in items if i["kind"] in ("owner","delegate")
@@ -371,7 +380,7 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
             for key,reason in db.execute("""SELECT reply_to,body FROM org_events
                     WHERE member_id=%s AND id>%s AND kind='returned'
                     AND reply_to IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY id""",
-                    (parts[1],min(decisions),store.compact(list(decisions)))):
+                    (thread[3:],min(decisions),store.compact(list(decisions)))):
                 failures.setdefault(key,[]).append(reason)
             for key,reasons in failures.items():
                 decisions[key]["body"]+="\n\nI couldn't deliver every message. "+" ".join(dict.fromkeys(reasons))
@@ -389,6 +398,11 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
         if owner_display:
             owner_display(db,now,thread,displayed,discussions)
     page={"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
+    if owner and former:
+        # Validation can see both sides of a pair, even on an empty page.
+        authors = {m["member_id"] for m in displayed if not (m.get("simulated") or m.get("inferred"))}
+        if names := {key:name for key,name in former.items() if key in authors}:
+            page["names"] = names
     if head:
         page["root"]=head
     return page

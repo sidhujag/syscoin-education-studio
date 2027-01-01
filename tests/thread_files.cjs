@@ -59,6 +59,7 @@ class Element extends EventTarget{
   }
   querySelector(sel){return this.querySelectorAll(sel)[0];}
   focus(){this.focused=true;document.activeElement=this;}
+  get paused(){return !this.playing;}
   async play(){this.playing=true;}
   pause(){this.playing=false;}
   load(){this.unloaded=true;}
@@ -67,7 +68,7 @@ class Element extends EventTarget{
   toggle(open){this.open=open;return this.ontoggle();}
 }
 
-async function fixture(t){
+async function fixture(t,name=id=>"Name "+id){
   const {threadFiles}=await import("../portal/thread-files.js");
   const nodes={},blobs=new Map(),saved=[],jumps=[],calls=[],observers=[],allocations=new Map();
   const get=id=>nodes[id]??=Object.assign(new Element("div"),{id,attached:true});
@@ -105,6 +106,10 @@ async function fixture(t){
   });
   t.mock.method(URL,"revokeObjectURL",id=>blobs.delete(id));
   const root=get("shelf");
+  document.querySelectorAll=selector=>{
+    assert.equal(selector,".chat-file :is(audio,video)");
+    return [root,get("messages")].flatMap(area=>area.querySelectorAll("audio,video")).filter(el=>el.closest(".chat-file"));
+  };
   const f={get,root,saved,blobs,jumps,calls,observers,measured,allocations,find:s=>root.querySelector(s),all:s=>root.querySelectorAll(s)};
   f.api=async(op,body,query,_,signal)=>{
     calls.push({op,body,query,signal});
@@ -112,7 +117,7 @@ async function fixture(t){
     if(op==="media")return f.media?f.media(body):{data:"YWJj"};
     throw Error("Unexpected action "+op);
   };
-  f.shelf=threadFiles({root,api:f.api,name:id=>"Name "+id,jump:id=>jumps.push(id)});
+  f.shelf=threadFiles({root,api:f.api,name,jump:id=>jumps.push(id)});
   f.open=()=>f.shelf.open("dm:ren");
   f.tab=key=>f.all(".shelf-tab").find(b=>b.dataset.category===key).click();
   t.after(()=>{
@@ -227,6 +232,176 @@ test("Shared provides only the two categories with retrievable chat content",asy
   assert(f.calls.every(x=>x.op==="thread_files"));
 });
 
+test("Shared uses the returned source byline only for that message",async t=>{
+  const f=await fixture(t),source=item(14,{member_id:"ren",byline:"Earlier author"});
+  f.read=()=>page([{...source,media:[file("photo")]}]);
+  await f.open();
+  const photo=f.find(".shelf-jump");
+  assert.match(photo.ariaLabel,/Go to message #14 · Earlier author ·/);
+  await f.shelf.refresh();assert.equal(f.find(".shelf-jump"),photo);
+  f.read=()=>page([{...source,links:["https://example.invalid/"]}],"links");
+  await f.tab("links");
+  const link=f.find(".shelf-jump");
+  assert.match(link.textContent,/^Earlier author ·/);assert.match(link.ariaLabel,/message #14 · Earlier author ·/);
+  link.click();assert.deepEqual(f.jumps,[14]);
+  f.read=()=>page([item(15,{member_id:"ren",links:["https://example.invalid/"]})],"links");
+  await f.shelf.refresh();assert.match(f.find(".shelf-jump").textContent,/^Name ren ·/);
+});
+
+for(const type of ["audio","video"])test("Shared "+type+" retains its player when only the source name changes",async t=>{
+  let name="River Park";
+  const f=await fixture(t,()=>name);
+  const message=item(74,{member_id:"ren",media:[file("clip",type+"/webm")]});
+  f.read=()=>page([message]);await f.open();
+  const jump=f.find(".shelf-jump"),preview=f.find(".preview");
+  await preview.click();
+  const player=f.find(type),url=player.src;
+  assert(player.playing);
+  const delayed=Promise.withResolvers();
+  f.read=()=>delayed.promise;
+  const pending=f.shelf.refresh(true);
+  // A roster update can beat a previously dispatched attachment read.
+  name="Former member";
+  delayed.resolve(page([message]));await pending;
+  assert(f.find(type)===player);assert(player.playing);
+  assert.match(jump.ariaLabel,/message #74 · Former member ·/);
+  player.focus();
+  f.read=()=>page([{...message,byline:"River Park"}]);await f.shelf.refresh(true);
+  assert(f.find(type)===player);assert(document.activeElement===player);
+  assert(player.playing&&player.src===url&&f.blobs.has(url));
+  assert(f.find(".shelf-jump")===jump);assert.match(jump.ariaLabel,/message #74 · River Park ·/);
+  assert.equal(jump.title,jump.ariaLabel);
+  assert.equal(f.calls.filter(c=>c.op==="media").length,1);
+  jump.click();assert.deepEqual(f.jumps,[74]);
+  document.body.focus();
+  f.read=()=>page([{...message,member_id:"other"}]);await f.shelf.refresh(true);
+  assert(!player.playing&&!f.blobs.has(url));
+});
+
+test("Shared link updates and drops only its current source label across retry and room changes",async t=>{
+  const f=await fixture(t),source=item(51,{member_id:"ren",links:["https://guide.invalid/"]});
+  f.read=()=>page([]);await f.open();
+  f.read=()=>page([{...source,byline:"Earlier name"}],"links");await f.tab("links");
+  const jump=f.find(".shelf-jump");
+  assert.match(jump.textContent,/^Earlier name ·/);
+  f.read=()=>page([source],"links");await f.shelf.refresh(true);
+  assert(f.find(".shelf-jump")===jump);assert.match(jump.textContent,/^Name ren ·/);
+  assert.doesNotMatch(jump.ariaLabel,/Earlier name/);
+  f.read=()=>{throw Error("Lookup failed");};await f.shelf.refresh(true);
+  assert(!f.find(".shelf-jump"));jump.click();assert.deepEqual(f.jumps,[]);
+  f.read=()=>page([{...source,byline:"Current name"}],"links");await f.find(".shelf-retry").click();
+  const current=f.find(".shelf-jump");assert.match(current.textContent,/^Current name ·/);
+  f.read=()=>page([],"media",0,"group:7");await f.shelf.open("group:7");
+  f.read=()=>page([source],"links",0,"group:7");await f.tab("links");
+  assert.match(f.find(".shelf-jump").textContent,/^Name ren ·/);
+  current.click();assert.deepEqual(f.jumps,[]);
+});
+
+test("Shared photo retry keeps the corrected chat caption on the same control",async t=>{
+  const f=await fixture(t),message=item(72,{member_id:"ren",media:[file("photo")]});
+  f.read=()=>page([message]);await f.open();
+  const preview=f.find(".preview");
+  f.media=()=>{throw Error("Interrupted");};await preview.click();
+  assert.match(preview.ariaLabel,/^Try again · Open photo · Name ren ·/);
+  f.read=()=>page([{...message,byline:"River\ufe0f Park"}]);await f.shelf.refresh(true);
+  assert(f.find(".preview")===preview);
+  assert.match(preview.ariaLabel,/^Try again · Open photo · River Park ·/);
+  f.media=()=>({data:"YWJj"});await preview.click();
+  assert(f.get("photo-view").open);
+  assert.match(preview.ariaLabel,/^Open photo · River Park ·/);
+});
+
+test("A caption refresh shares one day formatter only across changed media",async t=>{
+  const {conversationReadOrder}=await import("../portal/thread-files.js");
+  const f=await fixture(t),clip=item(71,{member_id:"ren",media:[file("a"),file("b")]});
+  f.read=()=>page([clip]);await f.open();
+  const captions=f.all(".shelf-jump");
+  const format=Intl.DateTimeFormat,local=Date.prototype.toLocaleDateString;
+  let created=0,native=0;
+  Intl.DateTimeFormat=new Proxy(format,{construct(target,args){
+    if(args[1]?.day==="numeric"&&args[1]?.month==="short")created++;
+    return Reflect.construct(target,args);
+  }});
+  Date.prototype.toLocaleDateString=function(...args){native++;return local.apply(this,args);};
+  try{
+    const observe=(row,ren)=>f.shelf.observe({items:[row],names:{ren}},conversationReadOrder());
+    observe(clip,"Name ren");
+    assert.deepEqual([created,native],[0,0]);
+    observe(clip,"River Park");
+    assert.deepEqual([created,native],[1,0]);
+    assert.equal(captions.length,2);
+    assert(captions.every(b=>b.isConnected&&b.ariaLabel.includes("River Park")));
+    observe(clip,"River Park");
+    const link=item(69,{member_id:"ren",links:["https://guide.invalid/"]});
+    f.read=()=>page([link],"links");await f.tab("links");
+    observe(link,"River Park");
+    assert.match(f.find(".shelf-jump").textContent,/^River Park ·/);
+    assert.deepEqual([created,native],[1,0]);
+  }finally{
+    Date.prototype.toLocaleDateString=local;
+    Intl.DateTimeFormat=format;
+  }
+});
+
+test("Shared retained source captions obey exact cross-reader dispatch order",async t=>{
+ const {conversationReadOrder}=await import("../portal/thread-files.js");
+ const f=await fixture(t,()=>"Former member"),first=item(71,{member_id:"ren",links:["https://guide.invalid/"]});
+ const known={items:[first],names:{ren:"Earlier author"}};
+ f.read=()=>page([]);await f.open();
+ const pending=Promise.withResolvers();f.read=()=>pending.promise;
+ const old=f.tab("links");
+ const newer=conversationReadOrder();f.shelf.observe(known,newer);
+ pending.resolve(page([first],"links"));await old;
+ const jump=f.find(".shelf-jump");assert.match(jump.textContent,/^Earlier author ·/);
+ jump.focus();
+ const older=conversationReadOrder();
+ f.read=()=>page([{...first,byline:"Current name"}],"links");await f.shelf.refresh(true);
+ f.shelf.observe(known,older);
+ assert(f.find(".shelf-jump")===jump);assert.match(jump.textContent,/^Current name ·/);
+ const other={...first,id:72};
+ f.shelf.observe({items:[other],names:{ren:"Unrelated page name"}},conversationReadOrder());
+ assert.match(jump.textContent,/^Current name ·/);
+ f.shelf.observe({items:[first],names:{}},conversationReadOrder());
+ assert(f.find(".shelf-jump")===jump);assert.match(jump.textContent,/^Former member ·/);
+ assert(document.activeElement===jump);
+ f.read=()=>page([],"media",0,"group:7");await f.shelf.open("group:7");
+ f.read=()=>page([first],"links",0,"group:7");await f.tab("links");
+ assert.match(f.find(".shelf-jump").textContent,/^Former member ·/);
+});
+
+test("Shared retains exact intervening caption evidence only for the pending page and visit",async t=>{
+ const {conversationReadOrder}=await import("../portal/thread-files.js");
+ const f=await fixture(t,()=>"Former member"),first=item(71,{member_id:"ren",links:["https://guide.invalid/"],byline:"Old shelf name"});
+ f.read=()=>page([]);await f.open();
+ const pending=Promise.withResolvers();f.read=()=>pending.promise;
+ const old=f.tab("links");
+ const known=conversationReadOrder();
+ f.shelf.observe({items:[first],names:{ren:"Current caption"}},known);
+ for(let i=0;i<20;i++)
+   f.shelf.observe({items:[{...first,id:72+i}],names:{ren:"Unrelated name"}},conversationReadOrder());
+ pending.resolve(page([first],"links"));await old;
+ const jump=f.find(".shelf-jump");assert.match(jump.textContent,/^Current caption ·/);
+ assert.match(jump.ariaLabel,/message #71 · Current caption ·/);jump.focus();
+ const earlierUnknown=conversationReadOrder();
+ f.shelf.observe({items:[first],names:{ren:"More recent caption"}},conversationReadOrder());
+ f.shelf.observe({items:[first],names:{}},earlierUnknown);
+ assert.match(jump.textContent,/^More recent caption ·/);
+ f.shelf.observe({items:[first],names:{}},conversationReadOrder());
+ f.shelf.observe({items:[{...first,id:72}],names:{ren:"Unrelated name"}},conversationReadOrder());
+ f.shelf.observe({items:[first],names:{ren:"Old Chat name"}},known);
+ assert(f.find(".shelf-jump")===jump&&document.activeElement===jump);
+ assert.match(jump.textContent,/^Former member ·/);
+ f.read=()=>page([{...first,byline:"Fresh shelf name"}],"links");await f.shelf.refresh(true);
+ assert(f.find(".shelf-jump")===jump&&document.activeElement===jump);
+ assert.match(jump.textContent,/^Fresh shelf name ·/);
+ f.shelf.observe({items:[first],names:{ren:"Old after settlement"}},known);
+ assert.match(jump.textContent,/^Fresh shelf name ·/);
+ f.read=()=>page([],"media",0,"group:7");await f.shelf.open("group:7");
+ f.read=()=>page([first],"links",0,"group:7");await f.tab("links");
+ assert.match(f.find(".shelf-jump").textContent,/^Old shelf name ·/);
+ assert(f.calls.every(call=>call.op==="thread_files"));
+});
+
 test("Only HTTP links without credentials, never load external previews",async t=>{
   const f=await fixture(t);
   f.read=()=>page([]);await f.open();
@@ -253,6 +428,61 @@ test("Wrong receipts, loops, unavailable items and unsupported media stay out",a
   f.read=()=>page([photo],"media",64);await f.shelf.refresh();
   f.read=()=>page([],"media",64);await f.find(".shelf-older").click();
   assert(!f.find(".shelf-retry").hidden);assert(f.find(".shelf-older").hidden);
+});
+
+for(const type of ["audio","video"])for(const action of ["delayed","buffering","earlier resume","later resume"])
+test("Shared "+type+" respects pending playback across "+action,async t=>{
+  const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t);
+  const clip=file("clip",type+"/webm"),message=item(77,{media:[clip]});
+  const main=mediaViewer(f.api,()=>{}),frame=main.render(message,clip);
+  f.get("messages").append(frame);
+  try{
+    f.read=()=>page([message]);await f.open();
+    await frame.querySelector(".preview").click();
+    const first=frame.querySelector(type);
+    if(action!=="delayed")first.dispatchEvent(new Event("play"));
+    if(action==="buffering")first.dispatchEvent(new Event("waiting"));
+    if(action.endsWith("resume")){first.pause();first.dispatchEvent(new Event("pause"));}
+    if(action==="earlier resume")await first.play();
+    const held=Promise.withResolvers();f.media=()=>held.promise;
+    const opening=f.find(".preview").click();
+    if(action==="later resume")await first.play();
+    if(action!=="buffering")first.dispatchEvent(new Event("play"));
+    first.dispatchEvent(new Event("playing"));
+    held.resolve({data:"YWJj"});await opening;
+    const copy=f.find(type);
+    assert.equal(copy.paused,action==="later resume");
+    if(!copy.paused){copy.dispatchEvent(new Event("play"));copy.dispatchEvent(new Event("playing"));}
+    assert(!first.paused,"Loading a second copy must not pause the first");
+    assert.equal(copy.paused,action==="later resume");
+  }finally{frame.release();main.reset();}
+});
+
+// Returning keyboard focus to a playing recording does not supersede a
+// pending Play request. Both notifications can belong to an earlier cycle.
+for(const type of ["audio","video"])for(const refocus of [false,true])
+test("Shared "+type+" keeps the pending request across queued playback, refocus "+refocus,async t=>{
+  const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t);
+  const clip=file("clip",type+"/webm"),message=item(78,{media:[clip]});
+  const main=mediaViewer(f.api,()=>{}),frame=main.render(message,clip);
+  f.get("messages").append(frame);
+  try{
+    f.read=()=>page([message]);await f.open();
+    await frame.querySelector(".preview").click();
+    const first=frame.querySelector(type);
+    const emit=name=>{
+      for(const listener of require("node:events").getEventListeners(first,name))
+        listener.call(first,{type:name,isTrusted:true,target:first});
+    };
+    emit("play");first.pause();await first.play();
+    const held=Promise.withResolvers();f.media=()=>held.promise;
+    const opening=f.find(".preview").click();
+    if(refocus){first.focus();emit("focusin");}
+    emit("pause");emit("play");
+    held.resolve({data:"YWJj"});await opening;
+    assert.equal(f.find(type).paused,false);
+    assert.equal(first.paused,false);
+  }finally{document.body.focus();frame.release();main.reset();}
 });
 
 test("Partial media can retry, and hiding the shelf leaves an ordinary chat image open",async t=>{
@@ -320,6 +550,30 @@ test("Passive Shared polling joins a slow read without invalidating its accepted
   }
 });
 
+for(const departed of [false,true])test("Shared category completion after confirmed removal · "+(departed?"departed":"owned"),async t=>{
+  const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers();
+  f.read=()=>page([]);await f.open();
+  f.read=()=>page([],"links");await f.tab("links");
+  const tab=f.all(".shelf-tab").find(el=>el.dataset.category==="media");
+  // Supply the DOM focus and attribute reads used by the trusted handler.
+  document.hasFocus=()=>true;tab.getAttribute=key=>tab[key];
+  f.read=()=>first.promise;
+  const reading=tab.onclick({isTrusted:true,currentTarget:tab});
+  const panel=f.find(".shelf-panel"),status=f.find(".shelf-status");
+  assert.equal(document.activeElement,tab);
+  f.shelf.removed(11,"old");f.read=()=>second.promise;
+  first.resolve(page([item(11,{media:[file("old")]})]));await tick();
+  assert.equal(panel["aria-busy"],"true");assert.equal(status.textContent,"Loading…");
+  assert.equal(f.find("article"),undefined);
+  if(departed){tab.dispatchEvent(new Event("blur"));document.body.focus();tab.focus();}
+  second.resolve(page([item(21,{media:[file("new")]})]));await reading;
+  assert.equal(panel["aria-busy"],"false");assert.equal(document.activeElement,tab);
+  assert.equal(f.find(".shelf-status"),status);assert.equal(status.role,"status");
+  assert.equal(status.textContent,departed?"":"1 media item on this page.");
+  assert.equal(status.classList.contains("sr"),!departed);
+  assert.equal(f.find("article").dataset.event,21);assert.equal(f.calls.length,4);
+});
+
 test("Confirmed Shared removal still discards an overlapping obsolete page despite passive polling",async t=>{
   const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers(),old=item(11,{media:[file("old")]});
   f.read=()=>page([old]);await f.open();
@@ -339,15 +593,16 @@ test("Confirmed Shared removal still discards an overlapping obsolete page despi
 test("Shared timer records only an actually dispatched passive read",()=>{
   const fs=require("node:fs"),path=require("node:path");
   const source=fs.readFileSync(path.join(__dirname,"../portal/worklog.js"),"utf8");
-  const start=source.indexOf("  function updateSide(list){"),end=source.indexOf("  function hide(",start);
+  const start=source.indexOf("  function updateSide(list,readAt){"),end=source.indexOf("  function hide(",start);
   assert.ok(start>=0&&end>start);
   const build=Function("gallery","Date","discussion","work",`
     let panel="shared",mediaRefresh=0;
+    const inside=()=>true;
     ${source.slice(start,end)}
     return {updateSide,setPanel:value=>{panel=value;},last:()=>mediaRefresh};
   `);
   let now=13001,available=false,attempts=0,dispatched=0;const modes=[];
-  const timer=build({refresh(passive){
+  const timer=build({observe(){},refresh(passive){
     modes.push(passive);attempts++;
     if(available){dispatched++;return Promise.resolve();}
   }},{now:()=>now},{update(){}},{refresh(){}});

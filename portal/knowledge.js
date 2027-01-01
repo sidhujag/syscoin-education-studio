@@ -1,9 +1,6 @@
-import { $, node, text, memberDisplayName, authoredDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchFreshTabLanding, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
+import { $, node, text, memberDisplayName, referenceKinds, referenceTitle, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchFreshTabLanding, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
-const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
-// Only the rendered title changes; the guide key and authored title remain exact.
-const visibleGuideTitle=item=>item.kind==="guide"?authoredDisplayName(item.title)||kindName.guide:item.title;
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 const canCite=item=>!inReview(item)&&item.citation!=="";
 
@@ -71,7 +68,7 @@ function badge(item){
   const state=inReview(item)?"untested":passed?"checked":item.status;
   const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(["contested","untested","local"].includes(state)?"question":state==="reference"?"book":"check"));
-  tags.append(status,node("span","kb-kind",item.skill?"Skill":kindName[item.kind]));
+  tags.append(status,node("span","kb-kind",item.skill?"Skill":referenceKinds[item.kind]));
   return tags;
 }
 const datedFacts=new WeakMap();
@@ -309,7 +306,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
-    const content=[badge(item),node("strong","",visibleGuideTitle(item)),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
+    const content=[badge(item),node("strong","",referenceTitle(item)),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A summary is clamped to three lines, so hidden authored tails
     // cannot reliably distinguish otherwise matching reference labels.
     const parts=content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent),prior=cardLabels.get(b);
@@ -521,7 +518,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function draw(item,sourceVersion){
     const previous=displayed;
     displayed=item;
-    const title=node("h3","",visibleGuideTitle(item)),intro=node("div","kb-intro");
+    const title=node("h3","",referenceTitle(item)),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
     intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.release||item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");

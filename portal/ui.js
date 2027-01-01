@@ -936,6 +936,15 @@ export function exactKeyLabels(keys){
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+// Find calls a field report a solution. Knowledge uses its report key.
+// Keep the authored title and exact key unchanged for citations and navigation.
+export const referenceKinds={method:"Note",tool:"Tool",guide:"Guide",note:"Note",solution:"Field report"};
+export const referenceKind=item=>item.key?.startsWith("report:")?"solution":item.kind;
+export function referenceTitle(item){
+  if(!Object.hasOwn(referenceKinds,item.kind))return item.title;
+  if(typeof item.title==="string"&&authoredDisplayName(item.title))return item.title;
+  return item.kind==="tool"&&item.skill?"Skill":referenceKinds[referenceKind(item)];
+}
 // Reserved angle brackets make an exact authored department key readable.
 export const departmentKeyMark=key=>"<"+JSON.stringify(key).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">";
 // A selector after a non-emoji base can hide its letter in WebKit.

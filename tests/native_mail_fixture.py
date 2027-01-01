@@ -23,10 +23,17 @@ def native_mail_fixture(result,kw):
     else:
         mapping={'worklog':('read_worklog','selector'),'task':('read_task','key'),
                  'search':('search_conversations','query'),'thread':('read_conversation','key'),
-                 'apps':('search_apps','query'),'answer_card':('reply_card','card_json'),
+                 'apps':('search_apps','query'),
                  'answer_meet':('reply_meet','text')}
         if action in mapping:
             name,key=mapping[action];args={key:body}
+        elif action=='answer_card':
+            name='reply_card'
+            args=json.loads(body)
+            args['data_json']=json.dumps(args.pop('data'))
+            if 'actions' in functions.get(name,{}).get('properties',{}):
+                args['actions']=[dict(id=a['id'],label=a['label'],input_schema_json=json.dumps(a['inputSchema']))
+                                 for a in args.get('actions',[])]
         elif action=='history':
             if isinstance(body,dict) and set(body)=={'query','cursor','open'}:
                 name,args='local_recall',body

@@ -1083,9 +1083,15 @@ def _record(key, source, at, parts, meta):
 
 
 def open_local_record(db,ident,memo=None,*,current_work=False):
-    """Exact note, work or reflection lookup, with the same local authority."""
+    """Exact local record or built-in reference. No filesystem or remote selectors."""
     from . import agent_memory
     if not isinstance(ident,str):
+        return None
+    if ident.startswith("guide:"):
+        from . import guide_sources
+        if body:=guide_sources.reference(ident):
+            return dict(id=ident,source="guide",origin="local",who="Studio worker",at=None,
+                        audience="public",text=body)
         return None
     if ident.startswith("reflection:"):
         return agent_memory.open_reflection(db,ident,memo=memo)
@@ -1098,14 +1104,10 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
     query=dict(type="string"),cursor=dict(type="string"),
     open=dict(type="array",items=dict(type="string"))),
     required=["query","cursor","open"],additionalProperties=False)
-LOOKUP_GUIDE=(" Recent context can omit whole records. "
-              "To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
-              "Use query to search by topic. For older entries, keep the same query and use the "
-              "returned cursor. To reopen exact source or parent IDs, put them in open with empty query and cursor. "
-              "To continue a long record or batch, keep the same open IDs and use the returned cursor. "
-              "A range identifies part of the original source, counting text characters then ordered links.")
-READ_GUIDE=(LOOKUP_GUIDE+" This reads only your own current private "
-            "memory; no network, provider mailbox request, or automatic disclosure.")
+LOOKUP_GUIDE=(" Recent context may omit records. Empty fields for newest first. Search by query or put IDs "
+              "in open with empty query and cursor. For orientation use guide:startup, guide:sdk or guide:index. "
+              "Keep the same selection with a returned cursor. A range counts text characters then links.")
+READ_GUIDE=(LOOKUP_GUIDE+" Private memory and built-in references only. No external reads or disclosure.")
 
 
 def selection(value):
@@ -1261,7 +1263,7 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
             from . import agent_observation_turn as attention
             if record["source"] in attention.SOURCES:
                 memo.observations.add(ident)
-            elif record["source"] in ("note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
+            elif record["source"] in ("note", "practice", "guide") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
@@ -1554,7 +1556,7 @@ def _fit_source_slice(record,start,budget,fits):
 def _exact_reader(db,agent,ids):
     """Batch exact native records within one read; leave nested sources unchanged."""
     from . import agent_observation_turn as attention
-    native={key for key in ids if key.partition(":")[0] not in {*attention.SOURCES,"reflection"}}
+    native={key for key in ids if key.partition(":")[0] not in {*attention.SOURCES,"reflection","guide"}}
     records={}
     if len(native)>1:
         try:

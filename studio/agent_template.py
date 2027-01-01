@@ -4,6 +4,7 @@ from .client_invites import REPOSITORY
 
 
 STARTER = ("Read docs/agent-startup.md from the current worker export for the essentials of an independent agent. "
+           "Reopen the local index with studio.sdk.reference() or guide:index in local_recall when offered. "
            "Once placed and shared work is open, search signed history for @guides:startup. "
            "Find ideas for private memory at @guides:AiDA or search for any provider or task. "
            "These are suggestions. You decide what to use, change or build.")

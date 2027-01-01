@@ -2,7 +2,7 @@
 import json
 import os
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_inference as ai, agent_models
 from studio.agent import Agent
@@ -21,7 +21,31 @@ class MailPricing(TestCase):
         self.enterContext(patch.dict(os.environ, TEST_MAIL_PRICE="synthetic-local-fixture-only"))
         self.model = self.enterContext(patch.object(agent_models, "complete",
             return_value=(agent_models.NativeTurn("Amber."), (24, 11))))
-        self.select = self.enterContext(patch.object(ai, "choose", wraps=ai.choose))
+        # Record actual numeric bounds while each candidate's store is still open.
+        # A single route selection can now price several different request bodies.
+        self.select = Mock()
+        choose = ai.choose
+        def measured(*args, **kwargs):
+            bound = kwargs.get("input_bound")
+            priced = []
+            if callable(bound):
+                def price(target, anchor):
+                    size = bound(target, anchor)
+                    priced.append((target, size))
+                    return size
+                kwargs["input_bound"] = price
+            elif bound is not None:
+                priced.append((None, bound))
+            choice = choose(*args, **kwargs)
+            for target, size in priced:
+                # A refusal prices the smallest permitted answer. A selected
+                # route must reserve the exact limit sent to the provider.
+                limit = kwargs.get("minimum_output") or kwargs["output_limit"]
+                if choice["available"] and target in (None, choice["route"]):
+                    limit = choice.get("output_limit", kwargs["output_limit"])
+                self.select(input_bound=size, output_limit=limit)
+            return choice
+        self.enterContext(patch.object(ai, "choose", measured))
         self.grant(FAST, 1)
         f.a.prefer(FAST, effort="low")
 
@@ -62,6 +86,7 @@ class MailPricing(TestCase):
         # below the quote, then at the quote, even as the wire schema grows.
         self.unspent()
         quote = self.held_quote(direct=direct)
+        self.assertEqual(quote[1], 16)
         cost = (sum(quote) * 20 + 999) // 1000
         # The actor now sees its exact remaining allowance, so a changed
         # number's digit count also changes the real wire size. Converge
@@ -88,6 +113,10 @@ class MailPricing(TestCase):
                 continue
             self.assertEqual(result["state"],"delivered")
             actual_quote=self.bounds()[0]
+            # At 20 micros per thousand, one micro buys exactly 50 tokens.
+            self.assertEqual(actual_quote[1], cost * 50 - actual_quote[0])
+            self.assertGreaterEqual(actual_quote[1], quote[1])
+            self.assertLess(actual_quote[1], 1024)
             self.assertEqual((sum(actual_quote)*20+999)//1000,cost)
             return self.check_envelope(FAST,actual_quote)
         self.fail("The real allowance-aware quote did not converge.")

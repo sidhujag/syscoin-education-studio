@@ -49,8 +49,8 @@ def recheck_inbox(agent, transport, msg):
     return agent_arrival.call(agent, "poll", data, transport)
 
 
-def poll(agent, transport, *, groups_after=None, mail_after=None, group_after=None, media_previews=None, observe=False,
-         group_check=None):
+def poll(agent, transport, *, groups_after=None, mail_after=None, group_after=None, media_previews=None,
+         observe=False, group_check=None, operator=False):
     """Save only the pointers needed to answer this signed delivery after restart."""
     data = {} if groups_after is None else {"groups_after": groups_after}
     if group_check is not None:
@@ -63,6 +63,8 @@ def poll(agent, transport, *, groups_after=None, mail_after=None, group_after=No
         data["group_after"] = group_after
     if media_previews is not None:
         data["media_previews"] = media_previews
+    unfinished = []
+
     def received(db, message, reply):
         # Preserve an authenticated loss of placement even when no inbox
         # remains available. The caller rejects it after that update commits.
@@ -78,10 +80,14 @@ def poll(agent, transport, *, groups_after=None, mail_after=None, group_after=No
         _remember(db, link["reference"], reply["result"]["messages"])
         if observe:
             observe_inbox(agent,db,link,reply["result"])
+        if operator and reply["result"].get("enabled"):
+            from . import agent_arrival_mail
+            unfinished.extend(agent_arrival_mail.unfinished(db, agent, link, reply["result"]["messages"]))
     reply = agent_arrival.call(agent, "poll", data, transport, received=received)
     if reply["state"] != "placed":
         raise ValueError("The placement changed. Check current messages.")
-    return reply
+    # Keep local diagnostics outside the authenticated result.
+    return dict(reply, unfinished_replies=unfinished) if unfinished else reply
 
 
 def _remember(db, reference, messages):

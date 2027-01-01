@@ -326,6 +326,11 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             return None,None,partial,False
 
     frame,omitted=refresh(frame)
+    # A full optional mail window needs continuation guidance only while
+    # some of that window is still in the priced request.
+    if omitted and frame.event and frame.source and frame.recent_observations and getattr(decision,"conversation",False):
+        shortened.update(row["id"] for row in frame.recent_observations)
+        omitted=False
     # Profile-only decisions carry familiar topics (related words).
     # Only drafts and source-backed turns present full reminder cards.
     clipped=omitted or ((frame.source or frame.draft_context)

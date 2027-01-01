@@ -188,10 +188,20 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
             return dict(state="held")
     verify()
     operation = "action-" + digest([request,proposal])
+    # A saved model choice may still need its first submission.
+    collecting = False
+    def collected():
+        nonlocal collecting
+        collecting = not fresh
     outcome = agent_shared.use(agent,transport,entry,proposal["purpose"],args,operation,current=current,owner=True,
+        on_receipt=collected,receipt_current=lambda db:current(db,receipt_only=True),
         before_submit=lambda db:agent_memory.pending_context_current(db,request,operational=True))
+    if outcome["state"]=="stale":
+        return dict(outcome,receipt_only=collecting)
+    if not fresh and outcome.get("receipt_only"):
+        return dict(state=outcome["state"],receipt_only=True)
     if outcome["state"] in ("queued","waiting"):
-        return dict(state="waiting", confirmed_wait=bool(not fresh and outcome.get("job")))
+        return dict(state="waiting", confirmed_wait=bool(collecting and outcome.get("job")))
     # A lost network reply stays on the same operation. Unknown financial
     # outcomes must never trigger a replacement session or a fresh request.
     if outcome["state"]=="unknown" and "job" not in outcome:
@@ -214,5 +224,9 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     prompt.update(kind=entry["kind"],method=entry["method"],receipt=outcome)
     frame=remember(operation,check) if remember else None
     prompt=prompt if frame else answer(prompt)
-    return _run(agent,choice,options,current,prompt,report,
-                _Report({},{},{},0,0,check),1024,frame=frame,message=message,previous_requests=(*previous,request))
+    result = _run(agent,choice,options,current,prompt,report,
+                  _Report({},{},{},0,0,check),1024,frame=frame,message=message,previous_requests=(*previous,request))
+    if result["state"] == "held":
+        # A receipt check consumes no new action, but an unresolved charge cannot yield to study.
+        return dict(result, receipt_only=collecting, unspent=collecting and outcome["state"] != "unknown")
+    return result

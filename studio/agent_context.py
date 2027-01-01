@@ -343,12 +343,13 @@ def _cost(value):
     return len(encode(value).encode())+1
 
 
-def pack(entries,*,budget=3600,limit=None,keep_first=False):
+def pack(entries,*,budget=3600,limit=None,keep_first=False,fits=None):
     """Pack model views in priority order, keeping original handles for replay."""
     entries=list(entries)
     sizes=[_cost(value) for _,value in entries]
     # The first byte and the per-entry separators cover both array brackets.
-    if sum(sizes)+1<=budget and (limit is None or len(entries)<=limit):
+    if (sum(sizes)+1<=budget and (limit is None or len(entries)<=limit)
+            and (fits is None or fits(tuple(value for _,value in entries)))):
         return entries,False
     available=budget-1
     selected={}
@@ -363,7 +364,7 @@ def pack(entries,*,budget=3600,limit=None,keep_first=False):
         short=_short(value)
         if short and (short_size:=_cost(short))<size:
             value,size=short,short_size
-        if size<=available:
+        if size<=available and (fits is None or fits((*selected.values(),value))):
             selected[index]=value
             available-=size
     # Restore full passages where they fit. Skipped records do not take a
@@ -373,8 +374,8 @@ def pack(entries,*,budget=3600,limit=None,keep_first=False):
         handle,original=entries[index]
         if value is not original:
             extra=sizes[index]-_cost(value)
-            if extra<=available:
-                value=original
+            if extra<=available and (fits is None or fits(tuple((selected | {index:original}).values()))):
+                value=selected[index]=original
                 available-=extra
         result.append((handle,value))
     return result,True

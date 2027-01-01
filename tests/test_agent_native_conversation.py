@@ -232,6 +232,40 @@ class Conversations(TestCase):
                 self.assertNotIn("VIOLET-749",str(f.requests))
                 self.assertNotIn("local1|",str(f.requests))
 
+    def test_shared_read_chosen_on_full_retry_after_a_guide(self):
+        from studio import agent_inference as ai, agent_local, cloud_usage, model
+        f=self.fresh()
+        route="openai:guide-recovery"
+        self.enterContext(patch.dict("os.environ", TEST_GUIDE_MODEL="synthetic-local-fixture-only"))
+        clock=self.enterContext(patch.object(agent_local,"now",return_value=1800000000))
+        with f.agent.store(write=True) as db:
+            ai.grant(db,f.agent.actor,route=route,payer="demo",key_env="TEST_GUIDE_MODEL",
+                     private=True,calls=10,input_rate=1,output_rate=100000,budget_micros=170000)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,payer,started,ended,state,cost)
+                       VALUES(?,'old','demo',?,?,'completed',153901)""",
+                       (f.agent.actor,clock.return_value-86000,clock.return_value-86000))
+        f.agent.prefer(route)
+        usage=cloud_usage.Usage((11,3),{},cost_micros=10)
+        def tool(name,args):
+            return agent_models.NativeTurn("",dict(id="call",name=name,arguments=args)),usage
+        def wake():
+            return agent_arrival_mail.run_one(Agent(f.agent.path),f.send,automatic=True,mail_tools=True)["state"]
+        with patch.object(agent_models,"complete",side_effect=[
+                tool("local_recall",dict(query="",cursor="",open=["guide:sdk"])),
+                model.StepError("short",usage=usage,output_limited=True),
+                tool("read_studio_history",dict(selector="Atlas")),
+                (agent_models.NativeTurn("Checked."),usage)]) as provider:
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(wake(),"held")
+            self.assertLess(provider.call_args.kwargs["limit"],1024)
+            clock.return_value+=500
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(provider.call_args.kwargs["limit"],1024)
+            self.assertIn("client.work.catalog()",provider.call_args.args[1])
+            self.assertEqual(wake(),"delivered")
+            self.assertEqual(provider.call_count,4)
+            self.assertEqual(len(f.delivered),1)
+
     def test_shared_read_after_guide_rechecks_both_sources(self):
         from studio import guide_sources
         for change in ("guide","shared"):
@@ -313,6 +347,108 @@ class Conversations(TestCase):
                 self.assertTrue(Agent(f.agent.path).reflections("Task paging"))
                 worker.consume_observations([attention.qualify("studio_chat", 2, f.scope, f.rows[1])], retain=False)
                 self.assertFalse(Agent(f.agent.path).open_observations(source)["items"])
+
+    def test_signed_operation_without_job_yields_only_after_confirmation(self):
+        from studio import agent_inference as ai, agent_local, agent_shared
+        for lost in (False, True):
+            with self.subTest(lost=lost):
+                f = self.fresh()
+                with f.agent.store(write=True) as db:
+                    ai.grant(db, f.agent.actor, route=ROUTE, calls=3, private=True, payer="own")
+                entry, binding = agent_shared._offer("plan_departments", "Plan departments",
+                    dict(kind="plan", grant="b"*64, plan="c"*64), departments=[])
+                operations = []
+
+                def send(packet):
+                    req = wire._verify(packet["public_key"], b"request", packet)
+                    data = req["data"]
+                    if req["action"] == "poll" and "groups_after" in data:
+                        result = dict(enabled=True, messages=[], private_text=[], contacts=[])
+                    elif req["action"] == "recruit":
+                        self.assertEqual(data["action"], "plan")
+                        operations.append(data["operation"])
+                        if lost and len(operations) == 1:
+                            raise TimeoutError()
+                        result = dict(state="planned")
+                    else:
+                        return f.send(packet)
+                    return wire._signed(f.signer, b"reply", dict(request=agent_store.digest(packet),
+                        id=1, state="placed", member=f.scope[2], result=result))
+
+                def wake():
+                    return agent_arrival_mail.idle(Agent(f.agent.path), send, mail_tools=True,
+                                                   resources=True, distinguish_wait=True)
+
+                def tool(name, **arguments):
+                    return agent_models.NativeTurn("", dict(id="step", name=name, arguments=arguments)), (30, 8)
+
+                calls = [tool("read_studio_history", selector="Atlas"), tool("list_resources"),
+                         tool("use_resource", choice=entry["key"], purpose="Plan", arguments_json='{"departments":[]}'),
+                         (agent_models.NativeTurn("Plan saved."), (30, 8))]
+                with patch.object(agent_shared, "_catalog", return_value=[(entry, binding)]), \
+                     patch.object(agent_local, "now", return_value=1800000000) as clock, \
+                     patch.object(agent_models, "complete", side_effect=calls) as provider:
+                    self.assertEqual([wake(), wake()], ["ready", "ready"])
+                    self.assertEqual(wake(), "waiting" if lost else "ready")
+                    if lost:
+                        self.assertEqual(wake(), "held")
+                    self.assertEqual((wake(), provider.call_count), ("inactive", 3))
+                    self.assertFalse(f.delivered)
+                    clock.return_value += 86401
+                    self.assertEqual((wake(), provider.call_count), ("completed", 4))
+                    self.assertEqual((len(set(operations)), len(f.delivered)), (1, 1))
+
+    def test_terminal_mail_decisions_remain_visible_without_repeating_operations(self):
+        from studio import agent_apps, agent_shared, model
+        entry, binding = agent_shared._offer("calibrate", "Calibration check",
+            dict(kind="host", grant="b"*64, host="lab"), server="Lab")
+        page = dict(items=[dict(id="forge", revision=1, name="Forge", provider="Lab",
+            description="Calibration", enabled=True, permissions=dict(invoke=True))], next=None)
+
+        for stage in ("app", "selection", "report", "unknown"):
+            with self.subTest(stage=stage):
+                f = self.fresh()
+                operations = []
+
+                def send(packet):
+                    req = wire._verify(packet["public_key"], b"request", packet)
+                    data = req["data"]
+                    if req["action"] == "poll" and "groups_after" in data:
+                        result = dict(enabled=True, messages=[], private_text=[], contacts=[])
+                    elif req["action"] == "resource":
+                        operations.append(data["action"])
+                        result = dict(state="succeeded", id=7, response=dict(body=f.provider_body))
+                    else:
+                        return f.send(packet)
+                    return wire._signed(f.signer, b"reply", dict(request=agent_store.digest(packet),
+                        id=1, state="placed", member=f.scope[2], result=result))
+
+                def wake():
+                    return agent_arrival_mail.idle(Agent(f.agent.path), send, mail_tools=True,
+                                                  apps=True, resources=True, distinguish_wait=True)
+
+                def tool(name, **arguments):
+                    return agent_models.NativeTurn("", dict(id="step", name=name, arguments=arguments)), (30, 8)
+
+                calls = [tool("search_apps", query="")] if stage == "app" else [
+                    tool("read_studio_history", selector="Atlas"), tool("list_resources")]
+                if stage in ("report", "unknown"):
+                    calls.append(tool("use_resource", choice=entry["key"], purpose="Check", arguments_json="{}"))
+                failure = TimeoutError() if stage == "unknown" else model.StepError(
+                    "cutoff", usage=(30, 1024), output_limited=True)
+                with patch.object(agent_apps.Client, "catalog", return_value=page), \
+                     patch.object(agent_shared, "_catalog", return_value=[(entry, binding)]), \
+                     patch.object(agent_models, "complete", side_effect=[*calls, failure]) as provider:
+                    self.assertEqual([wake() for _ in calls], ["ready"] * len(calls))
+                    self.assertEqual(wake(), "unknown" if stage == "unknown" else "failed")
+                    expected = "held" if stage == "unknown" else "inactive"
+                    self.assertEqual([wake(), wake()], [expected, expected])
+                    self.assertEqual(provider.call_count, len(calls) + 1)
+                poll = agent_arrival_mail.poll(Agent(f.agent.path), send, operator=True)
+                self.assertEqual(poll.get("unfinished_replies", []), [] if stage == "unknown" else [
+                    dict(event=f.msg["id"], reason=model.FULL_OUTPUT_LIMIT_REACHED)])
+                self.assertEqual(operations, ["host_request", "host_result"] if stage in ("report", "unknown") else [])
+                self.assertFalse(f.delivered or f.app_calls)
 
     def test_app_report_reflection_stays_linked_to_the_guide_after_restart(self):
         from studio import agent_apps, guide_sources

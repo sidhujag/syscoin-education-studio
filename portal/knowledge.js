@@ -642,12 +642,32 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // still carry the current metadata and callbacks.
     if(rows.length===1&&rows[0].matches(".kb-intro")){
       const held=rows[0].querySelector(":scope > h3"),text=held?.firstChild,selection=document.getSelection();
-      if(same&&held?.isEqualNode(title)&&held.childNodes.length===1&&text?.nodeType===Node.TEXT_NODE&&
-         selection.anchorNode===text&&selection.focusNode===text){
-        heading={selection,text,from:selection.anchorOffset,to:selection.focusOffset,
-          copied:selection.toString(),active:document.activeElement};
-        if(heading.copied)title.replaceWith(held);
-        else heading=undefined;
+      if(same&&held?.isEqualNode(title)&&held.childNodes.length===1&&text?.nodeType===Node.TEXT_NODE){
+        const range=selection.getRangeAt(0),oldNext=held.nextElementSibling,next=title.nextElementSibling;
+        const offset=(node,at)=>node===text?at:node===held?(at===0?0:text.length):-1;
+        const start=offset(range.startContainer,range.startOffset);
+        let end=offset(range.endContainer,range.endOffset),mappedEdge=null;
+        // A native paragraph selection can end at the start of the next
+        // facts span and copy a newline without copying any facts text.
+        // Map only that zero edge, never a selected metadata contribution.
+        if(start>=0&&end<0&&range.endOffset===0&&oldNext?.matches("span.kb-meta")&&next?.matches("span.kb-meta")){
+          if(range.endContainer===oldNext)mappedEdge=next;
+          else if(range.endContainer===oldNext.firstChild&&oldNext.firstChild?.nodeType===Node.TEXT_NODE&&
+                  next.firstChild?.nodeType===Node.TEXT_NODE)mappedEdge=next.firstChild;
+          if(mappedEdge){
+            const outside=range.cloneRange();outside.setStartAfter(held);
+            if(outside.toString()==="")end=text.length;else mappedEdge=null;
+          }
+        }
+        // Both ordered endpoints must delimit positive text from this exact
+        // single heading Text. Other intro content is never part of its copy.
+        const positive=start>=0&&end>start?text.data.slice(start,end):"",copied=selection.toString();
+        if(positive&&range.toString()===positive&&copied){
+          const map=node=>mappedEdge&&node===range.endContainer?mappedEdge:node;
+          heading={selection,text,anchor:map(selection.anchorNode),focus:map(selection.focusNode),
+            from:selection.anchorOffset,to:selection.focusOffset,positive,copied,active:document.activeElement};
+          title.replaceWith(held);
+        }
       }
       rows=[];
     }
@@ -686,12 +706,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       // Repair that local collapse after the fresh intro is connected, but
       // never replace a newer/external selection or a newer focus choice.
       if(heading&&heading.text.isConnected&&intro.contains(heading.text)&&
+         intro.contains(heading.anchor)&&intro.contains(heading.focus)&&
          document.hasFocus()&&document.activeElement===heading.active){
-        const {selection,text,from,to,copied}=heading;
+        const {selection,anchor,focus,from,to,positive,copied}=heading;
         if(selection===document.getSelection()&&(!selection.rangeCount||
            selection.isCollapsed&&detail.contains(selection.anchorNode))){
-          selection.setBaseAndExtent(text,from,text,to);
-          if(selection.toString()!==copied)selection.removeAllRanges();
+          selection.setBaseAndExtent(anchor,from,focus,to);
+          if(selection.rangeCount!==1||selection.anchorNode!==anchor||selection.focusNode!==focus||
+             selection.anchorOffset!==from||selection.focusOffset!==to||
+             selection.getRangeAt(0).toString()!==positive||selection.toString()!==copied)selection.removeAllRanges();
         }
       }
       return;

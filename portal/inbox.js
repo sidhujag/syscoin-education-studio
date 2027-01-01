@@ -289,6 +289,18 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const kept=before.filter(el=>live.has(el.dataset.thread));
     if(kept.length<before.length&&kept.every((el,i)=>ordered[i]?.thread===el.dataset.thread))
       for(const el of before)if(!live.has(el.dataset.thread))el.remove();
+    // A newer ordinary unread head can move to the front while every
+    // other exact conversation head stays unchanged. Locate surviving
+    // rows by their unique thread before comparing the existing action key.
+    let priorThreads,currentThreads;
+    if(ordered.some((row,i)=>list.children[i]&&list.children[i].dataset.thread!==row.thread)){
+      priorThreads=new Map();currentThreads=new Map();
+      for(const el of before){
+        const thread=el.dataset.thread;
+        if(thread)priorThreads.set(thread,priorThreads.has(thread)?null:el);
+      }
+      for(const row of ordered)currentThreads.set(row.thread,(currentThreads.get(row.thread)||0)+1);
+    }
     const rows=ordered.map((row,i)=>{
       const groupId=row.thread.startsWith("group:")?row.thread.slice(6):"",groupMark=groups.get(groupId);
       const group=groupId?channelTitle(row.title,groupId,"",groupMark):row.title||"channel #"+row.thread.slice(6);
@@ -297,7 +309,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       // A receipt can change the count or remove another same-name head.
       // Keep the held action while reading anchors track the full label.
       const action=JSON.stringify(fields),mark=JSON.stringify([...fields,row.count,directMarks.get(row.thread)]);
-      const previous=heldAction===action?held:list.children[i],saved=readingMarks.get(previous);
+      const sameThread=row.kind!=="decision"&&currentThreads?.get(row.thread)===1&&priorThreads.get(row.thread);
+      const previous=heldAction===action?held:sameThread||list.children[i],saved=readingMarks.get(previous);
       if(previous&&saved?.action===action){
         if(saved.reading!==mark){
           if(row.kind==="dm")directLabel(previous.querySelector(".copy small"),row);
@@ -338,8 +351,8 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // A held Inbox action belongs to its exact head. Keep unchanged rows
     // attached while another conversation changes; a new head or decision
     // revision still retires the old button and requires a fresh press.
-    const retained=next.indexOf(held);
-    if(retained>=0&&list.children[retained]!==held){
+    const retained=next.indexOf(held),reordered=next.some((row,i)=>row.parentElement===list&&list.children[i]!==row);
+    if(reordered&&retained>=0){
       // Move only the surrounding heads. Reparenting the unchanged pressed
       // button itself would cancel its native held keyboard activation.
       for(const old of [...list.children])if(!next.includes(old))old.remove();
@@ -352,6 +365,17 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         const row=next[i];
         if(row.previousElementSibling!==before)before.after(row);
         before=row;
+      }
+    }else if(reordered){
+      const keep=new Set(next);
+      for(const old of [...list.children])if(!keep.has(old))old.remove();
+      // The unchanged ordinary heads retain their relative newest-first
+      // order. Insert new heads around them rather than replacing by index,
+      // so an unchanged text node stays attached while the page reorders.
+      let before=list.firstElementChild;
+      for(const row of next){
+        if(row===before)before=before.nextElementSibling;
+        else list.insertBefore(row,before);
       }
     }else{
       for(const [i,row] of next.entries()){

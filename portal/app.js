@@ -4719,7 +4719,7 @@ $("send").onsubmit=e=>{
             }
             return;
           }
-          showProgress($("receipt"),"Sending…","Still sending…");
+          showProgress($("receipt"),"Sending…","Still sending…",{announce:false});
           request.dispatched=true;draft.dispatched();
           saved=await api(op,request.payload);
           break;

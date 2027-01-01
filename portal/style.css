@@ -614,7 +614,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  scrollbar-color:#385c4d transparent;padding:6px 5px 10px;min-height:0}
 #messages>.empty,#messages>.chat-loading{display:grid;place-items:center;height:100%;padding-inline:12%;font-size:14px;text-align:center}
 /* Delay only the passive loading hint. Errors and keyboard focus appear immediately. */
-#messages>.chat-loading>[role=status]:not([tabindex]){animation:chatLoading .15s step-end}
+#messages>.chat-loading>span:not([tabindex]){animation:chatLoading .15s step-end}
 @keyframes chatLoading{from{opacity:0}}
 .still-loading{color:var(--mint)}
 .still-loading::before{

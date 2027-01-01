@@ -2105,7 +2105,7 @@ function threadTitle(row){
   return row.title||row.thread.split(":").slice(1).map(memberName).join(" & ");
 }
 function loadingMessages(){
-  return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…");
+  return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…",{announce:false});
 }
 function focusMessages(){
   const log=$("messages");

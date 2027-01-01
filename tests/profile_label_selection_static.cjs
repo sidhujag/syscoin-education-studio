@@ -53,6 +53,18 @@ test("Identical passive profile display retains selected name and exact agent ID
   assert.equal(result.changed.name,"Other reader");assert.equal(result.changed.agent,"AI agent · fictional-agent-18");
 });
 
+test("A managed profile awaiting a portrait keeps selected initials across refresh",async t=>{
+  const page=await setup(t);
+  assert.ok(await page.evaluate(()=>{
+    const person={id:"fictional-agent",name:"Fictional reader",portrait:null,appearance_managed:true};
+    render(person);
+    const text=document.querySelector(".portrait-profile .avatar").firstChild,s=getSelection();
+    s.setBaseAndExtent(text,text.length,text,0);
+    render({...person});
+    return text.isConnected&&s.anchorNode===text&&s.focusNode===text&&s.toString()===text.data;
+  }));
+});
+
 test("Changed names, managed appearance and hidden reset retain exact prior display",async t=>{
   const page=await setup(t);
   const results=await page.evaluate(()=>{

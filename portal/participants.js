@@ -873,10 +873,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       node("small","",row.names));
     return b;
   }
-  // Filtered task results can lose siblings without changing the surviving
-  // buttons. Reuse the exact current display before building detached rows.
-  function directoryTaskRows(tasks){
-    const previous=uniqueAnchors(list.children),counts=new Map();
+  // The directory and read-only Tasks panel share the exact current task
+  // button. Reuse unchanged displayed rows before detached construction.
+  function directoryTaskRows(tasks,previousRows=list.children){
+    const previous=uniqueAnchors(previousRows),counts=new Map();
     for(const item of tasks)counts.set(item.key,(counts.get(item.key)||0)+1);
     return tasks.map(item=>{
       const row=taskRow(item),fields=[row.key,row.title,row.state,row.names,row.mark];
@@ -1096,14 +1096,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(rows.length)content.append(...rows);
       else content.append(node("p","ph-empty",empty));
     };
-    let head;
+    let head,publicRows;
     const paged=(type==="person"||type==="tasks")&&(pages.length||overview.before);
     if(type==="empty"){
       head=heading("Channels");
       content.append(node("p","ph-empty","No channels are available."));
     }else if(type==="tasks"){
       head=heading("Tasks",paged?"Public tasks · Page "+(pages.length+1):count(visible.length,"public task"));
-      append(visible.map(taskButton),paged?"No tasks on this page.":"No public tasks to show yet.");
+      publicRows=directoryTaskRows(visible,el.children[1]?.children||[]);
+      if(!publicRows.length)publicRows.push(node("p","ph-empty",paged?"No tasks on this page.":"No public tasks to show yet."));
+      // Retained rows still belong to the live pane. Do not move them
+      // into the detached container before sampling its reader position.
+      if(!el.children[1])content.append(...publicRows);
     }else if(type==="person"&&person){
       const label=memberDisplayName(directoryNames.get(id).label);
       head=heading(label,["Agent",person.role].filter(Boolean).join(" · "),true);
@@ -1155,11 +1159,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const r=owned&&active.getBoundingClientRect(),b=current.getBoundingClientRect();
       const visibleFocus=owned&&r.top>=Math.max(0,b.top+current.clientTop)&&
         r.bottom<=Math.min(innerHeight,b.top+current.clientTop+current.clientHeight);
-      const previous=new Map([...current.children].map(row=>[row.dataset.anchor,row]));
-      const rows=[...content.children].map(row=>{
-        const old=previous.get(row.dataset.anchor);
-        return row.dataset.anchor&&old?.isEqualNode(row)?old:row;
-      });
+      const rows=publicRows;
       // A surviving exact parked task keeps its current reading passage,
       // not the previously focused row that the reader scrolled away from.
       const anchors=captureTaskAnchor(current,owned?active:null,rows,offset,visibleFocus);

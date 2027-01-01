@@ -443,11 +443,10 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # Missing collaboration state cannot supply an executable work epoch.
     from . import org_peer_access
     if ctl["explicit"]:
-        # A source-only read does not issue an optional card offer. Its
-        # current actor/lineage seat binds the same message source.
+        # The current actor/lineage seat binds every message source. Expand
+        # to a full executable scope only for an actual optional card offer.
         read_only=replay_after is not None or not ctl["enabled"]
-        scope=scope or (org_peer_access.Scope.current_actors(db,now,actor,read_only=read_only)
-                         if source_only else org_peer_access.Scope(db,now,actor,read_only=read_only))
+        scope=scope or org_peer_access.Scope.current_actors(db,now,actor,read_only=read_only)
         epoch=scope.seat(actor).grant
     else:
         epoch=ctl["epoch"]

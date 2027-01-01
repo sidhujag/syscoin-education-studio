@@ -207,6 +207,405 @@ class MailProgress(TestCase):
         self.assertEqual([m["id"] for m in self.inbox(f.a)], before[:MAIL_PAGE])
         self.assertEqual(self.model.call_count, 2)
 
+    def _group_under_arrivals(self, *, pages, direct, lose=False):
+        f=self.f
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        def ask(body):
+            return f.owner("group_message",group_id=room,revision=1,body="@Leo Grey "+body)["event_id"]
+        self.grant(80)
+        self.model.return_value=agent_models.NativeTurn("Amber."),self.usage
+        long="\n".join(f"Release {m} // compiler test: {['passed','failed'][m%2]}" for m in range(71,101))
+        for i in range(pages*MAIL_PAGE):
+            ask(f"Which compiler builds failed (set {i})?\n"+long)
+        target=ask("What is the release name?")
+        arrivals=[]
+        for index,count in enumerate(direct):
+            for _ in range(count):
+                arrivals.append(f.owner(body=f"New checklist {len(arrivals)+1}?\n"+long)["event_id"])
+            if lose and index==1:
+                def lost(packet):
+                    result=self.send(packet)
+                    if packet["action"]=="poll" and "groups_after" in packet["data"]:
+                        raise TimeoutError("Interrupted group rescan.")
+                    return result
+                with self.assertRaises(TimeoutError):
+                    mail.run_one(Agent(f.a.path),lost,automatic=True,decide=True,mail_tools=True)
+                self.model.assert_not_called()
+            result=self.wake(decide=True,mail_tools=True)
+            self.assertLessEqual(sum(p["action"]=="poll" for p in f.p.sent),2*MAIL_PAGE+4)
+            if index+1<len(direct):
+                self.assertEqual(result["state"],"held")
+                self.model.assert_not_called()
+        self.assertEqual((result["state"],result["event"]),("delivered",target))
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"]=="deliver"],[target])
+        self.model.assert_called_once()
+        self.assertEqual([m["id"] for m in self.inbox(f.a)],arrivals[:MAIL_PAGE])
+        # A completed answer clears the scheduling hint. A newly affordable
+        # owner request must still precede the earlier deferred group work.
+        self.grant(10000)
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["event"],arrivals[0])
+
+    def _group_budget(self,amount):
+        f=self.f
+        with f.a.store(write=True) as db:
+            agent_inference.grant(db,f.a.actor,route=routing.FAST,key_env="TEST_MAIL_PROGRESS",
+                                  private=True,efforts=["low"],calls=50,peer_calls=40,
+                                  budget_micros=amount,peer_budget_micros=amount-1,
+                                  input_rate=20,output_rate=20)
+
+    def _held_group(self,*,prior=0,short_owner=False):
+        from studio import agent_chat
+        f=self.f
+        self._group_budget(90)
+        self.model.return_value=agent_models.NativeTurn("Amber."),self.usage
+        room=f.owner("create_group",title="Release review",members=[f.member,"coordinator"])["group_id"]
+        channel=agent_chat.Client(f.p.agent,self.send)
+        current=channel.get(room)
+        def question(label,short):
+            return f"Check build {label}?" if short else f"Compare builds {label}?\n"+"word "*210
+        def owner(label,short=False):
+            return f.owner("group_message",group_id=room,revision=1,
+                           body="@Leo Grey "+question(label,short))["event_id"]
+        def peer(i,short=False):
+            return channel.post(current,question(i,short),operation=f"review-{i}",
+                                mentions=[f.member])["event_id"]
+        held=MAIL_PAGE
+        for i in range(held):
+            peer(i)
+        target=peer(held,short=True)
+        earlier=[owner(i,short=short_owner) for i in range(prior)]
+        # Leave the affordable peer in the unvisited suffix.
+        for _ in range((prior+held)//MAIL_PAGE):
+            self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
+        self.model.assert_not_called()
+        return earlier,target,owner
+
+    def _first_group_delivery(self,expected,*,arrive=None,send=None):
+        deliveries=[]
+        for i in range(4*MAIL_PAGE):
+            if arrive:
+                arrive(i)
+            self.f.p.sent.clear()
+            result=mail.run_one(Agent(self.f.a.path),send or self.send,automatic=True,decide=True,mail_tools=True)
+            deliveries.extend(p["data"]["event"] for p in self.f.p.sent if p["action"]=="deliver")
+            if deliveries:
+                self.assertEqual((result["state"],result["event"]),("delivered",expected))
+                break
+        self.assertEqual(deliveries,[expected])
+        self.model.assert_called_once()
+
+    def test_group_progress_during_sustained_unaffordable_owner_posts(self):
+        _,target,owner=self._held_group()
+        arrivals=[]
+        self._first_group_delivery(target,arrive=lambda i:arrivals.append(owner(i)))
+        self._group_budget(10000)
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["event"],arrivals[0])
+        self.assertEqual(self.model.call_count,2)
+
+    def test_affordable_owner_precedes_peer_beyond_first_group_page(self):
+        _,_,owner=self._held_group(prior=MAIL_PAGE+1)
+        self._first_group_delivery(owner("current",short=True))
+
+    def test_unaffordable_owner_does_not_hide_peer_beyond_first_group_page(self):
+        _,target,owner=self._held_group(prior=MAIL_PAGE+1)
+        owner("current")
+        self._first_group_delivery(target)
+
+    def test_cursor_without_local_quotes_rechecks_the_owner(self):
+        from studio import agent_messages
+        earlier,_,_=self._held_group(prior=MAIL_PAGE)
+        position=mail.poll(self.f.a,self.send)["result"]["mail_after"]
+        with self.f.a.store(write=True) as db:
+            agent_messages.advance_mail(db,agent_messages.mail_position(db),position)
+        self._group_budget(10000)
+        self._first_group_delivery(earlier[0])
+
+    def test_approved_budget_reopens_earlier_group_question(self):
+        earlier,_,_=self._held_group(prior=1)
+        self._group_budget(10000)
+        self._first_group_delivery(earlier[0])
+
+    def test_budget_increase_during_group_resume_reopens_earlier_question(self):
+        earlier,_,_=self._held_group(prior=1)
+        changed=False
+        def approve(packet):
+            nonlocal changed
+            reply=self.send(packet)
+            if not changed and packet["action"]=="poll" and "mail_after" in packet["data"]:
+                self.model.assert_not_called()
+                self._group_budget(10000)
+                changed=True
+            return reply
+        self._first_group_delivery(earlier[0],send=approve)
+        self.assertTrue(changed)
+
+    def test_unchanged_approval_preserves_group_progress(self):
+        _,target,_=self._held_group(prior=1)
+        self._first_group_delivery(target,arrive=lambda _:self._group_budget(90))
+
+    def test_new_preference_spends_only_available_call_on_earlier_owner(self):
+        agent=self.f.a
+        with agent.store(write=True) as db:
+            agent_inference.grant(db,agent.actor,route=routing.CHEAP,key_env="TEST_MAIL_PROGRESS",
+                                  payer="alternate",private=True,efforts=["low"],calls=1,
+                                  budget_micros=10,input_rate=1,output_rate=1)
+        earlier,_,_=self._held_group(prior=1)
+        agent.prefer(routing.CHEAP,effort="low")
+        self._first_group_delivery(earlier[0])
+        self.assertEqual(self.model.call_args.args[0],routing.CHEAP)
+
+    def test_cancelled_reminder_reopens_newly_affordable_owner_question(self):
+        from studio import agent_iterative,agent_local,agent_reminders
+        agent=self.f.a
+        with agent.store(write=True) as db:
+            agent_inference.grant(db,agent.actor,route=routing.CHEAP,key_env="TEST_MAIL_PROGRESS",
+                                  payer="alternate",private=True,efforts=["low"],calls=50,
+                                  budget_micros=1000,input_rate=1,output_rate=1)
+            agent_iterative.standing_settings(db,agent.actor,dict(route=routing.CHEAP,effort="low",
+                                                                steps=3,budget_micros=200))
+            generation,_=agent_reminders.approval(db,agent.actor)
+            now=agent_local.now()
+            item=agent_reminders.schedule(db,agent.actor,generation,"review-reminder",
+                dict(at=now+3600,reason="Check the latest report. "+("word "*140).strip()),now=now)
+        earlier,_,_=self._held_group(prior=1,short_owner=True)
+        with agent.store(write=True) as db:
+            self.assertTrue(agent_reminders.cancel(db,agent.actor,generation,dict(id=item)))
+        self._first_group_delivery(earlier[0])
+        self.assertEqual(self.model.call_args.args[0],routing.FAST)
+
+    def test_unchanged_preference_preserves_group_progress(self):
+        _,target,_=self._held_group(prior=1)
+        self._first_group_delivery(target,arrive=lambda _:self.f.a.prefer(routing.FAST,effort="low"))
+
+    def test_peer_is_affordable_while_owner_exceeds_remaining_allowance(self):
+        self._group_charge_expiry("later")
+
+    def test_expired_charge_reopens_earlier_group_question(self):
+        self._group_charge_expiry("before")
+
+    def test_charge_expiry_during_group_resume_reopens_earlier_question(self):
+        self._group_charge_expiry("during")
+
+    def _group_charge_expiry(self,when):
+        from studio import agent_chat, agent_local
+        f=self.f
+        self._group_budget(120)
+        # Leave 90 micros for this scan without changing the approved grant.
+        self.model.return_value="Received.",cloud_usage.Usage((5,3),{},cost_micros=30)
+        f.owner(body="Check yesterday's delivery.")
+        self.assertEqual(self.wake()["state"],"delivered")
+        charge,=f.runs()
+        self.assertEqual((charge["state"],charge["cost"]),("completed",30))
+        self.model.reset_mock()
+        self.model.return_value=agent_models.NativeTurn("Received."),self.usage
+        expiry=charge["ended"]+86400
+        clock=self.enterContext(patch.object(agent_local,"now",return_value=expiry-1))
+
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        long="Compare builds?\n"+"word "*210
+        earlier=f.owner("group_message",group_id=room,revision=1,body="@Leo Grey "+long)["event_id"]
+        for i in range(MAIL_PAGE-1):
+            peer.post(channel,f"Review {i}. "+long,operation=f"review-{i}",mentions=[f.member])
+        target=peer.post(channel,"Which build?",operation="short",mentions=[f.member])["event_id"]
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
+        self.model.assert_not_called()
+
+        def resume(packet):
+            reply=self.send(packet)
+            if when=="during" and packet["action"]=="poll" and "mail_after" in packet["data"]:
+                clock.return_value=expiry
+            return reply
+
+        if when=="before":
+            clock.return_value=expiry
+        self._first_group_delivery(target if when=="later" else earlier,send=resume)
+        self.assertEqual(clock.return_value,expiry-1 if when=="later" else expiry)
+
+    def test_group_progress_under_staggered_owner_arrivals(self):
+        self._group_under_arrivals(pages=2,direct=[0,1,1])
+
+    def test_group_progress_survives_lost_rescan(self):
+        self._group_under_arrivals(pages=1,direct=[0,1],lose=True)
+
+    def test_group_progress_survives_multiple_private_pages(self):
+        self._group_under_arrivals(pages=1,direct=[0,MAIL_PAGE+1,1])
+
+    def test_restored_owner_request_precedes_deferred_peer_tail(self):
+        self._restored_owner_request(prefix=0,priority=1)
+
+    def test_restored_owner_request_beyond_the_first_page(self):
+        self._restored_owner_request(prefix=MAIL_PAGE,priority=1)
+
+    def test_restored_owner_request_before_a_saved_priority_anchor(self):
+        self._restored_owner_request(prefix=MAIL_PAGE,priority=MAIL_PAGE)
+
+    def _restored_owner_request(self,*,prefix,priority):
+        from studio import agent_chat, org_groups
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        peer=agent_chat.Client(f.p.agent,self.send)
+        reader=agent_chat.Client(f.a,self.send)
+        room=peer.create("Review",operation="create-review")["group_id"]
+        contact=next(c for c in peer.contacts()["items"] if c["id"]==reader.member)
+        invite=peer.invite(peer.get(room),contact,operation="invite-review")
+        invitation=next(i for i in reader.invitations()["items"] if i["id"]==invite["invitation"])
+        reader.accept(invitation,operation="join-review")
+        def change(action):
+            with f.p.db() as db:
+                status=org_groups.groups(db,f.p.now,[room])[room]["status"]
+            f.owner(action,group_id=room,checkpoint=status["checkpoint"])
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        other=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        def ask(body):
+            return f.owner("group_message",group_id=other,revision=1,body="@Leo Grey "+body)["event_id"]
+        first=[ask(f"Review build {i}?") for i in range(prefix)]
+        restored=f.owner("group_message",group_id=room,revision=peer.get(room)["revision"],
+                         body="@Leo Grey Check the older build?")["event_id"]
+        change("archive_group")
+        # Keep a newer owner question visible so the latest priority ID stays unchanged.
+        later=[ask(f"Which build {i}?") for i in range(priority)]
+        channel=peer.get(other)
+        peers=[peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+               for i in range(MAIL_PAGE-priority+1)]
+        initial=page()
+        if first:
+            self.assertEqual(ids(initial),first)
+            initial=page(mail_after=initial["mail_after"])
+        self.assertEqual(ids(initial),later+peers[:-1])
+        change("restore_group")
+        private=f.owner(body="New private question?")["event_id"]
+        self.assertEqual(ids(page(mail_after=initial["mail_after"])),[])
+        head=page()
+        self.assertEqual(ids(head),[private])
+        scope=_direct_cursor(head["messages"])
+        fresh=page(groups_after=scope)
+        if first:
+            self.assertEqual(ids(fresh),first)
+            fresh=page(mail_after=fresh["mail_after"])
+        self.assertEqual(ids(fresh),([restored]+later+peers)[:MAIL_PAGE])
+        resumed=page(groups_after=scope,group_after=initial["group_after"])
+        if first and ids(resumed)==first:
+            resumed=page(mail_after=resumed["mail_after"])
+        self.assertEqual(ids(resumed),ids(fresh))
+        self.model.assert_not_called()
+
+    def test_priority_request_becomes_current_as_one_peer_is_acknowledged(self):
+        from studio import agent_chat
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        def post(i):
+            return peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        earlier=[post(i) for i in range(MAIL_PAGE-1)]
+        priority=f.owner("group_message",group_id=room,revision=1,body="@Leo Grey Which build?")["event_id"]
+        # Simulate one second of clock skew between already committed requests.
+        f.p.now-=1
+        anchor=post(MAIL_PAGE)
+        initial=page()
+        self.assertEqual(ids(initial),[*earlier,anchor])
+        f.p.now+=1
+        mail.deliver(f.a,earlier[0],"",self.send)
+        tail=post(MAIL_PAGE+1)
+        private=f.owner(body="New private question?")["event_id"]
+        direct=page()
+        self.assertEqual(ids(direct),[private])
+        scope=_direct_cursor(direct["messages"])
+        fresh=page(groups_after=scope)
+        self.assertEqual(ids(fresh),[priority,*earlier[1:],anchor])
+        self.assertEqual(ids(page(mail_after=fresh["mail_after"])),[tail])
+        resumed=page(groups_after=scope,group_after=initial["group_after"])
+        self.assertEqual(ids(resumed),ids(fresh))
+        self.model.assert_not_called()
+
+    def test_priority_append_keeps_unvisited_ordinary_tail(self):
+        self._ordinary_tail(1)
+
+    def test_full_priority_page_keeps_unvisited_ordinary_tail(self):
+        self._ordinary_tail(MAIL_PAGE)
+
+    def test_private_request_does_not_reopen_unchanged_group_priority(self):
+        self._ordinary_tail(0)
+
+    def _ordinary_tail(self,added):
+        from studio import agent_chat
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        peers=[peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+               for i in range(MAIL_PAGE+1)]
+        def ask(i):
+            return f.owner("group_message",group_id=room,revision=1,body=f"@Leo Grey Build {i}?")["event_id"]
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def following(prior):
+            return page(mail_after=prior["mail_after"],group_after=prior["group_after"])
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        owners=[ask(i) for i in range(MAIL_PAGE+1)]
+        head=page()
+        self.assertEqual(ids(head),owners[:-1])
+        middle=following(head)
+        self.assertEqual(ids(middle),[owners[-1],*peers[:-2]])
+        extra=[ask(len(owners)+i) for i in range(added)]
+        if extra:
+            tail=following(middle)
+            if added==MAIL_PAGE:
+                self.assertEqual(ids(tail),extra)
+                tail=following(tail)
+                extra=[]
+        else:
+            private=f.owner(body="Separate private question?")["event_id"]
+            self.assertEqual(ids(following(middle)),[])
+            direct=page()
+            self.assertEqual(ids(direct),[private])
+            tail=page(groups_after=_direct_cursor(direct["messages"]),group_after=middle["group_after"])
+        self.assertEqual(ids(tail),extra+peers[-2:])
+        self.model.assert_not_called()
+
+    def test_new_priority_group_request_precedes_deferred_peer_tail(self):
+        from studio import agent_chat
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        def ask(i):
+            return f.owner("group_message",group_id=room,revision=1,body=f"@Leo Grey Build {i}?")["event_id"]
+        first=[ask(i) for i in range(MAIL_PAGE)]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        others=[peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+                for i in range(MAIL_PAGE+1)]
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        initial=page()
+        self.assertEqual(ids(initial),first)
+        ordinary=page(mail_after=initial["mail_after"])
+        self.assertEqual(ids(ordinary),others[:-1])
+        private=f.owner(body="New private question?")["event_id"]
+        priority=ask(MAIL_PAGE)
+        self.assertEqual(ids(page(mail_after=ordinary["mail_after"])),[])
+        head=page()
+        self.assertEqual(ids(head),[private])
+        resumed=page(groups_after=_direct_cursor(head["messages"]),group_after=ordinary["group_after"])
+        # The private interruption must not replay the held prefix.
+        self.assertEqual(ids(resumed),[priority,others[-1]])
+        self.assertNotIn("mail_after",resumed)
+        self.model.assert_not_called()
+
 
 class StructuredProgress(TestCase):
     def test_exhausted_followup_leaves_one_owner_call_available_for_the_group(self):

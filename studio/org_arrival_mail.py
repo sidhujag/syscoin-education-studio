@@ -23,6 +23,8 @@ def concurrent(action, data):
     """Only a bounded current inbox read or a plain explicit read receipt."""
     if action == "poll":
         return set(data) in (set(), {"groups_after"}, {"mail_after"}, {"mail_after","groups_after"},
+                             {"groups_after","group_after"}, {"mail_after","group_after"},
+                             {"mail_after","groups_after","group_after"},
                              {"event","source"}, {"delivered", "checksum"},
                              {"receipt", "checksum"})
     return action == "deliver" and set(data) == _REPLY and data["body"] == ""
@@ -421,7 +423,7 @@ def _full_pair(sender, recipient):
         LIMIT 1 OFFSET 1)"""
 
 
-def _page_stamp(db, now, actor, head, last):
+def _page_stamp(db, now, actor, head, last, group):
     # Appending another owner request to a full private page leaves its
     # first twelve unchanged. Interrupt a lower-priority scan in that case.
     latest = None
@@ -429,11 +431,12 @@ def _page_stamp(db, now, actor, head, last):
         latest = db.execute("""SELECT max(id) FROM org_events WHERE peer_id=%s AND member_id='owner'
             AND kind='message' AND unread=1 AND work_id IS NULL AND created_at<=%s""",
             (actor,now)).fetchone()[0]
-    return digest([head,last["source"],latest])
+    return digest([head,group or last["source"],latest])
 
 
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
-              replay_after=None, replay_limit=0, scope=None, after=None, positions=None, source_only=False):
+              replay_after=None, replay_limit=0, scope=None, after=None, positions=None, source_only=False,
+              group_position=None, group_through=None):
     actor = who["id"]
     if scope is not None and (scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now
                               or replay_after is None and event is not None):
@@ -672,8 +675,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         replay_after=max(replay_after,applicant["placed_after"])
         routes = org_replies.replay_routes(db, now, actor, replay_after, limit, candidates)
     else:
-        position = (lane == "priority", key) if after and lane in ("priority","group") else None
-        routes = org_replies.inbox_routes(db, now, actor, limit, position, {event} if event else candidates)
+        routes = org_replies.inbox_routes(db, now, actor, limit, group_position, {event} if event else candidates, through=group_through)
     for route in routes:
         key = route["event"]
         if replay_after is not None and key<=max(replay_after,applicant["placed_after"]):
@@ -1080,7 +1082,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                             and (private := _private_text(db, now, actor, view["messages"]))):
                         view["private_text"] = private
             return view
-        if set(data) in ({"media_previews"}, {"media_previews","mail_after"}):
+        if set(data) in ({"media_previews"}, {"media_previews","mail_after"},
+                         {"media_previews","mail_after","group_after"}):
             from . import org_arrival_media
             if type(data["media_previews"]) is not bool:
                 raise ValueError("Choose whether this worker can receive previews.")
@@ -1088,15 +1091,16 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 org_arrival_media.advertise(db, applicant, data["media_previews"])
             data = {k:v for k,v in data.items() if k != "media_previews"}
         cursor = data.get("groups_after")
-        if (set(data)-{"groups_after", "mail_after"} or
+        if (set(data)-{"groups_after", "mail_after", "group_after"} or set(data)=={"group_after"} or
                 "groups_after" in data and (not isinstance(cursor, str) or len(cursor) != 64)):
             raise ValueError("Check current messages before requesting group posts.")
         position = data.get("mail_after")
-        if "mail_after" in data and (not isinstance(position,str)
-                or not re.fullmatch(r"[1-9][0-9]{0,18}:[a-f0-9]{64}", position)):
-            raise ValueError("Check the current mail position.")
+        for field in ("mail_after","group_after"):
+            if field in data and (not isinstance(data[field],str)
+                    or not re.fullmatch(r"(?:[1-9][0-9]{0,18}:){1,2}[a-f0-9]{64}", data[field])):
+                raise ValueError("Check the current mail position.")
         inbox = ()
-        head, after = cursor, None
+        head, after, resume = cursor, None, None
         if communication:
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
@@ -1106,19 +1110,53 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             def current(**options):
                 return list(_incoming(db, now, who, applicant, ctl, media=media,
                                       candidates=candidates, scope=scope, **options))
-            if position:
-                key, stamp = position.split(":")
-                key = store.integer(int(key), 1, 2**63-1, "a message")
-                head = _direct_cursor(current())
-                # Re-establish the exact anchor and its priority from current
-                # Studio evidence. The position conveys no delivery authority.
+            def group_cursor(anchor,lane,other=0):
+                key = anchor["id"]
+                # A mixed page can end in either lane. Remember only the last
+                # visited position in each, even across a full priority page.
+                priority, ordinary = (key,other) if lane=="priority" else (other,key)
+                state = org_replies.inbox_checkpoint(db,now,actor,priority,ordinary)
+                stamp = digest([anchor["source"],lane,priority,ordinary,state])
+                mark = f"{key}:{other}" if other else str(key)
+                return f"{mark}:{stamp}", (priority,ordinary)
+
+            def locate(value):
+                *keys, stamp = value.split(":")
+                key, *other = [store.integer(int(k),1,2**63-1,"a message") for k in keys]
                 positions = {}
-                anchor = next(_incoming(db, now, who, applicant, ctl, key, media=media,
-                                        positions=positions), None)
-                if anchor and automatic_reply(anchor) and stamp == _page_stamp(db,now,actor,head,anchor):
-                    after = positions.get(key, anchor["kind"]), key
+                item = next(_incoming(db, now, who, applicant, ctl, key, media=media,
+                                      positions=positions), None)
+                if item and automatic_reply(item):
+                    lane = positions.get(key,item["kind"])
+                    if lane in ("priority","group"):
+                        token, visited = group_cursor(item,lane,*other)
+                        return lane,item,stamp,token,visited
+                    if not other:
+                        return lane,item,stamp,None,None
+                return None,None,None,None,None
+
+            hint = data.get("group_after")
+            if position:
+                initial = {}
+                head = _direct_cursor(current(positions=initial))
+                lane, anchor, stamp, group, visited = locate(position)
+                if anchor and (not hint or not group or hint==group):
+                    valid = stamp==_page_stamp(db,now,actor,head,anchor,group)
+                    # A new priority post can displace an ordinary entry in
+                    # the head. Recheck the original sources before resuming.
+                    if not valid and visited and any(k>max(visited) and v=="priority" for k,v in initial.items()):
+                        prior = _direct_cursor(current(group_through=max(visited)))
+                        valid = stamp==_page_stamp(db,now,actor,prior,anchor,group)
+                    if valid:
+                        after = lane, anchor["id"]
+                        resume = visited
             if not position or after:
-                inbox = current(groups_after=cursor, after=after)
+                if hint and not resume:
+                    _, _, _, group, visited = locate(hint)
+                    if group==hint:
+                        resume = visited
+                lanes = {}
+                inbox = current(groups_after=cursor, after=after, group_position=resume, positions=lanes)
         contacts=[]
         partial=False
         if cursor is None and candidates is None and not (after and after[0] in ("priority","group")):
@@ -1160,8 +1198,19 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         eligible = [m for m in inbox if automatic_reply(m)]
         if len(eligible) == _PAGE:
             last = eligible[-1]
-            stamp = _page_stamp(db,now,actor,head or _direct_cursor(inbox),last)
-            view["mail_after"] = f"{last['id']}:{stamp}"
+            mark = str(last["id"])
+            if last["kind"]=="group":
+                lane = lanes[last["id"]]
+                priority,ordinary = resume or (0,0)
+                for item in eligible:
+                    if lanes.get(item["id"])=="priority":
+                        priority = item["id"]
+                other = ordinary if lane=="priority" else priority
+                group,_ = group_cursor(last,lane,other)
+                view["group_after"] = group
+                mark = group.rsplit(":",1)[0]
+            stamp = _page_stamp(db,now,actor,head or _direct_cursor(inbox),last,view.get("group_after"))
+            view["mail_after"] = f"{mark}:{stamp}"
         if partial:
             view["contacts_partial"]=True
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and

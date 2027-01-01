@@ -1068,6 +1068,37 @@ def ordinary_offer(db,actor,now,prompt,*,goal,context,objective,allow_external,l
     return choose(db,actor,**options,allow_external=allow_external,now=now,input_bound=size,_payer_windows=payer_windows)
 
 
+def mail_terms(db, actor, now, *, preference_memo=None, payer_windows=None):
+    """Shared inputs to local mail quotes, excluding per-message content."""
+    from . import agent_context, agent_memory, agent_reminders
+    # A preference row is only appended or undone. The active count and
+    # greatest active ID prove the same active row set in successive local
+    # snapshots of this wake. Import only creates a fresh store.
+    token = (actor, *db.execute("""SELECT count(*),max(id) FROM agent_model_preferences
+        WHERE actor=? AND undone=0""", (actor,)).fetchone())
+    memo = preference_memo if preference_memo is not None else {}
+    if memo.get("token") != token:
+        prefs = db.execute("""SELECT objective,route,effort,policy FROM agent_model_preferences
+            WHERE id IN (SELECT max(id) FROM agent_model_preferences
+                         WHERE actor=? AND undone=0 GROUP BY objective)
+            ORDER BY objective""", (actor,))
+        # Compare effective values, never append IDs or undo timestamps.
+        memo.update(token=token, digest=_digest([tuple(row) for row in prefs]))
+    # Only actual rolling usage changes the eligibility projection, not the
+    # passing of time. A peer refusal need not carry its own retry_at.
+    routes = discover(db, actor)
+    payers = sorted({r["payer"] for r in routes})
+    peer_payers = sorted({r["payer"] for r in routes if r["peer_calls"] is not None})
+    windows = [(payer, tuple(_payer_window(db,payer,now,cache=payer_windows))) for payer in payers]
+    peer_windows = [(payer, tuple(_payer_window(db,payer,now,paid_peers=True,cache=payer_windows)))
+                    for payer in peer_payers]
+    # The clock advances within instructions. Only their size affects cost.
+    overhead = _bound("", agent_context.self_status_text(db, actor, now),
+                      agent_reminders.contract(db, actor, now))
+    return (routes, memo["digest"], overhead, agent_memory.revision(db),
+            agent_memory.note_revision(db), agent_memory.room_profile(db),
+            windows, peer_windows)
+
 def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,peer_reply=False,payer_windows=None):
     """Price the first mail decision before committing its route or fetching images."""
     from . import agent_reflection

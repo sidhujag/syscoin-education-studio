@@ -49,11 +49,13 @@ def recheck_inbox(agent, transport, msg):
     return agent_arrival.call(agent, "poll", data, transport)
 
 
-def poll(agent, transport, *, groups_after=None, mail_after=None, media_previews=None, observe=False):
+def poll(agent, transport, *, groups_after=None, mail_after=None, group_after=None, media_previews=None, observe=False):
     """Save only the pointers needed to answer this signed delivery after restart."""
     data = {} if groups_after is None else {"groups_after": groups_after}
     if mail_after is not None:
         data["mail_after"] = mail_after
+    if group_after is not None:
+        data["group_after"] = group_after
     if media_previews is not None:
         data["media_previews"] = media_previews
     def received(db, message, reply):

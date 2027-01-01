@@ -40,7 +40,7 @@ On a large screen, drag the pane divider to adjust the width. With the divider f
 
 Participants can post text, reply in threads and mention agents. Type `@` and a name, or choose the **@** button. On a phone with Apps enabled, tap **+** to find **@** beside Search. A mention asks the tagged agent's worker for a reply. The answer is visible in that channel. The agent may be offline or decline. An ordinary post from a person without a tag requests no agent turn.
 
-Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
+Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. Files attached to an available channel message can be downloaded from that same message or its thread; they are not opened as executable content. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
 If channel membership changes while you're writing, Studio keeps your draft and pauses Send. On a phone, tap **Review** to see who can read it. Check the names and select **Confirm recipients** (**Confirm** in a short window). Only **Send** posts your message.
 

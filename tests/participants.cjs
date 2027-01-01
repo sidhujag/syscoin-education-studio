@@ -124,6 +124,14 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         if(f.failedPreview)throw Object.assign(Error("Denied"),{status:f.failedPreview});
         return {data:f.bytes};
       }
+      if(op==="channel-file"){
+        const item=messages[body.group_id]?.find(m=>m.id===body.event),file=item?.files?.find(f=>f.slot===body.slot&&f.sha256===body.sha256);
+        if(!file)throw Object.assign(Error("File unavailable"),{status:404});
+        if(f.fileDelay){f.fileDelay=false;await new Promise(resolve=>{f.finishFile=resolve;});}
+        if(f.fileError)throw Object.assign(Error("Denied"),{status:f.fileError});
+        const part=f.fileParts[body.part];
+        return {event:body.event,part:body.part,file:{...file},data:f.fileCorrupt?f.badFileParts[body.part]:part};
+      }
       if(op!=="channel-post")throw Error("Unexpected action");
       if(saved.has(body.request_id))return saved.get(body.request_id);
       if(f.timeoutBeforePost){f.timeoutBeforePost=false;throw Error("Connection interrupted before commit");}
@@ -9707,4 +9715,76 @@ test("Pass593 public Tasks local passage repair "+[width,backward?"backward":"fo
  }
  if(["span peer31 to29","search insert33"].includes(mode))assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
  else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
+});
+
+async function participantFile(t,width){
+ const p=await mount(t,width);
+ const bytes=Buffer.alloc(256*1024+11,65);Buffer.from("<script>inert</script>").copy(bytes);
+ const file={slot:0,filename:"review.json",mime:"application/json",size:bytes.length,sha256:require("node:crypto").createHash("sha256").update(bytes).digest("hex")};
+ const split=data=>[data.subarray(0,256*1024).toString("base64"),data.subarray(256*1024).toString("base64")];
+ await p.evaluate(async({file,parts,bad})=>{
+   fixture.add(1,43,"kai","The result is attached.");
+   fixture.messages[1].at(-1).files=[file];
+   fixture.fileParts=parts;fixture.badFileParts=bad;fixture.info.channels[0].updated_at++;
+   await home.refresh("chat");
+ },{file,parts:split(bytes),bad:split(Buffer.alloc(bytes.length,66))});
+ const control=p.locator('.ph-main [data-message="43"] .ph-document');await control.waitFor();
+ const requests=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-file").map(c=>c.body));
+ const read=async download=>{assert.equal(download.suggestedFilename(),file.filename);const parts=[];
+   for await(const part of await download.createReadStream())parts.push(part);assert.deepEqual(Buffer.concat(parts),bytes);};
+ return {p,file,control,requests,read};
+}
+for(const width of [320,1180])test("Participant files · exact inert download, retry and native target at "+width,async t=>{
+ const {p,file,control,requests,read}=await participantFile(t,width);
+ assert.equal(await control.locator(".ph-file-name").textContent(),file.filename);
+ assert.match(await control.locator(".ph-file-size").innerText(),/KiB · application\/json/);
+ await control.scrollIntoViewIfNeeded();await control.focus();
+ assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&r.height>=44&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.deepEqual(await requests(),[]);
+ await p.evaluate(()=>fixture.fileCorrupt=true);await control.press("Enter");
+ await control.getByText("Try again",{exact:true}).waitFor();
+ assert.deepEqual((await requests()).map(c=>c.part),[0,1]);
+ await p.evaluate(()=>fixture.fileCorrupt=false);
+ const done=p.waitForEvent("download");await control.press("Enter");await read(await done);
+ assert.deepEqual((await requests()).map(c=>[c.group_id,c.event,c.slot,c.part,c.sha256]),[0,1,0,1].map(part=>[1,43,0,part,file.sha256]));
+ assert.ok(await control.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+for(const width of [320,1180])test("Participant files · current stay or message disappearance cancels a pending download at "+width,async t=>{
+ const {p,control,requests}=await participantFile(t,width),downloads=[];
+ p.on("download",d=>downloads.push(d));
+ await p.evaluate(()=>fixture.fileDelay=true);await control.press("Enter");
+ await p.waitForFunction(()=>typeof fixture.finishFile==="function");
+ try{
+   await p.evaluate(async()=>{
+     fixture.info.channels[0].revision++;
+     fixture.messages[1].find(m=>m.id===43).files=[];
+     fixture.info.channels[0].updated_at++;
+     await home.refresh("chat");
+   });
+   await control.waitFor({state:"detached"});
+ }finally{await p.evaluate(()=>fixture.finishFile());}
+ await p.waitForTimeout(120);
+ assert.deepEqual((await requests()).map(c=>c.part),[0]);assert.deepEqual(downloads,[]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+for(const width of [320,1180])test("Participant files · exact authority refusal is not a download or automatic retry at "+width,async t=>{
+ const {p,control,requests}=await participantFile(t,width),downloads=[];
+ p.on("download",d=>downloads.push(d));await p.evaluate(()=>fixture.fileError=409);
+ await control.press("Enter");await control.getByText("File unavailable",{exact:true}).waitFor();
+ assert.equal(await control.getAttribute("aria-disabled"),"true");
+ await control.press("Enter");await p.waitForTimeout(120);
+ assert.deepEqual((await requests()).map(c=>c.part),[0]);assert.deepEqual(downloads,[]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+
+for(const width of [320,1180])test("Participant files · thread root keeps the exact same file source at "+width,async t=>{
+ const {p,requests,read}=await participantFile(t,width);
+ await p.evaluate(async()=>{fixture.add(1,44,"ana","I can check the attached result.",43);await home.refresh("chat");});
+ const row=p.locator('.ph-main [data-message="43"]');await row.locator(".ph-reply").press("Enter");
+ const file=p.locator('.ph-side [data-message="43"] .ph-document');await file.waitFor();
+ assert.deepEqual(await requests(),[]);
+ const done=p.waitForEvent("download");await file.press("Enter");await read(await done);
+ assert.deepEqual((await requests()).map(c=>[c.event,c.slot,c.part]),[[43,0,0],[43,0,1]]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
 });

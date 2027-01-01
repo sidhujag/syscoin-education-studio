@@ -1,5 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
+import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL} from "./media.js";
 import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
@@ -47,6 +48,11 @@ function previews(post){
   if(post?.member_id!=="owner"||!Array.isArray(post.previews)||post.previews.length>4)return [];
   return post.previews.filter(v=>v&&Number.isInteger(v.slot)&&v.slot>=0&&v.slot<4&&
     visual.test(v.mime)&&/^[a-f0-9]{64}$/.test(v.preview));
+}
+function documents(post){
+  if(post?.held||post?.simulated||!Array.isArray(post.files)||post.files.length>4)return [];
+  const files=post.files.filter(f=>isDocument(f)&&Number.isInteger(f.slot)&&f.slot>=0&&f.slot<4);
+  return new Set(files.map(f=>f.slot)).size===files.length?files:[];
 }
 async function jpeg(data,expected){
   if(typeof data!=="string"||data.length>65536)throw Error();
@@ -1469,6 +1475,52 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       const files=previews(item);
       if(files.length)text.append(visuals(entry,feed,item,files));
+      const docs=documents(item);
+      if(docs.length){
+        const box=node("div","ph-documents");
+        for(const file of docs){
+          const label="Download "+file.filename+" · "+byteLabel(file.size)+" · "+file.mime+" · Message #"+item.id+" · file "+(file.slot+1);
+          const download=node("button","ph-preview ph-document"),status=node("small","ph-file-status","Download");
+          download.type="button";download.ariaLabel=label;
+          download.dataset.postAction=JSON.stringify(["document",file.slot,file.sha256,file.filename,file.mime,file.size]);
+          download.append(node("bdi","ph-file-name",file.filename),node("small","ph-file-size",byteLabel(file.size)+" · "+file.mime+" · Message #"+item.id+" · file "+(file.slot+1)),status);
+          let pending=false,retired=false;
+          download.onclick=async()=>{
+            if(pending||retired||!download.isConnected)return;
+            const visit=epoch,revision=entry.room?.revision;
+            const valid=()=>isCurrent(visit)&&session().expires_at*1000>Date.now()&&!document.hidden&&
+              !!revision&&revision===entry.room?.revision&&revision===channel(id)?.revision&&
+              download.isConnected&&download.getClientRects().length>0;
+            if(!valid())return;
+            const controller=new AbortController();
+            pending=true;download.ariaDisabled="true";status.textContent="Downloading…";
+            try{
+              const blob=await readDocumentBlob(file,async part=>{
+                const reply=await api("channel-file",{group_id:id,event:item.id,slot:file.slot,part,sha256:file.sha256},"",false,controller.signal);
+                const current=reply.file;
+                if(reply.event!==item.id||reply.part!==part||!current||
+                   current.slot!==file.slot||current.sha256!==file.sha256||current.filename!==file.filename||
+                   current.mime!==file.mime||current.size!==file.size)throw Error("File changed.");
+                return reply.data;
+              },valid);
+              if(!blob||!valid())return;
+              const url=URL.createObjectURL(blob);
+              try{downloadDocumentURL(url,file.filename);}finally{URL.revokeObjectURL(url);}
+              status.textContent="Download";download.ariaLabel=label;
+            }catch(error){
+              if(!valid())return;
+              retired=[403,404,409].includes(error.status);
+              status.textContent=retired?"File unavailable":"Try again";
+              download.ariaLabel=(retired?"File unavailable · ":"Try again · ")+label;
+            }finally{
+              controller.abort();pending=false;if(!retired)download.removeAttribute("aria-disabled");
+              if(!valid()&&download.isConnected)status.textContent="Download";
+            }
+          };
+          box.append(download);
+        }
+        text.append(box);
+      }
       if(!thread){
         const n=item.discussion?.count||0;
         const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";

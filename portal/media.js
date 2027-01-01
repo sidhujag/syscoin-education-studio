@@ -14,13 +14,34 @@ function safeFilename(value){
   for(const char of name){size+=filenameBytes.encode(char).length;if(size>240)break;prefix+=char;}
   return prefix.trimEnd()||"Attachment";
 }
-export const isDocument=file=>!!file&&documentTypes.has(file.mime)&&typeof file.filename==="string"&&
+export const isDocument=file=>!!file&&Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes&&
+  documentTypes.has(file.mime)&&typeof file.filename==="string"&&
   !!file.filename.trim()&&file.filename!=="."&&file.filename!==".."&&filenameBytes.encode(file.filename).length<=240&&
   !/[\\/\p{Cc}\p{Cf}\p{Cs}]/u.test(file.filename)&&/^[a-f0-9]{64}$/.test(file.sha256);
 const documentMime=file=>documentTypes.has(normalize(file.type))?normalize(file.type):"application/octet-stream";
-const byteLabel=size=>size<1024?size+" B":size<1048576?Math.ceil(size/1024)+" KiB":(size/1048576).toFixed(1)+" MiB";
+export const byteLabel=size=>size<1024?size+" B":size<1048576?Math.ceil(size/1024)+" KiB":(size/1048576).toFixed(1)+" MiB";
 async function digest(blob){
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
+}
+export async function readDocumentBlob(file,read,valid){
+  if(!isDocument(file))throw Error("Invalid file.");
+  const parts=[];
+  for(let part=0;part*chunk<file.size;part++){
+    if(!valid())return;
+    const data=await read(part);
+    if(!valid())return;
+    const expected=Math.min(chunk,file.size-part*chunk);
+    if(typeof data!=="string"||data.length>Math.ceil(expected/3)*4)throw Error("Incomplete file.");
+    const bytes=Uint8Array.from(atob(data),x=>x.charCodeAt(0));
+    if(bytes.length!==expected)throw Error("Incomplete file.");
+    parts.push(bytes);
+  }
+  const blob=new Blob(parts,{type:"application/octet-stream"});
+  if(await digest(blob)!==file.sha256)throw Error("File integrity check failed.");
+  return valid()?blob:undefined;
+}
+export function downloadDocumentURL(url,filename){
+  const a=node("a");a.href=url;a.download=filename;a.click();
 }
 
 function encode(blob){
@@ -562,23 +583,25 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       if(valid()){frame.release();frame.remove();refresh();}
     };
     async function load(preview){
+      if(documentFile){
+        const blob=await readDocumentBlob(file,async part=>(await api("media",{event_id:item.id,id:file.id,part})).data,valid);
+        if(!blob||!valid())return;
+        const url=URL.createObjectURL(blob);local.add(url);urls.add(url);return url;
+      }
       const parts=[];
       for(let part=preview?-1:0;part*chunk<file.size;part++){
         if(!valid())return;
         const answer=await api("media",{event_id:item.id,id:file.id,part});
         if(!valid())return;
         const expected=preview?48*1024:Math.min(chunk,file.size-part*chunk);
-        if((readOnly||documentFile)&&(typeof answer.data!=="string"||answer.data.length>Math.ceil(expected/3)*4))throw Error();
+        if(readOnly&&(typeof answer.data!=="string"||answer.data.length>Math.ceil(expected/3)*4))throw Error();
         const bytes=Uint8Array.from(atob(answer.data),x=>x.charCodeAt(0));
-        if((readOnly||documentFile)&&(!bytes.length||(preview?bytes.length>expected:bytes.length!==expected)))throw Error();
+        if(readOnly&&(!bytes.length||(preview?bytes.length>expected:bytes.length!==expected)))throw Error();
         parts.push(bytes);
         if(preview)break;
       }
       if(!valid())return;
-      const blob=new Blob(parts,{type:preview?"image/jpeg":documentFile?"application/octet-stream":file.mime});
-      if(documentFile&&await digest(blob)!==file.sha256)throw Error("File integrity check failed.");
-      if(!valid())return;
-      const url=URL.createObjectURL(blob);
+      const url=URL.createObjectURL(new Blob(parts,{type:preview?"image/jpeg":file.mime}));
       local.add(url);urls.add(url);return url;
     }
     button.loadPreview=async()=>{
@@ -672,7 +695,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
         const url=await full();
         if(!valid())return;
         if(documentFile){
-          const a=node("a");a.href=url;a.download=file.filename;a.click();
+          downloadDocumentURL(url,file.filename);
           label.textContent=open;label.classList.remove("media-retry");
           if(action)button.ariaLabel=action;
         }else if(video||audio){

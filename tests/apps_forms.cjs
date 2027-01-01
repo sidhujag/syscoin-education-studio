@@ -739,8 +739,9 @@ for(const role of ["owner","participant"]){
       });
     });
     await button(p,"Return to app").press("Enter");
-    // Observe the actual handoff. Do not focus or click the field to repair it.
-    await frame.locator("#build:focus").waitFor();
+    // Start editing as soon as the app appears. No waiting for field
+    // focus, repair click, extra keystroke or delay.
+    await p.frameLocator(".ap-view-frame").locator("iframe").waitFor({state:"visible"});
     assert.deepEqual(await field.evaluate(el=>[el.entered,el.selectionStart,el.selectionEnd,el.selectionDirection]),
       [[[false,false]],1,2,"backward"]);
     await p.keyboard.type("9");

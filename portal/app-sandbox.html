@@ -5,6 +5,7 @@
 <title>Studio app viewer</title>
 <style>
   iframe[hidden]{display:block;visibility:hidden;pointer-events:none}
+  [role=status]{position:absolute;inset:0;padding:12px;color:#bcd1c9;background:#101916;font:14px system-ui}
   html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}
 </style>
 <body>
@@ -95,11 +96,22 @@ if(window.origin==="null"&&parent!==window){
       }
     });
   }
+  const progress=document.createElement("div");
+  progress.setAttribute("role","status");
+  progress.hidden=true;
+  progress.textContent="Returning to app…";
+  document.body.append(progress);
   let view,sequence=0,entry;
+  function finishEntry(){
+    if(!entry)return;
+    entry=null;
+    progress.hidden=true;
+    pause(false);
+  }
   addEventListener("blur",()=>{
     if(!entry)return;
     view.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus-reset",params:{entry}},"*");
-    entry=null;
+    finishEntry();
   });
   function pause(paused){
     view.inert=paused;
@@ -111,11 +123,15 @@ if(window.origin==="null"&&parent!==window){
     const reserved=typeof packet.method==="string"&&packet.method.startsWith("ui/notifications/sandbox-");
     if(e.source===parent&&e.origin===host){
       if(view&&packet.method==="ui/notifications/sandbox-visibility"){
-        pause(packet.params?.paused===true);
-        entry=packet.params?.enter===true&&!view.inert&&document.hasFocus()?++sequence:null;
+        const paused=packet.params?.paused===true;
+        entry=packet.params?.enter===true&&!paused&&document.hasFocus()?++sequence:null;
+        // Keep the form out of sight and tab order until its controls can
+        // receive input. A newer visibility change replaces this return.
+        progress.hidden=!entry;
+        pause(paused||!!entry);
         view.contentWindow.postMessage(entry?{...packet,params:{paused:false,entry}}:packet,"*");
       }
-      if(packet.method==="ui/notifications/sandbox-focus-reset")entry=null;
+      if(packet.method==="ui/notifications/sandbox-focus-reset")finishEntry();
       // A dock change that retained this return still waits for readiness.
       if(view&&!entry&&packet.method==="ui/notifications/sandbox-focus"){
         if(!view.inert&&document.hasFocus()){
@@ -139,8 +155,8 @@ if(window.origin==="null"&&parent!==window){
       else if(packet.method==="ui/notifications/sandbox-resumed"&&entry&&packet.params?.entry===entry){
         // Only a still-current host return can enter the app. The reply
         // cannot initiate focus, and an intervening choice wins.
-        entry=null;
-        if(!view.inert&&document.hasFocus()&&document.activeElement!==view)view.contentWindow.focus();
+        finishEntry();
+        if(document.hasFocus()&&document.activeElement!==view)view.contentWindow.focus();
       }
       else if(packet.method==="ui/notifications/sandbox-departed"){
         // Blurring a field within the app leaves the iframe active. Moving

@@ -635,11 +635,13 @@ for(const [width,height,scale] of [
   const end=await region.evaluate(el=>el.scrollLeft);
   await last.scrollIntoViewIfNeeded(); // vertical reveal after horizontal end
   const reach=await last.evaluate(el=>{
-    const range=document.createRange();range.selectNodeContents(el);
+    // Select the authored label's text range, not the wrapper and its
+    // duplicate inline box. A real wrapped word still has multiple rects.
+    const range=document.createRange();range.selectNodeContents(el.querySelector(":scope > .ap-label-text"));
     const r=range.getBoundingClientRect(),region=el.closest(".ap-table"),box=region.getBoundingClientRect();
     const parent=el.closest(".ap-scroll").getBoundingClientRect();
     return {left:region.scrollLeft,focused:document.activeElement===region,
-      visible:range.getClientRects().length===1&&r.left>=Math.max(0,box.left,parent.left)&&r.right<=Math.min(innerWidth,box.right,parent.right)&&
+      visible:range.getClientRects().length===1&&r.width>0&&r.height>0&&r.left>=Math.max(0,box.left,parent.left)&&r.right<=Math.min(innerWidth,box.right,parent.right)&&
         r.top>=Math.max(0,box.top,parent.top)&&r.bottom<=Math.min(innerHeight,box.bottom,parent.bottom)&&
         el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};
   });

@@ -720,12 +720,6 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   #send:focus-within,.discussion-compose:focus-within{border-color:#6cc6a3;box-shadow:0 0 0 2px #84d7aa12}
 }
 .composer-bar{position:relative;display:flex;align-items:flex-end;gap:3px}
-#follow-up{display:block;max-width:100%;text-align:left;color:#a5b9b0;background:transparent;
- padding:7px 13px;font-size:14px;line-height:19px;border:0;border-radius:18px;overflow-wrap:anywhere}
-#follow-up:is(:hover,:focus-visible){background:#2d443b;color:#c6ddd4}
-@media(hover:hover) and (min-width:600px){
- #follow-up::after{content:"Tab";font-size:11px;margin-left:8px;border:1px solid #50675e;border-radius:4px;padding:1px 4px}
-}
 /* Text-only zoom changes the content box even when the field is capped. */
 :is(#draft,#discussion-draft){background:none;resize:none;padding:9px .125em;min-height:calc(1lh + 18px);border:0;border-radius:0;line-height:max(22px,1.15em);
  flex:1;field-sizing:content;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
@@ -754,7 +748,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  & #attachments{grid-area:2/1;padding-block:0}
  & #file-warning{min-width:min-content;overflow-wrap:normal;flex:1;text-align:center}
  & #preview-access{margin-block:0}
- & :is(#follow-up,#mentions){grid-column:1/-1}
+ & #mentions{grid-column:1/-1}
  @container conversation (width >= 420px){
   & .apps-add{grid-row:3;grid-column:1;align-self:end}
   &:has(.apps-add):not(:has(~ #receipt .file-rejection)) #draft{margin-inline-start:48px}
@@ -2269,7 +2263,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   #detail :is(#draft,#discussion-draft){padding-block:11px;min-height:calc(1lh + 22px);margin-block:-2px}
  }
  #detail #quote .icon{min-width:44px;min-height:44px;margin-block:-2px;outline-offset:-2px}
- #follow-up{min-width:44px;min-height:44px;margin-block:-4px 4px;outline-offset:-2px}
  #audience{min-height:44px;outline-offset:-2px}
  #detail .send-arrow{width:44px;height:44px;margin-block:-2px;margin-inline:0 -4px;border:2px solid transparent;border-radius:15px;background-clip:padding-box}
  @container chat (max-height:540px){
@@ -2308,7 +2301,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .photo-preview:focus span{inset-block:0;margin-block:auto;height:fit-content}
  /* Preserve the same two lines when a failed preview becomes a warning. */
  #detail #chat:has(#emoji-tray:not([hidden])) #messages{min-height:clamp(58px,calc(2lh + 4px),75px)}
- #detail #chat:has(#follow-up:not([hidden])) #messages{min-height:1lh}
  /* When history or a staged reply or file shares the pane, let the chat
     scroll before the transcript clips the status or a focused action. */
  #detail #chat:has(:is(#pages,#quote,#attachments,#audience,#failed-file:where(.own-row)):not([hidden])) #messages{min-height:min(75px,calc(2lh + 4px))}
@@ -2324,7 +2316,6 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  /* Keep a readable excerpt beside the source when it fits, below it otherwise. */
  #detail #quote .quoted span{flex-basis:16ch}
  #detail #quote .icon{width:28px;height:28px}
- #detail #follow-up{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
 @container chat (max-height:540px) or (max-width:360px){
  #detail #attachments{max-height:clamp(52px,16cqh,78px);overflow:auto;margin-block:0;padding-block:7px;gap:5px;align-items:flex-start}
@@ -2474,7 +2465,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[data-side=profile] #group-status button{padding-inline:0;hyphens:auto}
  #detail[data-side=profile] #side-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
  #detail[data-side=profile] #chat:has(#pages:not([hidden])) #messages{min-height:1lh}
- #detail:is([data-side=profile],:has(#follow-up:not([hidden]))) #messages .message-post:last-child{padding-bottom:0;margin-bottom:0}
+ #detail[data-side=profile] #messages .message-post:last-child{padding-bottom:0;margin-bottom:0}
 }
 @container chat (320px < height <= 640px) and (max-width:500px){
  /* Keep Close alongside the full channel title and recipients, or the

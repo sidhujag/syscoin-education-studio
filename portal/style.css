@@ -633,7 +633,12 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  .still-loading::before{forced-color-adjust:none;border-color:transparent;border-top-color:CanvasText;border-right-color:CanvasText}
 }
 :is(#messages,.discussion-list) .read-retry{display:grid;justify-items:center;gap:8px}
-#messages:focus-visible{outline-offset:-2px}
+/* A native thumb drag can undo scroll anchoring during a redraw when
+   the focused log paints an outline. Keep the same inset focus ring. */
+@media not (forced-colors:active){
+ #messages:focus-visible{outline:none;box-shadow:inset 0 0 0 2px #ffcb7e}
+}
+@media(forced-colors:active){#messages:focus-visible{outline:none;border:2px solid Highlight;margin:-2px}}
 /* Only a retired thread shares the same retry as the main history.
    A paged reader may still need to retry its own earlier page. */
 #detail[data-side=discussion]:has(.discussion-list:empty):has(.discussion-status .channel-check) #messages .read-retry button:not(:focus){display:none}

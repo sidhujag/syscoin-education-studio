@@ -79,10 +79,12 @@ const gis = `window.google={accounts:{id:{
     node.append(button);
   }
 }}};`
+const nativeScrollbar=process.env.STUDIO_NATIVE_SCROLLBAR==="1";
 let browser,server;
 before(async()=>{
   server=await chromium.launchServer({executablePath:process.env.CHROME_PATH,
-    args:["--use-fake-device-for-media-stream"]});
+    ...(nativeScrollbar?{ignoreDefaultArgs:["--hide-scrollbars"]}:{}),
+    args:["--use-fake-device-for-media-stream",...(nativeScrollbar?["--disable-features=OverlayScrollbar"]:[])]});
   browser=await chromium.connect(server.wsEndpoint());
 });
 // Synthetic pages close individually and check their errors. Shut down
@@ -30528,8 +30530,8 @@ for(const retired of [false,true])test("Edit message · recheck after hiding the
 });
 
 
-async function editFullPage(t){
-  const desk=await portal(t,{width:390});
+async function editFullPage(t,width=390){
+  const desk=await portal(t,{width});
   const {p,open,handlers}=desk;
   const items=Array.from({length:40},(_,i)=>({id:i+1,member_id:i?"eng":"owner",
     body:i?"Message "+i:"First message",created_at:now+i}));
@@ -30544,6 +30546,78 @@ async function editFullPage(t){
   await p.fill("#edit-body","Please update the deadline.");
   return {...desk,items};
 }
+
+// Headless Chromium hides scrollbars. STUDIO_NATIVE_SCROLLBAR=1 requests
+// a real thumb in both color modes, and must actually move it to pass.
+for(const forced of nativeScrollbar?[false,true]:[false])
+test("Edit message · keyboard Save with "+(nativeScrollbar?"a held scrollbar"+(forced?" in forced colors":""):"no reader movement"),async t=>{
+  const {p,items,handlers,posts}=await editFullPage(t,1180);
+  if(forced)await p.emulateMedia({forcedColors:"active"});
+  const log=p.locator("#messages"),mark=log.locator('article[data-message="20"]');
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  items.push({id:41,member_id:"eng",body:"Incoming",created_at:now+41});
+  await p.clock.fastForward(4500);
+  await log.locator('article[data-message="41"]').waitFor();
+  await mark.evaluate(row=>{
+    const e=row.parentElement;
+    e.scrollTop+=row.getBoundingClientRect().top-e.getBoundingClientRect().top-e.clientHeight/3;
+  });
+  const read=handlers.messages,started=Promise.withResolvers(),held=Promise.withResolvers();
+  handlers.messages=async(member,before,...rest)=>{
+    if(!before&&items.at(-1).id===42){started.resolve();await held.promise;}
+    return read(member,before,...rest);
+  };
+  t.after(()=>held.resolve());
+  await p.locator("#edit-save").press("Enter");
+  await within(started.promise,"Expected the new page after Save");
+  await p.waitForSelector("#messages:focus");await paint();
+  const at=()=>mark.evaluate(row=>{
+    const e=row.parentElement,r=e.getBoundingClientRect();
+    return {top:e.scrollTop,marker:row.getBoundingClientRect().top-r.top,focused:document.activeElement===e};
+  });
+  const edited=log.locator('article[data-current="42"]');
+  const {x,y,gutter,ring,height,contrast}=await log.evaluate(e=>{
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e),h=e.clientHeight;
+    const end=r.left+e.clientLeft+e.clientWidth,gutter=r.right-end-parseFloat(s.borderRightWidth);
+    const outline=s.outlineStyle!=="none"&&parseFloat(s.outlineWidth)>=2;
+    const border=s.borderStyle==="solid"&&parseFloat(s.borderWidth)>=2;
+    const contrast=matchMedia("(forced-colors: active)").matches;
+    return {gutter,height:h,x:Math.floor(end+gutter/2),y:Math.floor(r.top+e.clientTop+h*(e.scrollTop+h/2)/e.scrollHeight),
+      contrast,ring:e.matches(":focus-visible")&&(outline||border||(!contrast&&s.boxShadow!=="none"))};
+  });
+  if(forced)assert.ok(contrast,"Forced colors were requested");
+  assert.ok(ring,"Keyboard focus remains visible");
+  if(!nativeScrollbar){
+    held.resolve();
+    await edited.waitFor();await paint();
+    assert.ok(await edited.locator(".message-more").evaluate(async el=>
+      el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full));
+  }else{
+    assert.ok(gutter>=2,"Native scrollbar requested but no thumb available");
+    const start=await at();
+    await p.mouse.move(x,y);await paint();await p.mouse.down();
+    let before;
+    const check=async()=>{
+      const current=await at();
+      assert.ok(current.focused&&Math.abs(current.marker-before.marker)<=1,JSON.stringify({before,current}));
+    };
+    try{
+      await p.mouse.move(x,y+20,{steps:6});await paint();
+      const away=await at();
+      assert.ok(away.top>start.top,"The native thumb moved the log");
+      await p.mouse.move(x,y,{steps:6});await paint();
+      before=await at();
+      assert.ok(before.focused&&before.top<away.top&&before.marker>=0&&before.marker<height);
+      held.resolve();
+      await edited.waitFor();await paint();
+      await check();
+    }finally{await p.mouse.up();}
+    await paint();await check();
+  }
+  assert.equal(await edited.locator(".bubble").innerText(),"Please update the deadline.");
+  assert.equal(await p.inputValue("#draft"),"Unrelated draft");
+  assert.equal(posts.filter(q=>q.op==="message").length,1);
+});
 
 for(const incoming of [false,true])test("Edit message · original rolls off a full page before Save "+incoming,async t=>{
   const {p,items,posts}=await editFullPage(t);

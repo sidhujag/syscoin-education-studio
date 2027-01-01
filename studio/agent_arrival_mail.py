@@ -307,6 +307,13 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     if (type(mail_tools) is not bool or type(resources) is not bool or type(apps) is not bool
             or apps and not mail_tools):
         raise ValueError("Choose whether to allow private Studio reads.")
+    def offers(db):
+        # This scan skipped quotes under these local terms. Renewing the
+        # same offer changes its generation, but not what it can buy.
+        rows = db.execute("SELECT * FROM agent_model_grants WHERE actor=? ORDER BY route", (agent.actor,))
+        return agent_store.digest([route, effort, mail_tools, resources, apps, decide,
+                                   [{k: row[k] for k in row.keys() if k != "generation"} for row in rows]])
+
     with agent.store() as db:
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
         if paused:
@@ -326,12 +333,13 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     notice = {} if advertise is None else dict(media_previews=advertise)
     # Keep the group anchor across an interruption, even when the new
     # direct requests themselves span multiple pages. Neither is a receipt.
-    scope = {}
-    if saved_position:
-        scope = json.loads(saved_position) if saved_position.startswith("{") else {"mail_after":saved_position}
+    scope = json.loads(saved_position) if saved_position else {}
+    terms = scope.pop("offers", None)
     due = scope.pop("retry_at", None)
-    if due and due <= agent_local.now():
-        scope, due = {}, None
+    if saved_position:
+        with agent.store() as db:
+            if (due and due <= agent_local.now()) or terms != offers(db):
+                scope, due, terms = {}, None, None
     retry_at = due
     after, group = scope.get("mail_after"), scope.get("group_after")
     fallback = {"state": "idle"}
@@ -484,7 +492,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
-            if due and due <= agent_local.now():
+            if (due and due <= agent_local.now()) or (terms and terms != offers(db)):
                 advance_mail(db, saved_position)
                 return {"state": "held"}
             if saved_position and mail_position(db) != saved_position:
@@ -507,15 +515,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 if automatic and inbox.get("mail_after"):
                     # All actionable rows on this page have been considered.
                     # Never advance a read cursor or discard a held request.
-                    position = inbox["mail_after"]
-                    mark = {"mail_after":position}
-                    if resume:=inbox.get("group_after",group):
+                    mark = {"mail_after": inbox["mail_after"], "offers": offers(db)}
+                    if resume := inbox.get("group_after", group):
                         mark["group_after"] = resume
                     if retry_at:
                         mark["retry_at"] = retry_at
-                    if len(mark)>1:
-                        position = agent_store.encode(mark)
-                    advance_mail(db, saved_position, position)
+                    advance_mail(db, saved_position, agent_store.encode(mark))
                     return skipped
                 if "groups_after" in scope or not any(m["kind"] == "message" for m in inbox["messages"]):
                     if saved_position:

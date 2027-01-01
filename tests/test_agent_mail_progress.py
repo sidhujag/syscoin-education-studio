@@ -334,6 +334,52 @@ class MailProgress(TestCase):
         _,target,_=self._held_group(prior=1)
         self._first_group_delivery(target,arrive=lambda _:self._group_budget(90))
 
+    def test_peer_is_affordable_while_owner_exceeds_remaining_allowance(self):
+        self._group_charge_expiry("later")
+
+    def test_expired_charge_reopens_earlier_group_question(self):
+        self._group_charge_expiry("before")
+
+    def test_charge_expiry_during_group_resume_reopens_earlier_question(self):
+        self._group_charge_expiry("during")
+
+    def _group_charge_expiry(self,when):
+        from studio import agent_chat, agent_local
+        f=self.f
+        self._group_budget(120)
+        # Leave 90 micros for this scan without changing the approved grant.
+        self.model.return_value=agent_models.NativeTurn("Received."),cloud_usage.Usage((5,3),{},cost_micros=30)
+        f.owner(body="Check yesterday's delivery.")
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"delivered")
+        charge,=f.runs()
+        self.assertEqual((charge["state"],charge["cost"]),("completed",30))
+        self.model.reset_mock()
+        self.model.return_value=agent_models.NativeTurn("Received."),self.usage
+        expiry=charge["ended"]+86400
+        clock=self.enterContext(patch.object(agent_local,"now",return_value=expiry-1))
+
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        long="Compare builds?\n"+"word "*210
+        earlier=f.owner("group_message",group_id=room,revision=1,body="@Leo Grey "+long)["event_id"]
+        for i in range(MAIL_PAGE-1):
+            peer.post(channel,f"Review {i}. "+long,operation=f"review-{i}",mentions=[f.member])
+        target=peer.post(channel,"Which build?",operation="short",mentions=[f.member])["event_id"]
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
+        self.model.assert_not_called()
+
+        def resume(packet):
+            reply=self.send(packet)
+            if when=="during" and packet["action"]=="poll" and "mail_after" in packet["data"]:
+                clock.return_value=expiry
+            return reply
+
+        if when=="before":
+            clock.return_value=expiry
+        self._first_group_delivery(target if when=="later" else earlier,send=resume)
+        self.assertEqual(clock.return_value,expiry-1 if when=="later" else expiry)
+
     def test_group_progress_under_staggered_owner_arrivals(self):
         self._group_under_arrivals(pages=2,direct=[0,1,1])
 
@@ -512,8 +558,9 @@ class MailProgress(TestCase):
         head=page()
         self.assertEqual(ids(head),[private])
         resumed=page(groups_after=_direct_cursor(head["messages"]),group_after=ordinary["group_after"])
-        self.assertEqual(ids(resumed),first)
-        self.assertEqual(ids(page(mail_after=resumed["mail_after"]))[0],priority)
+        # The private interruption must not replay the held prefix.
+        self.assertEqual(ids(resumed),[priority,others[-1]])
+        self.assertNotIn("mail_after",resumed)
         self.model.assert_not_called()
 
 

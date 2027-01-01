@@ -601,14 +601,7 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
          e.clientX>=left&&e.clientX<left+port.clientWidth)return;
       press={id:e.pointerId,y:port.scrollTop,height:port.scrollHeight};
     },options);
-    // A scripted scroll can finish under a stationary press. A real thumb
-    // can swallow all pointermove events but still scroll through release.
-    port.addEventListener("scrollend",e=>{if(press&&e.isTrusted&&e.target===port)press.moved=false;},options);
-    const end=e=>{
-      if(!press||!e.isTrusted||e.pointerId!==press.id)return;
-      if(press.moved)owned=false;
-      press=null;
-    };
+    const end=e=>{if(e.isTrusted&&e.pointerId===press?.id)press=null;};
     document.addEventListener("pointerup",end,{...options,capture:true});
     document.addEventListener("pointercancel",end,{...options,capture:true});
   }
@@ -621,10 +614,12 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
     sampled:sample=>{
       if(!press||!sample)return;
       const height=port.scrollHeight;
-      if(height===press.height&&sample.to!==press.y)press.moved=true;
-      press.height=height;
+      // A paused thumb can fire scrollend before release. A script can
+      // produce the same events, so keep the reader's position in both cases.
+      if(height===press.height&&sample.to!==press.y)owned=false;
+      press.y=sample.to;press.height=height;
     }});
-  return {reveal:()=>owned&&!press?.moved&&current()&&document.activeElement===focused&&port.scrollTop===start&&!reader.focused(),
+  return {reveal:()=>owned&&current()&&document.activeElement===focused&&port.scrollTop===start&&!reader.focused(),
     close(){guard.abort();reader.close();}};
 }
 

@@ -12,7 +12,8 @@ test("A delayed handoff respects a focused scrollport after thumb travel",async(
   const {watchFocusedReader}=await ui;
   const prior={document:global.document,getComputedStyle:global.getComputedStyle};
   try{
-    for(const kind of ["still","no travel","return","RTL return","growing content","script","held script","anchored","content","blur","untrusted"]){
+    for(const kind of ["still","no travel","return","RTL return","growing content","return after growth",
+      "script","held script","paused return","released before travel","anchored","content","blur","untrusted"]){
       const port=Object.assign(surface(),{clientLeft:kind==="RTL return"?10:0,clientTop:0,clientHeight:200,clientWidth:300,
         scrollHeight:900,scrollTop:120,offsetWidth:310,getBoundingClientRect:()=>({left:0,right:310,top:0})});
       global.document=Object.assign(surface(),{activeElement:port});
@@ -22,15 +23,20 @@ test("A delayed handoff respects a focused scrollport after thumb travel",async(
       if(!["still","script","blur"].includes(kind))
         port.emit("pointerdown",{clientX:kind==="content"?100:port.clientLeft?5:305,isTrusted:kind!=="untrusted"});
       if(!["still","no travel","blur"].includes(kind)){
-        if(kind==="anchored"||kind==="growing content")port.scrollHeight+=30;
+        if(kind==="released before travel")document.emit("pointerup");
+        if(["anchored","growing content","return after growth"].includes(kind))port.scrollHeight+=30;
         if(kind==="growing content"){port.scrollTop+=10;port.emit("scroll");}
         port.scrollTop+=30;port.emit("scroll");
-        if(kind==="held script")port.emit("scrollend");
+        if(kind==="held script"||kind==="paused return")port.emit("scrollend");
         if(kind==="anchored")port.scrollHeight-=30;
         port.scrollTop=120;port.emit("scroll");
+        if(kind==="paused return"){
+          port.emit("scrollend");
+          assert.equal(reader.reveal(),false,"reply while the thumb is still held");
+        }
       }
       document.emit("pointerup");port.emit("scrollend");
-      assert.equal(reader.reveal(),!["return","RTL return","growing content","blur"].includes(kind),kind);
+      assert.equal(reader.reveal(),!["return","RTL return","growing content","return after growth","held script","paused return","blur"].includes(kind),kind);
       reader.close();
     }
   }finally{Object.assign(global,prior);}

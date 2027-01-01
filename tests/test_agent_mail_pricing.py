@@ -137,8 +137,10 @@ class MailPricing(TestCase):
         self.assertEqual(len(self.bounds()), MAIL_PAGE)
         self.assertLess(sum(p["action"] == "poll" for p in self.f.p.sent), MAIL_PAGE)
 
-    def _check_refresh(self, change, route):
+    def _check_refresh(self, change, route, prepare=None):
         first, second = [self.f.owner(body=f"Check shipment {i}?")["event_id"] for i in (1, 2)]
+        if prepare:
+            prepare()
         self.f.p.sent.clear()
         polls = 0
 
@@ -162,6 +164,17 @@ class MailPricing(TestCase):
     def test_refresh_reconsiders_newly_affordable_alternative(self):
         self.grant(FAST, 80)
         self._check_refresh(lambda: self.grant(CHEAP, 80), CHEAP)
+
+    def test_refresh_reprices_after_standing_approval_is_disabled(self):
+        def prepare():
+            # Fund the messages without the optional reminder tool, leaving
+            # room for the changed digit count in the allowance text.
+            self.unspent()
+            cap = (sum(self.bounds()[0]) * 20 + 999) // 1000 + 2
+            self.grant(FAST, cap)
+            self.f.a.continuation(dict(route=FAST, effort="low", steps=2, budget_micros=cap))
+
+        self._check_refresh(lambda: self.f.a.continuation(False), FAST, prepare)
 
     def test_refresh_reconsiders_expired_payer_usage(self):
         from studio import agent_local, agent_mail_context

@@ -447,6 +447,13 @@ def _payer_window(db,payer,now,*,paid_peers=False,cache=None):
     return cache[key]
 
 
+def windows_current(db, now, snapshots):
+    """Compare actual quoted allowances with the current payer and peer windows."""
+    current={}
+    return all(_payer_window(db,payer,now,paid_peers=peers,cache=current)==window
+               for snapshot in snapshots for (payer,_,peers),window in snapshot.items())
+
+
 def _expiry(db, payer, now, calls):
     return db.execute(f"""SELECT min({_MODEL_TIME}) FROM agent_model_runs INDEXED BY agent_model_window
         WHERE payer=? AND {_MODEL_UNKNOWN}=0 AND state!='unknown'

@@ -128,6 +128,65 @@ class MailPricing(TestCase):
         self.assertEqual(self.reads(), [0])
         self.assertFalse(any("recall" in p["data"] for p in f.p.sent))
 
+    def test_unaffordable_page_does_not_repoll_each_request(self):
+        from studio.client_dialogue import MAIL_PAGE
+        for i in range(MAIL_PAGE):
+            self.f.owner(body=f"Check shipment {i}?")
+        self.f.p.sent.clear()
+        self.unspent()
+        self.assertEqual(len(self.bounds()), MAIL_PAGE)
+        self.assertLess(sum(p["action"] == "poll" for p in self.f.p.sent), MAIL_PAGE)
+
+    def _check_refresh(self, change, route):
+        first, second = [self.f.owner(body=f"Check shipment {i}?")["event_id"] for i in (1, 2)]
+        self.f.p.sent.clear()
+        polls = 0
+
+        def refresh(packet):
+            nonlocal polls
+            if packet["action"] == "poll":
+                polls += 1
+                if polls == 2:
+                    change()
+            return self.f.p.exchange(packet)
+
+        result = mail.run_one(Agent(self.f.a.path), refresh, automatic=True, mail_tools=True, decide=True)
+        self.assertEqual((result["state"], result["event"]), ("delivered", second))
+        self.model.assert_called_once()
+        self.assertEqual(self.model.call_args.args[0], route)
+        self.grant(FAST, 10000)
+        self.assertEqual(self.step()["event"], first)
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [second, first])
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_refresh_reconsiders_newly_affordable_alternative(self):
+        self.grant(FAST, 80)
+        self._check_refresh(lambda: self.grant(CHEAP, 80), CHEAP)
+
+    def test_refresh_reconsiders_expired_payer_usage(self):
+        from studio import agent_local, agent_mail_context
+        self.grant(FAST, 10000, calls=1)
+        self.f.owner(body="Check yesterday's delivery.")
+        self.assertEqual(self.step()["state"], "delivered")
+        self.model.reset_mock()
+        expiry = self.f.runs()[0]["ended"] + 86400
+        clock = self.enterContext(patch.object(agent_local, "now", return_value=expiry - 1))
+
+        def expire():
+            clock.return_value = expiry
+
+        # The second quote may finish before the signed page is refreshed.
+        # Expire the charge at the earlier boundary, after its original quote.
+        price = agent_mail_context.price
+        def crossing(*args, **kwargs):
+            result = price(*args, **kwargs)
+            if quoted.call_count == 2:
+                expire()
+            return result
+
+        with patch.object(agent_mail_context, "price", side_effect=crossing) as quoted:
+            self._check_refresh(expire, FAST)
+
     def test_cheaper_preview_route_only_before_an_attempt_and_without_an_override(self):
         event = self.f.owner(body="Read this label.")["event_id"]
         self.files.add(event, media._JPEG)

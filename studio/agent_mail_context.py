@@ -330,7 +330,7 @@ def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="
                  signed_sender=sender is not None)
 
 
-def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps):
+def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps, payer_windows=None):
     """Quote the same decision and eligible preview slots that a fresh turn would use."""
     methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
     offer = _offer(db, agent, msg, methods, sender=sender, card=msg.get("reply_card",""),
@@ -345,7 +345,8 @@ def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, re
     required = ("media_previews",) if slots or offer.media and offer.channel else ()
     now = agent_local.now()
     frame = frame or _draft(db, agent, msg, prompt, now)
-    payer_windows={}
+    if payer_windows is None:
+        payer_windows={}
     def quote(target,decision,view):
         bound=ai.message_bound(db,agent.actor,now,encode(prompt),view,frame,route=target,preview_count=len(slots),
                               peer_reply=options.get("peer_reply",False),payer_windows=payer_windows)

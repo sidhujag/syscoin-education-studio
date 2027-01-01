@@ -1,4 +1,6 @@
 """Operator-invoked mail from a placed agent's own store. No hosted inference."""
+import json
+
 from . import agent_arrival, agent_inference, agent_local, agent_memory, agent_store, client_expenses
 from .agent_messages import _remember, advance_mail, captured, deliver, mail_position, observe_inbox, poll, post, reply_source
 from .client_dialogue import automatic_reply
@@ -166,7 +168,7 @@ def _settled(db, stamp):
     return True
 
 
-def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False):
+def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False, *, preview=False):
     """Pin one eligible source. A held answer must not block later requests."""
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone()
     reads = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_reads'").fetchone()
@@ -216,6 +218,8 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
         if goal and goal["state"] == "completed" and not _sendable(goal["result"]):
             skipped = hold(msg["id"], True, goal=goal["id"])
             continue
+        if preview:
+            return msg, skipped, mode, goal, first_pin
         # Never transfer an unfinished answer to another audience, workspace
         # or Start. The operator can still answer this refreshed post by hand.
         style = agent_memory.room_stamp(db, msg)
@@ -305,7 +309,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if paused:
             return {"state": "paused"}
         lost = agent_mail_outbox.pending(db, agent_local.now()) if automatic else None
-        after = mail_position(db) if automatic else None
+        saved_position = mail_position(db) if automatic else None
         advertise, remember = agent_mail_media.advertising(db,agent.actor,mail_tools,route,effort)
         if advertise is not None:
             target = agent_arrival._link(db)
@@ -313,13 +317,22 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     if lost:
         agent_mail_outbox.reconcile(agent, transport, lost)
         with agent.store() as db:
-            after = mail_position(db)
+            saved_position = mail_position(db)
     if remember:
         agent_mail_media.remember(agent, target)
     notice = {} if advertise is None else dict(media_previews=advertise)
-    scope = {"mail_after":after} if after else {}
+    # Keep the group anchor across an interruption, even when the new
+    # direct requests themselves span multiple pages. Neither is a receipt.
+    scope = {}
+    if saved_position:
+        scope = json.loads(saved_position) if saved_position.startswith("{") else {"mail_after":saved_position}
+    after, group = scope.get("mail_after"), scope.get("group_after")
     fallback = {"state": "idle"}
     deferred = {} if automatic else None
+
+    quoted = None
+    tentative = {}
+    can_preview = True
 
     def defer(msg, result):
         # Only a pre-dispatch refusal or a receipt-only check can leave
@@ -332,7 +345,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     while True:
         # Preserve capability announcements and aged or interrupted turns on the
         # normal signed path. Only a fresh message can avoid the first poll.
-        inbox = None
+        # A signed page can rule out more unaffordable candidates locally.
+        # Always repoll before taking a request or moving the scan forward.
+        preview = quoted is not None
+        inbox, quoted = quoted, None
         if automatic and pushed and not (scope or deferred or remember or advertise is False):
             inbox = _pushed(agent, pushed)
         if inbox is None:
@@ -342,14 +358,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if not inbox["enabled"]:
             return {"state": "paused"}
         if not any(automatic_reply(m) for m in inbox["messages"]):
-            if after:
-                with agent.store(write=True) as db:
-                    advance_mail(db, after)
-                if "groups_after" not in scope and not deferred:
-                    # The tail is empty or the head changed. Wrap once, with
-                    # the original poll's authority and the same work budget.
-                    after, scope = None, {}
-                    continue
+            if after and "groups_after" not in scope and not deferred:
+                # Wrap once. Keep the original position until this scan
+                # succeeds so a lost reply does not erase group progress.
+                after, scope = None, {}
+                continue
             if "groups_after" in scope and (fallback.get("inactive") or fallback.get("confirmed_wait")):
                 # An empty group-only page can also mean a new private
                 # question invalidated its cursor. Do not give away that poll.
@@ -361,6 +374,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 with agent.store() as db:
                     if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
                         return {"state": "paused"}
+            if saved_position:
+                with agent.store(write=True) as db:
+                    advance_mail(db, saved_position)
             return fallback
         with agent.store(write=True) as db:
             if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
@@ -374,21 +390,39 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     if fallback["state"]=="idle":
                         fallback=dict(state="held",inactive=True,reason="Local observations await consideration.")
                 messages=captured_messages
-            msg, skipped, mode, pending, first_pin = _next(db, reference, messages, mail_tools, fallback, deferred, decide)
+            if not preview and tentative:
+                if (inbox != page or agent_memory.settings(db)
+                        or offers != agent_inference.discover(db,agent.actor)
+                        or any(agent_inference.preference_anchor(db,agent.actor,key) != pref
+                               for key,pref,_ in tentative.values())
+                        or not agent_inference.windows_current(db,agent_local.now(),
+                            (windows for _,_,windows in tentative.values()))):
+                    for source in tentative:
+                        deferred.pop(source)
+                    can_preview = False
+                tentative.clear()
+            msg, skipped, mode, pending, first_pin = _next(db, reference, messages, mail_tools, fallback, deferred, decide, preview=preview)
+            if preview and (not msg or mode!="new" or pending or agent_memory.settings(db)):
+                continue
             if not msg:
                 if automatic and inbox.get("mail_after"):
                     # All actionable rows on this page have been considered.
                     # Never advance a read cursor or discard a held request.
-                    advance_mail(db, after, inbox["mail_after"])
+                    position = inbox["mail_after"]
+                    if resume:=inbox.get("group_after",group):
+                        position = agent_store.encode(dict(mail_after=position,group_after=resume))
+                    advance_mail(db, saved_position, position)
                     return skipped
                 if "groups_after" in scope or not any(m["kind"] == "message" for m in inbox["messages"]):
-                    if after:
-                        advance_mail(db, after)
+                    if saved_position:
+                        advance_mail(db, saved_position)
                     return skipped
                 # No actionable direct requests remain. Ask once for
                 # addressed group posts, outside this personal transaction.
                 fallback = skipped
                 scope["groups_after"] = _direct_cursor(inbox["messages"])
+                if group:
+                    scope["group_after"] = group
                 if automatic:
                     deferred.clear()  # One separate bounded, group-only page.
                 transport = agent_arrival._bound(transport, link)
@@ -479,6 +513,20 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                 or choice["input_rate"] and choice["calls"] is not None
                                 or peer_reply and choice["peer_budget_micros"] is not None)
             price = fresh and structured and (capped or "media" in msg)
+            if preview:
+                if price:
+                    from . import agent_mail_context
+                    windows = {}
+                    offer = agent_mail_context.price(db, agent, msg, link["member"], options, None,
+                        route=choice["route"], sender=sender, mail_tools=mail_tools, resources=resources,
+                        private_text=event in inbox.get("private_text", ()), apps=apps, payer_windows=windows)
+                    if not offer["available"] and defer(msg, unavailable(db, offer.get("reason"))):
+                        if not tentative:
+                            page, offers = inbox, agent_inference.discover(db,agent.actor)
+                        key = options["objective"]
+                        tentative[msg["source"]] = (key,agent_inference.preference_anchor(db,agent.actor,key),windows)
+                        quoted = inbox
+                continue
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
             elif capped and not structured and (automatic or not options["route"]):
@@ -549,6 +597,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 if not choice["available"]:
                     result = unavailable(db, choice.get("reason"))
                     if defer(msg, result):
+                        if can_preview and not pushed and not agent_memory.settings(db):
+                            quoted = inbox
                         continue
                     return result
                 if (not choice["structured"] or choice["payer"] != previous["payer"]

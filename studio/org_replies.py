@@ -295,6 +295,17 @@ def _linked_answer(db,now,event,member,answer):
         (origin["event"],member,post["room"],origin["question"],answer))
 
 
+_PRIORITY = "e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
+
+
+def latest_priority(db, now, actor):
+    """A newer owner question can precede an entire page of ordinary requests."""
+    row = db.execute(f"""SELECT r.event FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+        WHERE r.member=%s AND r.answer IS NULL AND r.room IS NOT NULL AND e.created_at<=%s
+        AND ({_PRIORITY}) ORDER BY r.event DESC LIMIT 1""",(actor,now)).fetchone()
+    return row[0] if row else None
+
+
 def inbox_routes(db, now, actor, limit, position, events):
     """Page by the actual sort key, including older non-priority posts.
 
@@ -359,7 +370,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         # nested requests until their exact author/return-room join below.
         cursor += """ AND (r.question IS NOT NULL OR r.room IN
             (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb)))"""
-    priority="e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
+    priority=_PRIORITY
     seek = ""
     params = {}
     if page:

@@ -268,9 +268,25 @@ function textReader(container,caption,name,signal){
     container.removeAttribute("aria-label");
     container.removeAttribute("tabindex");
   };
-  function fit(){
+  // A short lesson can fit its pane but sit below the call controls.
+  // Watch the first and last blocks so clipped padding adds no Tab stop.
+  const bar=container.closest("#call-bar");
+  const view=bar&&new IntersectionObserver(()=>fit(),{root:bar,threshold:1});
+  if(view)signal.addEventListener("abort",()=>view.disconnect(),{once:true});
+  function outsideBar(first,last){
+    if(!bar||!first||bar.scrollHeight<=bar.clientHeight)return false;
+    const top=bar.getBoundingClientRect().top+bar.clientTop;
+    return first.getBoundingClientRect().top<top||last.getBoundingClientRect().bottom>top+bar.clientHeight;
+  }
+  function fit(step=false){
     if(signal.aborted)return;
-    const overflow=caption.getClientRects().length&&container.clientHeight&&container.scrollHeight>container.clientHeight;
+    const first=caption.firstElementChild,last=caption.lastElementChild;
+    if(step&&view){
+      view.disconnect();
+      view.observe(first);view.observe(last);
+    }
+    const overflow=caption.getClientRects().length&&container.clientHeight&&
+      (container.scrollHeight>container.clientHeight||outsideBar(first,last));
     if(overflow||document.activeElement===container){
       container.setAttribute("role","region");
       container.ariaLabel=name+"’s presentation";
@@ -456,7 +472,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         // The compact text reader replaces the canvas, including its
         // visible position in a multi-step presentation.
         if(position)caption.firstElementChild.append(" · ",element("bdi","stage-position",position));
-        fitReader();
+        fitReader(true);
       }
       const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));
       const active=caption.querySelectorAll("li")[focus]||caption.querySelector("p");

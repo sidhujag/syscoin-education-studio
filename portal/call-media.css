@@ -17,6 +17,16 @@
 }
 #call-tools svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
 #call-tools #call-more svg{stroke-width:3.6}
+/* The video in the active tool shows the source being shared. Keep the
+   stop icon and the entire button target available over either picture. */
+#call-tools button:has(>video){position:relative}
+#call-tools button>video{
+  position:absolute;inset:3px;width:calc(100% - 6px);height:calc(100% - 6px);
+  border-radius:inherit;object-fit:cover;pointer-events:none
+}
+#call-tools button:has(>video) svg{
+  position:relative;z-index:1;background:var(--mint);color:#0c2c21;border-radius:4px
+}
 #detail #call-tools button:hover{background:#40534c}
 #detail #call-tools :is(button[aria-pressed=true],button[aria-expanded=true]){background:var(--mint);color:#0c2c21}
 #detail #call-tools button[data-symbol=micOff]{background:#fee2dd;color:#78231f}
@@ -34,13 +44,17 @@
   overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:6px}
 #call-presentation{min-width:0;flex:1;align-self:flex-start}
 .call-room,.call-preview{position:relative;flex:1;min-width:0;border-radius:12px;overflow:hidden;background:#0b1412}
-.call-room :is(canvas,video),.call-preview video{display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
+.call-room :is(canvas,video),.call-preview :is(canvas,video){display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
 .call-preview video{transform:scaleX(-1);max-height:min(18dvh,142px)}
 .portrait-audio{display:block;text-align:center;font-size:11px;padding:2px 4px;color:var(--mint)}
 .call-preview::after{position:absolute;bottom:5px;left:5px;padding:2px 5px;background:#091511d9;color:white;
   font-weight:500;font-size:11px;border-radius:5px;content:"You"}
 .call-room:not([hidden])+.call-preview{flex:0 0 24%}
+/* Leave both columns of the outgoing frame unobstructed and unmirrored. */
+.call-preview:has(>canvas)::after{content:none}
+.call-room:not([hidden])+.call-preview:has(>canvas){flex:2}
 #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:0 0 22%;max-width:185px}
+#call-visual:has(#call-presentation:not([hidden])) .call-preview:has(>canvas){flex:0 0 34%;max-width:100%}
 /* Give playback its own scroll area. Following a long lesson or a clip
    should not move a participant's camera off the screen. */
 #call-visual:has(#call-presentation:not([hidden])){
@@ -72,28 +86,53 @@
 #detail .call-feedback button{font-size:13px;min-height:44px;flex:none}
 @container chat (max-width:540px){
   #detail #call-bar.live{padding:7px 8px;gap:6px}
-  #call-tools{gap:clamp(6px,2.6cqw,12px)}
+  #call-tools{--tool-gap:clamp(6px,2.6cqw,12px);gap:var(--tool-gap)}
+  /* With camera, screen and More together, use the sides of the padded
+     bar and shrink the gaps before cutting into a 44px target. */
+  #call-bar.live #call-tools:has(#call-screen:not([hidden])){
+    margin-inline:-6px;column-gap:clamp(0px,(100% - 5 * 44px) / 4,var(--tool-gap))
+  }
   #detail #call-tools button{width:44px;height:44px}
-  #detail #call-tools #hangup{width:62px}
+  #detail #call-tools #hangup{width:62px;flex-shrink:1}
   #call-visual:has(#call-presentation:not([hidden])):has(:is(.call-room,.call-preview):not([hidden])){
-    --visual-limit:min(57cqh,470px);
+    /* Let the stacked grid scroll before it shrinks a camera to a sliver. */
+    --visual-limit:clamp(108px,57cqh,470px);
     display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);grid-template-rows:min-content minmax(0,1fr);
-    justify-items:center
+    justify-items:center;
+    /* Allow a 44px picture control plus the presentation's 3px insets.
+       Text lessons size their own reader below. */
+    @container chat (max-height:280px){
+      #detail:not(.keyboard) &{min-height:min-content;grid-template-rows:min-content minmax(50px,1fr)}
+    }
   }
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
     width:fit-content;max-width:100%;grid-row:1
   }
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room :is(canvas,video),.call-preview video){
-    height:min(10cqh,106px);width:auto;max-width:100%;margin:auto
+    height:min(10cqh,106px);width:auto;max-width:100%;margin:auto;
+    #detail:not(.keyboard) &{min-height:44px}
   }
+  #call-visual:has(#call-presentation:not([hidden])):has(.call-preview:not([hidden])>canvas){
+    grid-template-columns:minmax(0,1fr) minmax(0,2fr)
+  }
+  #call-visual:has(#call-presentation:not([hidden])) .call-preview:has(>canvas){width:100%}
+  #call-visual:has(#call-presentation:not([hidden])) .call-preview canvas{max-height:clamp(44px,18cqh,138px)}
   #call-visual:not(:has(.call-room:not([hidden])+.call-preview:not([hidden]))) :is(.call-room,.call-preview){
     grid-column:1/-1
   }
   #call-presentation{grid-column:1/-1;grid-row:2;width:100%;padding:3px 1px}
 }
 /* In the short presentation grid use the interior gutter for the label.
-   A tiny camera tile remains visible instead of sitting under its caption. */
+   Keep the caption off the visible picture. */
 @container chat (max-width:540px) and (max-height:280px){
+  /* Let the grid contain both rows. A lesson longer than the visible
+     call bar scrolls inside its own keyboard reader. */
+  #detail:not(.keyboard) #chat-main #call-visual:has(#call-presentation>.stage-player){
+    height:auto;max-height:none;grid-template-rows:min-content auto;
+    & #call-presentation{max-height:var(--call-height,100%);padding-block:0}
+    & .stage-text{padding-block:2px}
+    & .stage-text strong{margin-top:2px}
+  }
   #detail:not(.keyboard) #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
     inset-inline-end:calc(100% + 3px);inset-inline-start:auto;bottom:50%;transform:translateY(50%);padding:0;line-height:1;background:none;white-space:nowrap
   }
@@ -136,16 +175,20 @@
   /* In landscape keep the main view beside the controls, even with More open. */
   #detail #call-bar.live.call-pane-wide:has(#call-visual>:not([hidden])){
     position:relative;height:calc(100cqh - 116px);max-height:none;
-    padding:6px calc(50% + 6px) 6px 6px;gap:4px;justify-content:center
+    padding:6px calc(50% + 6px) 6px 6px;gap:4px;justify-content:safe center
   }
   #call-bar.call-pane-wide #call-tools{gap:5px}
   #detail #call-bar.call-pane-wide #call-tools button{width:44px;height:44px}
-  #detail #call-bar.call-pane-wide #call-tools #hangup{width:56px}
+  #detail #call-bar.call-pane-wide #call-tools #hangup{width:56px;flex-shrink:1}
   #detail #call-bar.call-pane-wide #call-controls{flex-wrap:nowrap}
   #detail #call-bar.call-pane-wide #call-controls button{padding-inline:6px;flex:1}
   #call-bar.call-pane-wide #call-media:has(#call-presentation[hidden]),#call-bar.call-pane-wide #call-presentation{
     position:absolute;inset:0 0 0 50%;padding:4px 6px
   }
+  /* Let More scroll the bar before it squeezes an active camera away. */
+  #call-bar.call-pane-wide #call-media:has(:is(.call-room,.call-preview):not([hidden])){min-height:44px}
+  /* Resolve a text lesson against the bar even before its player has a height. */
+  #call-bar.call-pane-wide #call-presentation{height:100%;max-height:none}
   #call-bar.call-pane-wide #call-presentation .stage-text{padding:6px}
   #call-bar.call-pane-wide #call-presentation .stage-text li{padding-block:2px}
   #call-bar.call-pane-wide #call-presentation .stage-text :is(strong,ol){margin-top:4px}
@@ -154,7 +197,7 @@
   #call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
     flex:auto;max-width:none
   }
-  #call-bar.call-pane-wide #call-visual :is(.call-room :is(canvas,video),.call-preview video){height:100%;min-height:0;max-height:100%}
+  #call-bar.call-pane-wide #call-visual :is(.call-room :is(canvas,video),.call-preview :is(canvas,video)){height:100%;min-height:0;max-height:100%}
 }
 
 /* Reserve the buttons' row from microphone permission through hangup.
@@ -178,11 +221,19 @@
   }
 }
 
-/* The absolute portrait/screen occupies the landscape side of the whole bar,
-   not the first grid track used for controls on a very short viewport. */
+/* The compact grid sizes notice rows from their content. Keep video in
+   the reserved half of the bar so its aspect ratio cannot enlarge a row. */
 @container chat (min-width:541px) and (max-height:280px){
-  #detail #chat-main #call-bar.call-pane-wide:has(#hangup:not([hidden])) > #call-media:has(#call-presentation[hidden]){
-    grid-column:auto
+  #detail #chat-main #call-bar.live.call-pane-wide:has(#hangup:not([hidden])) > #call-media{
+    grid-column:auto;
+    &:has(#call-presentation:not([hidden])){
+      position:absolute;top:0;right:0;width:50%;height:100%;padding:1px 6px;
+      & #call-presentation{position:static;padding:3px 0}
+      & :is(.call-room,.call-preview){
+        flex:0 0 24%;min-width:calc(44px * 16 / 9);grid-template:minmax(0,1fr)/minmax(0,1fr)
+      }
+      & .call-preview:has(>canvas){flex-basis:34%}
+    }
   }
 }
 

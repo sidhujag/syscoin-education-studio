@@ -646,7 +646,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         with agent.store(write=True) as db:
             db.execute("UPDATE goals SET state=?,reason=? WHERE id=? AND lease=?",
                        (issue["state"], issue["reason"], goal, lease))
-        return issue
+            return agent_local._with_local_results(db,issue)
     finally:
         if transferred is None:
             with agent.store(write=True) as db:

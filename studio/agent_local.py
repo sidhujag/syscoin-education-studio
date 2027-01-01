@@ -87,10 +87,10 @@ def require_completion(answer, reflected, *, effect=False):
         raise _Wait("help", "No usable work result. Review the original response before continuing.")
 
 
-def _with_local_results(db, result):
+def _with_local_results(db, result, usage=None):
     """Report the exact private outcome on first delivery and cold replay."""
     from . import agent_local_effects
-    if outcomes:=agent_local_effects.for_step(db,result.get("receipt",{}).get("usage_ref")):
+    if outcomes:=agent_local_effects.for_step(db,usage or result.get("receipt",{}).get("usage_ref")):
         return dict(result,local_results=outcomes)
     return result
 
@@ -176,7 +176,20 @@ def question_id(db, agent, row):
 
 
 def question_result(db, agent, row, result):
-    result = _with_local_results(db,result)
+    # Unanswered work can still have settled independent local operations.
+    usage=None
+    if not result.get("receipt") and result["state"]=="failed":
+        step=agent_inference.receipt(db,agent.actor,_step(agent.identity,row).key)
+        if step and step["state"]=="failed":
+            usage=step["usage_ref"]
+    elif not result.get("receipt") and result["state"]=="help" and row["phase"]=="iterate":
+        last=db.execute("""SELECT json_extract(receipt,'$.usage_ref') FROM checkpoints
+            WHERE goal=? AND step=? AND phase='iterate'
+              AND json_extract(value,'$.action') IN ('clarify','decline')""",
+            (row["id"],row["step"]-1)).fetchone()
+        if last:
+            usage=last[0]
+    result = _with_local_results(db,result,usage)
     if key:=question_id(db,agent,row):
         return dict(result,question_id=key)
     return result

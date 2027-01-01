@@ -158,9 +158,12 @@ class OwnArchive(TestCase):
     def test_identical_private_words_and_later_outward_words_are_distinct_records(self):
         self.resource(same=True)
 
-    def app(self, final=FINAL, *, lost=False, no_commit=False):
+    def app(self, final=FINAL, *, lost=False, no_commit=False, timer=None):
         from studio import agent_app_tools,agent_app_turn
-        f=self.fixture();f.begin_tool("apps")
+        f=self.fixture()
+        if timer is not None:
+            f.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0))
+        f.begin_tool("apps")
         app=dict(id="forge",revision=1,native=False,provider="QA App",name="Forge")
         tool=dict(name="build_status",version="b"*64,approval="a"*64,title="Build status",description="Check a build",
                   inputSchema=dict(type="object",properties=dict(probe=dict(type="string")),required=["probe"],additionalProperties=False))
@@ -171,15 +174,21 @@ class OwnArchive(TestCase):
             return dict(choices={"inspect:1":dict(title="Build status")},more=False),agent_app_tools.offer("Select the offered read.",{"inspect:1":selected})
         def form(*args):
             return agent_app_tools.form(app,tool)
+        results=[]
         def model(route,prompt,**kw):
             task=json.loads(prompt)
+            results.append(task.get("previous_local_results"))
             if "operation" in task:
                 return agent_models.NativeTurn(later,dict(id="call",name="call_app",arguments=dict(arguments_json=json.dumps(dict(probe=INPUT))))),(30,10)
             if "receipt" in task:
                 self.assertIn(f.provider_body,prompt)
                 self.assertEqual(task["previous_action_text"]["text"],later)
                 return agent_models.NativeTurn(final),(30,10)
-            return agent_models.NativeTurn(earlier,dict(id="select",name="select_app_operation",arguments=dict(choice="inspect:1",query=""))),(30,10)
+            choice=dict(id="select",name="select_app_operation",arguments=dict(choice="inspect:1",query=""))
+            if timer is not None:
+                choice=(choice,dict(id="schedule",name="schedule_reminder",
+                    arguments=dict(at=agent_local.now()+60 if timer else 1,reason="Check the build later.")))
+            return agent_models.NativeTurn(earlier,choice),(30,10)
         f.model.side_effect=model
         with patch.object(agent_app_turn.Turn,"_find",find),patch.object(agent_app_turn.Turn,"_form",form):
             self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True,apps=True),"ready")
@@ -204,7 +213,17 @@ class OwnArchive(TestCase):
         self.assertEqual(len(f.app_calls),1)
         self.assertEqual([r["text"] for r in f.delivered],[] if no_commit else [final])
         self.assertEqual(f.model.call_count,4)
+        if timer is not None:
+            self.assertEqual(results,[None,dict(schedule_reminder=dict(ok=timer)),None])
         return f,Agent(cold.path),earlier,later
+
+    def test_local_outcome_crosses_skipped_app_pages_once(self):
+        from studio import agent_reminders
+        for valid in (False,True):
+            with self.subTest(valid=valid):
+                _,cold,_,_=self.app(timer=valid)
+                with cold.store() as db:
+                    self.assertEqual(len(agent_reminders.pending(db)),int(valid))
 
     def test_signed_app_keeps_actual_private_words_not_old_calls_or_final_duplicate(self):
         f,cold,earlier,later=self.app()

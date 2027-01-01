@@ -959,7 +959,7 @@ def _private_response(db, prompt, instructions, schema, functions, frame, *, ord
         instructions+=advice
         schema={"properties":{"reflection":reflection}}
     if reminders:
-        instructions+=" Keep replies independent of pending actions. To check results first, reconsider if offered."
+        instructions+=" Don't assume pending actions succeeded."
     schema,functions=_response_contract(schema,(*functions,*reminders),frame,ordinary=ordinary,native=native)
     return instructions,schema,functions
 
@@ -1242,9 +1242,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             supplied=body.pop("previous_action_text",None)
             supplied_results=body.pop("previous_local_results",None)
             if previous_requests:
-                prior_run=receipt(db,actor,previous_requests[-1])
-                if prior_run and prior_run.get("local_results"):
-                    body["previous_local_results"]=prior_run["local_results"]
+                # A continuation may list unused page slots. Stop at the latest
+                # actual turn even when it requested no local actions.
+                for request_key in reversed(previous_requests):
+                    if prior_run:=receipt(db,actor,request_key):
+                        if prior_run.get("local_results"):
+                            body["previous_local_results"]=prior_run["local_results"]
+                        break
                 view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
                 instructions=agent_context.with_history_hint(instructions,omitted and not view)
                 if previous:=view.get("previous_action_text"):

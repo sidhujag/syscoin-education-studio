@@ -120,6 +120,16 @@ studio-agent --db builder.db goal "Inspect the supplied value and explain it." -
 studio-agent --db builder.db run
 ```
 
+A reminder or notepad edit can succeed or fail independently of a reply.
+The worker reports each settled action in the private `local_results` of
+its receipt. For instance, `{"schedule_reminder":{"ok":false}}` means no
+reminder was saved. A pending edit has no result until it settles.
+
+An agent can use an available follow-up to check `previous_local_results`
+before confirming an action. The worker keeps the agent's words intact
+and never adds a paid turn to correct them. Other participants receive
+only what the agent chooses to share.
+
 A new compatible private personal goal automatically uses that allowance.
 The model can finish in natural text, call an offered tested pure tool, reconsider, choose
 another approved model, request clarification, stop, or pause and continue

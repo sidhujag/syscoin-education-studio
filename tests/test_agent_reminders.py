@@ -229,6 +229,34 @@ class Reminders(TestCase):
         self.provider.assert_called_once()
         self.assertFalse(self.pending())
 
+    def test_unanswered_work_still_reports_settled_local_results_on_cold_replay(self):
+        self.a.memory(enabled=True)
+        now=1800000000
+        plain=self.a.goal("Review a draft")
+        planned=self.a.goal("Review another draft")
+        self.approve()
+        with patch.object(agent_local,"now",return_value=now):
+            for mode,goal,extra,expected in (
+                    (dict(route=A),plain,(),"failed"),
+                    (dict(route=A,decide=True),planned,(),"failed"),
+                    ({},self.a.goal("Review unfinished work"),(),"failed"),
+                    ({},self.a.goal("Ask about the draft"),(dict(id="q",name="request_input",
+                        arguments=dict(question="Which version?")),),"help"),
+                    ({},self.a.goal("Decline the review"),(dict(id="s",name="stop_goal",
+                        arguments=dict(reason="Insufficient data.")),),"help")):
+                with self.subTest(goal=goal):
+                    note=dict(id="note",name="write_notepad",arguments=dict(text=goal))
+                    self.provider.return_value=agent_models.NativeTurn("",(note,self.call(now-1),*extra)),(30,8)
+                    for worker in (self.a,Agent(self.path)):
+                        result=worker.run(goal=goal,**mode)
+                        self.assertEqual(result["state"],expected)
+                        self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=True),
+                                                                     schedule_reminder=dict(ok=False)))
+                    with self.a.store() as db:
+                        self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],goal)
+                    self.assertFalse(self.pending())
+        self.assertEqual(self.provider.call_count,5)
+
     def test_requested_reconsideration_sees_the_actual_local_outcome(self):
         self.approve()
         now=1800000000

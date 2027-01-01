@@ -71779,3 +71779,115 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+
+for(const width of [320,1180])test("Work passive dates and absolute tooltips follow current local zone at "+width,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone transition requires Chromium CDP");return;}
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.worklog;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const old=Math.floor(Date.UTC(2026,11,3,1,15)/1000),recent=now-30;
+ handlers.worklog=(...args)=>{
+   const data=base(...args);
+   if(data.card)return {...data,card:{...data.card,updated:old},links:{items:[]},
+     events:[{id:701,actor:"eng",kind:"update",at:recent,body:"Recent fictional note"},{id:700,actor:"eng",kind:"update",at:old,body:"Old fictional note"}]};
+   return {...data,items:[{...data.items[0],updated:old},{...data.items[0],key:"peer:32",title:"Recent fictional task",updated:recent}]};
+ };
+ await p.setViewportSize({width,height:760});await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card");
+ await cards.nth(1).waitFor();await pauseAfterSetup(p);
+ const stamps=root.locator("time[data-task-time]");
+ const capture=()=>stamps.evaluateAll(es=>es.map(e=>{
+   const date=new Date(Number(e.dataset.taskTime)*1000);
+   return {instant:e.dateTime,text:e.textContent,title:e.title,expectedTitle:date.toLocaleString(),
+     expectedText:date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}),
+     at:Number(e.dataset.taskTime)};
+ }));
+ const assertClock=(rows)=>{for(const row of rows){
+   assert.equal(row.instant,new Date(row.at*1000).toISOString());
+   assert.equal(row.title,row.expectedTitle);
+   assert.equal(row.text,row.at===old?row.expectedText:"Just now");
+ }};
+ async function exercise(phase,focus,zone){
+   const original=await stamps.elementHandles();await focus.focus();
+   const focused=await focus.elementHandle(),before=await capture();assertClock(before);
+   const n=reads.filter(op=>op==="worklog").length;
+   await root.evaluate(el=>{
+     window.clockWrites=[];window.workClockObserver?.disconnect();
+     window.workClockObserver=new MutationObserver(entries=>{for(const m of entries)
+       if(m.target.matches("time[data-task-time]"))clockWrites.push({at:m.target.dataset.taskTime,name:m.attributeName});});
+     workClockObserver.observe(el,{subtree:true,attributes:true,attributeFilter:["title","datetime"]});
+   });
+   await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:zone});
+   await currentWorklogTick(p);const after=await capture();
+   const changes=await p.evaluate(()=>clockWrites.slice());
+   console.log("WORK_LOCAL_CLOCK",JSON.stringify({width,phase,zone,before,after,changes}));
+   assert.ok(after.every((row,i)=>row.expectedTitle!==before[i].expectedTitle));
+   assert.ok(after.some((row,i)=>row.at===old&&row.expectedText!==before[i].expectedText));
+   assertClock(after);
+   assert.ok(await focused.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.ok((await Promise.all(original.map(e=>e.evaluate(el=>el.isConnected)))).every(Boolean));
+   assert.equal(changes.filter(m=>m.name==="title").length,after.length);
+   assert.equal(changes.filter(m=>m.name==="datetime").length,0);
+   await p.evaluate(()=>clockWrites=[]);
+   await currentWorklogTick(p);assert.deepEqual(await capture(),after);
+   assert.deepEqual(await p.evaluate(()=>clockWrites),[]);
+   assert.equal(reads.filter(op=>op==="worklog").length,n+2);
+ }
+ await exercise("list",cards.first(),"America/New_York");
+ await cards.first().press("Enter");await root.locator(".task-title").waitFor();
+ await stamps.nth(2).waitFor();
+ const target=root.locator(".task-refresh");await exercise("detail",target,"UTC");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team linked discussion local absolute timestamp follows current zone at "+width,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone transition requires Chromium CDP");return;}
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),conversation=handlers.conversation;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const old=Math.floor(Date.UTC(2026,11,3,1,15)/1000),earlier=old-3600;
+ handlers.conversation=(...args)=>{
+   const data=conversation(...args),source=data.items.find(row=>row.id===44);
+   assert.ok(source);assert.ok(!Object.hasOwn(data,"now"),"linked conversation lacks Work clock");
+   return {...data,items:[{id:43,member_id:"owner",created_at:earlier,body:"Earlier fictional context"},
+      {...source,created_at:old}]};
+ };
+ await open();
+ const root=p.locator("#team-task-work");
+ await p.click("#team-people");await p.fill("#find","Sam");await p.click('#filters [data-group="engineering"]');
+ await p.locator("#people .task-jump").press("Enter");
+ const linked=root.locator('.task-conversation[data-source="group:7:44"]');
+ await linked.press("Enter");
+ const body=root.locator(".task-target .task-copy");
+ await body.waitFor();await root.locator("summary").filter({hasText:"Earlier messages"}).click();
+ await pauseAfterSetup(p);
+ const targetStamp=root.locator(".task-target > :is(small,time)").first();
+ const previousStamp=root.locator(".task-context article > :is(small,time)").first();
+ const stamps=[targetStamp,previousStamp],original=await Promise.all(stamps.map(e=>e.elementHandle()));
+ const sample=async()=>({visible:await Promise.all(stamps.map(e=>e.innerText())),
+   expected:await p.evaluate(times=>times.map(at=>new Date(at*1000).toLocaleString()),[old,earlier]),
+   exact:await root.locator(".task-nav .task-kicker").textContent(),
+   selection:await body.evaluate(el=>{const n=el.firstChild,s=getSelection();return {text:s.toString(),same:s.anchorNode===n&&s.focusNode===n,anchor:s.anchorOffset,focus:s.focusOffset,active:document.activeElement.id||document.activeElement.tagName};})});
+ await body.click();
+ const passage=await body.elementHandle();
+ await body.evaluate(e=>{const n=e.firstChild,s=getSelection();s.setBaseAndExtent(n,n.length,n,0);});
+ const before=await sample();assert.deepEqual(before.visible,before.expected);
+ assert.ok(before.selection.text==="Test on Android"&&before.selection.same&&before.selection.anchor===15&&before.selection.focus===0);
+ const poll=async()=>{const read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversation");
+   await p.clock.fastForward(18000);await (await read).finished();await p.waitForSelector("#team-task-work:not([aria-busy])");};
+ const n=reads.filter(op=>op==="conversation").length;
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/New_York"});
+ await poll();const after=await sample();
+ console.log("LINKED_DISCUSSION_LOCAL_CLOCK",JSON.stringify({width,before,after}));
+ assert.notDeepEqual(before.expected,after.expected);
+ assert.deepEqual(after.visible,after.expected);
+ assert.equal(after.exact,"Linked message #44");assert.deepEqual(after.selection,before.selection);
+ assert.ok(await passage.evaluate(e=>e.isConnected));assert.ok((await Promise.all(original.map(e=>e.evaluate(el=>el.isConnected)))).every(Boolean));
+ const close=p.locator("#team-task-close");await close.focus();
+ const current=await sample();await poll();assert.deepEqual(await sample(),current);
+ assert.ok(await close.evaluate(el=>el===document.activeElement));
+ assert.equal(reads.filter(op=>op==="conversation").length,n+2);
+ await close.press("Enter");await linked.waitFor();assert.ok(await linked.evaluate(el=>el===document.activeElement));
+ assert.deepEqual(posts,[]);
+});

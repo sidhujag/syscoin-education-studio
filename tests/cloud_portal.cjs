@@ -4327,7 +4327,8 @@ test("Departments · refresh an open profile and retire a missing filter without
   assert.equal(await p.innerText("#chat-avatar"),"YK");
   assert.match(await p.innerText("#sector"),/Independent worker/);
   assert.equal(await p.inputValue("#draft"),"Keep this question.");
-  for(const id of ["direct-mode","call","attach"])assert.ok(await p.isHidden("#"+id));
+  for(const id of ["direct-mode","call"])assert.ok(await p.isHidden("#"+id));
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   assert.equal(await p.textContent('#filters [aria-pressed="true"]'),"Everyone");
   assert.equal(await p.locator("#people button").count(),3);
   assert.equal(await p.locator('#filters [data-group="Medical Affairs"]').count(),0);
@@ -7022,8 +7023,9 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
   assert.match(await p.innerText("#sector"),/Studio voice/);
   assert.equal(await p.locator("#messages [data-message=\"7\"]").getByText("Send me a summary of the last test.",{exact:true}).count(),1);
   assert.ok(await p.locator("#sector").evaluate(el=>el.scrollWidth<=el.clientWidth));
-  for(const id of ["#attach","#member-calendar","#member-meet","#member-preferences","#direct-mode"])
+  for(const id of ["#member-calendar","#member-meet","#member-preferences","#direct-mode"])
     assert.ok(await p.isHidden(id),id);
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.equal(posts.filter(x=>x.body.action==="start").length,1);
@@ -7035,7 +7037,7 @@ for(const width of [320,1180])test("Independent voice · a live call survives a 
   await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Studio voice')");
   assert.equal(await p.evaluate(()=>audioTrace.peers),1);
   handlers.messages=member=>({member,voice:false,items:[]});
-  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text & files')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#hangup"));
   assert.equal(await p.evaluate(()=>audioTrace.stops),1);
   await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:10}}));
@@ -7050,7 +7052,8 @@ test("Independent voice · operator funding works without a hosted model or key"
   await p.waitForSelector("#mute");
   await p.click("#profile-toggle");
   assert.match(await p.innerText("#member-voice-note"),/agent’s own voice connection.*Studio does not save call transcripts/);
-  for(const id of ["#member-preferences","#direct-mode","#attach"])assert.ok(await p.isHidden(id),id);
+  for(const id of ["#member-preferences","#direct-mode"])assert.ok(await p.isHidden(id),id);
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   // Independent members retain the generic owner inspection control.
   assert.ok(await p.isVisible("#member-inspection"));
   await p.click("#hangup");await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:5}}));
@@ -7072,7 +7075,7 @@ test("Private call status · an invalid media setup leaves text available",async
   await p.fill("#draft","Keep the text");
   handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",voice_provider:"unavailable",items:[]});
   await p.clock.fastForward(4100);
-  await p.waitForSelector("#sector:has-text('Text only')");
+  await p.waitForSelector("#sector:has-text('Text & files')");
   await p.evaluate(()=>window.allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
   assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
   assert.equal(await p.inputValue("#draft"),"Keep the text");
@@ -7084,7 +7087,7 @@ test("Independent voice · late microphone permission cannot outlive a grant",as
   const {p,posts,handlers}=await liveCall(t,390,true,true);
   await p.waitForFunction(()=>window.allowMic!==undefined);
   handlers.messages=member=>({member,items:[]});
-  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text & files')");
   await p.evaluate(()=>window.allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
   assert.equal(await p.evaluate(()=>audioTrace.peers),0);
   assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
@@ -8047,7 +8050,8 @@ test("Team assembly · an independent colleague gets queued text on their own wo
   await open();await p.click("#branches button");
   await p.waitForSelector("#draft");
   assert.match(await p.textContent("#sector"),/Independent worker/);
-  for(const id of ["#direct-mode","#call","#attach"])assert.ok(await p.isHidden(id),id);
+  for(const id of ["#direct-mode","#call"])assert.ok(await p.isHidden(id),id);
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   await p.fill("#draft","Can you check this build?");
   await p.click("#post");
   await p.waitForFunction(()=>document.getElementById("draft").value==="");
@@ -8385,7 +8389,7 @@ async function previewDM(t,width=390,permission=true){
   const page={media_previews:permission,items:[]};
   handlers.messages=member=>member==="eng"?{member,...page}:{member,items:[]};
   await open();await p.click("#branches button");
-  await p.waitForSelector(permission===true?"#attach":"#sector:has-text('Text only')");
+  await p.waitForSelector(permission===true?'#attach[title*="Photos and videos"]':"#sector:has-text('Text & files')");
   return {...fixture,page};
 }
 
@@ -8393,7 +8397,8 @@ for(const [width,video] of [[320,false],[1180,true]])test("Independent previews 
   const {p,page,user,handlers,posts}=await previewDM(t,width);
   assert.match(await p.innerText("#sector"),/Previews/);
   assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
-  assert.match(await p.getAttribute("#attach","aria-label"),/preview/);
+  assert.equal(await p.getAttribute("#attach","aria-label"),"Add files");
+  assert.match(await p.getAttribute("#attach","title"),/Photos and videos use previews/);
   user.voice=page.voice=page.meet_voice=true;
   page.meet={state:"connected",reference:"e".repeat(20),ends:now+300};
   await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
@@ -8431,7 +8436,7 @@ for(const [width,video] of [[320,false],[1180,true]])test("Independent previews 
   assert.equal(posts.filter(row=>row.op==="media"&&row.body.part===0).length,1);
 });
 
-test("Independent previews · audio stays out and a non-granted agent cannot attach",async t=>{
+test("Independent previews · audio stays out and a non-granted agent cannot attach visual previews",async t=>{
   const {p,posts}=await previewDM(t);
   await p.setInputFiles("#files",silence());
   await p.waitForSelector("#receipt:has-text('visual previews only')");
@@ -8443,23 +8448,24 @@ test("Independent previews · audio stays out and a non-granted agent cannot att
   });
   assert.ok(await p.isHidden("#attachments"));
   await p.click("#close");await p.click("#ask-aster");await p.waitForSelector("#messages");
-  assert.ok(await p.isHidden("#attach")&&await p.isHidden("#direct-mode"));
+  assert.ok(await p.isVisible("#attach")&&await p.isHidden("#direct-mode"));
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   assert.equal(await p.locator(".analyze input").count(),0);
   await pasteMedia(p);assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts,[]);
 });
 
 test("Independent previews · a fresh opt-in is required and losing it preserves the draft",async t=>{
   const {p,page,posts,handlers}=await previewDM(t,320,"true");
-  assert.ok(await p.isHidden("#attach"));
+  assert.ok(await p.isVisible("#attach"));assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   await pasteMedia(p);assert.ok(await p.isHidden("#attachments"));
-  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector("#attach");
+  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector('#attach[title*="Photos and videos"]');
   await p.fill("#draft","Keep my text");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#attachments:has-text('unavailable')");
   assert.ok(await p.isDisabled("#post"));
   await p.locator("#send").evaluate(form=>form.requestSubmit(document.querySelector("#post")));
   await p.waitForSelector("#receipt:has-text('Preview access changed')");
   assert.equal(await p.inputValue("#draft"),"Keep my text");
-  assert.ok(await p.isVisible(".thumb")&&await p.isHidden("#attach"));assert.deepEqual(posts,[]);
+  assert.ok(await p.isVisible(".thumb")&&await p.isVisible("#attach"));assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);assert.deepEqual(posts,[]);
   handlers.message=()=>({event_id:11});
   await p.click(".thumb .remove");await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.deepEqual(posts.map(r=>r.op),["message"]);
@@ -8476,7 +8482,7 @@ test("Independent previews · permission lost during upload holds the post for m
   page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#attachments:has-text('unavailable')");
   upload.resolve({ok:true});await p.waitForSelector("#receipt:has-text('Review your draft')");
   assert.ok(await p.isDisabled("#post"));
-  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector("#attach");
+  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector('#attach[title*="Photos and videos"]');
   assert.deepEqual(posts.map(r=>r.op),["upload"]);
   await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
   assert.deepEqual(posts.map(r=>r.op),["upload","message"]);
@@ -8500,7 +8506,7 @@ test("Independent previews · size and count limits survive a stale read on a ph
   handlers.messages=()=>"drop";await p.clock.fastForward(4100);
   await p.waitForSelector("#attachments:has-text('unavailable')");assert.ok(await p.isDisabled("#post"));
   assert.deepEqual(posts,[]);
-  handlers.messages=read;await p.clock.fastForward(4100);await p.waitForSelector("#attach");
+  handlers.messages=read;await p.clock.fastForward(4100);await p.waitForSelector('#attach[title*="Photos and videos"]');
   await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
   assert.deepEqual(posts.map(r=>r.op),["upload","upload","upload","upload","message"]);
   assert.equal(posts[4].body.body,"4 attachments");
@@ -13864,8 +13870,9 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   await open();await p.click("#branches button");await p.click("#profile-toggle");
   await p.waitForSelector("#member-calendar:has-text('Parks review')");
   assert.equal(await p.locator("#recent > p").count(),0);
-  for(const id of ["#call","#meet-bar","#member-preferences","#direct-mode","#attach"])
+  for(const id of ["#call","#meet-bar","#member-preferences","#direct-mode"])
     assert.ok(await p.isHidden(id),id);
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
   voice=true;await p.clock.fastForward(4100);await p.waitForSelector("#call:enabled");
   assert.match(await p.innerText("#member-meet"),/never checked in/);
   assert.ok(await p.isHidden("#meet-bar"));
@@ -13878,7 +13885,7 @@ for(const width of [320,1180])test("Independent voice · a Calendar match alone 
   assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.deepEqual(posts,[]);
   await p.click("#profile-toggle");await p.fill("#draft","For this agent");
-  voice=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  voice=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text & files')");
   // The current server still reports the visit despite loss of permission.
   // It is read-only, never a live destination or an owner action.
   await p.waitForSelector('#meet-status:has-text("connected")');
@@ -13908,7 +13915,7 @@ for(const width of [320,1180])test("Independent Meet · private relay loss canno
   assert.equal(posts[0].body.meet_reference,active.reference);
   // An unavailable private relay has not granted a stale or withdrawn Meet.
   meet={...active,state:"leaving"};permitted=false;
-  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text & files')");
   await p.waitForSelector('#meet-status:has-text("leaving")');
   assert.equal(await p.locator("#meet-bar button").count(),0);
   assert.ok(await p.isHidden("#meet-guidance"));
@@ -13980,7 +13987,7 @@ test("Voice admission never falls back to an unplaced roster member or a missing
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-bar"));
   // An ordinary subsequent private read supplies the negative permission
   // against the now-current roster, with neither call option ever offered.
-  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text & files')");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#meet-bar"));assert.deepEqual(posts,[]);
 });
 
@@ -13989,7 +13996,7 @@ test("Independent voice · require both current permissions and ignore delayed r
   for(const person of handlers.snapshot().members)person.independent=true;
   let permission=true;
   handlers.messages=member=>({member,items:[],voice:permission,voice_transport:"worker_relay"});
-  await open();await p.click("#ask-aster");await p.waitForSelector("#sector:has-text('Text only')");
+  await open();await p.click("#ask-aster");await p.waitForSelector("#sector:has-text('Text & files')");
   assert.ok(await p.isHidden("#call"));
   user.voice=true;permission="true";
   await p.clock.fastForward(4100);await p.waitForTimeout(80);assert.ok(await p.isHidden("#call"));
@@ -14004,7 +14011,7 @@ test("Independent voice · require both current permissions and ignore delayed r
   await p.clock.fastForward(4100);
   for(let i=0;i<40&&!resume;i++)await p.waitForTimeout(10);
   await p.click("#close");await p.click("#branches button");
-  await p.waitForSelector("#sector:has-text('Text only')");resume();await p.waitForTimeout(80);
+  await p.waitForSelector("#sector:has-text('Text & files')");resume();await p.waitForTimeout(80);
   await p.click("#profile-toggle");
   assert.equal(await p.innerText("#person"),"Sam");
   assert.ok(await p.isHidden("#call")&&await p.isHidden("#member-calendar"));
@@ -18481,8 +18488,8 @@ for(const width of [320,390,1180]){
     await p.waitForSelector("#side-shared .audio-file");await kept();
     assert.equal(await p.locator("#detail").evaluate(d=>d.clientWidth),width);
     const tabs=p.locator("#side-shared");
-    assert.deepEqual(await tabs.getByRole("tab").allTextContents(),["Media","Links"]);
-    await tabs.getByRole("tab",{name:"Media",exact:true}).focus();
+    assert.deepEqual(await tabs.getByRole("tab").allTextContents(),["Files & media","Links"]);
+    await tabs.getByRole("tab",{name:"Files & media",exact:true}).focus();
     await p.keyboard.press("ArrowRight");await p.waitForSelector(".shelf-link");
     assert.equal(await p.getAttribute(".shelf-link","href"),"https://docs.example.invalid/wallet/readme");
     await p.click(".shelf-jump");
@@ -20148,7 +20155,7 @@ test("Live chat · ordinary text uses stream and authorized image attachments us
   assert.equal(requests("message")[0].body.direct,undefined);
   assert.deepEqual(posts,[]);
   await p.click("#close");await p.click("#branches button");
-  await p.waitForSelector("#attach");
+  await p.waitForSelector('#attach[title*="Photos and videos"]');
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.fill("#draft","This image");await p.click("#post");
   await p.waitForFunction(()=>!document.querySelector("#draft").value);
@@ -22559,7 +22566,7 @@ for(const mode of ["channel image","channel video","legacy channel","private DM"
     handlers[op]=()=>({event_id:88});
     await start();await p.click(dm?aster:channel);await p.waitForSelector("#messages article");
     if(!dm&&!shared){
-      assert.ok(await p.isHidden("#attach"));
+      assert.ok(await p.isVisible("#attach"));assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
       await pasteMedia(p);assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts,[]);return;
     }
     assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
@@ -25165,8 +25172,9 @@ test("Chat controls · touch Send stays clear and the Knowledge label fits the a
   await p.fill("#draft","Keep this in the draft");
   for(const [width,height] of [[390,760],[320,568],[568,320],[540,760],[1024,768]]){
     await p.setViewportSize({width,height});
-    assert.equal(await p.isVisible("#attach"),previews);
-    await composerHits(p,previews);
+    assert.ok(await p.isVisible("#attach"));
+    assert.equal((await p.getAttribute("#attach","title")).includes("Photos and videos"),previews);
+    await composerHits(p,true);
     assert.equal(await p.isVisible("#top-knowledge span"),width>=540);
     assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth));
     await deskActions(p,"#top-knowledge","#profile-toggle","#post");
@@ -25791,7 +25799,7 @@ test("Owner composer · typing during upload keeps preview withdrawal effective 
   await p.fill("#draft","Review this");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.press("#draft","Enter");const file=await sent.promise;
   await p.keyboard.type("Review this");
-  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#attach",{state:"hidden"});
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector('#attach[title*="Visual previews unavailable"]');
   upload.resolve({ok:true});await p.waitForSelector("#messages .unsent");
   await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
   assert.equal("media" in posts[1].body,false);
@@ -25876,7 +25884,7 @@ test("Owner composer · blocked restore preserves shared pause after "+(lost?"lo
   const first=Promise.withResolvers(),second=Promise.withResolvers();
   handlers.upload=()=>({ok:true});
   handlers.message=body=>body.body==="Moss"?second.promise:first.promise;
-  await start();await p.click(aster);await p.waitForSelector("#attach");
+  await start();await p.click(aster);await p.waitForSelector('#attach[title*="Photos and videos"]');
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
   await p.keyboard.type("Moss");first.resolve(lost?"drop":{status:400,error:"Rejected."});
@@ -25917,7 +25925,7 @@ test("Owner composer · restored "+kind+" draft uses its own audience after sett
   const send=Promise.withResolvers();
   handlers.upload=()=>({ok:true});
   handlers[op]=body=>body.body==="Second"?{event_id:79}:send.promise;
-  await start();await p.click(people?channel:aster);await p.waitForSelector("#attach");
+  await start();await p.click(people?channel:aster);await p.waitForSelector('#attach[title*="Photos and videos"]');
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
   await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
   await p.keyboard.type("Second");send.resolve({status:400,error:"Rejected."});
@@ -47181,7 +47189,7 @@ test("Chats profile · reading inside a caption leaves the same line in view on 
   await draft.fill(caption);await enlarge(3);
   await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await draft.focus();
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");
   const resize=async height=>{
     await p.setViewportSize({width:320,height});
@@ -47216,7 +47224,7 @@ test("Chats profile · rapid rewrap keeps the focused caption or the chosen read
   await p.locator("#detail,#detail *").evaluateAll(els=>els.forEach(el=>el.style.fontFamily="monospace"));
   await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await draft.focus();
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");
   for(const [width,height] of [[568,300],[320,541],[390,240],[320,180]])await p.setViewportSize({width,height});
   await draft.evaluate(el=>new Promise(done=>{
@@ -47503,12 +47511,14 @@ test("Independent previews · late failure replaces the focused "+target,async t
   assert.deepEqual(posts,[]);
 });
 
-test("Independent previews · losing attach access keeps keyboard focus in the draft",async t=>{
+test("Independent previews · visual access loss keeps the ordinary file launcher focused",async t=>{
   const {p,page,posts}=await previewDM(t);
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");await p.focus("#attach");
-  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
-  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
-  await p.press(".thumb .remove","Enter");await p.waitForSelector("#draft:focus");
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text & files')");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"attach");
+  assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
+  assert.ok(await p.isDisabled("#post"));
+  await p.press(".thumb .remove","Enter");await p.waitForSelector("#attach:focus");
   assert.deepEqual(posts,[]);
 });
 
@@ -47791,7 +47801,7 @@ test("Chats profile · repeating Remove preserves "+count+" "+(dm?"DM":"channel"
   const remove=p.locator("#remove-failed");
   await remove.waitFor();await p.clock.runFor(250);
   if(options.rejected){
-    await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+    await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("notes")});
     await p.waitForSelector(".file-rejection");await p.clock.runFor(120);
   }
   // Decode finishes before the native ResizeObserver brings the new
@@ -48046,7 +48056,7 @@ test("Chats profile · the first warning line clears the pane and picker at "+wi
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");
   if(reject){
-    await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+    await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
     await p.waitForSelector(".file-rejection");
   }
   await p.focus("#draft");await p.setViewportSize({width,height});
@@ -48076,7 +48086,7 @@ test("Chats profile · a locally enlarged warning keeps both lines and each rema
   await p.fill("#draft","Road 26");
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");await p.focus("#draft");await p.clock.runFor(150);
   const legible=async()=>{
     assert.ok(await p.locator("#file-warning").evaluate(el=>{
@@ -48205,7 +48215,7 @@ test("Chats profile · Tab keeps the selected caption line visible after removin
   await draft.fill(caption);await enlarge(3);
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await draft.focus();
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");
   await draft.press("ArrowUp");await draft.press("Shift+ArrowLeft");
   const read=()=>draft.evaluate(el=>{
@@ -48300,7 +48310,7 @@ test("Chats profile · picking emoji after a second file rejection at "+width,as
   await p.fill("#draft","Board");await enlarge(3);
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("notes")});
   await p.waitForSelector(".file-rejection");
   const controls=async choice=>{
     for(const selector of [choice,"#remove-failed","#draft","#emoji","#post"])await composerTarget(p,selector);
@@ -48491,7 +48501,7 @@ test("Chats profile · a wide warning keeps the old Remove target off the captio
   await draft.fill("Road 26");
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");
-  await p.setInputFiles("#files",{name:"note.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("notes")});
   await p.waitForSelector(".file-rejection");await p.clock.runFor(150);
   if(dir==="rtl")await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
   if(picker){await p.tap("#emoji");await p.waitForSelector("#emoji-tray");await p.clock.runFor(120);}
@@ -48522,7 +48532,7 @@ test("Chats profile · the cleared warning keeps a repeat tap off the caption at
   if(height>540)await p.locator("#detail,#detail *").evaluateAll(nodes=>nodes.forEach(el=>el.style.fontFamily="monospace"));
   await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await draft.focus();
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");await p.clock.runFor(200);
   await draft.evaluate(el=>el.setSelectionRange(2,5,"backward"));
   if(picker){await p.press("#emoji","Enter");await p.clock.runFor(150);}
@@ -48584,7 +48594,7 @@ test("Chats profile · deleting selected text keeps the failed photo and header 
   await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await draft.focus();
   await p.setViewportSize({width:501,height:240});
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");await p.clock.runFor(200);
   await p.keyboard.press("Shift+Home");await p.keyboard.press("Backspace");await p.clock.runFor(100);
   assert.equal(await draft.inputValue(),"");
@@ -48607,7 +48617,7 @@ test("Chats profile · typing beside two file errors at "+width+"×"+height,asyn
   if(photos===1)await p.locator("#detail,#detail *").evaluateAll(nodes=>nodes.forEach(el=>el.style.fontFamily="monospace"));
   await p.setInputFiles("#files",{name:"bad.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await p.setViewportSize({width,height});
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("text")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("text")});
   await p.waitForSelector(".file-rejection");
   await draft.evaluate(el=>new Promise(done=>{
     const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
@@ -48655,7 +48665,7 @@ test("Chats profile · a second file rejection stays visible at "+width+"×"+hei
   const remove=p.locator("#remove-failed");
   await remove.waitFor();await p.focus("#draft");
   if(!rotate)await p.setViewportSize({width,height});
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.setInputFiles("#files",{name:"unsupported.svg",mimeType:"image/svg+xml",buffer:Buffer.from("notes")});
   await p.waitForSelector(".file-rejection");
   if(rotate)await p.setViewportSize({width,height});
   const check=async selectors=>{
@@ -70319,7 +70329,7 @@ test("Shared shelf · real selected tab geometry at "+width+"x"+height+" text="+
   await p.locator(".chat-size").press("ArrowUp");
   await p.locator("#chat-tools").press("Enter");await p.locator("#open-shared").press("Enter");
   const tabs=p.locator("#side-shared .shelf-tabs [role=tab]");
-  await tabs.first().waitFor();assert.deepEqual(await tabs.allTextContents(),["Media","Links"]);
+  await tabs.first().waitFor();assert.deepEqual(await tabs.allTextContents(),["Files & media","Links"]);
   await enlarge(scale,"#side-shared,#side-shared *");
   const measure=()=>tabs.evaluateAll(nodes=>nodes.map(el=>{
     const r=el.getBoundingClientRect(),range=new Range();range.selectNodeContents(el);
@@ -70329,7 +70339,7 @@ test("Shared shelf · real selected tab geometry at "+width+"x"+height+" text="+
       root:document.documentElement.scrollWidth};
   }));
   const initial=await measure();assert.equal(initial.length,2);
-  for(const [i,label] of ["Media","Links"].entries()){
+  for(const [i,label] of ["Files & media","Links"].entries()){
     const tab=tabs.nth(i);
     if(i===0){await tab.focus();await tab.press("Enter");}
     else await p.keyboard.press("ArrowRight");
@@ -70338,7 +70348,7 @@ test("Shared shelf · real selected tab geometry at "+width+"x"+height+" text="+
     const actual=await measure();console.log("REAL_SHELF_GEOMETRY",JSON.stringify({width,height,scale,label,initial,actual}));
     assert.deepEqual(actual.map(v=>v.rect),initial.map(v=>v.rect),JSON.stringify({width,height,scale,label,initial,actual}));
     assert.ok(actual.every(v=>v.labelFits&&v.root===width),JSON.stringify(actual));
-    assert.deepEqual(actual.map(v=>v.selected),["Media","Links"].map(x=>String(x===label)));
+    assert.deepEqual(actual.map(v=>v.selected),["Files & media","Links"].map(x=>String(x===label)));
   }
   assert.equal(await p.inputValue("#draft"),"Keep this draft ");assert.deepEqual(posts,[]);
 });
@@ -72312,7 +72322,7 @@ for(const [width,height,scale,dir] of [[320,480,1,"ltr"],[1180,600,1,"rtl"],[320
 test("Pass154 Shared passive category focus and selected ink "+[width,height,scale,dir].join(" "),async t=>{
  const {p,posts,reads,tab}=await keyboardLinkIndex(t,width,"empty",{height,rasterScreenshot:true});
  const tabs=p.locator("#side-shared .shelf-tabs [role=tab]");
- assert.deepEqual(await tabs.allTextContents(),["Media","Links"]);
+ assert.deepEqual(await tabs.allTextContents(),["Files & media","Links"]);
  await p.emulateMedia({forcedColors:"active",colorScheme:"light"});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  if(scale>1)await p.locator("#side-shared").evaluate((root,scale)=>{const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*scale+"px","important");},scale);
@@ -72471,7 +72481,7 @@ for(const width of [320,1180])test("Shared passive metadata Retry has one exact 
  console.log("SHARED_LIVE_ROOTS",JSON.stringify({width,pending,slow,refused,current}));
  assert.deepEqual([pending,slow,refused,current].map(x=>x.length),[1,1,1,1]);
  assert.match(pending[0].text,/Loading/);assert.match(slow[0].text,/Still loading links/);
- assert.equal(refused[0].text,"Couldn’t load links.");assert.equal(current[0].text,"No media yet.");
+ assert.equal(refused[0].text,"Couldn’t load links.");assert.equal(current[0].text,"No files or media yet.");
  assert.ok([pending,slow,refused,current].flat().every(x=>!x.native||x.native.role==="status"&&x.native.live==="polite"));
  assert.ok(await p.locator('.shelf-tab[data-category="media"]').evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
@@ -76097,6 +76107,235 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
    after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
  else if(mode==="external")assert.ok(after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
  else if(mode!=="gesture")assert.ok(!after.exactEndpoints&&after.copy==="",JSON.stringify(after));
+});
+
+async function nativeComposerPaste(p,value,selector="#draft"){
+  // Real browser copy/paste, not a synthetic input event. The temporary
+  // local source never crosses a network, and is removed before sampling.
+  await p.evaluate(({value,selector})=>{
+    const source=document.createElement("textarea");source.id="fixture-copy-source";source.value=value;
+    Object.assign(source.style,{position:"fixed",left:"0",top:"0",opacity:"0",pointerEvents:"none",width:"1px",height:"1px"});
+    document.getElementById("detail").append(source);source.focus();source.select();
+    window.fixturePaste=null;
+    document.querySelector(selector).addEventListener("paste",e=>{
+      window.fixturePaste={trusted:e.isTrusted,value:e.clipboardData.getData("text/plain"),prevented:e.defaultPrevented};
+    },{once:true});
+  },{value,selector});
+  await p.keyboard.press("Control+c");await p.evaluate(()=>document.getElementById("fixture-copy-source").remove());
+  await p.locator(selector).focus();await p.keyboard.press("Control+v");
+  await p.waitForFunction(()=>window.fixturePaste!==null);
+  const actual=await p.evaluate(()=>window.fixturePaste);
+  assert.ok(actual.trusted);assert.equal(actual.value,value);
+  return actual.prevented;
+}
+for(const width of [320,1180])test("Chat files · native pasted text, undo, remove and exact upload at "+width,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width,false);
+  const draft=p.locator("#draft"),plain="Keep the draft ",small="ordinary text";
+  await draft.fill(plain);await draft.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
+  assert.equal(await nativeComposerPaste(p,small),false);
+  assert.equal(await draft.inputValue(),plain+small);assert.ok(await p.isHidden("#attachments"));
+  await p.keyboard.press("Control+z");assert.equal(await draft.inputValue(),plain);
+  const pasted=JSON.stringify({notes:"🌿".repeat(1300),end:"exact\nvalue"});
+  await draft.evaluate(e=>e.setSelectionRange(0,4,"backward"));
+  assert.equal(await nativeComposerPaste(p,pasted),true);
+  const chip=p.locator(".document-thumb");await chip.waitFor();
+  assert.equal(await draft.inputValue(),plain);
+  assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[0,4,"backward"]);
+  assert.equal(await chip.locator(".document-name").textContent(),"Pasted text.txt");
+  assert.match(await chip.locator(".document-size").textContent(),/KiB · text\/plain/);
+  const inline=chip.getByRole("button",{name:"Show in text field",exact:true});
+  await inline.press("Enter");await p.waitForSelector(".file-rejection");
+  assert.equal(await chip.count(),1);assert.equal(await draft.inputValue(),plain);
+  await chip.getByRole("button",{name:"Remove Pasted text.txt",exact:true}).press("Enter");
+  await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),plain);assert.deepEqual(posts,[]);
+  await draft.focus();assert.equal(await nativeComposerPaste(p,pasted),true);await chip.waitFor();
+  handlers.upload=()=>({ok:true});
+  handlers.message=body=>({event_id:25});
+  await p.locator("#post").press("Enter");await chip.waitFor({state:"detached"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","message"]);
+  const wire=posts[0].body,bytes=Buffer.from(pasted);
+  assert.equal(wire.filename,"Pasted text.txt");assert.equal(wire.mime,"text/plain");
+  assert.equal(wire.size,bytes.length);assert.equal(wire.part,0);assert.equal(wire.sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+  assert.deepEqual(Buffer.from(wire.data,"base64"),bytes);assert.ok(!Object.hasOwn(wire,"preview"));
+  assert.equal(posts[1].body.body,plain);assert.deepEqual(posts[1].body.media,[wire.id]);assert.ok(!Object.hasOwn(posts[1].body,"share_previews"));
+});
+
+for(const width of [320,1180])test("Chat files · return pasted text at current caret and keep the draft at "+width,async t=>{
+  const {p,posts}=await previewDM(t,width,false),draft=p.locator("#draft"),clip="x".repeat(1000);
+  await draft.fill("d".repeat(300));await draft.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
+  assert.equal(await nativeComposerPaste(p,clip),true);
+  await draft.fill("prefix");await draft.evaluate(e=>e.setSelectionRange(0,3,"backward"));
+  await p.locator(".document-inline").press("Enter");await p.waitForSelector(".document-thumb",{state:"detached"});
+  assert.equal(await draft.inputValue(),"pre"+clip+"fix");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chat files · real full attachment strip keeps refused pasted text at "+width,async t=>{
+  const {p,posts}=await previewDM(t,width,false),draft=p.locator("#draft"),clip="a".repeat(1300);
+  await p.setInputFiles("#files",[1,2,3,4].map(i=>({name:"note-"+i+".txt",mimeType:"text/plain",buffer:Buffer.from(String(i))})));
+  assert.equal(await p.locator(".document-thumb").count(),4);
+  await draft.fill("Keep ");
+  assert.equal(await nativeComposerPaste(p,clip),false);assert.equal(await draft.inputValue(),"Keep "+clip);
+  assert.equal(await p.locator(".document-thumb").count(),4);assert.deepEqual(posts,[]);
+  assert.match(await p.innerText("#draft-size"),/Shorten your message/);
+});
+
+for(const [width,group] of [[320,false],[1180,true]])test("Chat files · explicit documents share ordinary audience without visual consent at "+width,async t=>{
+  const fixture=group?await channelFixture(t,width):await previewDM(t,width,false);
+  const {p,handlers,posts}=fixture;if(group)await fixture.enter();
+  assert.ok(await p.isVisible("#attach"));assert.match(await p.getAttribute("#attach","title"),/Visual previews unavailable/);
+  const data=[{name:"review.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\nfictional exact bytes")},
+    {name:"export.json",mimeType:"application/json",buffer:Buffer.from('{"test":true}')},
+    {name:"notes.docx",mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",buffer:Buffer.alloc(256*1024+13,65)}];
+  await p.setInputFiles("#files",data);const chips=p.locator(".document-thumb");assert.equal(await chips.count(),3);
+  assert.deepEqual(await chips.locator(".document-name").allTextContents(),data.map(f=>f.name));
+  assert.equal(await p.locator("#attachments img").count(),0);
+  for(let i=0;i<3;i++){
+    const remove=chips.nth(i).locator(".remove");await remove.scrollIntoViewIfNeeded();
+    assert.ok(await remove.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=44&&r.height>=44&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  }
+  handlers.upload=()=>({ok:true});handlers[group?"group-message":"message"]=()=>({event_id:26});
+  await p.locator("#post").press("Enter");await chips.first().waitFor({state:"detached"});
+  const uploads=posts.filter(r=>r.op==="upload").map(r=>r.body),posted=posts.at(-1);
+  assert.equal(posted.op,group?"group-message":"message");assert.equal(posted.body.body,"3 attachments");
+  assert.equal(uploads.length,4);assert.equal(new Set(uploads.map(u=>u.id)).size,3);
+  assert.deepEqual(posted.body.media,uploads.filter(u=>u.part===0).map(u=>u.id));
+  assert.ok(!Object.hasOwn(posted.body,"share_previews"));
+  for(const [i,first] of uploads.filter(u=>u.part===0).entries()){
+    const exact=data[i];assert.equal(first.filename,exact.name);
+    assert.equal(first.mime,i===2?"application/octet-stream":exact.mimeType);
+    assert.equal(first.sha256,require("node:crypto").createHash("sha256").update(exact.buffer).digest("hex"));
+    assert.deepEqual(Buffer.concat(uploads.filter(u=>u.id===first.id).map(u=>Buffer.from(u.data,"base64"))),exact.buffer);
+    assert.ok(!Object.hasOwn(first,"preview"));
+  }
+});
+
+for(const width of [320,1180])test("Chat files · agent output file inert download and same Shared reference at "+width,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width,false);
+  const bytes=Buffer.from("<html><script>throw Error('must stay inert')</script></html>"),filename="agent-result.html",id="00000000-0000-4000-8000-000000000211";
+  const file={id,mime:"application/octet-stream",size:bytes.length,filename,sha256:require("node:crypto").createHash("sha256").update(bytes).digest("hex")};
+  const item={id:31,member_id:"eng",created_at:now,body:"Here is the report.",media:[file]};
+  page.items=[item];await p.clock.fastForward(4100);const button=p.locator("#messages .document-download");await button.waitFor();
+  assert.equal(await button.locator(".document-name").textContent(),filename);
+  assert.equal(await p.locator("#messages .chat-file img,#messages .chat-file audio,#messages .chat-file video").count(),0);
+  assert.deepEqual(posts,[]);
+  // Exact bytes are verified before initiating a download. A malformed
+  // response of the same length remains retryable, never an open page.
+  handlers.media=()=>({data:Buffer.alloc(bytes.length,65).toString("base64")});
+  await button.press("Enter");await button.getByText("Try again",{exact:true}).waitFor();
+  handlers.media=body=>{assert.equal(body.id,id);assert.equal(body.event_id,item.id);assert.equal(body.part,0);return {data:bytes.toString("base64")};};
+  const first=p.waitForEvent("download");await button.press("Enter");await syntheticDownload(await first,bytes,filename);
+  assert.ok(await p.isHidden("#photo-view"));
+  handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,items:q.get("category")==="media"?[item]:[]});
+  if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+  await p.locator("#open-shared").press("Enter");
+  const shared=p.locator("#side-shared .document-download");await shared.waitFor();
+  assert.deepEqual(await p.locator("#side-shared [role=tab]").allTextContents(),["Files & media","Links"]);
+  assert.match(await p.locator("#side-shared .shelf-jump").innerText(),/Message #31/);
+  const second=p.waitForEvent("download");await shared.press("Enter");await syntheticDownload(await second,bytes,filename);
+  assert.ok(posts.every(r=>r.op==="media"&&r.body.id===id&&r.body.event_id===item.id&&r.body.part===0));
+  assert.equal(posts.length,3);
+});
+
+for(const width of [320,1180])test("Chat files · group mixed document and visual retains preview consent at "+width,async t=>{
+  const {p,user,enter,handlers,posts}=await channelFixture(t,width);user.channel_previews=true;await enter();
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.setInputFiles("#files",{name:"review.json",mimeType:"application/json",buffer:Buffer.from("{}")});
+  assert.ok(await p.isVisible(".document-thumb"));assert.match(await p.innerText("#preview-scope"),/Files are shared.*People in this channel/);
+  handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({event_id:33});
+  await p.locator("#post").press("Enter");await p.waitForSelector("#attachments",{state:"hidden"});
+  const uploads=posts.filter(r=>r.op==="upload").map(r=>r.body);
+  assert.equal(uploads.length,2);assert.ok(typeof uploads[0].preview==="string");
+  assert.ok(!Object.hasOwn(uploads[1],"preview"));assert.equal(uploads[1].filename,"review.json");
+  assert.equal(posts.at(-1).body.share_previews,true);assert.deepEqual(posts.at(-1).body.media,uploads.map(u=>u.id));
+});
+for(const width of [320,1180])test("Chat files · document upload and retry ignore unrelated preview withdrawal at "+width,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width,true),sent=Promise.withResolvers(),response=Promise.withResolvers();
+  t.after(()=>response.resolve({ok:true}));let attempts=0,dispatched;
+  handlers.upload=body=>{sent.resolve(body);return response.promise;};
+  handlers.message=body=>{dispatched=body;return ++attempts===1?"drop":{event_id:36};};
+  await p.fill("#draft","Read this");await p.setInputFiles("#files",{name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("exact notes")});
+  await p.locator("#post").press("Enter");const first=await sent.promise;
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector('#attach[title*="Visual previews unavailable"]');
+  response.resolve({ok:true});await p.waitForSelector("#receipt:has-text('No confirmation received')");
+  assert.deepEqual(posts.map(r=>r.op),["upload","message"]);assert.deepEqual(dispatched,posts[1].body);
+  assert.deepEqual(dispatched.media,[first.id]);
+  assert.equal(await p.inputValue("#draft"),"Read this");assert.ok(await p.isVisible(".document-thumb"));
+  await p.locator("#post").press("Enter");await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
+  assert.deepEqual(posts[1].body,posts[2].body);assert.deepEqual(posts[2].body.media,[first.id]);
+});
+
+async function threadFileFixture(t,width){
+ const f=await channelFixture(t,width);await f.enter();await f.p.locator("#messages .thread-summary").press("Enter");
+ await f.p.waitForSelector("#discussion-send");
+ return {...f,draft:f.p.locator("#discussion-draft"),send:f.p.locator("#discussion-send"),picker:f.p.locator("#side-discussion .document-picker"),chip:f.p.locator("#side-discussion .document-thumb")};
+}
+for(const width of [320,1180])test("Thread files · file-only exact upload and unknown reply retry at "+width,async t=>{
+ const {p,handlers,posts,picker,chip,send}=await threadFileFixture(t,width),bytes=Buffer.alloc(256*1024+7,73);
+ await picker.setInputFiles({name:"report.pdf",mimeType:"application/pdf",buffer:bytes});await chip.waitFor();
+ assert.deepEqual(posts,[]);
+ handlers.upload=()=>({ok:true});let attempts=0;
+ handlers["group-message"]=()=>++attempts===1?"drop":{event_id:33};
+ await send.press("Enter");await p.waitForSelector("#discussion-send:has-text('Retry')");
+ const upload=posts.filter(r=>r.op==="upload").map(r=>r.body),first=posts.at(-1);
+ assert.equal(upload.length,2);assert.equal(first.op,"group-message");assert.equal(first.body.reply_to,4);assert.equal(first.body.body,"report.pdf");
+ assert.deepEqual(first.body.media,[upload[0].id]);assert.equal(upload[0].filename,"report.pdf");
+ assert.equal(upload[0].sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+ assert.deepEqual(Buffer.concat(upload.map(x=>Buffer.from(x.data,"base64"))),bytes);assert.ok(!("preview" in upload[0]));
+ assert.ok(!("share_previews" in first.body));assert.ok(await chip.locator(".remove").isDisabled());
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ assert.deepEqual(posts.map(r=>r.op),["upload","upload","group-message","group-message"]);
+ assert.deepEqual(posts.at(-1).body,first.body);
+});
+for(const width of [320,1180])test("Thread files · upload-only failure leaves the reply and exact staged id for manual retry at "+width,async t=>{
+ const {p,handlers,posts,draft,picker,chip,send}=await threadFileFixture(t,width);
+ await draft.fill("Current reply");await picker.setInputFiles({name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("exact")});
+ let attempts=0;handlers.upload=()=>++attempts===1?"drop":{ok:true};handlers["group-message"]=()=>({event_id:34});
+ await send.press("Enter");await p.waitForSelector("#discussion-send:enabled:has-text('Reply')");
+ assert.equal(await draft.inputValue(),"Current reply");assert.ok(await chip.isVisible());
+ assert.deepEqual(posts.map(r=>r.op),["upload"]);const first=posts[0].body;
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ assert.deepEqual(posts.map(r=>r.op),["upload","upload","group-message"]);
+ assert.deepEqual(posts[1].body,first);assert.deepEqual(posts[2].body.media,[first.id]);
+});
+for(const width of [320,1180])test("Thread files · membership change during upload requires ordinary recipient review at "+width,async t=>{
+ const {p,state,handlers,posts,picker,chip,send}=await threadFileFixture(t,width),bytes=Buffer.alloc(256*1024+7,74);
+ const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({ok:true}));
+ handlers.upload=body=>body.part===0?(started.resolve(body),held.promise):{ok:true};
+ handlers["group-message"]=()=>({event_id:35});
+ await picker.setInputFiles({name:"notes.json",mimeType:"application/json",buffer:bytes});
+ await send.press("Enter");const first=await started.promise;
+ state.group.members=["eng"];state.group.revision++;await p.clock.fastForward(16000);
+ held.resolve({ok:true});await p.waitForSelector("#discussion-send:enabled:has-text('Review')");
+ assert.deepEqual(posts.map(r=>r.op),["upload"]);assert.ok(await chip.isVisible());
+ p.once("dialog",d=>{assert.match(d.message(),/Sam/);return d.accept();});
+ await send.press("Enter");assert.equal(await send.innerText(),"Reply");assert.deepEqual(posts.map(r=>r.op),["upload"]);
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ assert.deepEqual(posts.map(r=>r.op),["upload","upload","group-message"]);
+ assert.equal(posts[1].body.id,first.id);assert.equal(posts[1].body.part,1);assert.deepEqual(posts[2].body.media,[first.id]);assert.equal(posts[2].body.revision,state.group.revision);
+});
+for(const width of [320,1180])test("Thread files · real oversized paste and inline return preserve the independent draft at "+width,async t=>{
+ const {p,posts,draft,chip}=await threadFileFixture(t,width),clip="j".repeat(1000);
+ await draft.fill("a".repeat(300));await draft.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
+ assert.equal(await nativeComposerPaste(p,clip,"#discussion-draft"),true);await chip.waitFor();
+ assert.equal(await draft.inputValue(),"a".repeat(300));assert.equal(await p.inputValue("#draft"),"");
+ await draft.fill("prefix");await draft.evaluate(e=>e.setSelectionRange(0,3,"backward"));
+ await chip.getByRole("button",{name:"Show in text field",exact:true}).press("Enter");
+ await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"pre"+clip+"fix");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Thread files · existing Apps launcher offers the same file picker at "+width,async t=>{
+ const f=await channelFixture(t,width),{p,user,handlers,posts}=f;
+ user.apps=true;handlers.apps=()=>({items:[],pins:[],next:null});
+ await f.enter();await p.locator("#messages .thread-summary").press("Enter");
+ const plus=p.locator("#side-discussion .apps-add");await plus.waitFor();
+ assert.equal(await plus.getAttribute("aria-label"),"Attachments and apps");
+ assert.ok(await p.isHidden("#side-discussion .document-add"));
+ await plus.press("Enter");await p.locator(".apps-file").waitFor();
+ const chooser=p.waitForEvent("filechooser");await p.locator(".apps-file").press("Enter");
+ await (await chooser).setFiles({name:"app-note.txt",mimeType:"text/plain",buffer:Buffer.from("file")});
+ const chip=p.locator("#side-discussion .document-thumb");await chip.waitFor();assert.equal(await chip.locator(".document-name").textContent(),"app-note.txt");
+ assert.deepEqual(posts,[{op:"apps",body:{action:"catalog"}},{op:"apps",body:{action:"catalog",query:""}}]);
 });
 
 // Pass603: org_standing._work supplies complete counters and a latest

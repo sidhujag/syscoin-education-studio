@@ -749,7 +749,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     observer.observe($("chat-rail"),{attributes:true,attributeFilter:["hidden"]});
     observer.observe($("attach"),{attributes:true,attributeFilter:["hidden"]});
     composer($("send").querySelector(".composer-bar"),()=>target(false),$("attach"));
-    composer(chat.querySelector(".discussion-compose"),()=>target(true));
+    const discussion=chat.querySelector(".discussion-compose");
+    composer(discussion,()=>target(true),discussion.querySelector(".document-add"));
   }
   function paint(slot,card){
     if(!slot)return;

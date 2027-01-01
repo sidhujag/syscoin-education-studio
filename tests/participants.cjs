@@ -124,6 +124,20 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
         if(f.failedPreview)throw Object.assign(Error("Denied"),{status:f.failedPreview});
         return {data:f.bytes};
       }
+      if(op==="channel-upload"){
+        if(!channels.some(c=>c.id===body.group_id))throw Object.assign(Error("No current channel"),{status:403});
+        if(f.holdUpload){f.holdUpload=false;await new Promise(resolve=>{f.finishUpload=resolve;});}
+        if(f.failUpload){f.failUpload=false;throw Error("Upload receipt unavailable");}
+        return {ok:true};
+      }
+      if(op==="channel-file"){
+        const item=messages[body.group_id]?.find(m=>m.id===body.event),file=item?.files?.find(f=>f.slot===body.slot&&f.sha256===body.sha256);
+        if(!file)throw Object.assign(Error("File unavailable"),{status:404});
+        if(f.fileDelay){f.fileDelay=false;await new Promise(resolve=>{f.finishFile=resolve;});}
+        if(f.fileError)throw Object.assign(Error("Denied"),{status:f.fileError});
+        const part=f.fileParts[body.part];
+        return {event:body.event,part:body.part,file:{...file},data:f.fileCorrupt?f.badFileParts[body.part]:part};
+      }
       if(op!=="channel-post")throw Error("Unexpected action");
       if(saved.has(body.request_id))return saved.get(body.request_id);
       if(f.timeoutBeforePost){f.timeoutBeforePost=false;throw Error("Connection interrupted before commit");}
@@ -9707,4 +9721,166 @@ test("Pass593 public Tasks local passage repair "+[width,backward?"backward":"fo
  }
  if(["span peer31 to29","search insert33"].includes(mode))assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
  else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
+});
+
+async function participantFile(t,width){
+ const p=await mount(t,width);
+ const bytes=Buffer.alloc(256*1024+11,65);Buffer.from("<script>inert</script>").copy(bytes);
+ const file={slot:0,filename:"review.json",mime:"application/json",size:bytes.length,sha256:require("node:crypto").createHash("sha256").update(bytes).digest("hex")};
+ const split=data=>[data.subarray(0,256*1024).toString("base64"),data.subarray(256*1024).toString("base64")];
+ await p.evaluate(async({file,parts,bad})=>{
+   fixture.add(1,43,"kai","The result is attached.");
+   fixture.messages[1].at(-1).files=[file];
+   fixture.fileParts=parts;fixture.badFileParts=bad;fixture.info.channels[0].updated_at++;
+   await home.refresh("chat");
+ },{file,parts:split(bytes),bad:split(Buffer.alloc(bytes.length,66))});
+ const control=p.locator('.ph-main [data-message="43"] .ph-document');await control.waitFor();
+ const requests=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-file").map(c=>c.body));
+ const read=async download=>{assert.equal(download.suggestedFilename(),file.filename);const parts=[];
+   for await(const part of await download.createReadStream())parts.push(part);assert.deepEqual(Buffer.concat(parts),bytes);};
+ return {p,file,control,requests,read};
+}
+for(const width of [320,1180])test("Participant files · exact inert download, retry and native target at "+width,async t=>{
+ const {p,file,control,requests,read}=await participantFile(t,width);
+ assert.equal(await control.locator(".ph-file-name").textContent(),file.filename);
+ assert.match(await control.locator(".ph-file-size").innerText(),/KiB · application\/json/);
+ await control.scrollIntoViewIfNeeded();await control.focus();
+ assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&r.height>=44&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.deepEqual(await requests(),[]);
+ await p.evaluate(()=>fixture.fileCorrupt=true);await control.press("Enter");
+ await control.getByText("Try again",{exact:true}).waitFor();
+ assert.deepEqual((await requests()).map(c=>c.part),[0,1]);
+ await p.evaluate(()=>fixture.fileCorrupt=false);
+ const done=p.waitForEvent("download");await control.press("Enter");await read(await done);
+ assert.deepEqual((await requests()).map(c=>[c.group_id,c.event,c.slot,c.part,c.sha256]),[0,1,0,1].map(part=>[1,43,0,part,file.sha256]));
+ assert.ok(await control.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+for(const width of [320,1180])test("Participant files · current stay or message disappearance cancels a pending download at "+width,async t=>{
+ const {p,control,requests}=await participantFile(t,width),downloads=[];
+ p.on("download",d=>downloads.push(d));
+ await p.evaluate(()=>fixture.fileDelay=true);await control.press("Enter");
+ await p.waitForFunction(()=>typeof fixture.finishFile==="function");
+ try{
+   await p.evaluate(async()=>{
+     fixture.info.channels[0].revision++;
+     fixture.messages[1].find(m=>m.id===43).files=[];
+     fixture.info.channels[0].updated_at++;
+     await home.refresh("chat");
+   });
+   await control.waitFor({state:"detached"});
+ }finally{await p.evaluate(()=>fixture.finishFile());}
+ await p.waitForTimeout(120);
+ assert.deepEqual((await requests()).map(c=>c.part),[0]);assert.deepEqual(downloads,[]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+for(const width of [320,1180])test("Participant files · exact authority refusal is not a download or automatic retry at "+width,async t=>{
+ const {p,control,requests}=await participantFile(t,width),downloads=[];
+ p.on("download",d=>downloads.push(d));await p.evaluate(()=>fixture.fileError=409);
+ await control.press("Enter");await control.getByText("File unavailable",{exact:true}).waitFor();
+ assert.equal(await control.getAttribute("aria-disabled"),"true");
+ await control.press("Enter");await p.waitForTimeout(120);
+ assert.deepEqual((await requests()).map(c=>c.part),[0]);assert.deepEqual(downloads,[]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+
+for(const width of [320,1180])test("Participant files · thread root keeps the exact same file source at "+width,async t=>{
+ const {p,requests,read}=await participantFile(t,width);
+ await p.evaluate(async()=>{fixture.add(1,44,"ana","I can check the attached result.",43);await home.refresh("chat");});
+ const row=p.locator('.ph-main [data-message="43"]');await row.locator(".ph-reply").press("Enter");
+ const file=p.locator('.ph-side [data-message="43"] .ph-document');await file.waitFor();
+ assert.deepEqual(await requests(),[]);
+ const done=p.waitForEvent("download");await file.press("Enter");await read(await done);
+ assert.deepEqual((await requests()).map(c=>[c.event,c.slot,c.part]),[[43,0,0],[43,0,1]]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-list","channel-read","channel-file"].includes(c.op))),[]);
+});
+
+async function participantDraftFiles(t,width,thread=false){
+ const p=await mount(t,width),scope=thread?p.locator(".ph-side"):p.locator(".ph-main");
+ if(thread)await p.locator('.ph-main [data-message="40"] .ph-reply').press("Enter");
+ const draft=scope.locator("textarea"),picker=scope.locator(".document-picker"),send=button(scope,"Send message");
+ await draft.waitFor();
+ const uploads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-upload").map(c=>c.body));
+ const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+ return {p,scope,draft,picker,send,uploads,posts};
+}
+for(const width of [320,1180])for(const thread of [false,true])
+test("Participant file drafts · file-only exact upload and unknown post retry "+width+" "+thread,async t=>{
+ const {p,scope,picker,send,uploads,posts}=await participantDraftFiles(t,width,thread),bytes=Buffer.alloc(256*1024+11,71);
+ await picker.setInputFiles({name:"result.json",mimeType:"application/json",buffer:bytes});
+ const chip=scope.locator(".document-thumb");await chip.waitFor();
+ assert.equal(await chip.locator(".document-name").textContent(),"result.json");assert.deepEqual(await uploads(),[]);
+ await p.evaluate(()=>fixture.lost=true);await send.press("Enter");await button(scope,"Retry same message").waitFor();
+ const staged=await uploads(),first=await posts();
+ assert.equal(staged.length,2);assert.equal(first.length,1);assert.equal(first[0].body,"result.json");
+ assert.equal(first[0].group_id,1);assert.equal(first[0].reply_to,thread?40:undefined);
+ assert.deepEqual(first[0].files,[staged[0].id]);assert.equal(staged[0].filename,"result.json");
+ assert.equal(staged[0].sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+ assert.deepEqual(Buffer.concat(staged.map(x=>Buffer.from(x.data,"base64"))),bytes);
+ assert.ok(!("preview" in staged[0]));assert.ok(await chip.locator(".remove").isDisabled());
+ await button(scope,"Retry same message").press("Enter");await chip.waitFor({state:"detached"});
+ assert.deepEqual(await uploads(),staged);assert.deepEqual(await posts(),[first[0],first[0]]);
+});
+for(const width of [320,1180])test("Participant file drafts · upload-only failure preserves draft and exact retry "+width,async t=>{
+ const {p,scope,draft,picker,send,uploads,posts}=await participantDraftFiles(t,width);
+ await draft.fill("Keep the text");await picker.setInputFiles({name:"note.txt",mimeType:"text/plain",buffer:Buffer.from("exact")});
+ await p.evaluate(()=>fixture.failUpload=true);await send.press("Enter");
+ await scope.getByText("Upload receipt unavailable",{exact:true}).waitFor();
+ assert.equal(await draft.inputValue(),"Keep the text");assert.ok(await scope.locator(".document-thumb").isVisible());
+ assert.deepEqual(await posts(),[]);const before=await uploads();assert.equal(before.length,1);
+ await send.press("Enter");await scope.locator(".document-thumb").waitFor({state:"detached"});
+ assert.deepEqual(await uploads(),[before[0],before[0]]);assert.deepEqual((await posts())[0].files,[before[0].id]);
+});
+for(const width of [320,1180])test("Participant file drafts · changed recipients during upload requires ordinary review "+width,async t=>{
+ const {p,scope,picker,send,uploads,posts}=await participantDraftFiles(t,width),bytes=Buffer.alloc(256*1024+7,72);
+ await picker.setInputFiles({name:"report.pdf",mimeType:"application/pdf",buffer:bytes});
+ await p.evaluate(()=>fixture.holdUpload=true);await send.press("Enter");
+ await p.waitForFunction(()=>typeof fixture.finishUpload==="function");
+ try{
+   await p.evaluate(async()=>{fixture.info.channels[0].revision++;fixture.people.push(fixture.joined);await home.refresh("chat");});
+ }finally{await p.evaluate(()=>fixture.finishUpload());}
+ const approve=await reviewRecipients(scope);assert.deepEqual(await posts(),[]);assert.equal((await uploads()).length,1);
+ assert.ok(await scope.locator(".document-thumb").isVisible());await approve.press("Enter");
+ await send.press("Enter");await scope.locator(".document-thumb").waitFor({state:"detached"});
+ const staged=await uploads(),actual=await posts();
+ assert.equal(staged.length,2);assert.deepEqual(staged.map(u=>u.part),[0,1]);assert.equal(staged[0].id,staged[1].id);
+ assert.equal(actual.length,1);assert.deepEqual(actual[0].files,[staged[0].id]);assert.equal(actual[0].revision,3);
+});
+for(const width of [320,1180])test("Participant file drafts · large native paste preserves unrelated text and inline return "+width,async t=>{
+ const {p,scope,draft,uploads,posts}=await participantDraftFiles(t,width);
+ const clip="z".repeat(1000);
+ await draft.fill("a".repeat(300));
+ await draft.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
+ // Actual native copy/paste uses the local browser clipboard only.
+ await p.evaluate(clip=>{
+   const source=document.createElement("textarea");source.id="participant-copy-source";source.value=clip;
+   Object.assign(source.style,{position:"fixed",left:"0",top:"0",opacity:"0",width:"1px",height:"1px"});
+   document.body.append(source);source.focus();source.select();
+   window.participantPaste=null;document.querySelector(".ph-main textarea").addEventListener("paste",e=>{window.participantPaste={trusted:e.isTrusted,value:e.clipboardData.getData("text/plain"),prevented:e.defaultPrevented};},{once:true});
+ },clip);
+ await p.keyboard.press("Control+c");await p.evaluate(()=>document.getElementById("participant-copy-source").remove());
+ await draft.focus();await p.keyboard.press("Control+v");
+ await p.waitForFunction(()=>window.participantPaste!==null);
+ assert.deepEqual(await p.evaluate(()=>window.participantPaste),{trusted:true,value:clip,prevented:true});
+ assert.equal(await draft.inputValue(),"a".repeat(300));
+ const chip=scope.locator(".document-thumb");await chip.waitFor();
+ await draft.fill("prefix");await draft.evaluate(e=>e.setSelectionRange(0,3,"backward"));
+ await chip.getByRole("button",{name:"Show in text field",exact:true}).press("Enter");
+ await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"pre"+clip+"fix");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+});
+
+for(const width of [320,1180])test("Participant file drafts · file-only draft survives ordinary channel navigation "+width,async t=>{
+ const {p,scope,picker,uploads,posts}=await participantDraftFiles(t,width);
+ await picker.setInputFiles({name:"draft.txt",mimeType:"text/plain",buffer:Buffer.from("local document")});
+ await scope.locator(".document-thumb").waitFor();await menu(p,width);
+ await p.locator('.ph-nav[data-anchor="channel:2"]').press("Enter");
+ await p.getByRole("textbox",{name:"Message #Design",exact:true}).waitFor();
+ assert.equal(await p.locator(".ph-main .document-thumb").count(),0);
+ await menu(p,width);await p.locator('.ph-nav[data-anchor="channel:1"]').press("Enter");
+ const chip=p.locator(".ph-main .document-thumb");await chip.waitFor();
+ assert.equal(await chip.locator(".document-name").textContent(),"draft.txt");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+ await chip.getByRole("button",{name:"Remove draft.txt",exact:true}).press("Enter");
+ await chip.waitFor({state:"detached"});assert.deepEqual(await posts(),[]);
 });

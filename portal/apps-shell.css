@@ -32,7 +32,8 @@
 #participant-home .ph-box .apps-add:hover,#detail .apps-add:hover{background:#284137;color:#edf6f1}
 /* Removing the Apps launcher automatically restores the inline action. */
 #participant-home .ph-box .apps-add.apps-compact~.ph-mention{display:none}
-#detail .composer-bar:has(.apps-add) #attach,#detail #send.steering .apps-add{display:none}
+#detail .composer-bar:has(.apps-add) #attach,#detail .discussion-compose:has(.apps-add) .document-add,
+#participant-home .ph-box:has(.apps-add) .document-add,#detail #send.steering .apps-add{display:none}
 /* On a narrow chat the failed file takes the launcher's place. */
 @container conversation (width < 420px){
  #detail #send:has(#failed-file:not([hidden])) .apps-add{display:none}

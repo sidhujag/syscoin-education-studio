@@ -129,7 +129,7 @@ for(const dir of ["ltr","rtl"])test("Long selected label stays in the panel at 3
 async function inspect(p,tag){
   const clipping=await p.evaluate(()=>{
     const panel=document.querySelector(".ap-panel");
-    return [panel,...panel.querySelectorAll(".ap-scroll,.ap-content,button:not([hidden]),input,select")]
+    return [panel,...panel.querySelectorAll(".ap-scroll,.ap-content,:is(button,[role=button]):not([hidden]),input,select")]
       .filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>el.className);
   });
   assert.deepEqual(clipping,[]);

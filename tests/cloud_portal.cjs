@@ -61408,6 +61408,77 @@ test("Chat keyboard · focus through passive refresh · Review members waits for
  assert.deepEqual(posts,[]);
 });
 
+// Retire a focused Members button without losing a newer held draft.
+for(const width of [320,1180])for(const moved of [false,true])
+test("Chat keyboard · Members focus during incomplete channel roster "+width+" "+(moved?"newer draft":"current button"),async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const draft="Who will run that check?";
+ await enter();await p.fill("#draft",draft);
+ const control=p.locator("#manage-group");await control.waitFor({state:"visible"});
+ for(let i=0;i<30&&!await p.isVisible("#manage-group:focus");i++)await p.keyboard.press("Shift+Tab");
+ assert.ok(await p.isVisible("#manage-group:focus"),await p.evaluate(()=>document.activeElement?.id||document.activeElement?.tagName));
+ assert.ok(await control.evaluate(e=>e.matches(":focus-visible")));
+ if(moved)await p.focus("#draft");
+ const before=await p.evaluate(()=>({focus:document.activeElement?.id,visible:document.activeElement?.checkVisibility(),hidden:document.getElementById("manage-group").hidden}));
+ assert.equal(before.focus,moved?"draft":"manage-group");assert.ok(before.visible&&!before.hidden);
+ state.group.members.push("new-member");state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#description").textContent.includes("Refreshing channel members"));
+ const sample=()=>p.evaluate(()=>({focus:document.activeElement?.id||document.activeElement?.tagName,connected:!!document.activeElement?.isConnected,visible:document.activeElement?.checkVisibility(),membersHidden:document.getElementById("manage-group").hidden,blocked:document.getElementById("post").disabled,draft:document.getElementById("draft").value}));
+ const after=await sample();assert.ok(after.membersHidden&&after.blocked);assert.equal(after.draft,draft);
+ handlers.snapshot().members.push({id:"new-member",name:"Mina",role:"Tester",sector:"engineering",manager_id:"eng"});
+ await p.clock.fastForward(5200);await control.waitFor({state:"visible"});
+ const restored=await sample();assert.equal(restored.draft,draft);assert.deepEqual(posts,[]);
+ assert.equal(after.focus,moved?"draft":"messages");assert.ok(after.visible&&after.connected);
+ assert.equal(restored.focus,moved?"draft":"messages");assert.ok(restored.visible&&restored.connected);
+});
+
+
+// Actual passive roster gap while another reader is open, or a Channel
+// details action owns keyboard focus. No command is activated.
+for(const width of [780,1180])for(const kind of ["Tasks","Shared","Archive","Agree"])for(const moved of [false,true])
+test("Chat keyboard · visible surviving roster focus "+[width,kind,moved].join(" "),async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const sharedReads=[];if(kind==="Shared")handlers.thread_files=(thread,_before,_job,q)=>{const category=q.get("category");sharedReads.push({thread,category});return {thread,category,items:[],before:0};};
+ const draft="Keep the channel draft";
+ state.group.status={archived:false,can_archive:true,can_agree:true,checkpoint:"shown",agreed:0,total:3};
+ await enter();await p.fill("#draft",draft);
+ const side=p.locator("#chat-side"),isReader=kind==="Tasks"||kind==="Shared";
+ let control;
+ if(isReader){
+   const opener=p.locator(kind==="Tasks"?"#open-work":"#open-shared");
+   if(!await opener.isVisible())await p.locator("#chat-tools").press("Enter");
+   await opener.press("Enter");await p.waitForSelector(kind==="Tasks"?"#side-work":"#side-shared");
+   control=p.locator("#manage-group");
+ }else{
+   if(!await p.isVisible("#group-status"))await p.locator("#profile-toggle").press("Enter");
+   control=p.locator("#group-status").getByRole("button",{name:kind==="Archive"?"Archive channel":"Agree to end",exact:true});
+ }
+ await control.waitFor({state:"visible"});await p.keyboard.press("Tab");await control.focus();
+ assert.ok(await control.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const expectedControl=await control.evaluate(e=>e.id||e.dataset.channelAction);
+ if(moved)await p.locator("#side-close").focus();
+ const sample=()=>p.evaluate(()=>{
+  const el=document.activeElement,r=el.getBoundingClientRect(),sty=getComputedStyle(el),reader=document.getElementById("person-more"),side=document.getElementById("chat-side"),log=document.getElementById("messages");
+  const hit=r.width>0&&r.height>0&&r.x+r.width/2>=0&&r.x+r.width/2<innerWidth&&r.y+r.height/2>=0&&r.y+r.height/2<innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  const pos=e=>({top:e.scrollTop,max:Math.max(0,e.scrollHeight-e.clientHeight),visible:e.checkVisibility()});
+  return {focus:el.id||el.dataset.channelAction||el.tagName,visible:el.checkVisibility(),keyboard:el.matches(":focus-visible"),hit,outline:[sty.outlineStyle,sty.outlineWidth,sty.boxShadow],panel:document.getElementById("detail").dataset.side,logVisible:log.checkVisibility(),membersHidden:document.getElementById("manage-group").hidden,statusHidden:document.getElementById("group-status").hidden,blocked:document.getElementById("post").disabled,draft:document.getElementById("draft").value,reader:pos(reader),side:pos(side)};
+ });
+ const before=await sample();assert.equal(before.focus,moved?"side-close":expectedControl);assert.ok(before.visible&&before.keyboard&&before.hit,JSON.stringify(before));
+ if(isReader)assert.equal(before.logVisible,width===1180);
+ state.group.members.push("new-member");state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#description").textContent.includes("Refreshing channel members"));
+ const after=await sample();assert.ok(after.membersHidden&&after.statusHidden&&after.blocked);assert.equal(after.draft,draft);
+ handlers.snapshot().members.push({id:"new-member",name:"Mina",role:"Tester",sector:"engineering",manager_id:"eng"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#manage-group",{state:"visible"});
+ const restored=await sample();assert.equal(restored.draft,draft);assert.deepEqual(posts,[]);
+ assert.deepEqual(sharedReads,kind==="Shared"?[{thread:"group:4",category:"media"}]:[]);
+ const expected=moved?"side-close":isReader&&width===1180?"messages":"chat-side";
+ assert.equal(after.focus,expected);assert.ok(after.visible&&after.keyboard&&after.hit,JSON.stringify(after));
+ assert.ok(after.outline[0]!=="none"&&parseFloat(after.outline[1])>0||after.outline[2]!=="none",JSON.stringify(after.outline));
+ for(const key of ["reader","side"])if(before[key].visible&&after[key].visible&&before.panel===after.panel)assert.ok(Math.abs(after[key].top-Math.min(before[key].top,after[key].max))<=1,JSON.stringify({key,before:before[key],after:after[key]}));
+ assert.equal(restored.focus,expected);assert.ok(restored.visible&&restored.keyboard&&restored.hit,JSON.stringify(restored));
+});
+
 for(const width of [320,1180])test("Chat reader · a new message preserves a deliberate scroll at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width,wheel:true});
  const items=Array.from({length:28},(_,i)=>({id:i+1,member_id:"eng",body:"Fictional earlier note "+(i+1)+" "+("Read this earlier message. ".repeat(3)),created_at:now-50+i}));

@@ -67,6 +67,11 @@ function documentEntry(file,order,pasted){
   return {id:crypto.randomUUID(),order,file,document:true,mime:documentMime(file),filename:safeFilename(file.name),pasted,
     next:0,prepared:digest(file)};
 }
+// A generated caption is ordinary text, never an attachment's authored filename.
+export function attachmentCaption(files){
+  return files.length>1?files.length+" attachments":files[0]?.document?"File attached.":
+    files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
+}
 function attachmentLabels(visible){
   const authored=entry=>authoredDisplayName(entry.filename||entry.file.name),ordinal=entry=>"Attachment "+entry.order;
   const display=(entry,mark)=>line(authored(entry),mark),labelOf=(entry,mark)=>"Remove "+display(entry,mark);

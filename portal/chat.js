@@ -1,6 +1,6 @@
 import { paintPortrait } from "./portraits.js";
 import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
-import { mediaDraft, mediaViewer, isDocument } from "./media.js";
+import { mediaDraft, mediaViewer, isDocument, attachmentCaption } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -1827,8 +1827,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       hint("Preview access changed. Remove the attachments or wait for access to return.");
       return;
     }
-    const body=!size.empty?raw:files.length>1?files.length+" attachments":
-        files[0]?.document?files[0].filename:files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
+    const body=!size.empty?raw:attachmentCaption(files);
     if(!body||active?.group&&!size.empty&&!validTags(body))return;
     const selectedMentions=active?.group?mentions.selected(msg=>{hint(msg);input.focus();}):[];
     if(selectedMentions===null)return;

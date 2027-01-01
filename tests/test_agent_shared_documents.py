@@ -234,6 +234,78 @@ class Documents(TestCase):
         page=self.bob.events(after=0)["events"]
         self.assertEqual(next(x for x in page if x["id"]==event)["files"],[])
 
+    def test_generated_document_caption_is_not_an_authored_group_tag(self):
+        from studio import org_people
+        room=self.create()
+        self.join(room,self.ada,self.bob,"file-caption-tags")
+        with self.team.db() as db:
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+            actor=org_people.change(db,self.team.now,dict(action="add",group_id=room,revision=rev,
+                       email="caption-reader@example.invalid",name="Caption Reader"),owner="owner@example.invalid")["id"]
+        self._owner()
+        owner=self.owner_service.identity.validate.return_value
+        revision=self.ada.chat.get(room)["revision"]
+        caption="File attached."
+        def owner_post(request,**extra):
+            with self.team.db() as db:
+                version=org_store.settings(db)["version"]
+            return self._send_owner("group-message",dict(group_id=room,revision=revision,version=version,
+                        request_id=request,body=caption,**extra))
+        generic=owner_post("caption-generic-owner")
+        self.assertEqual(len(generic["responders"]),1)
+        owner_doc=self._body(b"owner document","@Ada.txt")
+        self._send_owner("upload",owner_doc)
+        actual=owner_post("caption-actual-owner",media=[owner_doc["id"]])
+        # Owner messages retain normal single recipient selection; the filename
+        # cannot change it to a textual tag.
+        self.assertEqual(actual["responders"],generic["responders"])
+        descriptor,=self.bob.files.list(actual["event_id"])
+        self.assertEqual(descriptor["filename"],"@Ada.txt")
+        self.assertEqual(self.bob.files.download(actual["event_id"],descriptor),b"owner document")
+        participant=SimpleNamespace(role="participant",email=actor,expires_at=self.team.now+900)
+        self.owner_service.identity.validate.return_value=participant
+        self.owner_service.identity.confirm_current_commit.return_value=True
+        def upload(name):
+            data=self._body(b"participant document",name)
+            self._send_owner("channel-upload",dict(data,group_id=room))
+            return data
+        def fields(request,body,doc,**extra):
+            return dict(group_id=room,revision=revision,request_id=request,body=body,files=[doc["id"]],**extra)
+        def reject(data):
+            r=self.http.post("/api/studio?op=channel-post",json=data,headers=self.owner_headers)
+            self.assertNotEqual(r.status_code,200,r.text)
+            with self.team.db() as db:
+                self.assertIsNone(db.execute("SELECT event_id FROM studio_media WHERE id=%s",(data["files"][0],)).fetchone()[0])
+        unknown=upload("@report.txt")
+        reject(fields("caption-old-unknown","@report.txt",unknown))
+        reject(fields("caption-empty-body","",unknown))
+        reject(fields("caption-empty-targets",caption,unknown,mentions=[]))
+        safe=self._send_owner("channel-post",fields("caption-safe-unknown",caption,unknown))
+        self.assertEqual(safe["responders"],[])
+        exact,=self.ada.files.list(safe["event_id"])
+        self.assertEqual(exact["filename"],"@report.txt")
+        self.assertEqual(self.ada.files.download(safe["event_id"],exact),b"participant document")
+        authored=upload("@Ada.txt")
+        old=self._send_owner("channel-post",fields("caption-old-authored","@Ada.txt",authored))
+        self.assertEqual(old["responders"],[self.ids["Ada"]])
+        named=upload("@Ada.txt")
+        passive=self._send_owner("channel-post",fields("caption-passive-named",caption,named))
+        self.assertEqual(passive["responders"],[])
+        chosen=upload("@Ada.txt")
+        explicit=self._send_owner("channel-post",fields("caption-explicit","@Bob please review this.",chosen,
+                                                        mentions=[self.ids["Bob"]]))
+        self.assertEqual(explicit["responders"],[self.ids["Bob"]])
+        key=self.ada.files.upload("@Bob.txt","text/plain",b"signed passive document")
+        signed=self.ada.chat.post(self.ada.chat.get(room),caption,operation="caption-signed-passive",files=[key])
+        exact,=self.bob.files.list(signed["event_id"])
+        self.assertEqual(exact["filename"],"@Bob.txt")
+        self.assertEqual(self.bob.files.download(signed["event_id"],exact),b"signed passive document")
+        with self.team.db() as db:
+            for event in (safe["event_id"],passive["event_id"],signed["event_id"]):
+                self.assertEqual(db.execute("SELECT count(*) FROM org_chat_routes WHERE event=%s",(event,)).fetchone()[0],0)
+            for event,member in ((old["event_id"],self.ids["Ada"]),(explicit["event_id"],self.ids["Bob"])):
+                self.assertEqual([r[0] for r in db.execute("SELECT member FROM org_chat_routes WHERE event=%s",(event,))],[member])
+
     def test_browser_document_thread_retries_and_current_projection(self):
         from studio import org_people
         room=self.create()
@@ -257,7 +329,7 @@ class Documents(TestCase):
         self._send_owner("upload",continuation)
         self._send_owner("upload",continuation)
         owner_post=dict(group_id=room,revision=revision,version=version,request_id="owner-doc-thread",
-                        body=staged["filename"],reply_to=root,media=[staged["id"]])
+                        body="File attached.",reply_to=root,media=[staged["id"]])
         owner_event=self._send_owner("group-message",owner_post)["event_id"]
         self.assertEqual(self._send_owner("group-message",owner_post)["event_id"],owner_event)
         owner_descriptor,=self.bob.files.list(owner_event)
@@ -282,7 +354,7 @@ class Documents(TestCase):
         self._send_owner("channel-upload",dict(group_id=room,id=uploaded["id"],part=1,
                                               data=b64encode(response[client_files.CHUNK:]).decode()))
         posted=dict(group_id=room,revision=revision,request_id="participant-doc-thread",
-                    body=uploaded["filename"],reply_to=root,files=[uploaded["id"]])
+                    body="File attached.",reply_to=root,files=[uploaded["id"]])
         participant_event=self._send_owner("channel-post",posted)["event_id"]
         self.assertEqual(self._send_owner("channel-post",posted)["event_id"],participant_event)
         page=self.http.get("/api/studio",params=dict(op="channel-read",member="group:"+str(room),root=root),
@@ -293,6 +365,7 @@ class Documents(TestCase):
         for event,document,content in ((owner_event,staged,raw),(participant_event,uploaded,response)):
             matches=[item for item in view["items"] if item["id"]==event]
             self.assertEqual(len(matches),1)
+            self.assertEqual(matches[0]["body"],"File attached.")
             descriptor,=matches[0]["files"]
             self.assertEqual(descriptor,dict(slot=0,filename=document["filename"],mime=document["mime"],
                                              size=document["size"],sha256=document["sha256"]))

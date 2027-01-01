@@ -76278,7 +76278,7 @@ for(const width of [320,1180])test("Thread files · file-only exact upload and u
  handlers["group-message"]=()=>++attempts===1?"drop":{event_id:33};
  await send.press("Enter");await p.waitForSelector("#discussion-send:has-text('Retry')");
  const upload=posts.filter(r=>r.op==="upload").map(r=>r.body),first=posts.at(-1);
- assert.equal(upload.length,2);assert.equal(first.op,"group-message");assert.equal(first.body.reply_to,4);assert.equal(first.body.body,"report.pdf");
+ assert.equal(upload.length,2);assert.equal(first.op,"group-message");assert.equal(first.body.reply_to,4);assert.equal(first.body.body,"File attached.");assert.ok(!("mentions" in first.body));
  assert.deepEqual(first.body.media,[upload[0].id]);assert.equal(upload[0].filename,"report.pdf");
  assert.equal(upload[0].sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
  assert.deepEqual(Buffer.concat(upload.map(x=>Buffer.from(x.data,"base64"))),bytes);assert.ok(!("preview" in upload[0]));
@@ -76540,4 +76540,44 @@ for(const width of [390,1180])test("Pro R2 History retired direct marker arrival
  assert.ok(arrival.visible&&arrival.marker==="Conversation "+thread,JSON.stringify(arrival));
  assert.ok(!gone.visible&&gone.marker==="",JSON.stringify(gone));
  assert.ok(arrival.focusConnected&&gone.focusConnected&&!arrival.history&&!gone.history);
+});
+
+for(const width of [320,1180])for(const surface of ["direct","channel","discussion"])
+test("Attachment caption · file name is not authored mention "+surface+" at "+width,async t=>{
+ const direct=surface==="direct",discussion=surface==="discussion";
+ const f=direct?await previewDM(t,width,false):await channelFixture(t,width),{p,handlers,posts}=f;
+ if(!direct){
+   handlers.snapshot().members.find(m=>m.id==="eng").name="Ana Cruz";
+   handlers.snapshot().members.find(m=>m.id==="dev-1").name="Kai Lee";
+   await f.enter();
+   if(discussion)await p.locator("#messages .thread-summary").press("Enter");
+ }
+ const draft=p.locator(discussion?"#discussion-draft":"#draft"),
+   picker=p.locator(discussion?"#side-discussion .document-picker":"#files"),
+   chip=p.locator(discussion?"#side-discussion .document-thumb":"#attachments .document-thumb"),
+   send=p.locator(discussion?"#discussion-send":"#post"),op=direct?"message":"group-message";
+ handlers.upload=()=>({ok:true});handlers[op]=()=>({event_id:35});
+ const bytes=Buffer.from("exact raw document"),name="@report.txt";
+ await picker.setInputFiles({name,mimeType:"text/plain",buffer:bytes});await chip.waitFor();
+ assert.equal(await chip.locator(".document-name").textContent(),name);
+ assert.equal(await draft.inputValue(),"");assert.deepEqual(posts,[]);
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ assert.deepEqual(posts.map(r=>r.op),["upload",op]);
+ const first=posts[0].body,body=posts[1].body;
+ assert.equal(first.filename,name);assert.deepEqual(Buffer.from(first.data,"base64"),bytes);
+ assert.equal(first.sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+ assert.equal(body.body,"File attached.");assert.ok(!("mentions" in body));assert.deepEqual(body.media,[first.id]);
+ assert.equal(body.reply_to,discussion?4:undefined);
+ if(!direct){
+   await picker.setInputFiles({name:"@Ana.txt",mimeType:"text/plain",buffer:bytes});await chip.waitFor();
+   await draft.fill("@Kai");const menu=p.locator(discussion?"#discussion-mentions":"#mentions");
+   await menu.getByRole("option",{name:"@Kai Lee",exact:true}).click();
+   await p.keyboard.type(" review this.");const authored=await draft.inputValue();
+   assert.match(authored,/^@Kai Lee/);
+   await send.press("Enter");await chip.waitFor({state:"detached"});
+   assert.deepEqual(posts.map(r=>r.op),["upload",op,"upload",op]);
+   assert.equal(posts[2].body.filename,"@Ana.txt");assert.deepEqual(posts[3].body.media,[posts[2].body.id]);
+   assert.equal(posts[3].body.body,authored);assert.deepEqual(posts[3].body.mentions,["dev-1"]);
+   assert.equal(posts[3].body.reply_to,discussion?4:undefined);
+ }
 });

@@ -9812,7 +9812,7 @@ test("Participant file drafts · file-only exact upload and unknown post retry "
  assert.equal(await chip.locator(".document-name").textContent(),"result.json");assert.deepEqual(await uploads(),[]);
  await p.evaluate(()=>fixture.lost=true);await send.press("Enter");await button(scope,"Retry same message").waitFor();
  const staged=await uploads(),first=await posts();
- assert.equal(staged.length,2);assert.equal(first.length,1);assert.equal(first[0].body,"result.json");
+ assert.equal(staged.length,2);assert.equal(first.length,1);assert.equal(first[0].body,"File attached.");assert.ok(!("mentions" in first[0]));
  assert.equal(first[0].group_id,1);assert.equal(first[0].reply_to,thread?40:undefined);
  assert.deepEqual(first[0].files,[staged[0].id]);assert.equal(staged[0].filename,"result.json");
  assert.equal(staged[0].sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
@@ -9883,4 +9883,28 @@ for(const width of [320,1180])test("Participant file drafts · file-only draft s
  assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
  await chip.getByRole("button",{name:"Remove draft.txt",exact:true}).press("Enter");
  await chip.waitFor({state:"detached"});assert.deepEqual(await posts(),[]);
+});
+
+for(const width of [320,1180])for(const thread of [false,true])
+test("Participant attachment caption · file name is not authored mention "+width+" "+thread,async t=>{
+ const {p,scope,draft,picker,send,uploads,posts}=await participantDraftFiles(t,width,thread);
+ const bytes=Buffer.from("exact raw document"),name="@Ana.txt",chip=scope.locator(".document-thumb");
+ await picker.setInputFiles({name,mimeType:"text/plain",buffer:bytes});await chip.waitFor();
+ assert.equal(await chip.locator(".document-name").textContent(),name);assert.equal(await draft.inputValue(),"");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ const staged=await uploads(),first=await posts();
+ assert.equal(staged.length,1);assert.equal(first.length,1);assert.equal(staged[0].filename,name);
+ assert.deepEqual(Buffer.from(staged[0].data,"base64"),bytes);
+ assert.equal(staged[0].sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+ assert.equal(first[0].body,"File attached.");assert.ok(!("mentions" in first[0]));assert.deepEqual(first[0].files,[staged[0].id]);
+ assert.equal(first[0].reply_to,thread?40:undefined);
+ await picker.setInputFiles({name:"@Kai.txt",mimeType:"text/plain",buffer:bytes});await chip.waitFor();
+ await draft.fill("@An");await mentionOption(p,"@Ana Cruz").click();await p.keyboard.type(" review this.");
+ const authored=await draft.inputValue();assert.match(authored,/^@Ana Cruz/);
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ const all=await uploads(),sent=await posts();
+ assert.equal(all.length,2);assert.equal(sent.length,2);assert.equal(all[1].filename,"@Kai.txt");
+ assert.deepEqual(sent[1].files,[all[1].id]);assert.equal(sent[1].body,authored);assert.deepEqual(sent[1].mentions,["ana"]);
+ assert.equal(sent[1].reply_to,thread?40:undefined);
 });

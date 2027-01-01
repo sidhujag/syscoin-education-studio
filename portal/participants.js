@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
-import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments} from "./media.js";
+import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments,attachmentCaption} from "./media.js";
 import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
@@ -2436,7 +2436,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const selected=retry?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
       if(selected===null)return;
       const documents=item.files||[];
-      const body=trimUnicodeWhitespace(item.body)|| (documents.length===1?documents[0].filename:documents.length+" attachments");
+      const body=trimUnicodeWhitespace(item.body)||attachmentCaption(documents);
       const request=retry??{group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
         body,...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{}),
         ...(documents.length?{files:documents.map(f=>f.id)}:{})};

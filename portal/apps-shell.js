@@ -611,8 +611,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   function layout(event){
     if(!active)return;
     const modal=!dockTarget()||(guest?innerWidth<=1030:innerWidth<1000);
-    root.classList.toggle("apps-expanded",expanded);
-    if(root.open&&modal===full())return;
+    if(root.open&&modal===full()){
+      root.classList.toggle("apps-expanded",expanded);
+      return;
+    }
     // While a modal covers the conversation, preserve a fully visible card
     // launcher. A docked panel leaves the chat free for independent reading.
     const launcher=returnTo?.launcher;
@@ -625,17 +627,28 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       // Move focus within the open dialog before changing its native mode.
       // Closing first can collapse the app while its field still owns focus.
       if(focus?.contentWindow&&root.contains(focus))root.focus({preventScroll:true});
-      closeLayer(root);
-      // A modal can enter the top layer from its own conversation. Keep its
-      // parent stable so resizing never reloads an open provider document.
-      const parent=active.destination&&(guest?.space||chat.open&&chat)||document.body;
-      if(root.parentNode!==parent)parent.append(root);
-      // A dock can lose its space while the reader is in a newer dialog.
-      // Keep the form mounted and let that dialog finish first.
-      const above=Array.from(document.querySelectorAll("dialog:modal")).find(box=>
-        !box.contains(root)&&!box.contains(launcher));
-      if(above){above.addEventListener("close",layout,{once:true});return;}
-      if(modal)showLayer(root,launcher);else root.show();
+      // Keep the destination panel's footprint through the native close.
+      // If another dialog needs the space, leave no temporary panel behind.
+      const docking=root.open&&!modal;
+      if(docking)root.classList.add("apps-docking");
+      try{
+        closeLayer(root);
+        // Set the final width only after leaving the old layout. Otherwise
+        // an expanded app passes through a smaller dialog before it docks.
+        root.classList.toggle("apps-expanded",expanded);
+        // A modal can enter the top layer from its own conversation. Keep its
+        // parent stable so resizing never reloads an open provider document.
+        const parent=active.destination&&(guest?.space||chat.open&&chat)||document.body;
+        if(root.parentNode!==parent)parent.append(root);
+        // A dock can lose its space while the reader is in a newer dialog.
+        // Keep the form mounted and let that dialog finish first.
+        const above=Array.from(document.querySelectorAll("dialog:modal")).find(box=>
+          !box.contains(root)&&!box.contains(launcher));
+        if(above){above.addEventListener("close",layout,{once:true});return;}
+        if(modal)showLayer(root,launcher);else root.show();
+      }finally{
+        if(docking)root.classList.remove("apps-docking");
+      }
       focus?.focus({preventScroll:true});
       if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
       position();

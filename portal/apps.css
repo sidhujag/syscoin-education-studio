@@ -97,7 +97,13 @@
   flex:1;min-width:0;min-height:150px;overflow:hidden;border-radius:12px;
   border:1px solid var(--ap-line);visibility:hidden;
 }
-.ap-view-ready{visibility:visible}
+.ap-view-ready:not([inert]){visibility:visible}
+.ap-view-slot[inert]:not(.ap-view-ready){display:none}
+/* Let the return notice occupy the same space as the unpainted frame. */
+.ap-content.ap-view:not(.ap-view-paused):has(>.ap-view-ready[inert]:not([hidden])){
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(150px,1fr);
+}
+.ap-view-ready[inert]:not([hidden]),.ap-view-ready[inert]:not([hidden])+.ap-view-summary{grid-area:2 / 1}
 .ap-view-slot[hidden],.ap-view-paused>:not(.ap-recheck,.ap-view-identity){display:none}
 .ap-view-summary{
   width:min(100%,480px);margin:auto;padding:18px;display:grid;gap:10px;

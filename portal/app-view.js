@@ -179,7 +179,7 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     note.textContent=reason||"The interactive view didn’t open. The standard view is still available.";
     bar.replaceChildren(button("Back to Studio",exit));
   }
-  const paused=()=>slot.hidden||suspended;
+  const paused=()=>slot.hidden||slot.inert||suspended;
   const view=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed,paused});
   function updateView(hidden=slot.hidden){
     slot.hidden=hidden;
@@ -187,11 +187,11 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   }
   main.classList.add("ap-view");
   // An input in a nested document can focus itself even when the host
-  // frame is inert. Keep the document mounted but out of layout while
+  // frame is inert. The relay also pauses the provider document while
   // someone edits elsewhere, including during startup and late replies.
   function protectEditor(){
     const field=document.activeElement;
-    if(live()&&slot.isConnected&&!slot.hidden&&field?.matches("input,textarea,select,[contenteditable=true]")&&
+    if(live()&&slot.isConnected&&!slot.hidden&&!slot.inert&&field?.matches("input,textarea,select,[contenteditable=true]")&&
        !main.contains(field)&&!bar.contains(field))pause();
   }
   // A suspended frame still receives its reply. Some browsers let a
@@ -342,8 +342,10 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     });
   }
   function pause(blocked=false,state){
-    updateView(true);
-    slot.inert=blocked;
+    // Keep the frame sized during temporary pauses. A blocked result
+    // stays out of layout and has no return control.
+    slot.inert=true;
+    updateView(blocked);
     if(blocked)slot.querySelector("iframe")?.setAttribute("tabindex","-1");
     const before=context.textContent;
     if(tool)context.textContent="Private request · "+(tool.title||tool.name);
@@ -356,11 +358,12 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(!blocked)summary.append(button("Return to app",()=>{
       summary.remove();
       context.textContent=before;
+      slot.inert=false;
       updateView(false);
       // Return to the app document, including its nested frame. The relay
       // rechecks focus so a later choice in the chat still wins.
       const frame=slot.querySelector("iframe");
-      frame?.focus({preventScroll:true});
+      if(frame)restoreControlFocus(frame,false);
       frame?.contentWindow?.postMessage({jsonrpc:"2.0",method:sandbox+"focus"},"*");
     }));
     main.append(summary);

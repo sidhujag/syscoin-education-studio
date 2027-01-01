@@ -286,7 +286,7 @@ def menu(agent, *, public=False):
         return [entry for entry,_ in _offers(db,agent.actor,agent_memory.owner(db))]
 
 
-def use(agent, entry, purpose, arguments, operation, *, current, before_submit=None):
+def use(agent, entry, purpose, arguments, operation, *, current, before_submit=None, on_receipt=None):
     """One authenticated owner action, including the exact receipt on retry."""
     agent_store.identifier(operation)
     agent_store.text(purpose,240)
@@ -301,7 +301,11 @@ def use(agent, entry, purpose, arguments, operation, *, current, before_submit=N
             old = db.execute("SELECT checksum,summary FROM agent_session_commands WHERE operation=?",
                              (operation,)).fetchone()
             if old:
-                return dict(state="succeeded",summary=old["summary"]) if old["checksum"]==checksum else dict(state="held")
+                if old["checksum"]!=checksum:
+                    return dict(state="held")
+                if on_receipt:
+                    on_receipt()
+                return dict(state="succeeded",summary=old["summary"])
         if before_submit and not before_submit(db):
             return dict(state="held")
         job = next((row for item,row in _offers(db,agent.actor,scope) if entry==item),None)

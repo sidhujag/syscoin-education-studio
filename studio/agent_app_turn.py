@@ -49,6 +49,7 @@ class Turn:
         self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg,
                                         before_submit=self._fresh_current)
         self.evidence = []
+        self.dispatched = False
         self.decisions = {}
         with agent.store() as db:
             self.pointers = (memory.pending(db, self.context_request) or {}).get("pointers", {})
@@ -150,6 +151,9 @@ class Turn:
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):
             return dict(state="ready")
+        if self.dispatched and outcome["state"] == "held":
+            # A fresh operation used this wake even if its report cannot fit.
+            return dict(outcome, unspent=False)
         return outcome
 
     def _find(self, intent, pending, last):
@@ -247,6 +251,7 @@ class Turn:
         if saved:
             return _answer(_OUTCOMES[saved]), None
         if fresh:
+            self.dispatched = True
             try:
                 result = self.client.call(app, tool, args, request_id=request)
             except OSError:

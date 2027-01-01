@@ -226,8 +226,18 @@ def original(db, actor, link, msg, epoch):
             FROM arrival_reads r, agent_model_grants g, json_each(g.efforts) e
             WHERE r.reference=? AND r.event=? AND g.actor=? AND g.private""",
             (link["reference"], msg["id"], actor)):
-        if _stamp(link, msg, epoch, choice, choice["generation"]) == choice["stamp"]:
+        stamp = _stamp(link, msg, epoch, choice, choice["generation"])
+        if stamp==choice["stamp"] or ai.full_answer(db,actor,"mail-choose:"+stamp)==choice["stamp"]:
             return choice["route"], choice["effort"]
+
+
+# arrival_reads.blocked is 0 for active, 1 for an ordinary hold. Only a
+# verified terminal receipt records why this held turn can release its slot.
+CALL_BLOCKS = {"succeeded": 2, "failed": 3}
+
+
+def call_status(turn):
+    return next((state for state, code in CALL_BLOCKS.items() if turn["blocked"] == code), None)
 
 
 def reserve(db, link, msg, epoch, choice, generation):
@@ -236,9 +246,14 @@ def reserve(db, link, msg, epoch, choice, generation):
         reference TEXT, event INTEGER, stamp TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '',
         blocked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(reference,event))""")
     key = (link["reference"], msg["id"])
-    db.execute("INSERT OR IGNORE INTO arrival_reads(reference,event,stamp) VALUES(?,?,?)",
-               (*key, _stamp(link,msg,epoch,choice,generation)))
-    return db.execute("SELECT * FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
+    stamp = _stamp(link,msg,epoch,choice,generation)
+    db.execute("INSERT OR IGNORE INTO arrival_reads(reference,event,stamp) VALUES(?,?,?)", (*key,stamp))
+    row = db.execute("SELECT * FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
+    retry = None
+    if not row["evidence"] and row["stamp"]==stamp:
+        actor = db.execute("SELECT actor FROM person").fetchone()[0]
+        retry = ai.full_answer(db, actor, "mail-choose:"+stamp)
+    return dict(row, full=retry)
 
 
 def _methods(msg, seat, check, resources, private_text, apps, *, mail_tools):
@@ -333,7 +348,8 @@ def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="
                  signed_sender=sender is not None)
 
 
-def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps):
+def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps,
+          automatic=False, payer_windows=None):
     """Quote the same decision and eligible preview slots that a fresh turn would use."""
     methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
     offer = _offer(db, agent, msg, methods, sender=sender, card=msg.get("reply_card",""),
@@ -348,27 +364,51 @@ def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, re
     required = ("media_previews",) if slots or offer.media and offer.channel else ()
     now = agent_local.now()
     frame = frame or _draft(db, agent, msg, prompt, now)
-    payer_windows={}
-    def quote(target,decision,view):
-        bound=ai.message_bound(db,agent.actor,now,encode(prompt),view,frame,route=target,preview_count=len(slots),
-                              peer_reply=options.get("peer_reply",False),payer_windows=payer_windows)
-        return ai.choose(db,agent.actor,**decision,tools=required,match_structure=True,match_provider=True,
-                         now=now,input_bound=bound,output_limit=1024,_payer_windows=payer_windows,
-                         steering="resources" in methods or "apps" in methods)
-    chosen=quote(route,options,offer)
-    if chosen["available"] and chosen["route"]!=route:
-        # The actual alternate's own remaining allowance has its own wire
-        # representation. Reprice that exact choice before reading previews.
-        target=chosen["route"]
-        view=_offer(db,agent,msg,methods,sender=sender,card=msg.get("reply_card",""),
-                    mail_route=_private_route(msg,private_text,target))
-        return quote(target,dict(options,route=target,effort=chosen["effort"]),view)
-    return chosen
+    if payer_windows is None:
+        payer_windows = {}
+    peer=options.get("peer_reply",False)
+    encoded=encode(prompt)
+
+    def size(target,anchor):
+        # Route-qualified allowance text, mailbox access and optional history
+        # can change the feasible input. Never reprice an alternate as its own
+        # anchor or fetch a second signed page to compare it.
+        view=offer if target==route else _offer(db,agent,msg,methods,sender=sender,
+                card=msg.get("reply_card",""),mail_route=_private_route(msg,private_text,target))
+        grant=None
+        money=None
+        def fit(bound,minimum_output=None):
+            nonlocal grant,money
+            # Optional packing starts with a full quote. Use the same allowance
+            # for its minimum reply. The chooser still applies every route check.
+            if minimum_output is None and grant is None:
+                grant=db.execute("SELECT input_rate,output_rate FROM agent_model_grants WHERE actor=? AND route=?",
+                                 (agent.actor,target)).fetchone()
+                money=ai.own_allowance(db,agent.actor,now,route=target,peer_reply=peer,
+                                       cache=payer_windows)[target].get("remaining_micros")
+            return dict(size=bound,available=money is None or ai._price(grant,bound,minimum_output or 1024)<=money)
+        result=ai.message_bound(db,agent.actor,now,encoded,view,frame,route=target,preview_count=len(slots),
+                                peer_reply=peer,payer_windows=payer_windows,admit=fit if automatic else None,
+                                minimum_output=16 if automatic else None)
+        return result["size"] if automatic else result
+
+    return ai.choose(db,agent.actor,**options,tools=required,match_structure=True,match_provider=True,
+                     now=now,input_bound=size(route,route) if options.get("route") else size,output_limit=1024,
+                     _payer_windows=payer_windows,minimum_output=16 if automatic else None,
+                     steering="resources" in methods or "apps" in methods)
 
 
 def _memory_request(key,check):
     from . import agent_outcomes
     return agent_outcomes.mail_request(key,digest([key,check]))
+
+
+def _answer_request(db,actor,key,check):
+    from . import agent_outcomes
+    request = _memory_request(key,check) if check.startswith("local1|") else "mail-answer:"+key
+    if retry := ai.full_answer(db,actor,request):
+        return agent_outcomes.mail_request(key,retry), True
+    return request, False
 
 
 def _memory_marker(request,pin):
@@ -425,7 +465,7 @@ def _memory_receipts(db, actor, key, check):
                 raise ValueError("Check the original local result.")
         # A result after a signed shared read also needs its original page proof.
         shared=parent and not parent.startswith("local1|")
-        expected=("mail-answer:"+key if shared else _memory_request(key,parent) if parent else "mail-choose:"+key)
+        expected=_answer_request(db,actor,key,parent)[0] if parent else "mail-choose:"+key
         if request!=expected or shared and selector is not None:
             raise ValueError("The local memory receipt belongs to another message.")
         seen.add(request)
@@ -441,7 +481,7 @@ def _original_pin(db,agent,route,selector):
     return digest([selector,source])
 
 
-def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,records=None):
+def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,records=None,receipt_only=False):
     """One existing private receipt chain: selector in model receipt, page pin only in arrival_reads."""
     from . import agent_recall, agent_memory_mail, guide_sources
     requests=[]
@@ -451,7 +491,7 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
     for request,selector,stamp,parent,effects in _memory_receipts(db,agent.actor,key,check):
         requests.append(request)
         if validate:
-            if not agent_memory_mail.current(db,request,private_text=private_text):
+            if not agent_memory_mail.current(db,request,private_text=private_text,receipt_only=receipt_only):
                 raise ValueError("A private memory source changed.")
             if selector is None:
                 references=False
@@ -484,21 +524,95 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
     return latest,requests,parent,bool(requests and references and not parent)
 
 
+def _claim(db,actor,key,request,proposal,*,apps,resources):
+    """Resolve only already journaled effects. A model selection alone is insufficient."""
+    from . import agent_app_turn,agent_resource_turn
+    if apps and proposal.get("action") in ("apps","app_updates") and agent_store.has_table(db,"arrival_app_runs"):
+        def decision(name):
+            return step(db,actor,key,agent_app_turn._request(key,name)).saved
+        plan=(decision("form") or {}).get("proposal") or {}
+        if plan.get("action")!="call":
+            return
+        effect="read"
+        if read:=decision("read"):
+            follow=read.get("proposal") or {}
+            if follow.get("action")!="next" or decision("next"):
+                return
+            plan=dict(follow,app=plan["app"],tool=dict(follow["tool"],approval=plan["tool"]["approval"]))
+            effect="next"
+        operation="app-"+digest([key,effect])
+        row=db.execute("""SELECT until FROM arrival_app_runs
+            WHERE request=? AND checksum=? AND outcome=''""",(operation,digest(plan))).fetchone()
+        if row:
+            return operation,"app",plan,row["until"]
+    if resources and agent_store.has_table(db,"agent_shared_calls"):
+        action="mail-tool:"+key if proposal.get("lookup")=={"action":"resources"} else request
+        selection=step(db,actor,key,action)
+        plan=(selection.saved or {}).get("proposal") or {}
+        if plan.get("action")!="use" or agent_resource_turn.report_step(db,actor,selection).saved:
+            return
+        operation="action-"+digest([selection.request,plan])
+        row=db.execute("""SELECT binding,job FROM agent_shared_calls JOIN arrival_link USING(workspace,reference)
+            WHERE operation=? AND checksum=?""",(operation,digest([plan["entry"],plan["purpose"],plan["arguments"]]))).fetchone()
+        if row:
+            binding=json.loads(row["binding"])
+            kind=binding.pop("kind")
+            if kind in ("host","service"):
+                return operation,kind,binding,row["job"]
+
+
+def _collect(agent,transport,msg,claim,authorized):
+    """Read the original signed disposition only. Never pass a stale draft or result to the model."""
+    from . import agent_apps,agent_resources
+    operation,kind,plan,prior=claim
+    if kind=="app":
+        if prior>agent_local.now():
+            return "waiting"
+        client=agent_apps.Client(agent,transport,owner_dm=msg,before_dispatch=authorized)
+        item=client.receipt(plan["app"],operation)
+        if not isinstance(item,dict) or any(item.get(k)!=v for k,v in dict(request_id=operation,app=plan["app"]["id"],
+                revision=plan["app"]["revision"],tool=plan["tool"]["name"],version=plan["tool"]["version"]).items()):
+            return
+    else:
+        client=agent_resources.Client(agent,transport,before_dispatch=authorized)
+        if kind=="host":
+            item=client.resource(dict(action="host_result",operation=operation,grant=plan["grant"],host=plan["host"]))
+        else:
+            item=client.result(grant=plan["grant"],operation=operation)
+        if not isinstance(item,dict) or type(item.get("id")) is not int or item["id"]<1 or prior and item["id"]!=prior:
+            return
+    state=item.get("state")
+    # Service and host receipts can confirm success without releasing the body.
+    # An App may withhold even the disposition after permission changes.
+    if kind in ("host","service") and state=="withheld":
+        return "succeeded"
+    if kind=="service" and state=="held":
+        return "failed"  # Held before dispatch, as in org_requests.report.
+    # A late receipt may settle an unknown service charge. Pin the job
+    # returned by the first poll after a lost acknowledgement.
+    if state in ("queued","running","claimed","dispatch","pending") or (kind=="service" and state=="unknown"):
+        if kind!="app" and not prior:
+            from . import agent_shared
+            with agent.store(write=True) as db:
+                if not authorized(db) or not agent_shared.pin_job(db,operation,item["id"]):
+                    return "waiting"
+        return "waiting" if state=="unknown" else "confirmed_wait"
+    if isinstance(state, str) and state in CALL_BLOCKS:
+        return state
+
+
 def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools, resources=False, private_text=False, pushed=None,
-            apps=False, prepared=None):
+            apps=False, prepared=None, automatic=False):
     """At most one inference. A lookup pins only its receipt, never the raw page."""
     from . import agent_memory as memory, agent_memory_mail as recall
     source, event = msg["source"], msg["id"]
-    key, check = turn["stamp"], turn["evidence"]
+    key, check = turn["full"] or turn["stamp"], turn["evidence"]
     channel = msg["kind"] == "group"
     local_check=check.startswith("local1|")
     mail_route=_private_route(msg,private_text,choice["route"])
-    selector = (turn["reference"], event, key, check)
+    selector = (turn["reference"], event, turn["stamp"], check)
     initial = "mail-choose:" + key
-    request = _memory_request(key,check) if local_check else ("mail-answer:" if check else "mail-choose:")+key
-
-    from . import agent_app_turn,agent_resource_turn,agent_messages,agent_recall
-    substeps=(*agent_app_turn.requests(key),*agent_resource_turn.requests(key,request))
+    from . import agent_app_turn,agent_resource_turn,agent_messages,agent_recall,model
 
     def children(db):
         from . import agent_outcomes
@@ -518,12 +632,16 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         for item in dict.fromkeys(requests):
             memory.commit(db,item,agent_local.now(),accepted=accepted and item==initial)
 
-    def result(state, *, block=False):
+    def result(state, *, block=False, disposition=None):
         if block:
             # Keep the DM unread for a manual reply without monopolizing later polls.
             with agent.store(write=True) as db:
-                if db.execute("""UPDATE arrival_reads SET blocked=1
-                    WHERE reference=? AND event=? AND stamp=? AND evidence=?""",selector).rowcount:
+                if disposition and pending(db)!=claim:
+                    return dict(state="busy",event=event)
+                code = CALL_BLOCKS[disposition] if disposition else 1
+                if db.execute("""UPDATE arrival_reads SET blocked=?
+                    WHERE reference=? AND event=? AND stamp=? AND evidence=? AND NOT blocked""",
+                    (code, *selector)).rowcount:
                     clear_memory(db)
         return dict(state=state,event=event)
 
@@ -531,28 +649,33 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         # A model hold before any reservation leaves this turn resumable.
         # Operation holds without a model receipt keep their existing semantics.
         state=receipt["state"]
+        if not full and state=="failed" and receipt.get("reason")==model.OUTPUT_LIMIT_REACHED:
+            return dict(result("held"),reason=receipt["reason"])
         if state=="held" and "usage_ref" in receipt and receipt["usage_ref"] is None:
-            return dict(result(state),unspent=True)
+            held = dict(result(state),unspent=receipt.get("unspent", True))
+            if full:
+                held.update(reason=model.OUTPUT_LIMIT_REACHED)
+            return held
         return result(state,block=block or state=="failed")
 
-    def continuation(db, records=None):
+    def continuation(db, records=None,*,receipt_only=False):
         # Keep the local reference chain behind the signed page digest.
         # Only the signed digest and original selector ever leave the agent.
         page,previous,shared,references=None,[],check,False
         if local_check:
             page,previous,shared,references=_memory_chain(db,agent,key,check,private_text=private_text,
-                                                         mail_route=mail_route,records=records)
+                                                         mail_route=mail_route,records=records,receipt_only=receipt_only)
         checksum,link,parent=shared.partition("|")
         selected=initial
         if link:
-            _,earlier,_,public=_memory_chain(db,agent,key,parent,private_text=private_text,mail_route=mail_route)
+            _,earlier,_,public=_memory_chain(db,agent,key,parent,private_text=private_text,mail_route=mail_route,receipt_only=receipt_only)
             if not public:
                 raise ValueError("Review the original public reference.")
-            selected=_memory_request(key,parent)
+            selected=_answer_request(db,agent.actor,key,parent)[0]
             previous.extend((selected,*earlier))
         return page,previous,checksum,references,selected
 
-    def current(db, target=None):
+    def current(db, target=None,*,receipt_only=False):
         scope=agent_messages._scope(db)
         if not scope or agent_messages._amendment(db,scope,event):
             return False
@@ -565,16 +688,17 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             AND NOT blocked AND state='placed' AND source=? AND started=source AND reply_style IS ? AND NOT p.paused
             AND p.identity=? AND g.actor=p.actor AND g.route=?""",
             (*selector,source,memory.room_stamp(db, msg),agent.identity,selected["route"])).fetchone()
-        if not (row and _stamp(row,msg,row["epoch"],selected,row["generation"])==key
+        stamp = row and _stamp(row,msg,row["epoch"],selected,row["generation"])
+        if not (row and (stamp == key or ai.full_answer(db,agent.actor,"mail-choose:"+stamp)==key)
                 and (not channel or "media" not in msg or ai.media_allowed(db,agent.actor,selected["route"]))
-                and recall.current(db,initial,private_text=private_text)
-                and recall.current(db,request,private_text=private_text)):
+                and recall.current(db,initial,private_text=private_text,receipt_only=receipt_only)
+                and recall.current(db,request,private_text=private_text,receipt_only=receipt_only)):
             return False
         if not memory.pending_contexts_current(db,children(db),operational=True):
             return False
         if "|" in check:
             try:
-                continuation(db)
+                continuation(db,receipt_only=receipt_only)
             except ValueError:
                 return False
         return True
@@ -590,15 +714,36 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         return data
 
     with agent.store() as db:
+        request, full = _answer_request(db,agent.actor,key,check) if check else (initial,turn["full"])
+        substeps=(*agent_app_turn.requests(key),*agent_resource_turn.requests(key,request))
         live = current(db)
         seat = agent_arrival._link(db)["member"]
         receipt = ai.receipt(db,agent.actor,request)
         if check:
             first = ai.receipt(db,agent.actor,initial)
     if not live:
+        # A newer goal count invalidates the draft, never the identity of an admitted call.
+        if (mail_tools and private_text and (apps or resources) and msg["kind"]=="message"
+                and msg["sender"]=="owner" and "media" not in msg and receipt):
+            def pending(db):
+                if current(db,receipt_only=True) and substeps_current(db):
+                    return _claim(db,agent.actor,key,request,receipt["proposal"] or {},apps=apps,resources=resources)
+            with agent.store() as db:
+                claim=pending(db)
+            if claim:
+                try:
+                    state=_collect(agent,transport,msg,claim,lambda db: pending(db)==claim)
+                except (agent_arrival.Superseded,OSError):
+                    return result("waiting")
+                except (KeyError,TypeError,ValueError):
+                    state=None
+                if state in ("waiting","confirmed_wait"):
+                    return dict(result("waiting"),confirmed_wait=state=="confirmed_wait",receipt_only=True)
+                if state:
+                    return result("held",block=True,disposition=state)
         return result("held",block=True)
     if receipt and receipt["state"]!="completed":
-        return result(receipt["state"],block=receipt["state"]=="failed")
+        return unfinished(receipt)
     # A saved shared lookup is not permission to reopen its page after the
     # operator retires optional Studio reads. Keep its receipt recoverable.
     if not mail_tools and not local_check and (check or receipt and (receipt["proposal"] or {}).get("lookup")):
@@ -657,6 +802,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return dict(result("held"),disabled_tools=not mail_tools)
         if not first or not (lookup:=(first["proposal"] or {}).get("lookup")):
             return result("held",block=True)
+        if not resources and lookup["action"]=="resources":
+            # A paid action may already be in flight. Only a pending menu
+            # lookup without any submitted decision leaves this slot free.
+            return dict(result("held"), disabled_tools=receipt is None)
         query["lookup"] = lookup
         try:
             observed = page(query)
@@ -719,15 +868,25 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                peer_reply=msg["sender"]!="owner",
+                               minimum_output=(1024 if full else 16) if automatic else None,
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
                                before_send=selected,memory=frame,input_origins=inputs,previous_requests=earlier,
                                local_effect_source=agent_messages.reply_source(msg),
                                owner_control="resources" in methods or "apps" in methods,
                                verify_source=verify_source if attachments or shared_check else None,
-                               mail_turn=key if local_check else None,**attachments)
+                               mail_turn=key if request.startswith("mail-memory:") else None,**attachments)
         if receipt["state"]!="completed":
             return unfinished(receipt)
+    if turn["full"]:
+        # Until the replacement succeeds, the original cutoff remains the
+        # operator's current receipt. A cold wake can reopen the same replacement.
+        with agent.store(write=True) as db:
+            if not db.execute("""UPDATE arrival_reads SET stamp=?
+                    WHERE reference=? AND event=? AND stamp=? AND evidence=? AND NOT blocked""",
+                    (key,*selector)).rowcount:
+                return result("busy")
+        selector = (turn["reference"], event, key, check)
     # The next private decision can consider its earlier local experience.
     # The actual service operation remains bound to the current request.
     follow = (check and not local_check and not direct_action and (receipt["proposal"] or {}).get("lookup")

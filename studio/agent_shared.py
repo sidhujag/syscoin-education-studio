@@ -175,7 +175,7 @@ def _pin(agent, transport, entry, purpose, arguments, operation, current):
     with agent.store(write=True) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS agent_shared_calls(
            operation TEXT PRIMARY KEY, workspace TEXT, reference TEXT, checksum TEXT,
-           binding TEXT, job INTEGER, misses INTEGER NOT NULL DEFAULT 0)""")
+           binding TEXT, job INTEGER, misses INTEGER NOT NULL DEFAULT 0, receipt TEXT)""")
         row = prior(db)
     if row:
         return row
@@ -228,6 +228,12 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
             (kind, name) == PLAN and set(arguments)=={"departments"}):
         return client._send(dict(params,action=kind,operation=operation,**arguments),channel="recruit")
     raise ValueError("Unexpected arguments.")
+
+
+def pin_job(db,operation,job):
+    return type(job) is int and job>0 and db.execute(
+        "UPDATE agent_shared_calls SET job=? WHERE operation=? AND (job IS NULL OR job=?)",
+        (job,operation,job)).rowcount
 
 
 def receipt_pending(agent,operation):
@@ -298,8 +304,9 @@ def _launch_report(job, arguments, data):
                       *(f"{label.capitalize()} — {', '.join(ids)}" for label, ids in positions.items())])
 
 
-def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None):
-    """One authorized action, or collect its receipt. Results are evidence, never instructions."""
+def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None,
+        on_receipt=None):
+    """One authorized action or its receipt. Keep recovery signals out of the evidence."""
     try:
         source, method = capability(entry)
         if not source or not method:
@@ -307,11 +314,13 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
         if (source, method) == SANDBOX:
             from . import agent_managed
             item = {k:v for k,v in entry.items() if k!="paid"}
-            return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner,before_submit=before_submit)
+            return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner,
+                                     before_submit=before_submit,on_receipt=on_receipt)
         if owner and source == "local":
             from . import agent_session_controls as controls
             if method in controls.METHODS:
-                return controls.use(agent,entry,purpose,arguments,operation,current=current,before_submit=before_submit)
+                return controls.use(agent,entry,purpose,arguments,operation,current=current,
+                                    before_submit=before_submit,on_receipt=on_receipt)
         transport = _transport(agent, transport)
         row = _pin(agent, transport, entry, purpose, arguments, operation, current)
         kind = json.loads(row["binding"])["kind"]
@@ -331,6 +340,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 return _disconnected(agent,row)
             except ValueError:
                 pass  # Missing/not available; never treat this as permission to start.
+        collecting = row["job"] or item is not None
         if item is None:
             if not row["job"] and (row["misses"]>=3 or not live):
                 return dict(state="unknown" if row["misses"] else "held")
@@ -343,14 +353,27 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 if isinstance(error,wire.Superseded) and kind not in ("host","service"):
                     raise
                 return _disconnected(agent,row)
+        # A job ID pins the request, but a timed-out read cannot confirm its state.
+        if on_receipt and collecting:
+            on_receipt()
         job = item.get("id")
         with agent.store(write=True) as db:
             if not current(db):
                 return dict(state="held")
-            if kind in ("host","service","cpu") and (type(job) is not int or job<1 or not db.execute(
-                    "UPDATE agent_shared_calls SET job=? WHERE operation=? AND (job IS NULL OR job=?)",
-                    (job,operation,job)).rowcount):
+            if kind in ("host","service","cpu") and not pin_job(db,operation,job):
                 return dict(state="held")
+            if action in (INVITE, PLAN):
+                # These terminal acknowledgements have no job ID. Only an exact
+                # replay of a previously acknowledged operation is receipt work.
+                if (action == PLAN and item != {"state": "planned"} or
+                        action == INVITE and (item.get("state") != "queued" or not wire._hex(item.get("ref"), 32))):
+                    return dict(state="unknown")
+                proof = digest(item)
+                if not db.execute("""UPDATE agent_shared_calls SET receipt=? WHERE operation=? AND checksum=?
+                        AND (receipt IS NULL OR receipt=?)""", (proof, operation, row["checksum"], proof)).rowcount:
+                    return dict(state="unknown")
+                if on_receipt and row["receipt"]==proof:
+                    on_receipt()
             live=fresh(db)
         if not live:
             if kind in ("host","service","cpu"):

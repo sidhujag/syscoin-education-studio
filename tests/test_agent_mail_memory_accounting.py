@@ -9,6 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_inference as ai
+from studio import agent_context, agent_memory, agent_messages, agent_recall
 from studio import agent_models, agent_store, agent_outcomes, agent_mail_archive, cloud_usage, model
 from studio.agent import Agent
 from tests.native_mail_fixture import native_mail_fixture
@@ -55,13 +56,13 @@ class LocalHistoryAccounting(TestCase):
         ai.grant(db,actor,route=route,key_env="FIXTURE_MODEL_KEY",private=True,calls=100,
                  input_rate=2,output_rate=4,budget_micros=100000)
 
-    def ask(self,steps=3,route=ROUTES[0],mode=""):
+    def ask(self,steps=3,route=ROUTES[0],mode="",*,body="Check exact local memory.",**fields):
         self.event += 1
         self.steps,self.current_step,self.route,self.mode = steps,0,route,mode
         self.a.prefer(route)
         msg = dict(id=self.event,kind="group",sender="owner",subject="Group #5",group_id=5,revision=1,
-                   body="Check exact local memory.",can_reply=True,recipient_rank="staff",
-                   as_member=dict(name="Reviewer",role="Tester"))
+                   body=body,can_reply=True,recipient_rank="staff",
+                   as_member=dict(name="Reviewer",role="Tester"),**fields)
         msg["source"] = agent_store.digest([self.reference,self.member,1,msg])
         self.queue.append(msg)
 
@@ -126,6 +127,175 @@ class LocalHistoryAccounting(TestCase):
     def ready(self,steps):
         for _ in range(steps):
             self.assertEqual(self.wake(),"ready")
+
+    def budget(self,cap):
+        with self.a.store(write=True) as db:
+            ai.grant(db,self.a.actor,route=ROUTES[0],key_env="FIXTURE_MODEL_KEY",private=True,
+                     calls=50,input_rate=20,output_rate=20,budget_micros=cap)
+
+    def prior_messages(self,steps=2):
+        for i in range(12):
+            body=f"Record {i} "+("context "*60)+"核对 Indigo "+("context "*63)+"end."
+            self.ask(body=body)
+        agent_messages.poll(self.a,self.send,observe=True)
+        self.queue.clear()
+        self.ask(steps=steps)
+
+    def check_limit(self,cap,*,full=False,history=False):
+        if history:
+            self.prior_messages(steps=1)
+            self.a.memory(core=[self.notes[0]])
+        else:
+            self.a.memory(enabled=False)
+            body="What is the dominant color?\n"+("🟦🟦🟨"*310)
+            self.ask(steps=1,body=body,can_acknowledge=True)
+        self.budget(cap)
+        message=self.queue[0]["body"]
+        with patch.object(agent_models,"complete",side_effect=self.model) as model:
+            self.assertEqual(self.wake(),"delivered")
+        call,=model.call_args_list
+        options=call.kwargs
+        packet=json.loads(call.args[1])
+        self.assertEqual(packet["message"],message)
+        if history:
+            self.assertNotIn("recent_observations",packet["your_memory"])
+            reminder,=packet["your_memory"]["reminders"]
+            self.assertEqual((reminder["kind"],reminder["source_id"]),("core",self.notes[0]))
+            reflection,=(f for f in options["functions"] if f["name"]=="remember_reflection")
+            used=reflection["parameters"]["properties"]["used"]
+            self.assertEqual(used["items"]["enum"],[reminder["number"]])
+            self.assertIn(agent_context.HISTORY_HINT,options["instructions"])
+        wire=agent_store.encode([call.args[1],options["instructions"],options["functions"]])
+        bound=len(wire.encode())+512
+        limit=options["limit"]
+        self.assertEqual(limit,min(1024,cap*1000//20-bound))
+        self.assertGreaterEqual(limit,16)
+        self.assertEqual(limit==1024,full)
+        with self.a.store() as db:
+            run,=db.execute("SELECT reserve,dispatches FROM agent_model_runs")
+            self.assertEqual(tuple(run),(((bound+limit)*20+999)//1000,1))
+
+    def test_shorter_reply_keeps_complete_multibyte_question(self):
+        self.check_limit(134)
+
+    def test_funded_reply_keeps_original_output_limit(self):
+        self.check_limit(152,full=True)
+
+    def test_full_reply_after_optional_history_has_been_removed(self):
+        self.check_limit(190,history=True,full=True)
+
+    def test_shorter_reply_after_optional_history_has_been_removed(self):
+        self.check_limit(180,history=True)
+
+
+    def test_minimum_reply_is_available_after_a_full_recent_window(self):
+        for n in range(16):
+            self.ask(body=f"Prior ticket {n}")
+        agent_messages.poll(self.a,self.send,observe=True)
+        self.queue.clear()
+        body="Can you verify the seal?"
+        self.ask(steps=1,body=body)
+        with self.a.store(write=True) as db:
+            for route in ROUTES:
+                ai.grant(db,self.a.actor,route=route,key_env="FIXTURE_MODEL_KEY",private=True,
+                         calls=100,input_rate=250,output_rate=1000,budget_micros=1920)
+        with patch.object(agent_models,"complete",side_effect=self.model) as provider:
+            self.assertEqual(self.wake(),"delivered")
+        call,=provider.call_args_list
+        packet=json.loads(call.args[1])
+        self.assertEqual(packet["message"],body)
+        self.assertNotIn("recent_observations",packet["your_memory"])
+        self.assertIn("local_recall",{fn["name"] for fn in call.kwargs["functions"]})
+        self.assertGreaterEqual(call.kwargs["limit"],16)
+        wire=agent_store.encode([call.args[1],call.kwargs["instructions"],call.kwargs["functions"]])
+        self.assertLessEqual((len(wire.encode())+512)*250+call.kwargs["limit"]*1000,1920000)
+        self.assertEqual(list(self.delivered),[self.event])
+
+    def test_selected_note_still_fits_after_study_and_budget_reset(self):
+        from studio import agent_cloud,agent_local,agent_peer_work
+        clock=self.enterContext(patch.object(agent_local,"now",return_value=1800000900))
+        self.ask()
+        text="Audit line 732. "*500
+        note=self.a.remember(text)
+        with self.a.store(write=True) as db:
+            for route in ROUTES:
+                ai.grant(db,self.a.actor,route=route,key_env="FIXTURE_MODEL_KEY",private=True,
+                         calls=100,input_rate=250,output_rate=1000,budget_micros=4000)
+        def tick():
+            agent=Agent(self.a.path)
+            def wake():
+                return mail.idle(agent,self.send,mail_tools=True,decide=True,distinguish_wait=True)
+            return agent_cloud._studio_turn(agent,None,self.send,wake)
+        lookup=agent_models.NativeTurn("",dict(id="read",name="local_recall",
+            arguments=dict(query="",cursor="",open=[note])))
+        usage=cloud_usage.Usage((50,20),{},cost_micros=33)
+        replies=[lookup,agent_models.NativeTurn("blue-91"),agent_models.NativeTurn("Checked.")]
+        with patch.object(agent_models,"complete",side_effect=[(r,usage) for r in replies]) as provider:
+            self.assertEqual(tick(),"ready")
+            agent_peer_work.approve(self.a,operation="study",objective="Repeat this value",topic="Independent work",
+                cases=[dict(input="blue-91",output="blue-91")],calls=1,batches=0,share=False,choose=True,allow_paid=True)
+            self.assertEqual([tick(),tick(),tick()],["ready","completed","held"])
+            self.assertFalse(self.delivered)
+            self.assertEqual(provider.call_count,2)
+            clock.return_value+=86405
+            self.assertEqual(tick(),"completed")
+            self.assertEqual(provider.call_count,3)
+            row,=json.loads(provider.call_args.args[1])["local_history"]["items"]
+            self.assertEqual((row["id"],row["text"]),(note,text))
+            self.assertEqual(list(self.delivered),[self.event])
+
+    def test_tight_reply_reopens_the_original_behind_an_excerpt(self):
+        self.prior_messages()
+        self.budget(1)  # Even the minimum output and fixed input overhead exceed this.
+        self.assertEqual(self.wake(),"held")
+        self.assertFalse(self.calls)
+        with self.a.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+        self.budget(251)
+
+        def open_excerpt(route,prompt,**options):
+            self.assertEqual(options["limit"],1024)
+            self.assertIn(agent_context.HISTORY_HINT,options["instructions"])
+            packet=json.loads(prompt)
+            self.assertEqual(packet["message"],self.queue[0]["body"])
+            self.assertIn("local_recall",{fn["name"] for fn in options["functions"]})
+            rows=packet["your_memory"]["recent_observations"]
+            selected=next(r for r in reversed(rows) if r.get("excerpt"))
+            self.assertNotIn("核对 Indigo",selected["text"])
+            self.notes[0]=selected["id"]
+            return self.model(route,prompt,**options)
+        with patch.object(agent_models,"complete",side_effect=open_excerpt):
+            self.ready(1)
+        with self.a.store() as db:
+            request,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            evidence=agent_memory.pending(db,request)["context_only"]
+            shown=self.calls[0][1]["your_memory"]["recent_observations"]
+            pins={r["id"]:agent_recall.record_pin(db,r["id"],self.a) for r in shown}
+            self.assertIn(pins,[entry["origins"].get("local_records") for entry in evidence])
+            original,stamp=agent_recall.record_evidence(db,self.notes[0],self.a)
+            self.assertEqual(pins[self.notes[0]],stamp)
+            self.assertIn("核对 Indigo",original["text"])
+
+        self.assertEqual(self.wake(),"delivered")
+        row,=self.calls[1][1]["local_history"]["items"]
+        self.assertEqual(row["id"],self.notes[0])
+        self.assertEqual(row["text"],original["text"])
+        self.assertEqual((len(self.calls),len(self.delivered)),(2,1))
+
+    def test_requested_note_stays_whole_when_recent_messages_compete_for_budget(self):
+        self.prior_messages()
+        text="Look up report "+("data "*750)+"End."
+        self.notes[0]=self.a.remember(text)
+        self.budget(320)
+        self.ready(1)
+        self.assertEqual(self.wake(),"delivered")
+        (_,first),(_,second)=self.calls
+        self.assertEqual(second["message"],first["message"])
+        note,=second["local_history"]["items"]
+        self.assertEqual((note["id"],note["text"]),(self.notes[0],text))
+        self.assertLess(len(second["your_memory"].get("recent_observations",())),
+                        len(first["your_memory"]["recent_observations"]))
+        self.assertEqual(self.stats(),{ROUTES[0]:(1,1,2,20,1,1)})
 
     def test_delivered_chains_and_portable_history_count_one_each(self):
         self.ask(steps=2)

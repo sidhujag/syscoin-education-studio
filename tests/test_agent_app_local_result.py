@@ -141,6 +141,46 @@ class AppLocalResult(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
             self.assertEqual(db.execute("SELECT note_revision FROM agent_mind").fetchone()[0],self.revision)
 
+    def test_progress_change_checks_existing_app_without_replaying_or_publishing(self):
+        from studio import agent_inference, agent_messages
+
+        # A submitted operation and the model's proposed form have separate identities.
+        agent = self.f.agent
+        agent.goal("First private task.")
+        for _ in range(3):
+            self.assertEqual(self.wake(), "ready")
+
+        def offline(packet):
+            reply = self.send(packet)
+            if packet["action"] == "apps" and packet["data"]["action"] in ("call", "receipt"):
+                raise TimeoutError("Lost both acknowledgements.")
+            return reply
+
+        with self.assertRaises(TimeoutError):
+            mail.idle(Agent(agent.path), offline, mail_tools=True, apps=True)
+        self.assertEqual(self.actions[-2:], ["call", "receipt"])
+        agent.goal("Another private task.")
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(self.f.model.call_count, 3)
+        self.assertFalse(self.f.delivered)
+        self.assertEqual(self.actions[-3:], ["call", "receipt", "receipt"])
+        page = agent_messages.poll(Agent(agent.path), self.send, operator=True)
+        warning, = page["unfinished_replies"]
+        self.assertEqual(warning["event"], self.f.msg["id"])
+        self.assertIn("succeeded", warning["reason"])
+        self.assertNotIn("unfinished_replies", page["result"])
+        self.assertNotIn(self.f.provider_body, str(warning))
+        with agent.store() as db:
+            stamp, blocked = db.execute("SELECT stamp,blocked FROM arrival_reads WHERE event=?",
+                                        (self.f.msg["id"],)).fetchone()
+            self.assertTrue(blocked)
+            plan = agent_inference.receipt(db, agent.actor, "mail-app-form:" + stamp)["proposal"]
+            request, checksum = db.execute("SELECT request,checksum FROM arrival_app_runs").fetchone()
+            self.assertEqual(checksum, agent_store.digest(plan))
+        self.assertEqual(request, self.f.app_calls[0]["request_id"])
+        self.assertEqual(len(self.f.app_calls), 1)
+        self.assertFalse(self.f.delivered)
+
     def test_report_reopens_same_receipt_and_recovers_lost_ack(self):
         self.pause("report")
         self.drop=True

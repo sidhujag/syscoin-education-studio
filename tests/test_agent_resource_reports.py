@@ -1,0 +1,255 @@
+"""A refused report can yield only after collecting the same operation."""
+import json
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_inference as ai, agent_local
+from studio import agent_managed, agent_models, agent_shared, agent_store, client_agents
+from studio.agent import Agent
+from tests.borrowed_fixture import setup_fixture
+from tests import test_agent_managed_result_inputs as sandbox, test_agent_owner_unified as owner
+
+
+class _Fixture(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(target, side_effect=AssertionError("Offline only")))
+        self.clock = self.enterContext(patch.object(agent_local,"now",return_value=1800000040))
+        self.f = setup_fixture(self,owner.OwnerUnified())
+
+    def choose(self, arguments):
+        def select(route,prompt,**kw):
+            resource, = json.loads(prompt)["resources"]
+            return agent_models.NativeTurn("",dict(id="run",name="use_resource",arguments=dict(
+                choice=resource["key"],purpose="Check calibration",arguments_json=json.dumps(arguments)))),(30,10)
+        self.f.model.side_effect=select
+
+    def wake(self, send=None):
+        def exchange(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]=="poll" and "groups_after" in req["data"]:
+                return wire._signed(self.f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                    state="placed",member=self.f.scope[2],result=dict(enabled=True,messages=[],contacts=[])))
+            return (send or self.f.send)(packet)
+        return mail.idle(Agent(self.f.agent.path),exchange,mail_tools=True,resources=True,distinguish_wait=True)
+
+
+class ResourceReports(_Fixture):
+    def setUp(self):
+        super().setUp()
+        f=self.f
+        # Fund lookup and selection, leaving the report pinned until the next day.
+        with f.agent.store(write=True) as db:
+            ai.grant(db,f.agent.actor,route=owner.ROUTE,private=True,calls=2,payer="own")
+        f.begin_tool("resources")
+
+    def managed(self):
+        self.enterContext(patch.dict(os.environ,MANAGED_FIXTURE_KEY=sandbox.KEY,OPENAI_CUSTOM_HEADERS=""))
+        self.enterContext(patch.object(agent_managed,"find_spec",return_value=True))
+        self.enterContext(patch.object(agent_shared,"_catalog",return_value=[]))
+        peer = sandbox.Provider([])
+        self.enterContext(patch.object(client_agents,"client_for",side_effect=peer.client))
+        with self.f.agent.store(write=True) as db:
+            ai.grant(db,self.f.agent.actor,route=sandbox.ROUTE,payer=sandbox.PAYER,key_env="MANAGED_FIXTURE_KEY",
+                private=True,calls=3,budget_micros=300000,input_rate=1000,output_rate=1000,efforts=["low"],tools=[agent_managed.TOOL])
+        self.choose(sandbox.ARGS)
+        return peer
+
+    def test_managed_unknown_requires_current_confirmation(self):
+        peer=self.managed()
+        def lost(**data):
+            peer.create(**data)
+            raise TimeoutError()
+        peer.api.create=lost
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.wake(),"waiting")
+        with self.f.agent.store() as db:
+            self.assertEqual(tuple(ai._window(db,sandbox.PAYER,self.clock.return_value)),(1,80000,1))
+        peer.api.list=lambda **kw:sandbox.N(data=[peer.remote],has_more=False)
+        self.clock.return_value+=61
+        self.assertEqual(self.wake(),"confirmed_wait")
+        # A lost poll after creation cannot use an old confirmation.
+        with patch.object(peer.api,"retrieve",side_effect=TimeoutError()):
+            self.clock.return_value+=61
+            self.assertEqual(self.wake(),"waiting")
+        self.assertEqual((peer.writes,self.f.model.call_count,self.f.delivered),(1,2,[]))
+
+    def test_managed_terminal_releases_slot_then_reports_once(self):
+        peer=self.managed()
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.wake(),"confirmed_wait")
+        peer.remote.status="idle"
+        peer.remote.spend_control.consumed=3
+        self.clock.return_value+=61
+        # The changed payer window invalidates earlier offers on this scan.
+        self.assertEqual(self.wake(),"held")
+        with self.f.agent.store() as db:
+            self.assertEqual(tuple(ai._window(db,sandbox.PAYER,self.clock.return_value)),(1,30000,0))
+        self.assertEqual(self.wake(),"inactive")
+        self.assertEqual((peer.writes,self.f.model.call_count,self.f.delivered),(1,2,[]))
+        self.clock.return_value+=86400
+        self.f.model.side_effect=self.f.private_answer
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual((peer.writes,self.f.model.call_count,len(self.f.delivered)),(1,3,1))
+
+    def signed_recovery(self, *, unknown=False, interrupted=False):
+        entry,binding=agent_shared._offer("calibrate","Calibration",dict(kind="host",grant="b"*64,host="lab"))
+        self.enterContext(patch.object(agent_shared,"_catalog",return_value=[(entry,binding)]))
+        self.choose({})
+        calls=[]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]!="resource":
+                return self.f.send(packet)
+            data=req["data"]
+            calls.append((data["action"],data["operation"]))
+            if len(calls)==1 and not interrupted:
+                raise TimeoutError()
+            result=dict(state="unknown",id=7) if unknown and len(calls)==2 else dict(state="succeeded",id=7,response="Done.")
+            return wire._signed(self.f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=self.f.scope[2],result=result))
+        if interrupted:
+            # The paid choice survived, but no request reached the host.
+            with patch.object(agent_shared,"_invoke",side_effect=KeyboardInterrupt()),self.assertRaises(KeyboardInterrupt):
+                self.wake(send)
+            self.assertEqual(self.wake(send),"held")
+        else:
+            self.assertEqual(self.wake(send),"waiting")
+        if unknown:
+            self.assertEqual(self.wake(send),"held")
+        self.assertEqual(self.wake(send),"inactive")
+        self.assertEqual([action for action,_ in calls],["host_request"]+["host_result"]*(2 if unknown else 1))
+        self.assertEqual(len({op for _,op in calls}),1)
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+
+    def test_unknown_signed_receipt_keeps_slot_until_terminal(self):
+        self.signed_recovery(unknown=True)
+
+    def test_terminal_receipt_after_lost_signed_ack_releases_slot(self):
+        self.signed_recovery()
+
+    def test_new_submission_after_interrupted_choice_keeps_slot(self):
+        self.signed_recovery(interrupted=True)
+
+
+class StaleReceipts(_Fixture):
+    def test_lost_host_result_releases_slot_without_sending_stale_answer(self):
+        from studio import agent_messages
+        f=self.f
+        f.agent.goal("First private task.")
+        f.begin_tool("resources")
+        entry,binding=agent_shared._offer("calibrate","Calibration",dict(kind="host",grant="b"*64,host="lab"))
+        self.enterContext(patch.object(agent_shared,"_catalog",return_value=[(entry,binding)]))
+        self.choose({})
+        calls=[]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]!="resource":
+                return f.send(packet)
+            data=req["data"]
+            calls.append((data["action"],data["operation"]))
+            if len(calls)<=2:
+                raise TimeoutError()
+            result=dict(state="succeeded",id=7,response=dict(body=f.provider_body))
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=result))
+        self.assertEqual(self.wake(send),"waiting")
+        Agent(f.agent.path).goal("New unrelated private task.")
+        self.assertEqual([self.wake(send) for _ in range(3)],["waiting","held","inactive"])
+        self.assertEqual([action for action,_ in calls],["host_request","host_result","host_result"])
+        self.assertEqual(len({op for _,op in calls}),1)
+        self.assertEqual((f.model.call_count,f.delivered),(2,[]))
+        page=agent_messages.poll(Agent(f.agent.path),send,operator=True)
+        warning,=page["unfinished_replies"]
+        self.assertIn("succeeded",warning["reason"])
+        self.assertNotIn(f.provider_body,str(warning))
+        self.assertNotIn("unfinished_replies",page["result"])
+
+
+class ServiceReceipts(_Fixture):
+    def service(self, *replies, calls=2):
+        f=self.f
+        f.agent.goal("First private task.")
+        with f.agent.store(write=True) as db:
+            ai.grant(db,f.agent.actor,route=owner.ROUTE,private=True,calls=calls,payer="own")
+        f.begin_tool("resources")
+        entry,binding=agent_shared._offer("calibrate","Calibration",dict(
+            kind="service",grant="b"*64,grant_id=5,revision=2,target="lab"),server="Lab")
+        self.enterContext(patch.object(agent_shared,"_catalog",return_value=[(entry,binding)]))
+        self.choose({})
+        calls=[]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]!="resource":
+                return f.send(packet)
+            data=req["data"]
+            if data["action"]=="preview":
+                result=dict(digest=agent_store.digest(data))
+            else:
+                self.assertEqual(data["action"],"result" if calls else "request")
+                calls.append(data["operation"])
+                self.assertEqual(len(set(calls)),1)
+                result=replies[len(calls)-1]
+                if not result:
+                    raise TimeoutError()
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=result))
+        return send
+
+    def test_poll_timeout_cannot_confirm_an_unknown_charge(self):
+        send=self.service(dict(id=7,state="queued"),dict(id=7,state="unknown"),None,dict(id=7,state="withheld"))
+        self.assertEqual([self.wake(send) for _ in range(4)],["waiting","held","waiting","inactive"])
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+
+    def stale(self, *results):
+        from studio import agent_messages
+        send=self.service(None,*results)
+        self.assertEqual(self.wake(send),"waiting")
+        Agent(self.f.agent.path).goal("New unrelated private task.")
+        steps=[self.wake(send) for _ in range(len(results)+1)]
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+        page=agent_messages.poll(Agent(self.f.agent.path),send,operator=True)
+        self.assertNotIn("unfinished_replies",page["result"])
+        return steps,page.get("unfinished_replies",[])
+
+    def test_late_receipt_withholds_body_and_settles_charge(self):
+        steps,notices=self.stale(dict(id=7,state="unknown"),dict(id=7,state="withheld"))
+        self.assertEqual(steps,["waiting","held","inactive"])
+        self.assertIn("succeeded",notices[0]["reason"])
+
+    def test_held_before_dispatch_releases_the_turn(self):
+        steps,notices=self.stale(dict(id=7,state="held",spent_micros=0))
+        self.assertEqual(steps,["held","inactive"])
+        self.assertIn("failed",notices[0]["reason"])
+
+    def test_recovered_pending_job_cannot_switch_ids(self):
+        steps,notices=self.stale(dict(id=7,state="queued"),dict(id=8,state="succeeded"))
+        self.assertEqual(steps,["confirmed_wait","held","held"])
+        self.assertEqual(notices,[])
+
+    def test_uncertain_charge_keeps_study_waiting_but_does_not_block_other_mail(self):
+        f=self.f
+        read=self.service(None,dict(id=7,state="unknown"),dict(id=7,state="unknown"),
+                          dict(id=7,state="withheld"),calls=3)
+        self.assertEqual(self.wake(read),"waiting")
+        Agent(f.agent.path).goal("New unrelated private task.")
+        self.assertEqual(self.wake(read),"waiting")
+        other=dict(f.msg,id=26,source="f"*64,body="Another question.",observation=dict(f.msg["observation"],at=1800000026))
+        f.rows.append(f.event(26,"message","dm:worker","owner","Owner","Rae",other["body"],event_subject="Calibration"))
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]=="deliver":
+                with patch.object(f,"msg",other):
+                    return f.send(packet)
+            if req["action"]=="poll" and not set(req["data"]) - {"media_previews","event","source"}:
+                visible=[f.msg] if f.delivered else [f.msg,other]
+                visible=[m for m in visible if req["data"].get("event",m["id"])==m["id"]]
+                return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                    state="placed",member=f.scope[2],result=dict(enabled=True,messages=visible,private_text=[25,26],contacts=[])))
+            return read(packet)
+        f.model.side_effect=lambda *a,**kw:(agent_models.NativeTurn("Independent answer."),(30,10))
+        self.assertEqual(self.wake(send),"completed")
+        self.clock.return_value+=86400
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual((f.model.call_count,len(f.delivered)),(3,1))

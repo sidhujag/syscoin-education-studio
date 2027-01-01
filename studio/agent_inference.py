@@ -567,6 +567,14 @@ _PEER_OFF = "Paid peer replies are off for this model grant."
 _PEER_LIMIT = "The peer reply allowance is exhausted or reserved for owner requests."
 
 
+def _maximum_output_limit(option, inputs, requested, money):
+    """Invert _price after applying all grant limits to one eligible route."""
+    if money is None or not option["output_rate"]:
+        return requested
+    # _price rounds once on the combined amount. Do not round input separately.
+    return min(requested, (money * 1000 - inputs * option["input_rate"]) // option["output_rate"])
+
+
 def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=None):
     """Private route-qualified usable allowance, not payer totals or credentials."""
     person=db.execute("SELECT actor,paused FROM person").fetchone()
@@ -670,8 +678,20 @@ def preferred(routes, pref, route="", effort=""):
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
-           local_only=False, match_structure=False, match_provider=False, peer_reply=False,_payer_windows=None):
-    """Read-only route choice. The dispatch transaction supplies the complete input bound."""
+           local_only=False, match_structure=False, match_provider=False, peer_reply=False,_payer_windows=None,
+           minimum_output=None, remaining_micros=None):
+    """Read-only route choice. The dispatch transaction supplies the complete input bound.
+
+    A minimum_output opts into the largest feasible quote up to output_limit.
+    The input size for each candidate must remain fixed across that range.
+    """
+    if ((minimum_output is not None and input_bound is None)
+            or (minimum_output is None and remaining_micros is not None)):
+        raise ValueError("Specify an input bound and minimum output for a flexible quote.")
+    if minimum_output is not None and (type(minimum_output) is not int or type(output_limit) is not int
+            or not 16 <= minimum_output <= output_limit <= 8192
+            or remaining_micros is not None and (type(remaining_micros) is not int or remaining_micros < 0)):
+        raise ValueError("Check the output limits and remaining spend.")
     tools = _tools(tools)
     if (type(delegate) is not bool or type(allow_external) is not bool or type(local_only) is not bool
             or type(peer_reply) is not bool
@@ -749,36 +769,46 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             from . import agent_managed
             live = agent_managed.live_reservations(db, actor, selected["payer"], now)
             window = (*window[:2], max(0, window[2] - live))
-        for c in candidates.values():
-            # A private ordinary request's route-qualified allowance is part
-            # of its actual input. Price each eligible route's own body.
-            bound=input_bound(c["route"],chosen) if callable(input_bound) else input_bound
-            _positive(bound)
-            c.update(_allowance(c, window, bound, output_limit))
+        def fallback(c):
+            return (c["structured"] == selected["structured"]
+                    and (task != "decision" or bool(c["input_rate"]) == bool(selected["input_rate"])))
+
+        # Fixed and flexible quotes must pass the same checks at their minimum.
+        floor = minimum_output or output_limit
+        sizes = {}
+        for name, c in candidates.items():
+            size = input_bound(name, chosen) if callable(input_bound) else input_bound
+            sizes[name] = _positive(size)
+            c.update(_allowance(c, window, size, floor))
         anchor = candidates[chosen]
         if window[2] and anchor["reserve_micros"]:
             return dict(base, reason="Reconcile the previous provider request first.")
-        # Never increase the requested allowance via a more generous grant.
-        remaining = anchor["remaining_micros"]
-        candidates = {k: c for k, c in candidates.items() if c["affordable"] and anchor["remaining_calls"] != 0
-                      and (not keep_limits or _within_limits(c, anchor))
-                      and (remaining is None or c["reserve_micros"] <= remaining)}
-        if paid_peer:
-            anchor_money = _peer_capacity(anchor, window, peers)[1]
-
-            def fits(c):
-                if not c["input_rate"]:
-                    return True
-                limit = call_ceiling(_peer_capacity(c, window, peers)[1], anchor_money)
-                return limit is None or c["reserve_micros"] <= limit
-
-            candidates = {k: c for k, c in candidates.items() if fits(c)}
-            if not fits(anchor) and (route or not candidates):
-                return dict(base, reason="This reply exceeds the peer allowance or owner reserve.")
+        remaining = call_ceiling(anchor["remaining_micros"], remaining_micros)
+        peer_money = _peer_capacity(anchor, window, peers)[1] if paid_peer else None
+        limits = {}
+        for name, c in candidates.items():
+            if (not c["affordable"] or anchor["remaining_calls"] == 0
+                    or keep_limits and not _within_limits(c, anchor)):
+                continue
+            money = call_ceiling(remaining, c["remaining_micros"])
+            if paid_peer and c["input_rate"]:
+                money = call_ceiling(money, peer_money, _peer_capacity(c, window, peers)[1])
+            if money is None or c["reserve_micros"] <= money:
+                limits[name] = _maximum_output_limit(c, sizes[name], output_limit, money)
+        if peer_money is not None and anchor["reserve_micros"] > peer_money and (route or not limits):
+            return dict(base, reason="This reply exceeds the peer allowance or owner reserve.")
+        # Compare routes at one common output size. An explicit route cannot fall back.
+        output_limit = max((n for name, n in limits.items()
+                            if name == chosen or not route and fallback(candidates[name])), default=floor)
+        candidates = {name: candidates[name] for name, n in limits.items() if n >= output_limit}
+        if output_limit != floor:
+            for name, c in candidates.items():
+                c["reserve_micros"] = _price(c, sizes[name], output_limit)
         if chosen not in candidates:
-            cheaper = [k for k, c in candidates.items() if c["structured"] == anchor["structured"]
-                       and (task != "decision" or bool(c["input_rate"]) == bool(anchor["input_rate"]))]
+            cheaper = [k for k, c in candidates.items() if fallback(c)]
             if route or not cheaper:
+                if remaining_micros is not None and anchor["reserve_micros"] > remaining_micros:
+                    return dict(base, reason="The remaining task budget cannot cover this request.", input_too_large=True)
                 unavailable=dict(base, reason="The rolling call or spend allowance is exhausted.")
                 # Only known settled usage can prove that this rolling
                 # capacity will change by itself. An intrinsically too-large
@@ -811,6 +841,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     if input_bound is not None:
         # A retry must still respect the original ceiling if another dispatch
         # consumes the last allowed call while this one awaits its response.
+        if minimum_output is not None:
+            candidates[chosen]["output_limit"] = output_limit
         ceiling = call_ceiling(anchor["calls"], candidates[chosen]["calls"])
         candidates[chosen].update(calls=ceiling, remaining_calls=remaining_calls(ceiling, window[0]))
         if paid_peer and candidates[chosen]["input_rate"]:
@@ -850,6 +882,15 @@ def _receipt(row):
 def receipt(db, actor, request_id):
     row = db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?", (actor, request_id)).fetchone()
     return _receipt(row) if row else None
+
+
+def full_answer(db, actor, request_id):
+    """Exactly one larger attempt after a confirmed, billed, shortened cutoff."""
+    row = db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+        AND state='failed' AND reason=? AND inputs IS NOT NULL AND outputs IS NOT NULL
+        AND text='' AND proposed IS NULL""", (actor, request_id, model.OUTPUT_LIMIT_REACHED)).fetchone()
+    if row:
+        return agent_outcomes.full_answer_key(request_id)
 
 
 def _record(db, actor, request_id):
@@ -952,7 +993,8 @@ def _presented_history(prompt, instructions, frame, prior=None):
     """Price and send guidance for the same admitted, actor-owned excerpts."""
     from . import agent_context
     selected={row["id"] for row in frame.recent_observations if row.get("excerpt") is True} if frame else set()
-    if not selected and not prior:
+    continuation=frame.continuation_sources if frame else ()
+    if not selected and not prior and not continuation:
         return instructions
     try:
         packet=json.loads(prompt)
@@ -964,12 +1006,12 @@ def _presented_history(prompt, instructions, frame, prior=None):
           if isinstance(parent,dict) and isinstance(parent.get("recent_observations"),list)
           for row in parent["recent_observations"]
           if isinstance(row,dict) and isinstance(row.get("id"),str)
-          and row["id"] in selected and row.get("excerpt") is True}
+          and (row["id"] in continuation or row["id"] in selected and row.get("excerpt") is True)}
     previous=packet.get("previous_action_text")
     clipped=bool(prior and isinstance(previous,dict) and previous.get("source_id")==prior[0]
                  and previous.get("excerpt") is True)
     instructions=agent_context.with_history_hint(instructions,clipped or bool(admitted))
-    if frame and admitted.intersection(frame.continuation_sources):
+    if admitted.intersection(continuation):
         instructions+="\n"+agent_context.CONTINUATION
     return instructions
 
@@ -1114,19 +1156,92 @@ def mail_terms(db, actor, now, *, payer_windows=None):
             agent_memory.note_revision(db), agent_memory.room_profile(db),
             windows, peer_windows)
 
-def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,peer_reply=False,payer_windows=None):
+def _fit_mail(admit, body, original, *, preview_count, prior=None, minimum_output=None):
+    """Preserve full output while fitting optional observations around exact mail evidence."""
+    from dataclasses import replace
+    from . import agent_context, agent_reflection
+    prompt, instructions, schema, functions, frame = body
+    def quote(view, minimum=None):
+        text, guide, schema, tools, current = view
+        size = _bound(text, guide, tools or schema, preview_count=preview_count, frame=current, prior=prior)
+        return admit(size, minimum_output=minimum), view
+
+    if (minimum_output is None or not frame or not (frame.recent_observations or frame.cards)
+            or original and original.recent_observations):
+        return quote(body, minimum_output)
+    full = quote(body)
+    if full[0]["available"]:
+        return full
+    packet = json.loads(prompt)
+    target = packet.get("your_memory", packet)
+    rows = frame.recent_observations
+    if target.get("recent_observations", []) != list(rows):
+        return quote(body, minimum_output)
+    guide = agent_context.with_history_hint(instructions, True)
+    # Preserve fixed evidence even if an ambient row points to the same original.
+    optional = {row["id"] for row in rows}
+    if original:
+        optional.difference_update(original.recent_pins or ())
+    cards = frame.cards
+    def project(recent):
+        if recent:
+            target["recent_observations"] = recent
+        else:
+            target.pop("recent_observations", None)
+        keep = {row["id"] for row in recent}
+        pins = {k:v for k,v in (frame.recent_pins or {}).items() if k not in optional or k in keep}
+        current = replace(frame, cards=cards, recent_observations=recent, recent_pins=pins,
+                          continuation_sources=frame.continuation_sources & keep)
+        return _json(packet), guide, schema, functions, current
+
+    # Keep reminder numbers stable. Trim only trailing suggestions, preserving
+    # explicit history, pinned notes and the actor's profile.
+    reminders = target.get("reminders", ())
+    empty = project(()) if rows else body
+    selected = quote(empty) if rows else full
+    while not selected[0]["available"]:
+        if (not cards or len(reminders) != len(cards) or reminders[-1].get("number") != len(cards)
+                or not (cards[-1].get("key") or cards[-1]["view"].get("kind") == "observation")):
+            limited = quote(empty, minimum_output)
+            if limited[0]["available"] or empty[1] == instructions:
+                return limited
+            # All optional rows are gone. Only the packing hint may give
+            # way to the minimum reply. Keep any guidance in the original.
+            return quote((empty[0], instructions, *empty[2:]), minimum_output)
+        cards, reminders = cards[:-1], reminders[:-1]
+        target["reminders"] = reminders
+        _, reflection = agent_reflection._contract(None, cards, frame.learning_scope)
+        functions = tuple(dict(f, parameters=reflection) if f["name"]=="remember_reflection" else f
+                          for f in functions)
+        empty = project(())
+        selected = quote(empty)
+    # Repack the same authorized records, newest first. Present them in chronological order.
+    def fits(recent):
+        nonlocal selected
+        if not recent or cards is frame.cards and recent[::-1] == rows:
+            return False  # The complete view was already declined.
+        trial = quote(project(recent[::-1]))
+        if trial[0]["available"]:
+            selected = trial
+        return trial[0]["available"]
+    agent_context.pack(((r["id"], r) for r in reversed(rows)), fits=fits)
+    return selected
+
+
+def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count, peer_reply=False,
+                  payer_windows=None, admit=None, minimum_output=None):
     """Price the first mail decision before committing its route or fetching images."""
-    from . import agent_reflection
+    from . import agent_reminders, agent_notepad
     instructions,schema,functions,native=_personal_contract(offer)
     instructions = _conversation(offer, instructions)
-    prompt,instructions,schema,frame=agent_reflection.augment(
-        db,now,prompt,instructions,schema,goal="",frame=frame,decision=offer,preview=True,route=route)
-    from . import agent_reminders, agent_notepad
     reminders=(*agent_reminders.contract(db,actor,now),*agent_notepad.contract(db,actor)) if not getattr(offer,"public_release",False) else ()
-    instructions,schema,functions=_private_response(db,prompt,instructions,schema,functions,frame,
-        ordinary=False,personal=offer,native=native,reminders=reminders)
-    instructions, _ = _guidance(db, actor, now, instructions, offer, own=True,route=route,peer_reply=peer_reply,payer_windows=payer_windows)
-    return _bound(prompt, instructions, functions or schema, preview_count=preview_count,frame=frame)
+    prepared = _compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
+        memory_route=route,local_tools=reminders,memory=frame,personal=offer,peer_reply=peer_reply,
+        payer_windows=payer_windows,preview=True)
+    if admit is None:
+        text,guide,schema,tools,current = prepared[:5]
+        return _bound(text,guide,tools or schema,preview_count=preview_count,frame=current)
+    return _fit_mail(admit,prepared[:5],frame,preview_count=preview_count,minimum_output=minimum_output)[0]
 
 
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
@@ -1189,7 +1304,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
           verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=(),
-          local_effect_source="work"):
+          local_effect_source="work", minimum_output=None):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -1199,6 +1314,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
             or type(output_limit) is not int or not 16 <= output_limit <= 8192):
         raise ValueError("Check the prompt, usage type and limits.")
+    if minimum_output is not None and (type(minimum_output) is not int or not 16 <= minimum_output <= output_limit):
+        raise ValueError("Check the minimum reply length.")
     if verify_source is not None and (not callable(verify_source) or personal is None or not callable(before_send)):
         raise ValueError("Check the current source verifier.")
     _id(actor)
@@ -1209,7 +1326,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     if mail_turn is not None:
         from .agent_mail_context import MailDecision, _memory_request
         if (not agent_outcomes.mail_stamp(mail_turn) or not isinstance(personal,MailDecision)
-                or not personal.history_parent or request_id!=_memory_request(mail_turn,personal.history_parent)
+                or not personal.history_parent
                 or goal or check_id or kind!="ordinary" or context!="private" or not callable(before_send)):
             raise ValueError("Choose the original private mail turn.")
     tools = _tools(tools)
@@ -1221,6 +1338,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
     request = [prompt, options, kind, check_id, output_limit, local_effect_source]
+    # The durable request ceiling is independent of the current spending window.
+    requested_output = output_limit
     if previous_requests:
         # Existing earlier receipt identities, not a saved or projected prompt.
         # A replay keeps the same request even if local memory has since changed.
@@ -1266,6 +1385,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                         "the question. Use only the evidence after it. The tool will extract the answer.")
     store = db
     with _write(store) as db:
+        if mail_turn and request_id!=_memory_request(mail_turn,personal.history_parent):
+            from .agent_mail_context import _answer_request
+            if (request_id,True)!=_answer_request(db,actor,mail_turn,personal.history_parent):
+                raise ValueError("Choose the original private mail turn.")
         previous = db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?",
                               (actor, request_id)).fetchone()
         if previous:
@@ -1388,15 +1511,22 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
+        def admit(bound, minimum_output=None):
+            return choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
+                          peer_reply=peer_reply, input_bound=bound, output_limit=requested_output,
+                          minimum_output=minimum_output, steering=owner_control, _payer_windows=payer_windows)
+
+        preview_count = len(previews) + len(public_visuals)
         if route_pricing:
             size,selected_payload=_route_pricing(db,actor,now,prepared,personal=personal,
                 goal=goal,peer_reply=peer_reply,payer_windows=payer_windows,prior=prior,
-                preview_count=len(previews)+len(public_visuals),forecast=forecast)
+                preview_count=preview_count,forecast=forecast)
+            decision = admit(size, minimum_output)
         else:
-            size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals),frame=frame,prior=prior)
-        decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
-                          peer_reply=peer_reply,
-                          input_bound=size, output_limit=output_limit, steering=owner_control,_payer_windows=payer_windows)
+            decision, fitted = _fit_mail(admit, prepared[:5], memory, preview_count=preview_count,
+                                         prior=prior, minimum_output=minimum_output)
+            prompt, instructions, schema, functions, frame = fitted
+        output_limit = decision.get("output_limit", requested_output)
         target = decision["route"]
         if not decision["available"]:
             hold=_hold(target, decision["reason"])
@@ -1716,6 +1846,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             delay = exc.wait
         state = "unknown" if exc.uncertain or (not counts and not exc.unspent) else "failed"
         reason = "No confirmed response. Check provider receipts." if state == "unknown" else "Model request failed."
+        if exc.output_limited and state == "failed" and counts and counts[1] <= output_limit:
+            # The provider reports the stop. Only a reduced allowance
+            # leaves room for a later full-length attempt.
+            reason = (model.OUTPUT_LIMIT_REACHED if output_limit < requested_output
+                      else model.FULL_OUTPUT_LIMIT_REACHED)
         if exc.unspent and not counts:
             unspent = True
             counts = (0, 0)

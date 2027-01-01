@@ -10,9 +10,15 @@ MAX_RESPONSE_BYTES = 1_000_000
 
 MAX_REQUEST_BYTES = 320_000
 
+OUTPUT_LIMIT_REACHED = "The model reached its output limit before finishing."
+FULL_OUTPUT_LIMIT_REACHED = "The model reached its full output limit before finishing."
+
+
 class StepError(Exception):
-    def __init__(self, message, *, retryable=False, fatal=False, usage=None, wait=None, unspent=False, uncertain=False):
+    def __init__(self, message, *, retryable=False, fatal=False, usage=None, wait=None, unspent=False,
+                 uncertain=False, output_limited: bool = False):
         super().__init__(message)
+        self.output_limited = output_limited
         self.uncertain = uncertain
         self.wait = wait
         self.unspent = unspent

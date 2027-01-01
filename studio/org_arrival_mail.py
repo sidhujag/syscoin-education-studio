@@ -663,8 +663,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     participants = _installed(db, "org_people_channels")
     if replay_after is not None:
         replay_after=max(replay_after,applicant["placed_after"])
-        routes = sorted(org_replies.pending(db, now, actor=actor, after=replay_after,
-            incoming_groups=True, events=candidates, committed=True),key=lambda r:r["event"])
+        routes = org_replies.replay_routes(db, now, actor, replay_after, limit, candidates)
     else:
         position = (lane == "priority", key) if after and lane in ("priority","group") else None
         routes = org_replies.inbox_routes(db, now, actor, limit, position, {event} if event else candidates)

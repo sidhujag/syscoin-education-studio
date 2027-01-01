@@ -1,4 +1,4 @@
-import {$,node,elementPlacement,focusChatReader,watchReaderScroll} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
@@ -48,18 +48,14 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // Even at the end, distinguish a direct scroll from native anchoring
     // before revealing a focused control during reflow.
     if(end&&!keepFocus)return;
-    const edge=box.getBoundingClientRect().top;
-    for(const row of box.children){
-      if(!id(row))continue;
-      const rect=row.getBoundingClientRect();
-      if(rect.bottom>edge){
-        anchor=id(row);
-        // Keep the original position through fractional line heights. Rounding
-        // scrollTop on every resize otherwise moves the reader a little each time.
-        const next=rect.top-edge;
-        if(previous!==anchor||Math.abs(next-offset)>.5)offset=next;
-        break;
-      }
+    const bounds=box.getBoundingClientRect();
+    for(const {id,rect} of readablePosts(box,bounds)){
+      anchor=id;
+      // Keep the original position through fractional line heights. Rounding
+      // scrollTop on every resize otherwise moves the reader a little each time.
+      const next=rect.top-bounds.top;
+      if(previous!==anchor||Math.abs(next-offset)>.5)offset=next;
+      break;
     }
   }
   box.addEventListener("scroll",()=>{
@@ -122,8 +118,9 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     article=articleHeight=tabbed=undefined;
   });
   const resize=new ResizeObserver(entries=>{
-    fitQuotes?.(entries,resize);
-    if(!box.clientHeight||!changed())return;
+    // A source label can move the reader even if the pane did not resize.
+    const marked=fitQuotes?.(entries,resize);
+    if(!box.clientHeight||!marked&&!changed())return;
     // The top-layer menu places its own command. Moving the log now can
     // hide its trigger, closing the menu while the reader is using it.
     const active=focusedControl(),file=mediaControl(active);

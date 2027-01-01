@@ -74,12 +74,59 @@ function badge(item){
   tags.append(status,node("span","kb-kind",item.skill?"Skill":kindName[item.kind]));
   return tags;
 }
-function facts(item,extra=""){
+const datedFacts=new WeakMap();
+function factProjection(item,extra=""){
   const official=item.scope==="Public guide";
   const date=calendarDate(item.timestamp,official);
-  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date,extra));
-  if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
+  return {caption:line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date,extra),
+    title:item.timestamp&&!official?new Date(item.timestamp*1000).toLocaleString():""};
+}
+function facts(item,extra=""){
+  const {caption,title}=factProjection(item,extra);
+  const box=node("span","kb-meta",caption);
+  if(title)box.title=title;
+  if(item.timestamp)datedFacts.set(box,{item,extra});
   return box;
+}
+function refreshFactDates(reader){
+  // A same-record read can change only the local presentation of a
+  // timestamp. Do not rebuild the selected detail's authored passages.
+  for(const el of reader.querySelectorAll(".kb-meta")){
+    const source=datedFacts.get(el);
+    if(!source)continue;
+    const {caption,title}=factProjection(source.item,source.extra);
+    if(el.textContent!==caption){
+      const text=el.firstChild,selection=document.getSelection();
+      if(text?.nodeType===Node.TEXT_NODE){
+        // Replace only the changed portion of this generated caption.
+        // An unchanged author prefix or trailing reference stays selected.
+        const old=text.data;
+        let start=0,end=old.length,nextEnd=caption.length;
+        while(start<end&&start<nextEnd&&old[start]===caption[start])start++;
+        while(end>start&&nextEnd>start&&old[end-1]===caption[nextEnd-1]){end--;nextEnd--;}
+        let boundary;
+        if(selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
+           reader.contains(selection.focusNode)&&selection.getRangeAt(0).intersectsNode(el)){
+          const range=selection.getRangeAt(0);
+          const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
+          const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
+          if(from<end&&to>start)selection.removeAllRanges();
+          else{
+            const {anchorNode,anchorOffset,focusNode,focusOffset}=selection;
+            const offset=(n,i)=>n===text&&(i>end||i===end&&(end>start||from>=start))?i+nextEnd-end:i;
+            const a=offset(anchorNode,anchorOffset),f=offset(focusNode,focusOffset);
+            boundary=()=>{
+              if(selection.anchorNode!==anchorNode||selection.anchorOffset!==a||selection.focusNode!==focusNode||selection.focusOffset!==f)
+                selection.setBaseAndExtent(anchorNode,a,focusNode,f);
+            };
+          }
+        }
+        text.replaceData(start,end-start,caption.slice(start,nextEnd));
+        boundary?.();
+      }else el.textContent=caption;
+    }
+    if(el.title!==title){if(title)el.title=title;else el.removeAttribute("title");}
+  }
 }
 function evidence(item){
   const panel=node("section","kb-evidence");
@@ -587,9 +634,34 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A selection can run from the body into the example. Leave its native
     // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
-    const rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
+    let rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
     const start=same&&rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
-    if(start<0||!rows.every((row,i)=>parts[start+i]?.isEqualNode(row))){
+    const unchanged=rows=>start>=0&&rows.every((row,i)=>parts[start+i]?.isEqualNode(row));
+    let boundary;
+    // A native range can end just inside the following example while
+    // selecting only unchanged prose. Keep the exact copied passage if
+    // ending at the preceding block's outer edge preserves its whitespace.
+    if(!unchanged(rows)&&rows.length===2&&unchanged(rows.slice(0,1))&&
+       rows[0].matches(".kb-text")&&rows[1].matches(".kb-example")&&parts[start+1]?.matches(".kb-example")){
+      const selection=document.getSelection(),range=selection.getRangeAt(0);
+      if(rows[1].contains(range.endContainer)){
+        const contribution=range.cloneRange();
+        contribution.setStartBefore(rows[1]);
+        if(!contribution.toString()){
+          const {anchorNode,anchorOffset,focusNode,focusOffset}=selection,copied=selection.toString();
+          const backward=anchorNode===range.endContainer&&anchorOffset===range.endOffset;
+          const safe=range.cloneRange();safe.setEndAfter(rows[0]);
+          if(backward)selection.setBaseAndExtent(safe.endContainer,safe.endOffset,safe.startContainer,safe.startOffset);
+          else selection.setBaseAndExtent(safe.startContainer,safe.startOffset,safe.endContainer,safe.endOffset);
+          if(selection.toString()===copied){
+            boundary={selection,copied,backward,startNode:safe.startContainer,startOffset:safe.startOffset};
+            rows=rows.slice(0,1);
+          }
+          selection.setBaseAndExtent(anchorNode,anchorOffset,focusNode,focusOffset);
+        }
+      }
+    }
+    if(!unchanged(rows)){
       // Replacing nodes can move the old range onto the new text. Retire
       // only a selection still owned by the prose being replaced.
       if(rows.length)document.getSelection().removeAllRanges();
@@ -599,6 +671,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     for(const row of [...detail.children])if(!rows.includes(row))row.remove();
     detail.prepend(...parts.slice(0,start));
     detail.append(...parts.slice(start+rows.length));
+    if(boundary){
+      // Inserting surrounding blocks can move a live parent-offset
+      // endpoint. Reapply the verified empty edge on the new example,
+      // after all changes, and retain only the exact native copy string.
+      const {selection,copied,backward,startNode,startOffset}=boundary,end=parts[start+1];
+      if(backward)selection.setBaseAndExtent(end,0,startNode,startOffset);
+      else selection.setBaseAndExtent(startNode,startOffset,end,0);
+      if(selection.toString()!==copied)selection.removeAllRanges();
+    }
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   function identifyPending(){
@@ -701,11 +782,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           inline.replaceChildren();present(b,current);
           // Both readers fetch the full record. A newer read of the selected
           // card supersedes an older Details request, including its actions.
-          if(key===current.key&&target===b&&JSON.stringify(displayed)!==JSON.stringify(current)){
-            pick.abort();pick=new AbortController();
-            sourceFocus=authorContact=null;
-            if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
-            draw(current,sourceVersion);
+          if(key===current.key&&target===b){
+            if(JSON.stringify(displayed)!==JSON.stringify(current)){
+              pick.abort();pick=new AbortController();
+              sourceFocus=authorContact=null;
+              if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
+              draw(current,sourceVersion);
+            }else refreshFactDates(detail);
           }
           if((mode==="cite"||mode==="copy")&&!canCite(current))inline.textContent=inReview(current)?
             "This revision is awaiting approval.":"This version has no shareable reference.";

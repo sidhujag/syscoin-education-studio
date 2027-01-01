@@ -22,7 +22,10 @@ export function displayPosts(items){
       shown.set(v.original,row);rows.push(row);
     }
     row.versions.push(source.id);
-    for(const task of source.tasks||[])if(!row.tasks.some(t=>t.key===task.key))row.tasks.push(task);
+    // The first visible version can change as the page rolls forward.
+    // Keep the event that actually carries each task link.
+    for(const task of source.tasks||[])if(!row.tasks.some(t=>t.key===task.key))
+      row.tasks.push({...task,sourceId:source.id});
   }
   return rows;
 }

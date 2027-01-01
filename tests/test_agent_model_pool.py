@@ -321,7 +321,9 @@ class ModelPool(TestCase):
         self.assertEqual(terms("--peer-budget-micros", "200"), (1, 200))
         self.assertEqual(terms(), (1, 200))
         self.assertEqual(terms("--peer-budget-micros", "auto"), (1, 2500))
-        self.assertEqual(terms("--peer-calls", "0"), (0, None))
+        self.assertEqual(terms("--peer-calls", "0"), (0, 2500))
+        self.assertEqual(terms("--peer-calls", "2"), (2, 2500))
+        self.assertEqual(terms("--peer-calls", "ordinary"), (None, None))
 
     def test_sealed_rotation_keeps_peer_policy_only_on_the_renewed_route(self):
         for route in (MODEL, OTHER):

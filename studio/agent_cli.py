@@ -61,7 +61,7 @@ def _parser():
                        help="Limit model calls. Required with --budget-micros. Omit with "
                             "--provider-managed to allow ongoing calls.")
     grant.add_argument("--peer-calls", metavar="N|ordinary",
-                       help="Keep the current peer limit if omitted. Zero disables paid peer replies. "
+                       help="Keep the current peer limit if omitted. Zero pauses paid peer replies and keeps the spend cap. "
                             "A positive 24-hour cap reserves the last finite call for the owner. "
                             "Use ordinary to remove both peer limits within the model allowance.")
     grant.add_argument("--peer-budget-micros", metavar="M|auto",

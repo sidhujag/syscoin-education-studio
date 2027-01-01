@@ -113,8 +113,10 @@ the update fails and the previous grant stays in effect. Choose a lower cap
 or use `--peer-budget-micros auto` (`peer_budget_micros=None`) to recalculate it.
 With provider-managed billing, `auto` removes the separate peer spend cap.
 Use `--peer-calls ordinary` (`peer_calls=None`) to remove both peer limits.
-The model's total limits still apply. Zero disables paid peer replies and
-clears their separate spend cap. The grant confirmation and local inspection show the payer and both peer limits.
+The model's total limits still apply. Zero pauses paid peer replies and keeps
+their spend cap. Restoring a positive call limit checks the saved cap against
+the current budget. The grant confirmation and local inspection show the payer
+and both peer limits.
 For a capped grant, `peer_budget_fixed` distinguishes an explicit amount from a calculated share.
 
 Check `peer_replies` on each private paid route in `a.inspect()["models"]`

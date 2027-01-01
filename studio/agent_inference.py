@@ -248,10 +248,11 @@ def grant(db, actor, *, route=_DEFAULT, payer=_UNSET, key_env="", private=None,
     if inherit:
         peer_budget_micros = old_budget if peer_calls and fixed else None
     peer_budget = peer_terms(private, input_rate, calls, budget_micros, peer_calls, peer_budget_micros)
-    # A proportional share follows a tighter budget but cannot grow without
-    # consent. A fixed cap stays fixed even if it equals the calculated share.
-    if inherit and peer_calls and old_budget is not None and not fixed:
+    # Zero pauses calls. Only an explicit reset removes the saved spend
+    # limit. Validate a fixed amount against the total again on resumption.
+    if inherit and peer_calls is not None and old_budget is not None:
         peer_budget = old_budget if peer_budget is None else min(peer_budget, old_budget)
+    fixed = bool(fixed and peer_calls is not None) if inherit else peer_budget_micros is not None
     if cap["provider"] == "llama" and (type(port) is not int or not 1 <= port <= 65535):
         raise ValueError("Use a loopback port.")
     if pools.separate(pin):
@@ -260,9 +261,9 @@ def grant(db, actor, *, route=_DEFAULT, payer=_UNSET, key_env="", private=None,
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
                 _json(efforts), _json(tools), delegate, uuid4().hex, peer_calls, peer_budget,
-                peer_budget_micros is not None))
+                fixed))
     return dict(payer=payer, peer_calls=peer_calls, peer_budget_micros=peer_budget,
-                peer_budget_fixed=peer_budget_micros is not None)
+                peer_budget_fixed=fixed)
 
 
 def revoke(db, actor, route):

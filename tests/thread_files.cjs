@@ -130,7 +130,7 @@ async function fixture(t,name=id=>"Name "+id){
   return f;
 }
 
-test("Chat attachments offer photos and videos before and after preview access changes",async t=>{
+test("Chat attachments offer files independently of visual preview access changes",async t=>{
   const {mediaDraft,validMedia}=await import("../portal/media.js"),f=await fixture(t);
   const html=require("node:fs").readFileSync(require.resolve("../portal/index.html"),"utf8");
   const picker=html.match(/<input\b[^>]*\bid="files"[^>]*>/)[0],button=html.match(/<button\b[^>]*\bid="attach"[^>]*>/)[0];
@@ -138,22 +138,25 @@ test("Chat attachments offer photos and videos before and after preview access c
   input.accept=picker.match(/accept="([^"]*)"/)[1];
   attach.ariaLabel=button.match(/aria-label="([^"]*)"/)[1];
   attach.title=button.match(/title="([^"]*)"/)[1];
-  const check=()=>{
-    assert.deepEqual(input.accept.split(",").sort(),["image/gif","image/jpeg","image/png","image/webp","video/mp4","video/quicktime","video/webm"]);
-    assert.equal(attach.ariaLabel,"Attach photos or videos for preview");
-    assert.equal(attach.title,"Add photos or videos · Previews only");
+  const check=visual=>{
+    assert.equal(input.accept,"");
+    assert.equal(attach.ariaLabel,"Add files");
+    assert.equal(attach.title,visual?"Add files · Photos and videos use previews":"Add files · Visual previews unavailable");
   };
-  check();
+  check(true);
   let refusal;
   const draft=mediaDraft({locked:()=>false,feedback:reason=>{refusal=reason;return {getClientRects:()=>[]};}});
-  for(const mode of ["previews","none","channel"]){
-    draft.setMode(mode);check();
+  for(const mode of ["previews","none","channel","documents"]){
+    draft.setMode(mode);check(mode==="channel"||mode==="previews");
     assert.equal(input.disabled,mode==="none");
+    assert.equal(draft.available(),mode!=="none");
+    assert.equal(draft.available([{document:true}]),mode!=="none");
+    assert.equal(draft.available([{document:false}]),mode==="channel"||mode==="previews");
     refusal=null;
     input.files=[{type:"audio/wav",size:3}];input.onchange();
     assert.deepEqual(draft.list(),[]);
     if(mode==="none")assert.equal(refusal,null);
-    else assert.match(refusal,/visual previews only/);
+    else assert.match(refusal,mode==="documents"?/Visual previews unavailable/:/visual previews only/);
   }
   for(const mime of ["audio/wav","audio/mpeg","audio/mp4","audio/webm","audio/ogg"])
     assert.ok(validMedia(file("saved",mime)));
@@ -273,7 +276,7 @@ test("Shared provides only the two categories with retrievable chat content",asy
   f.read=q=>page([],new URLSearchParams(q).get("category"));
   await f.open();
   const tabs=f.all(".shelf-tab");
-  assert.deepEqual(tabs.map(el=>[el.dataset.category,el.textContent]),[["media","Media"],["links","Links"]]);
+  assert.deepEqual(tabs.map(el=>[el.dataset.category,el.textContent]),[["media","Files & media"],["links","Links"]]);
   for(const [index,key,next] of [[0,"End",1],[1,"Home",0],[0,"ArrowLeft",1],[1,"ArrowRight",0]]){
     let prevented=false;
     tabs[index].onkeydown({key,preventDefault(){prevented=true;}});await tick();
@@ -688,4 +691,14 @@ test("Unchanged Shared Links page creates no detached citation elements",async t
   assert.deepEqual(f.all("a").slice(1),existing.slice(1));
   assert.ok(f.all("a").every(a=>a.rel==="noopener noreferrer"));
   assert.ok(f.calls.every(call=>call.op==="thread_files"));
+});
+
+test("Inert document metadata requires an exact safe filename and digest",async()=>{
+ const {validMedia,isDocument}=await import("../portal/media.js");
+ const file={id:"file",mime:"application/json",size:13,filename:"résumé.json",sha256:"a".repeat(64)};
+ assert.ok(isDocument(file)&&validMedia(file));
+ for(const patch of [{filename:"../a"},{filename:"a/b"},{filename:"a\\b"},{filename:"x\u202ey"},{filename:"."},{filename:""},{filename:"é".repeat(121)},{sha256:"A".repeat(64)},{size:0}]){
+   assert.equal(validMedia({...file,...patch}),false);
+ }
+ assert.equal(isDocument({...file,mime:"image/png"}),false);
 });

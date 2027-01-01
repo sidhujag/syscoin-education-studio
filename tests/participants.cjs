@@ -9627,3 +9627,84 @@ test("Pass593 public Tasks exact selection after reorder "+[width,backward?"back
  if(mode==="contaminated-passage"||mode==="changed-endpoint"){assert.ok(after.collapsed);assert.equal(after.copy,"");}
  else{assert.ok(after.exact&&!after.collapsed);assert.equal(after.copy,before.copy);}
 });
+
+// Peer-shaped passive public Tasks reader controls. Positive keys, fixed
+// authored titles and ordered read-only timestamps; no task operation.
+for(const width of [390,1180])for(const backward of [false,true])
+for(const mode of ["moved peer31","span peer31 to29","search insert33","focused sibling repair","local heading","newer selection",...(width===390?["local Close"]:[])])
+test("Pass593 public Tasks local passage repair "+[width,backward?"backward":"forward",mode].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true,passiveDirectory:["Ana Cruz","Kai Lee"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ const searchMode=mode==="search insert33"||mode==="local Close";
+ await p.evaluate(async ({mode})=>{
+  fixture.info.members[0].id="ana";fixture.info.members[1].id="kai";
+  const row=(id,updated=1800000000)=>({key:"peer:"+id,title:"Public reading "+id,updated,state:"open",workers:[],links:[]});
+  fixture.info.tasks=mode==="search insert33"?[row(32,1800000002),row(31)]:[34,33,32,31,30,29].map(id=>row(id));
+  if(mode==="focused sibling repair")Object.assign(fixture.info.tasks[0],{state:"working",workers:["ana"]});
+  delete fixture.info.before;fixture.pages=null;await home.refresh();fixture.calls.length=0;
+ },{mode});
+ const search=p.getByRole("searchbox");
+ if(searchMode){await search.focus();await p.keyboard.insertText("Public reading");}
+ else await p.locator('[data-anchor="tasks"]').press("Enter");
+ const pane=p.locator(searchMode?".ph-list":".ph-main .ph-content"),row=id=>pane.locator('[data-anchor="task:peer:'+id+'"]');await row(31).waitFor();
+ const expected=mode==="search insert33"?[32,31]:[34,33,32,31,30,29],rows=pane.locator(":scope > button.ph-task");
+ assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>Number(e.dataset.anchor.slice(10)))),expected);
+ const focusTarget=mode==="search insert33"?search:mode==="local Close"?p.getByRole("button",{name:"Back to workspace",exact:true}):
+  mode==="local heading"?p.locator(".ph-main #ph-current"):row(34);
+ if(mode==="local heading")await focusTarget.evaluate(e=>e.tabIndex=-1);
+ await focusTarget.focus();if(mode==="search insert33"){
+  await search.evaluate(e=>e.setSelectionRange(2,5,"backward"));
+  assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Public reading",2,5,"backward"]);
+ }
+ const exactFocus=await focusTarget.elementHandle();assert.ok(exactFocus&&await exactFocus.evaluate(e=>e===document.activeElement));
+ const [a,b]=mode==="span peer31 to29"?[31,29]:["search insert33","focused sibling repair"].includes(mode)?[32,31]:[31,31];
+ const select=async(a,b)=>pane.evaluate((el,{a,b,backward,searchMode})=>{
+  const find=id=>el.querySelector('[data-anchor="task:peer:'+id+'"]'),first=find(a),last=find(b),start=first.querySelector("strong").firstChild,end=last.querySelector("strong").firstChild,s=getSelection();
+  if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+  const input=document.querySelector('.ph-sidebar input[type="search"]');
+  window.pass593LocalPassage={el,first,last,start,end,anchor:s.anchorNode,a:s.anchorOffset,focus:s.focusNode,f:s.focusOffset,copy:s.toString()};
+  return {copy:s.toString(),exact:s.anchorNode===(backward?end:start)&&s.focusNode===(backward?start:end),offsets:[s.anchorOffset,s.focusOffset],
+   collapsed:s.isCollapsed,range:s.rangeCount,active:document.activeElement?.dataset.anchor||document.activeElement?.id||document.activeElement?.getAttribute("aria-label"),
+   caret:searchMode&&input?[input.value,input.selectionStart,input.selectionEnd,input.selectionDirection]:null};
+ },{a,b,backward,searchMode});
+ let before=await select(a,b);assert.ok(before.copy&&before.exact&&before.range===1&&!before.collapsed,JSON.stringify(before));
+ assert.ok(await exactFocus.evaluate(e=>e===document.activeElement));
+ if(mode==="search insert33"){
+  // Creating a native document Range can itself collapse an input range.
+  // Preserve the actual post-Range caret through the accepted read instead.
+  assert.equal(before.caret?.[0],"Public reading");
+  assert.ok(Number.isInteger(before.caret[1])&&Number.isInteger(before.caret[2])&&before.caret[1]>=0&&before.caret[2]>=before.caret[1]&&before.caret[2]<=before.caret[0].length&&["forward","backward","none"].includes(before.caret[3]),JSON.stringify(before));
+ }
+ if(mode==="span peer31 to29")assert.ok(before.copy.includes("Public reading 30"),before.copy);
+ let newest=exactFocus;
+ if(mode==="newer selection"){
+  await p.evaluate(()=>{fixture.info.tasks.find(t=>t.key==="peer:31").updated=1800000001;fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));fixture.holdDirectory=true;fixture.pass593Pending=home.refresh();});
+  await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");await row(33).focus();newest=await row(33).elementHandle();before=await select(32,32);
+  assert.ok(before.copy==="Public reading 32"&&before.exact&&!before.collapsed);assert.ok(await newest.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pass593Pending;});
+ }else await p.evaluate(async mode=>{
+  if(mode==="search insert33")fixture.info.tasks.splice(1,0,{key:"peer:33",title:"Public reading 33",updated:1800000001,state:"open",workers:[],links:[]});
+  else if(mode==="focused sibling repair")fixture.info.members[0].name="Ana Reed";
+  else {fixture.info.tasks.find(t=>t.key==="peer:31").updated=1800000001;fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));}
+  await home.refresh();
+ },mode);
+ const after=await pane.evaluate((el,searchMode)=>{const old=pass593LocalPassage,s=getSelection(),input=document.querySelector('.ph-sidebar input[type="search"]');return {
+  order:[...el.querySelectorAll(":scope > button.ph-task")].map(e=>Number(e.dataset.anchor.slice(10))),copy:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,
+  exact:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,
+  rows:old.first.isConnected&&old.last.isConnected,texts:old.start.isConnected&&old.end.isConnected&&old.first.querySelector("strong").firstChild===old.start&&old.last.querySelector("strong").firstChild===old.end,
+  caret:searchMode&&input?[input.value,input.selectionStart,input.selectionEnd,input.selectionDirection]:null,calls:fixture.calls.map(c=>c.op)};},searchMode);
+ const focused=mode==="focused sibling repair"?await row(34).evaluate(e=>e===document.activeElement&&e.textContent.includes("Ana Reed")):await newest.evaluate(e=>e.isConnected&&e===document.activeElement);
+ const oldStill=await exactFocus.evaluate(e=>e.isConnected);console.log("PASS593_TASK_LOCAL_PASSAGE",JSON.stringify({width,backward,mode,before,after,focused,oldStill}));
+ assert.deepEqual(after.order,mode==="search insert33"?[32,33,31]:mode==="focused sibling repair"?expected:[31,34,33,32,30,29]);
+ assert.ok(focused&&after.rows&&after.texts,JSON.stringify({after,focused}));if(mode==="focused sibling repair")assert.ok(!oldStill);
+ assert.deepEqual(after.calls,["channel-list"]);await noParticipantWrites(p);
+ if(mode==="search insert33"){
+  assert.deepEqual(after.caret.slice(0,3),before.caret.slice(0,3));
+  // A collapsed native caret has no selected direction. Clearing a backward
+  // document Range can canonicalize that caret to forward; preserve the
+  // actual endpoints and require exact direction for a real input range.
+  if(before.caret[1]!==before.caret[2])assert.equal(after.caret[3],before.caret[3]);
+  else assert.equal(after.caret[1],after.caret[2]);
+ }
+ if(["span peer31 to29","search insert33"].includes(mode))assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
+ else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
+});

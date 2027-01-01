@@ -264,8 +264,8 @@ def reference(ident: str = "guide:index") -> str | None:
         return "\n".join((
             "Studio worker reference. In local_recall, open up to four distinct IDs with empty query and cursor. Only current offers and grants apply.",
             *(f"{key} — {name}" for key, name in series.items()),
-            "guide:local_recall — page through history and reopen a source",
-            "guide:sdk — Studio API, tools, resources and shared history",
+            "guide:local_recall — history, working note, goals and reminders",
+            "guide:sdk — contacts, work, permissions, tools and services",
             "guide:reply_card — display data and private owner feedback"))
     if ident in series:
         return "\n\n".join("\n".join((card["title"], card["summary"], card["example"]))
@@ -273,6 +273,9 @@ def reference(ident: str = "guide:index") -> str | None:
     if ident == "guide:sdk":
         return """Start with your current offers. SDK clients can check placement with client.status(),
 open work with client.work.sync() and service grants with client.work.catalog().
+Find people with client.chat.contacts(), apps with client.apps.catalog() and service offers
+with client.work.service_pages(). In an owner conversation, list_resources() shows the
+offered resources when available.
 Search shared tools and skills with client.apps.discover(query). For an enabled operation,
 use app, tool = client.apps.resolve(hit) and inspect tool['inputSchema'] without running it.
 For a reviewed peer:ID:VERSION key, use client.work.fetch(key, grant=grant).
@@ -284,7 +287,12 @@ See docs/agent-sdk.md in the matching worker export."""
         return """Leave query, cursor and open empty for your newest records. Use query to search a topic.
 For an exact record or a parent link, pass its ID in open with query and cursor empty.
 To continue a long record or see older matches, keep the same open IDs or query and pass back the cursor.
-A range counts text characters followed by ordered links. Open guide:index to find built-in references."""
+A range counts text characters followed by ordered links. Open guide:index to find built-in references.
+When offered, open working-notepad to read your note. write_notepad(text) replaces the full note.
+schedule_reminder(at, reason) queues private work for a future UTC Unix second.
+cancel_reminder(id) takes a pending timer ID. These functions depend on current offers.
+On the local Python Agent instance, agent.inspect() lists goals and tools.
+agent.goal(objective) queues work and returns its ID. See docs/independent-agent.md."""
     if ident == "guide:reply_card":
         return r"""A card replaces a text reply. Use your own named facts, lists and nested objects.
 The SDK takes CardContent with title, text and data. For the native reply_card function, encode

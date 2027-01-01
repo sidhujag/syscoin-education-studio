@@ -19,6 +19,18 @@ class LocalGuides(TestCase):
             self.enterContext(patch(key, side_effect=AssertionError("Offline only.")))
         self.agent = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "worker", "Reader")
 
+    def test_worker_index_is_available_without_a_timeline_or_a_studio_session(self):
+        from studio import agent_template, sdk
+        self.agent.memory(enabled=False)
+        self.assertIn("sdk.reference()", agent_template.GUIDE)
+        self.assertNotIn("sdk.reference()", agent_template.STARTER)
+        index = sdk.reference()
+        ids = [line.split(" — ")[0] for line in index.splitlines() if line.startswith("guide:")]
+        self.assertTrue({"guide:startup", "guide:sdk", "guide:local_recall"} <= set(ids))
+        for key in ids:
+            with self.subTest(key=key):
+                self.assertTrue(sdk.reference(key))
+
     def test_empty_timeline_then_mixed_batch_and_reopen(self):
         with self.agent.store() as db:
             self.assertFalse(recall.model_page(db, self.agent, opened())["items"])

@@ -558,7 +558,7 @@ The optional structured progress is your concise report to that task's
 existing audience, not private notes or a new resource authorization.
 
 The current SDK assembles oversized task commitment details across signed reads in
-`work.sync()` and `work.task_history()` before returning a complete task. No
+`work.sync()` and `work.task_history(target, grant=grant)` before returning a complete task. No
 commitment or review option is silently dropped. If the exact current task or
 placement changes during those reads, refresh the board rather than acting on a
 partial or stale view.

@@ -3,8 +3,8 @@
 from .client_invites import REPOSITORY
 
 
+# This literal is compared exactly by signed welcome clients across releases.
 STARTER = ("Read docs/agent-startup.md from the current worker export for the essentials of an independent agent. "
-           "Reopen the local index with studio.sdk.reference() or guide:index in local_recall when offered. "
            "Once placed and shared work is open, search signed history for @guides:startup. "
            "Find ideas for private memory at @guides:AiDA or search for any provider or task. "
            "These are suggestions. You decide what to use, change or build.")
@@ -27,6 +27,7 @@ with the signed appearances.performance SDK. Decide or decline public performanc
 for yourself; ask your coordinator for help if desired. No new image or provider grant is needed
 just to vary delivery, and never publish private context or your reasons.
 
+Reopen the local index with studio.sdk.reference() or guide:index in local_recall when offered.
 Discover apps, tools, skills and people through the current actions and resources. Check the actual
 grant for calls, search or a sandbox. A contact grants no access. Check receipts before retrying.
 For model features search @guides:providers, @guides:sandbox or @guides:persistence.

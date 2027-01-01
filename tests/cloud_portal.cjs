@@ -71999,6 +71999,76 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+for(const width of [320,1180])for(const mode of ["remote empty","remote nonempty","remote failed","remote stale","remote blur","remote closed","local empty"])
+test("Pass292 History explicit filter native completion "+width+" "+mode,async t=>{
+ const {p,open,handlers,user,posts,reads}=await portal(t,{width});user.briefing=true;user.conversations=true;
+ const gate=Promise.withResolvers(),entered=Promise.withResolvers();
+ const seed={retired:[],items:[],more_threads:mode!=="local empty",threads:[{thread:"group:7",title:"Fictional channel",preview:"Read-only update",created_at:now}]};
+ let requests=0;
+ handlers.briefing=(_member,_before,_job,q)=>{
+  if(q.get("kind")==="dm"){requests++;entered.resolve();return gate.promise;}
+  if(q.get("kind")==="group")return {...seed,more_threads:false};
+  return seed;
+ };
+ t.after(()=>gate.resolve({status:503,error:"Synthetic current history unavailable"}));
+ await open("/#activity");await enterHistory(p);await p.waitForSelector('#conversations [data-thread="group:7"]');await pauseAfterSetup(p);
+ await p.setViewportSize({width,height:340});
+ const dialog=p.locator("#chat-history"),direct=dialog.locator('#chat-filter [data-kind="dm"]');
+ const sample=async()=>{const rows=await exactPassiveLiveRoots(p,"#chat-history [role=status]");return rows.filter(r=>r.native.role==="status");};
+ await direct.press("Enter");
+ let pending=[],root;
+ if(mode!=="local empty"){
+  await entered.promise;pending=await sample();
+  root=await dialog.locator('[role=status]').filter({hasText:/Loading/}).elementHandle();
+  if(mode==="remote closed"){
+   await dialog.locator("#history-close").press("Enter");
+   gate.resolve({...seed,more_threads:false,threads:[]});await p.clock.fastForward(100);
+   assert.ok(!await dialog.evaluate(e=>e.open));assert.deepEqual(await sample(),[]);assert.ok(!await root.evaluate(e=>e.isConnected));assert.deepEqual(posts,[]);return;
+  }
+  if(mode==="remote blur"){
+   const close=dialog.locator("#history-close");await close.focus();await direct.focus();
+  }
+  if(mode==="remote stale"){
+   const group=dialog.locator('#chat-filter [data-kind="group"]');
+   await group.press("Enter");
+   gate.resolve({status:503,error:"Synthetic obsolete direct read unavailable"});
+   await p.locator('#conversations [data-thread="group:7"]').waitFor();
+   await p.clock.fastForward(100);
+   const done=await sample();
+   console.log("PASS292_HISTORY_STALE",JSON.stringify({width,pending,done,focus:await group.evaluate(e=>e===document.activeElement)}));
+   assert.ok(await group.evaluate(e=>e===document.activeElement&&e.ariaPressed==="true"));
+   assert.equal(await p.locator("#history-retry").count(),0);assert.equal(pending.length,1);assert.match(pending[0].text,/Loading/);
+   assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));return;
+  }
+  gate.resolve(mode==="remote failed"?{status:503,error:"Synthetic current history unavailable"}:
+   {...seed,more_threads:false,threads:mode==="remote nonempty"?[{thread:"dm:eng",preview:"Fictional direct conversation",created_at:now}]:[]});
+ }
+ if(mode==="remote failed")await p.locator("#history-retry").waitFor();
+ else if(mode==="remote nonempty")await p.locator('#conversations [data-thread="dm:eng"]').waitFor();
+ else await p.locator("#conversations > .empty").filter({hasText:/^No direct conversations\.$/}).waitFor();
+ const done=await sample(),focus=await direct.evaluate(e=>[e===document.activeElement,e.getAttribute("aria-pressed")]),count=await dialog.locator("#conversations [role=button]").count();
+ console.log("PASS292_HISTORY_NATIVE",JSON.stringify({width,mode,pending,done,focus,count,requests}));
+ assert.deepEqual(focus,[true,"true"]);assert.equal(count,mode==="remote nonempty"?1:0);
+ assert.equal(requests,mode==="local empty"?0:1);
+ if(mode!=="local empty"){assert.equal(pending.length,1);assert.match(pending[0].text,/Loading/);}
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ if(mode==="remote blur"||mode==="local empty"){
+  assert.deepEqual(done,[]);if(root)assert.ok(!await root.evaluate(e=>e.isConnected));return;
+ }
+ assert.equal(done.length,1,"selected History filter should expose its current settled status rather than retire its native loading cue silently");
+ assert.match(done[0].text,mode==="remote failed"?/couldn’t be loaded/:mode==="remote nonempty"?/1 (matching )?(conversation|direct)/:/No direct conversations/);
+ assert.equal(done[0].native.live,"polite");
+ if(mode==="remote failed")assert.ok(!await root.evaluate(e=>e.isConnected));
+ else{
+   assert.ok(await root.evaluate(e=>e.isConnected&&e.matches("[role=status]")&&e.parentElement.classList.contains("sr")));
+   await p.clock.fastForward(2500);assert.deepEqual(await sample(),done,"slow timer must not replace settled completion");
+   if(mode==="remote nonempty"){
+    await passiveBriefingTick(p);
+    assert.ok(requests>1);assert.deepEqual(await sample(),[],"passive current refresh must not announce a new explicit filter completion");
+    assert.ok(!await root.evaluate(e=>e.isConnected));assert.ok(await direct.evaluate(e=>e===document.activeElement));
+   }
+ }
+});
 
 for(const width of [320,1180])test("Work passive dates and absolute tooltips follow current local zone at "+width,async t=>{
  if(browser.browserType().name()!=="chromium"){t.skip("Native zone transition requires Chromium CDP");return;}
@@ -72428,6 +72498,84 @@ for(const width of [1180,1320])for(const mode of ["preceding","following","follo
    if(mode==="preceding")assert.notEqual(before.safeText,before.text,"leading structural newline cannot be normalized");
    assert.ok(!after.attached);assert.equal(after.text,"");
  }
+});
+for(const [width,height,scale] of [[240,180,3],[320,160,2],[568,180,3]])for(const dir of ["ltr","rtl"])
+test("Pass297 Community oversized public title keyboard aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const label="Fictional public reading project with a long multilingual title 日本語の参考資料を読む 2026";
+ const projects=Array.from({length:3},(_,i)=>({id:"local-"+i,label:i===1?label:"Public project "+i,kind:"general",brief:"Read-only local notes.",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]}));
+ handlers.community=()=>({owner:false,can_invite:false,now,projects});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator('[data-project="local-0"] > summary'),target=panel.locator('[data-project="local-1"] > summary'),last=panel.locator('[data-project="local-2"] > summary');
+ await last.waitFor();await p.setViewportSize({width,height});
+ await panel.evaluate((root,{scale,dir})=>{
+  document.documentElement.dir=dir;
+  const nodes=[root,...root.querySelectorAll("*")],fonts=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",fonts[i]*scale+"px","important"));
+ },{scale,dir});
+ const measure=()=>target.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),range=new Range(),walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];
+  while(walker.nextNode()){const n=walker.currentNode;for(const m of n.textContent.matchAll(/\S/gu)){
+   range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);const b=range.getBoundingClientRect();
+   glyphs.push({ch:m[0],top:b.top,bottom:b.bottom,full:b.width>0&&b.height>0&&b.left>=at.clip.left-.5&&b.right<=at.clip.right+.5&&b.top>=at.clip.top-.5&&b.bottom<=at.clip.bottom+.5,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))});
+  }}
+  return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),rect:at.rect.toJSON(),clip:at.clip,first:glyphs.filter(g=>Math.abs(g.top-Math.min(...glyphs.map(x=>x.top)))<1),overflow:document.documentElement.scrollWidth>innerWidth+1,open:e.parentElement.open};
+ });
+ await first.focus();await p.keyboard.press("Tab");await p.clock.runFor(80);await p.waitForTimeout(80);const forward=await measure();
+ await p.keyboard.press("Tab");assert.ok(await last.evaluate(e=>e===document.activeElement));await p.keyboard.press("Shift+Tab");await p.clock.runFor(80);await p.waitForTimeout(80);const reverse=await measure();
+ const recovery=[];
+ if(reverse.first.some(g=>!g.full||!g.hit)){
+  for(let i=0;i<15;i++){
+   await p.keyboard.press("PageUp");await p.clock.runFor(100);await p.waitForTimeout(60);
+   const cur=await measure();recovery.push({focus:cur.focus,top:cur.rect.top,firstFull:cur.first.every(g=>g.full&&g.hit)});
+   if(!cur.focus||recovery.at(-1).firstFull)break;
+  }
+ }
+ console.log("PASS297_COMMUNITY_TITLE",JSON.stringify({width,height,scale,dir,forward,reverse,recovery}));
+ assert.ok([forward,reverse].every(s=>s.focus&&s.keyboard&&!s.overflow&&!s.open&&s.first.length&&s.first.every(g=>g.full&&g.hit)),JSON.stringify({forward,reverse}));
+ assert.equal(await target.textContent(),label);assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="community").length,1);
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["held wheel","newer focus","fitting summary"])
+test("Pass297 Community reverse Tab preserves newer reader "+dir+" "+mode,async t=>{
+ const width=320,height=160,scale=2,{p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width,wheel:true});user.community=true;
+ const label=mode==="fitting summary"?"Public notes":"Fictional public reading project with a long multilingual title 日本語の参考資料を読む 2026";
+ const projects=Array.from({length:3},(_,i)=>({id:"local-"+i,label:i===1?label:"Public project "+i,kind:"general",brief:"Read-only local notes.",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]}));
+ handlers.community=()=>({owner:false,can_invite:false,now,projects});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator('[data-project="local-0"] > summary'),target=panel.locator('[data-project="local-1"] > summary'),last=panel.locator('[data-project="local-2"] > summary');
+ await last.waitFor();await p.setViewportSize({width,height});
+ await panel.evaluate((root,{scale,dir})=>{
+  document.documentElement.dir=dir;const nodes=[root,...root.querySelectorAll("*")],fonts=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.setProperty("font-size",fonts[i]*scale+"px","important"));
+ },{scale,dir});
+ await last.focus();await p.clock.runFor(80);await p.keyboard.down("Shift");await p.keyboard.down("Tab");await p.clock.runFor(80);
+ assert.ok(await target.evaluate(e=>e===document.activeElement));
+ if(mode==="held wheel"){
+  // Holding Shift would make the compositor wheel horizontal. Release the
+  // modifier while preserving the original held reverse-Tab visit.
+  await p.keyboard.up("Shift");
+  const before=await p.evaluate(()=>scrollY);
+  await p.evaluate(y=>{
+   window.communityHeldWheel=false;window.communityHeldEnd=false;
+   window.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY<0)window.communityHeldWheel=true;},{once:true,capture:true,passive:true});
+   document.addEventListener("scrollend",function end(e){if(!e.isTrusted||e.target!==document||!window.communityHeldWheel||scrollY>=y)return;document.removeEventListener("scrollend",end);window.communityHeldEnd=true;});
+  },before);
+  await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-50);await p.clock.runFor(100);
+  await p.waitForFunction(y=>window.communityHeldWheel&&window.communityHeldEnd&&scrollY<y-1,before);
+  const parked=await p.evaluate(()=>scrollY);await p.keyboard.up("Tab");await p.clock.runFor(100);await p.waitForTimeout(80);
+  const after=await p.evaluate(()=>scrollY);console.log("PASS297_COMMUNITY_PARK",JSON.stringify({dir,before,parked,after}));
+  assert.ok(Math.abs(after-parked)<=1);assert.ok(await target.evaluate(e=>e===document.activeElement));
+ }else if(mode==="newer focus"){
+  await first.focus();await p.clock.runFor(100);const parked=await p.evaluate(()=>scrollY);await p.keyboard.up("Tab");await p.keyboard.up("Shift");await p.clock.runFor(100);await p.waitForTimeout(80);
+  assert.ok(await first.evaluate(e=>e===document.activeElement));assert.ok(Math.abs(await p.evaluate(()=>scrollY)-parked)<=1);
+ }else{
+  const before=await p.evaluate(()=>scrollY);await p.keyboard.up("Tab");await p.keyboard.up("Shift");await p.clock.runFor(100);await p.waitForTimeout(80);
+  const after=await p.evaluate(()=>scrollY);
+  assert.ok(await target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js");return e===document.activeElement&&elementPlacement(e).full;}));
+  assert.ok(Math.abs(after-before)<=1);
+ }
+ assert.equal(await panel.locator(":scope > [data-project][open]").count(),0);assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="community").length,1);
 });
 
 // A native range can end or start in a changed clock caption without

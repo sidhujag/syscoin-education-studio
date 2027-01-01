@@ -129,14 +129,6 @@ progress::-moz-progress-bar{background:currentColor}
 "use strict";
 const get = id => document.getElementById(id);
 const version = "2026-01-26";
-// Keep the cursor in the same step when the host changes from a dialog to a panel.
-let lastField;
-document.addEventListener("focusin", event => {
-  lastField = event.target.matches("input") ? event.target : null;
-});
-addEventListener("focus", () => {
-  if (document.activeElement === document.body) lastField?.focus({preventScroll:true});
-});
 const kg = grams => grams / 1000 + " kg";
 let origin = "*", sequence = 1, timer, pending = null, ready = false, canCall = false, edited = false;
 const send = message => parent.postMessage({jsonrpc:"2.0", ...message}, origin);

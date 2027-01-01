@@ -4,7 +4,8 @@
 <meta name="referrer" content="no-referrer">
 <title>Studio app viewer</title>
 <style>
-  iframe[hidden]{display:none}
+  iframe[hidden]{display:block;visibility:hidden;pointer-events:none}
+  [role=status]{position:absolute;inset:0;padding:12px;color:#bcd1c9;background:#101916;font:14px system-ui}
   html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}
 </style>
 <body>
@@ -19,8 +20,43 @@ if(window.origin==="null"&&parent!==window){
   // iframe alone does not prevent its descendants taking keyboard focus.
   function followVisibility(paused){
     const root=document.documentElement;
-    let held=false;
+    let held=false,candidate,pending=0,entry;
+    document.addEventListener("focusout",e=>{
+      if(held||e.relatedTarget)return;
+      const exit=candidate={control:e.target};
+      // If focusout finished inside the still-focused document, the field
+      // was left before any dock change. During native focus transfer a
+      // microtask can also run mid-dispatch, before the window loses focus.
+      queueMicrotask(()=>{
+        if(candidate===exit&&!exit.away&&e.eventPhase===Event.NONE&&document.hasFocus())candidate=null;
+      });
+      ++pending;
+      parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-departed"},"*");
+    },true);
+    document.addEventListener("focusin",()=>{candidate=null;},true);
+    // A completed click on the app background ends the previous edit,
+    // even if a resize overtakes the relay's reply to focusout.
+    document.addEventListener("click",e=>{
+      if(e.isTrusted&&document.hasFocus()&&document.activeElement===document.body)candidate=null;
+    },true);
+    addEventListener("blur",()=>{
+      // A return to the frame background followed by another departure
+      // must not bring a previously abandoned control back.
+      if(candidate?.away)candidate=null;
+      else if(candidate)candidate.away=true;
+    });
+    function restore(){
+      if(!candidate?.authorized||!candidate.away||!document.hasFocus())return;
+      const {control}=candidate;
+      candidate=null;
+      if(control.isConnected&&document.activeElement===document.body)
+        control.focus({preventScroll:true});
+    }
+    addEventListener("focus",restore);
     function apply(hidden){
+      // A temporary pause must not lose the control that left with the frame.
+      // It still needs a fresh return to this document before it can resume.
+      if(candidate)candidate.authorized=false;
       if(hidden===held||hidden&&(root.inert||root.hidden))return;
       // The relay and its child resume on different event loops. Expose
       // the form only when its fields can take the next edit.
@@ -30,12 +66,53 @@ if(window.origin==="null"&&parent!==window){
     }
     apply(paused);
     addEventListener("message",e=>{
-      if(e.source===parent&&e.origin==="null"&&!e.ports.length&&
-         e.data?.jsonrpc==="2.0"&&e.data.method==="ui/notifications/sandbox-visibility")
-        apply(e.data.params?.paused===true);
+      if(e.source!==parent||e.origin!=="null"||e.ports.length||e.data?.jsonrpc!=="2.0")return;
+      const {method,params}=e.data;
+      // An earlier reset must leave a new departure awaiting its own reply.
+      if(method==="ui/notifications/sandbox-focus-reset"){
+        entry=null;
+        // Canceling a return leaves the last edit available on the next
+        // explicit return. Direct entry starts a new choice instead.
+        if(params?.entry&&candidate)candidate.authorized=false;
+        else if(candidate?.leftFrame)candidate=null;
+      }
+      if(method==="ui/notifications/sandbox-visibility"){
+        apply(params?.paused===true);
+        entry=!held&&params?.entry;
+      }
+      if(method==="ui/notifications/sandbox-departed"&&pending){
+        if(--pending===0&&candidate)candidate.leftFrame=params?.leftFrame===true;
+      }
+      // Let the relay give this window focus only after it can accept
+      // the edit and the preceding field departure has been classified.
+      if(entry&&!pending){
+        if(candidate?.leftFrame)candidate.authorized=true;
+        parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-resumed",params:{entry}},"*");
+        entry=null;
+      }
+      if(method==="ui/notifications/sandbox-focus"&&!held){
+        entry=null;
+        if(candidate?.leftFrame){candidate.authorized=true;restore();}
+      }
     });
   }
-  let view;
+  const progress=document.createElement("div");
+  progress.setAttribute("role","status");
+  progress.hidden=true;
+  progress.textContent="Returning to app…";
+  document.body.append(progress);
+  let view,sequence=0,entry;
+  function finishEntry(){
+    if(!entry)return;
+    entry=null;
+    progress.hidden=true;
+    pause(false);
+  }
+  addEventListener("blur",()=>{
+    if(!entry)return;
+    view.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus-reset",params:{entry}},"*");
+    finishEntry();
+  });
   function pause(paused){
     view.inert=paused;
     view.hidden=paused;
@@ -46,10 +123,22 @@ if(window.origin==="null"&&parent!==window){
     const reserved=typeof packet.method==="string"&&packet.method.startsWith("ui/notifications/sandbox-");
     if(e.source===parent&&e.origin===host){
       if(view&&packet.method==="ui/notifications/sandbox-visibility"){
-        pause(packet.params?.paused===true);
-        view.contentWindow.postMessage(packet,"*");
+        const paused=packet.params?.paused===true;
+        entry=packet.params?.enter===true&&!paused&&document.hasFocus()?++sequence:null;
+        // Keep the form out of sight and tab order until its controls can
+        // receive input. A newer visibility change replaces this return.
+        progress.hidden=!entry;
+        pause(paused||!!entry);
+        view.contentWindow.postMessage(entry?{...packet,params:{paused:false,entry}}:packet,"*");
       }
-      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus())view.contentWindow.focus();
+      if(packet.method==="ui/notifications/sandbox-focus-reset")finishEntry();
+      // A dock change that retained this return still waits for readiness.
+      if(view&&!entry&&packet.method==="ui/notifications/sandbox-focus"){
+        if(!view.inert&&document.hasFocus()){
+          view.contentWindow.focus();
+          view.contentWindow.postMessage(packet,"*");
+        }
+      }
       if(!view&&packet.method===load&&typeof packet.params?.html==="string"){
         view=document.createElement("iframe");
         view.title="Interactive app";
@@ -59,9 +148,23 @@ if(window.origin==="null"&&parent!==window){
         pause(packet.params.paused===true);
         view.srcdoc=packet.params.html+"<script>("+followVisibility+")("+view.inert+")<\/script>";
         document.body.append(view);
-      }else if(view&&!reserved)view.contentWindow.postMessage(packet,"*");
-    }else if(view&&e.source===view.contentWindow&&e.origin==="null"&&!reserved){
-      parent.postMessage(packet,host);
+      }else if(view&&(!reserved||packet.method==="ui/notifications/sandbox-focus-reset"))
+        view.contentWindow.postMessage(packet,"*");
+    }else if(view&&e.source===view.contentWindow&&e.origin==="null"){
+      if(!reserved)parent.postMessage(packet,host);
+      else if(packet.method==="ui/notifications/sandbox-resumed"&&entry&&packet.params?.entry===entry){
+        // Only a still-current host return can enter the app. The reply
+        // cannot initiate focus, and an intervening choice wins.
+        finishEntry();
+        if(document.hasFocus()&&document.activeElement!==view)view.contentWindow.focus();
+      }
+      else if(packet.method==="ui/notifications/sandbox-departed"){
+        // Blurring a field within the app leaves the iframe active. Moving
+        // focus out of the frame clears it. Compare here, without ordering
+        // messages from two independent windows. Only the host can restore.
+        const leftFrame=document.activeElement!==view;
+        view.contentWindow.postMessage({jsonrpc:"2.0",method:packet.method,params:{leftFrame}},"*");
+      }
     }
   });
   parent.postMessage({jsonrpc:"2.0",method:ready,params:{}},host);

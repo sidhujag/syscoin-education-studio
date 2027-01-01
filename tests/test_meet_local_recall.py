@@ -714,6 +714,30 @@ class Recall(TestCase):
         self.assertIsNotNone(final_reads[0][2])
         self.assertIs(final_reads[0][2],final_reads[1][2])
 
+    def test_notepad_pages_must_come_from_one_edit(self):
+        from studio import agent_notepad as pad
+
+        body="界"*4000
+        def save(text):
+            with self.agent.store(write=True) as db:
+                pad.write(db,self.agent.actor,dict(text=text),now=100)
+        def read(cursor=""):
+            return self.grant.local_recall(json.dumps(dict(query="",cursor=cursor,open=[pad.ID])))["result"]
+        with self.agent.store(write=True) as db:
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                VALUES(?,'call','live','private',100,'completed')""",(self.agent.actor,))
+        self.enterContext(patch.object(agent_live,"_row",return_value=dict(request="call",state="open",session="fixture")))
+        save(body)
+        first=read()
+        save("Temporary")
+        save(body)
+        read(first["cursor"])
+        self.assertIn("error",self.grant.local_notepad("stale",'{"text":"Stale replacement"}')["result"])
+        fresh=read()
+        last=read(fresh["cursor"])
+        self.assertEqual(fresh["items"][0]["text"]+last["items"][0]["text"],body)
+        self.assertTrue(self.grant.local_notepad("replace",'{"text":"New decision"}')["result"]["updated"])
+
     def test_notepad_edit_waits_for_the_delivered_last_page(self):
         from studio import agent_notepad as pad
 

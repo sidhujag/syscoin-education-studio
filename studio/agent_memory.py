@@ -37,8 +37,8 @@ def _present(db):
 def _install(db):
     db.execute("""CREATE TABLE agent_mind(
         id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER, profile TEXT, core TEXT,
-        owner TEXT, revision INTEGER)""")
-    db.execute("INSERT INTO agent_mind VALUES(1,0,'','[]','',0)")
+        owner TEXT, revision INTEGER, note_revision INTEGER NOT NULL)""")
+    db.execute("INSERT INTO agent_mind VALUES(1,0,'','[]','',0,0)")
     db.execute("""CREATE TABLE agent_insights(
         id TEXT PRIMARY KEY, scope TEXT, topic TEXT, insight TEXT, summary TEXT,
         importance INTEGER, created INTEGER, last_used INTEGER, uses INTEGER, stage INTEGER,

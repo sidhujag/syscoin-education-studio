@@ -8,6 +8,7 @@ ID = "working-notepad"
 NAME = "write_notepad"
 MAX_BYTES = 12000
 _UNSET = object()
+INITIAL = digest([0, None])
 GUIDE = (
     "Private working note (12,000 UTF-8 bytes). When offered, read with "
     "local_recall(query='',cursor='',open=['working-notepad']); continue its cursor if needed. "
@@ -50,7 +51,7 @@ def write(db, actor, value, *, now, expected=_UNSET):
             or db.execute("""SELECT 1 FROM goals g WHERE g.state NOT IN ('completed','failed')
                 AND EXISTS(SELECT 1 FROM json_each(g.memories) WHERE value=?) LIMIT 1""", (ID,)).fetchone()):
         raise ValueError("The working note is an explicitly bound source.")
-    if expected is not _UNSET and expected != _stamp(old):
+    if expected is not _UNSET and expected != _stamp(db,old):
         raise Changed("The working note changed. Read it again before editing.")
     if old and old["text"] == body:
         return {"id": ID, "updated": False}
@@ -67,15 +68,21 @@ def write(db, actor, value, *, now, expected=_UNSET):
         db.execute("DELETE FROM memories WHERE id=?", (ID,))
     else:
         return {"id": ID, "updated": False}
+    # A later clear or exact restoration is still a new edit. Keep the
+    # counter beside the pad, without invalidating unrelated private work.
+    db.execute("UPDATE agent_mind SET note_revision=note_revision+1")
     return {"id": ID, "updated": True}
 
 
-def _stamp(row):
-    return digest(list(row)) if row else None
+def _stamp(db,row):
+    revision=db.execute("SELECT note_revision FROM agent_mind").fetchone()[0]
+    return digest([revision,list(row) if row else None])
 
 
-def stamp(db):
-    return _stamp(db.execute("SELECT text,provenance FROM memories WHERE id=?",(ID,)).fetchone())
+def stamp(db,*,empty_only=False):
+    row=db.execute("SELECT text,provenance FROM memories WHERE id=?",(ID,)).fetchone()
+    if not (empty_only and row):
+        return _stamp(db,row)
 
 
 def stage_edit(db,actor,request,call,*,at,before):

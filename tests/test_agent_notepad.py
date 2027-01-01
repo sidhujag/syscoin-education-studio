@@ -196,14 +196,25 @@ class Notepad(TestCase):
 
         self.assertIn("error",edit("unseen","Blind replacement"))
         self.assertEqual(read()[0]["text"],"Original")
+        for during in ("Temporary",""):
+            with self.subTest(during=during):
+                self.write(during)
+                self.write("Original")  # Same text, provenance and second.
+                self.assertIn("error",edit("stale-restore-"+str(bool(during)),"Stale replacement"))
+                self.assertEqual(read()[0]["text"],"Original")
         self.write("Concurrent edit")
         unrelated=self.agent.remember("Keep this other memory.")
         grant.local_recall(json.dumps(dict(query="",cursor="",open=[unrelated])))
         self.assertIn("error",edit("stale","Stale replacement"))
         self.assertIn("error",edit("clear",""))
         self.assertEqual(read()[0]["text"],"Concurrent edit")
+        self.assertFalse(self.write("Concurrent edit")["updated"])
         self.assertTrue(edit("replace","Deliberate replacement")["updated"])
         self.assertTrue(edit("delete","")["updated"])
+        self.assertEqual(read(),[])
+        self.write("Short lived")
+        self.write("")
+        self.assertIn("error",edit("stale-empty","Stale creation"))
         self.assertEqual(read(),[])
         self.write("Newly created")
         self.assertIn("error",edit("stale-create","Other creation"))
@@ -213,19 +224,21 @@ class Notepad(TestCase):
 
     def test_edit_during_inference_survives_ordinary_and_staged_writes(self):
         def response(*args,**kwargs):
-            self.write("Concurrent edit")
+            for body in changes:
+                self.write(body)
             call=dict(id="edit",name=agent_notepad.NAME,arguments=dict(text="Stale replacement"))
             return agent_models.NativeTurn("Independent answer.",call),(30,8)
 
         with patch.object(agent_models,"complete",side_effect=response):
-            for staged in (False,True):
-                with self.subTest(staged=staged):
-                    self.write("Original")
-                    loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0)
-                    goal=self.agent.goal("Do independent work",loop=loop if staged else None)
-                    result=self.agent.run(goal=goal,steps=3) if staged else self.agent.run(goal=goal,route=ROUTE)
-                    self.assertEqual(result["state"],"completed")
-                    self.assertEqual(self.page()["items"][0]["text"],"Concurrent edit")
+            for changes in (("Concurrent edit",),("Temporary","Original"),("","Original")):
+                for staged in (False,True):
+                    with self.subTest(staged=staged,changes=changes):
+                        self.write("Original")
+                        loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0)
+                        goal=self.agent.goal("Do independent work",loop=loop if staged else None)
+                        result=self.agent.run(goal=goal,steps=3) if staged else self.agent.run(goal=goal,route=ROUTE)
+                        self.assertEqual(result["state"],"completed")
+                        self.assertEqual(self.page()["items"][0]["text"],changes[-1])
         self.assertFalse([r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME])
 
     def test_note_only_is_not_completed_work_and_invalid_note_does_not_cancel_words(self):

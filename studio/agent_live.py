@@ -545,16 +545,19 @@ class Grant:
             observed=None
             item=next((r for r in result["items"] if r["id"]==agent_notepad.ID and r["source"]=="note"),None)
             if item:
+                version=agent_notepad.stamp(db)
                 page=item.get("range")
+                note=_call_note(self)
                 if not item.get("excerpt"):
-                    observed=dict(version=agent_notepad.stamp(db),cursor=None)
-                elif page and (not page[0] or selector["cursor"]==_call_note(self).get("cursor")):
+                    observed=dict(version=version,cursor=None)
+                elif page and (not page[0] or (selector["cursor"]==note.get("cursor") and version==note.get("reading"))):
                     if page[1]<page[2]:
-                        observed=dict(cursor=result["cursor"])
+                        observed=dict(cursor=result["cursor"],reading=version)
                     else:
-                        observed=dict(version=agent_notepad.stamp(db),cursor=None)
-            elif selector["open"]==[agent_notepad.ID] and not pins and agent_notepad.stamp(db) is None:
-                observed=dict(version=None,cursor=None)
+                        observed=dict(version=version,cursor=None)
+            elif selector["open"]==[agent_notepad.ID] and not pins:
+                if version:=agent_notepad.stamp(db,empty_only=True):
+                    observed=dict(version=version,cursor=None)
             if observed:
                 note=_call_note(self)
                 if defer_note:
@@ -677,7 +680,7 @@ class Grant:
                 from . import agent_local_effects
                 at=int(time.time())
                 note=_call_note(self)
-                result=agent_notepad.write(db,self._agent.actor,args,now=at,expected=note.get("version"))
+                result=agent_notepad.write(db,self._agent.actor,args,now=at,expected=note.get("version",agent_notepad.INITIAL))
                 agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
                     agent_notepad.NAME,result,at=at,source="meet" if self.context=="meet" else "private_call",origins={})
                 after=agent_notepad.stamp(db)
@@ -842,7 +845,9 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
-        from . import agent_reminders
+        from . import agent_notepad,agent_reminders
+        # A new call may start an empty pad, but cannot replace unseen text.
+        initial=agent_notepad.stamp(db,empty_only=True) if agent_memory.settings(db) else None
         reminder_generation=""
         reminder_tools=()
         if approved:=agent_reminders.approval(db,agent.actor):
@@ -853,7 +858,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,
                  _connection=connection,_anam=account,_media_json=encode(media) if media else "",
-                 _reminder_generation=reminder_generation,_reminder_tools=reminder_tools)
+                 _reminder_generation=reminder_generation,_reminder_tools=reminder_tools,_notepad=dict(version=initial))
 
 
 def _record(db, actor, call, now, *, refused=False):

@@ -446,6 +446,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:36px}
 #directory .roster-toolbar .search{flex-basis:100%;max-width:none}
 #directory #filters{flex-wrap:nowrap;overflow-x:auto;padding:3px 0;scrollbar-width:thin}
+/* A native horizontal focus reveal can align a middle button flush with
+   the scrollport. Keep the complete ring inside its existing padding. */
+#directory:not(.team-operating) #filters button:focus-visible{outline-offset:-2px}
 #directory #filters button{flex:none}
 #directory .team-chat{margin-bottom:6px}
 #directory .map{padding:10px}

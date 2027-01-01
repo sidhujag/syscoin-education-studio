@@ -74844,3 +74844,73 @@ for(const width of [390,1180])test("Pass580 current pair History title and initi
  assert.equal(retired.title,final);assert.equal(retired.initials,"M&");assert.ok(!retired.visible);assert.equal(retired.marker,"");
  assert.deepEqual(equal,retired);
 });
+
+for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dark","none"],[390,844,1,"ltr","light","none"],[1180,800,1,"ltr","dark","none"],[1180,800,1,"ltr","light","none"],[320,760,2,"rtl","dark","active"],[240,760,3,"rtl","light","active"],[390,760,3,"rtl","dark","active"]])test("Pass584 mounted ordinary viewer filter focus raster "+[width,height,scale,dir,scheme,forcedColors].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width,nativeClock:true,rasterScreenshot:true});
+ const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ await p.setViewportSize({width,height});await p.emulateMedia({colorScheme:scheme,forcedColors,reducedMotion:"reduce"});await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const people=p.locator("#team-people");await people.press("Enter");assert.equal(await people.getAttribute("aria-pressed"),"true");
+ const buttons=p.locator("#filters button"),selectors=(await buttons.evaluateAll(els=>els.map(e=>'#filters button[data-group="'+e.dataset.group+'"]')));
+ assert.deepEqual(await buttons.allTextContents(),["Everyone","Coordination","engineering"]);assert.equal(await buttons.nth(0).getAttribute("aria-pressed"),"true");
+ if(scale!==1)await buttons.evaluateAll((els,scale)=>{const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));for(const [i,e] of els.entries()){e.style.setProperty("font-size",sizes[i]*scale+"px","important");e.style.setProperty("line-height","1.5","important");e.style.setProperty("letter-spacing",".12em","important");e.style.setProperty("word-spacing",".16em","important");}},scale);
+ const footprint=await buttons.evaluateAll(els=>els.map(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
+ await p.mouse.move(0,0);
+ // The established synthetic raster harness supports lossless screenshots.
+ // Capture both repeated states; neither initial frame is discarded.
+ const shot=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide"});
+ const sample=selector=>p.locator(selector).evaluate(async e=>{const root=e.closest("#directory"),{elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),pl=elementPlacement(e),s=getComputedStyle(e);
+  const rgb=v=>(v.match(/[\d.]+/g)||[]).map(Number),lum=x=>x.slice(0,3).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+  const bg=el=>{const layers=[];for(let n=el;n;n=n.parentElement){const c=rgb(getComputedStyle(n).backgroundColor);if(c.length<3)continue;layers.push(c);if((c[3]??1)===1)break;}let b=[255,255,255];for(const c of layers.reverse()){const a=c[3]??1;b=b.map((v,i)=>Math.round(c[i]*a+v*(1-a)));}return b;};
+  const labels=[...root.querySelectorAll(".roster-mode button,#filters button")].filter(l=>l.getClientRects().length).map(label=>{
+   const c=elementPlacement(label).clip,own=e.contains(label),q=new Range(),w=document.createTreeWalker(label,NodeFilter.SHOW_TEXT),glyphs=[];
+   for(let n=w.nextNode();n;n=w.nextNode())for(const m of n.data.matchAll(/\S/gu)){
+    q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);
+    const fragments=[...q.getClientRects()].filter(g=>g.width>0&&g.height>0).map(g=>({rect:g.toJSON(),hit:g.left>=c.left-.5&&g.right<=c.right+.5&&g.top>=c.top-.5&&g.bottom<=c.bottom+.5&&label.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))}));
+    glyphs.push({char:m[0],fragments,bg:bg(n.parentElement),contrast:ratio(rgb(getComputedStyle(n.parentElement).color),bg(n.parentElement))});
+   }return {own,text:label.textContent,glyphs};
+  });return {rect:r.toJSON(),clip:pl.clip,focus:e===document.activeElement&&e.matches(":focus-visible"),style:[s.outlineStyle,s.outlineWidth,s.outlineOffset],horizontal:[document.documentElement.scrollWidth-innerWidth,root.scrollWidth-root.clientWidth,root.querySelector("#people").scrollWidth-root.querySelector("#people").clientWidth],hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),labels};
+ });
+ const raster=(paint,bare,state)=>p.evaluate(async({paint,bare,state})=>{
+  const decode=async bytes=>{const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"})),c=new OffscreenCanvas(im.width,im.height),ctx=c.getContext("2d");ctx.drawImage(im,0,0);im.close();return ctx.getImageData(0,0,c.width,c.height);};
+  const f=await decode(paint),b=await decode(bare);if(f.width!==b.width||f.height!==b.height)throw Error("Raster frame dimensions changed");const pix=(im,x,y)=>Array.from(im.data.slice((y*im.width+x)*4,(y*im.width+x)*4+3)),lum=x=>x.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(x,y)=>(Math.max(lum(x),lum(y))+.05)/(Math.min(lum(x),lum(y))+.05),delta=(x,y)=>Math.max(...x.map((v,i)=>Math.abs(v-y[i])));
+  const labels=state.labels.map(l=>({text:l.text,own:l.own,glyphs:l.glyphs.map(g=>{let original=0,replaced=0;const seen=new Set();
+   for(const fragment of g.fragments.filter(z=>z.hit)){const r=fragment.rect;for(let y=Math.max(0,Math.ceil(r.top-.5));y<Math.min(f.height,Math.ceil(r.bottom-.5));y++)for(let x=Math.max(0,Math.ceil(r.left-.5));x<Math.min(f.width,Math.ceil(r.right-.5));x++){
+    const pos=y*f.width+x;if(seen.has(pos))continue;seen.add(pos);const q=pix(b,x,y),v=pix(f,x,y);
+    if(ratio(q,g.bg)>=3){original++;if(delta(q,v)>40)replaced++;}
+   }}return {char:g.char,original,replaced};})}));
+  const ring={top:0,bottom:0,left:0,right:0},r=state.rect,c=state.clip;
+  for(let y=Math.max(0,Math.floor(r.top-6));y<Math.min(f.height,Math.ceil(r.bottom+6));y++)for(let x=Math.max(0,Math.floor(r.left-6));x<Math.min(f.width,Math.ceil(r.right+6));x++){
+   if(x+.5<c.left||x+.5>c.right||y+.5<c.top||y+.5>c.bottom)continue;
+   const q=pix(b,x,y),v=pix(f,x,y);if(ratio(q,v)<3||delta(q,v)<40)continue;
+   if(x>=r.left+r.width*.25&&x<r.right-r.width*.25){if(Math.abs(y-r.top)<6)ring.top++;if(Math.abs(y-r.bottom)<6)ring.bottom++;}
+   if(y>=r.top+r.height*.25&&y<r.bottom-r.height*.25){if(Math.abs(x-r.left)<6)ring.left++;if(Math.abs(x-r.right)<6)ring.right++;}
+  }return {labels,ring};
+ },{paint:[...paint],bare:[...bare],state});
+
+ const observations=[];for(const [i,selector] of selectors.entries()){
+   await p.keyboard.press("Tab");await p.waitForTimeout(180);const target=p.locator(selector),state=await sample(selector);
+   assert.ok(state.focus&&state.hit&&state.horizontal.every(v=>v<=1)&&state.labels.filter(l=>l.own).every(l=>l.glyphs.length&&l.glyphs.every(g=>g.contrast>=4.5&&g.fragments.length&&g.fragments.every(f=>f.hit))),JSON.stringify(state));
+   const paint=await shot(),paintRepeat=await shot(),prior=await target.evaluate(e=>{const s=e.style.cssText;e.style.setProperty("outline","none","important");return s;});let bare,bareRepeat;
+   try{bare=await shot();bareRepeat=await shot();}finally{await target.evaluate((e,v)=>e.style.cssText=v,prior);}
+   const ink=await raster(paint,bare,state),repeatInk=await raster(paintRepeat,bareRepeat,state);
+   const sameFocus=await raster(paint,paintRepeat,state),sameBare=await raster(bare,bareRepeat,state);
+   const stable=frame=>Object.values(frame.ring).every(n=>n===0)&&
+     frame.labels.every(l=>l.glyphs.every(g=>g.replaced===0));
+   console.log("PASS584_FILTER_RASTER_REPEAT",JSON.stringify({width,height,scale,dir,scheme,forcedColors,selector,
+     first:ink.ring,repeat:repeatInk.ring,sameFocus:sameFocus.ring,sameBare:sameBare.ring,
+     sameFocusStable:stable(sameFocus),sameBareStable:stable(sameBare)}));
+   assert.ok(stable(sameFocus)&&stable(sameBare),JSON.stringify({sameFocus,sameBare}));
+   assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   assert.ok(Math.abs(state.rect.width-footprint[i].width)<.1&&Math.abs(state.rect.height-footprint[i].height)<.1);
+   if(width<500)assert.ok(state.rect.width>=44&&state.rect.height>=44,JSON.stringify(state.rect));
+   for(const frame of [ink,repeatInk]){
+     assert.ok(frame.labels.filter(l=>l.own).every(l=>l.glyphs.every(g=>g.original>0&&g.replaced===0)),JSON.stringify(frame.labels));
+     assert.ok(frame.labels.every(l=>l.glyphs.every(g=>g.replaced===0)),JSON.stringify(frame.labels));
+   }
+   observations.push({selector,ring:ink.ring,repeatRing:repeatInk.ring,rect:state.rect,clip:state.clip,style:state.style,labels:state.labels.map(x=>x.text)});
+ }
+ console.log("PASS584_MOUNTED_FILTER_RINGS",JSON.stringify({width,height,scale,dir,scheme,forcedColors,observations,reads:[...new Set(reads)]}));
+ assert.deepEqual(await buttons.allTextContents(),["Everyone","Coordination","engineering"]);assert.equal(await buttons.nth(0).getAttribute("aria-pressed"),"true");
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.ok(await p.locator("#detail").isHidden());
+ assert.ok(observations.every(x=>[x.ring,x.repeatRing].every(ring=>Object.values(ring).every(n=>n>0))),JSON.stringify(observations));
+});

@@ -175,6 +175,72 @@ class Notepad(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM checkpoints WHERE goal=?",(goal,)).fetchone()[0],1)
             self.assertNotIn("A stale replacement",json.dumps(ai.export_state(db,self.agent.actor)))
 
+    def test_live_edit_requires_the_last_recalled_note_then_can_replace_and_clear(self):
+        from types import SimpleNamespace
+        from studio import agent_live
+
+        self.write("Original")
+        with self.agent.store(write=True) as db:
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                VALUES(?,'call','live','private',100,'completed')""",(self.agent.actor,))
+        grant=agent_live.Grant("","","","meet","ticket",self.agent,self.agent,SimpleNamespace(live_route=ROUTE),{})
+        for method in ("current","observer_current","context_access"):
+            self.enterContext(patch.object(agent_live.Grant,method,return_value=True))
+        self.enterContext(patch.object(agent_live,"_row",return_value=dict(request="call",state="open",session="open")))
+        self.enterContext(patch.object(agent_live,"_private_keys",return_value=()))
+
+        def read():
+            return grant.local_recall(json.dumps(dict(query="",cursor="",open=[agent_notepad.ID])))["result"]["items"]
+        def edit(call,body):
+            return grant.local_notepad(call,json.dumps(dict(text=body)))["result"]
+
+        self.assertIn("error",edit("unseen","Blind replacement"))
+        self.assertEqual(read()[0]["text"],"Original")
+        for during in ("Temporary",""):
+            with self.subTest(during=during):
+                self.write(during)
+                self.write("Original")  # Same text, provenance and second.
+                self.assertIn("error",edit("stale-restore-"+str(bool(during)),"Stale replacement"))
+                self.assertEqual(read()[0]["text"],"Original")
+        self.write("Concurrent edit")
+        unrelated=self.agent.remember("Keep this other memory.")
+        grant.local_recall(json.dumps(dict(query="",cursor="",open=[unrelated])))
+        self.assertIn("error",edit("stale","Stale replacement"))
+        self.assertIn("error",edit("clear",""))
+        self.assertEqual(read()[0]["text"],"Concurrent edit")
+        self.assertFalse(self.write("Concurrent edit")["updated"])
+        self.assertTrue(edit("replace","Deliberate replacement")["updated"])
+        self.assertTrue(edit("delete","")["updated"])
+        self.assertEqual(read(),[])
+        self.write("Short lived")
+        self.write("")
+        self.assertIn("error",edit("stale-empty","Stale creation"))
+        self.assertEqual(read(),[])
+        self.write("Newly created")
+        self.assertIn("error",edit("stale-create","Other creation"))
+        self.assertEqual(self.page()["items"][0]["text"],"Newly created")
+        effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
+        self.assertEqual(len(effects),2)
+
+    def test_edit_during_inference_survives_ordinary_and_staged_writes(self):
+        def response(*args,**kwargs):
+            for body in changes:
+                self.write(body)
+            call=dict(id="edit",name=agent_notepad.NAME,arguments=dict(text="Stale replacement"))
+            return agent_models.NativeTurn("Independent answer.",call),(30,8)
+
+        with patch.object(agent_models,"complete",side_effect=response):
+            for changes in (("Concurrent edit",),("Temporary","Original"),("","Original")):
+                for staged in (False,True):
+                    with self.subTest(staged=staged,changes=changes):
+                        self.write("Original")
+                        loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0)
+                        goal=self.agent.goal("Do independent work",loop=loop if staged else None)
+                        result=self.agent.run(goal=goal,steps=3) if staged else self.agent.run(goal=goal,route=ROUTE)
+                        self.assertEqual(result["state"],"completed")
+                        self.assertEqual(self.page()["items"][0]["text"],changes[-1])
+        self.assertFalse([r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME])
+
     def test_note_only_is_not_completed_work_and_invalid_note_does_not_cancel_words(self):
         client=self.enterContext(patch.object(agent_models,"HTTPConnection")).return_value
         cases=[("",{"text":"Private next step."}),("The second result is valid.",{"text":"界"*4001})]

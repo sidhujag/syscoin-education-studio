@@ -2,11 +2,13 @@
 import json
 
 from . import agent_memory, agent_recall
-from .agent_store import encode, text
+from .agent_store import digest, encode, text
 
 ID = "working-notepad"
 NAME = "write_notepad"
 MAX_BYTES = 12000
+_UNSET = object()
+INITIAL = digest([0, None])
 GUIDE = (
     "Private working note (12,000 UTF-8 bytes). When offered, read with "
     "local_recall(query='',cursor='',open=['working-notepad']); continue its cursor if needed. "
@@ -33,7 +35,11 @@ def _body(db,actor,value):
     return body
 
 
-def write(db, actor, value, *, now):
+class Changed(ValueError):
+    """The working note changed after this edit began."""
+
+
+def write(db, actor, value, *, now, expected=_UNSET):
     """Replace or clear exactly the private pad under its current local scope."""
     body=_body(db,actor,value)
     old = db.execute("SELECT text,provenance FROM memories WHERE id=?", (ID,)).fetchone()
@@ -45,6 +51,8 @@ def write(db, actor, value, *, now):
             or db.execute("""SELECT 1 FROM goals g WHERE g.state NOT IN ('completed','failed')
                 AND EXISTS(SELECT 1 FROM json_each(g.memories) WHERE value=?) LIMIT 1""", (ID,)).fetchone()):
         raise ValueError("The working note is an explicitly bound source.")
+    if expected is not _UNSET and expected != _stamp(db,old):
+        raise Changed("The working note changed. Read it again before editing.")
     if old and old["text"] == body:
         return {"id": ID, "updated": False}
     if body.strip():
@@ -60,16 +68,28 @@ def write(db, actor, value, *, now):
         db.execute("DELETE FROM memories WHERE id=?", (ID,))
     else:
         return {"id": ID, "updated": False}
+    # A later clear or exact restoration is still a new edit. Keep the
+    # counter beside the pad, without invalidating unrelated private work.
+    db.execute("UPDATE agent_mind SET note_revision=note_revision+1")
     return {"id": ID, "updated": True}
 
 
-def _stamp(db):
-    from .agent_store import digest
+def _stamp(db,row):
+    return digest([agent_memory.note_revision(db),list(row) if row else None])
+
+
+def empty_stamp(db):
+    """Permit creation only if the note is still empty and has not changed."""
+    return _stamp(db,None)
+
+
+def stamp(db,*,empty_only=False):
     row=db.execute("SELECT text,provenance FROM memories WHERE id=?",(ID,)).fetchone()
-    return digest(list(row)) if row else None
+    if not (empty_only and row):
+        return _stamp(db,row)
 
 
-def stage_edit(db,actor,request,call,*,at):
+def stage_edit(db,actor,request,call,*,at,before):
     """Keep the actual chosen edit private until the original step commits."""
     _body(db,actor,call["arguments"])
     row=db.execute("SELECT proposed FROM agent_model_runs WHERE actor=? AND request_id=? AND state='completed'",
@@ -77,7 +97,7 @@ def stage_edit(db,actor,request,call,*,at):
     if not row:
         raise ValueError("Check the original native local edit.")
     proposal=json.loads(row["proposed"] or "{}")
-    proposal["own_pending_effect"]=dict(call=call["id"],name=NAME,arguments=call["arguments"],before=_stamp(db),at=at)
+    proposal["own_pending_effect"]=dict(call=call["id"],name=NAME,arguments=call["arguments"],before=before,at=at)
     db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                (encode(proposal),actor,request))
 
@@ -99,9 +119,9 @@ def settle_edit(db,actor,request):
                (encode(proposal) if proposal else None,actor,request))
     db.execute("SAVEPOINT settle_notepad")
     try:
-        if chosen["name"]!=NAME or chosen["before"]!=_stamp(db):
+        if chosen["name"]!=NAME:
             raise ValueError("The working note changed.")
-        result=write(db,actor,chosen["arguments"],now=chosen["at"])
+        result=write(db,actor,chosen["arguments"],now=chosen["at"],expected=chosen["before"])
         agent_local_effects.record(db,actor,request,chosen["call"],NAME,result,at=chosen["at"],source="work",origins={})
     except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
         db.execute("ROLLBACK TO settle_notepad")

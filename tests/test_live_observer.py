@@ -607,8 +607,8 @@ class EndedObserver(IsolatedAsyncioTestCase):
         self.grant.remember_captions("s1",events,admitted=True,observed_times=[int(time.time())]*len(events))
         self._assert_caption_keys(self.grant.ticket,key,[("healthy-late","draft","Zircon healthy late tail")])
 
-    async def test_meet_renderer_caption_memory_excludes_sibling_credentials(self):
-        from studio import agent_anam_account,agent_call_memory,agent_cloud
+    def _renderer_observer(self,channel):
+        from studio import agent_anam_account,agent_cloud
         key=self._caption_sibling_key()
         cfg=self.grant._cfg
         root=Path(self.enterContext(TemporaryDirectory()))
@@ -628,7 +628,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
         media=dict(avatar_id="avatar-0",voice_id="voice-0",appearance_digest=f"{1:064x}",appearance_revision="1")
         agent_anam_account.configure(actor,"renderer","test-org",value="synthetic-local-renderer-key",media=media)
         packet=dict(type="session.start",session=dict(model="anam",audio={"output":{"voice":client_live.media_id(media)}}))
-        record=dict(seat,channel="Meet",ticket="m"*32,nonce="b"*64,
+        record=dict(seat,channel=channel,ticket="m"*32,nonce="b"*64,
                     content=digest(packet),expires=int(time.time())+300)
         with patch.object(agent_hiring,"_parent"):
             grant=agent_live.reserve(SimpleNamespace(slot=lambda name:actor.path),cfg,record,packet=packet)
@@ -636,6 +636,65 @@ class EndedObserver(IsolatedAsyncioTestCase):
         grant.dispatch()
         grant.settle({"session_id":"meet-captions"},final=False)
         grant.begin_observer("meet-captions")
+        return actor,grant,key
+
+    def test_private_work_rechecks_revised_and_discarded_captions(self):
+        for channel in ("Studio call","Meet"):
+            for mode in ("recent","matched","retained","discard"):
+                with self.subTest(channel=channel,mode=mode):
+                    self._work_during_caption_change(channel,mode)
+
+    def _work_during_caption_change(self,channel,mode):
+        from studio import agent_call_memory as calls,agent_models,agent_outcomes,client_json
+        actor,grant,key=self._renderer_observer(channel)
+        route="llama:synthetic-ordinary"
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route=route,private=True,calls=3,payer="ordinary")
+        partial=dict(type=calls.OUTPUT_PARTIAL,event_id="own",start_ms=0,end_ms=0,delta="Amber delivery")
+        grant.remember_captions("meet-captions",[partial])
+        item,=actor.observations()["items"]
+        if mode=="retained":
+            actor.consume_observations([item["id"]],retain=True)
+        goal=actor.goal("Review the shipment." if mode in ("recent","discard") else "Where is the Amber delivery?")
+        prompts=[]
+        def complete(model,prompt,**kwargs):
+            prompts.append((prompt,kwargs["instructions"]))
+            if len(prompts)==1:
+                if mode=="discard":
+                    actor.consume_observations([item["id"]],retain=False)
+                grant.remember_captions("meet-captions",[dict(partial,type=calls.OUTPUT_INTERRUPTED)])
+                return agent_models.NativeTurn("Discarded conclusion."),(20,4)
+            return agent_models.NativeTurn("Reviewed."),(20,4)
+        with patch.object(agent_models,"complete",side_effect=complete):
+            result=actor.run(goal=goal,route=route)
+            self.assertIn(partial["delta"],prompts[0][0])
+            self.assertEqual(result["state"],"failed")
+            self.assertEqual(result["reason"],"Personal context changed before completion.")
+            actor=Agent(actor.path)
+            self.assertEqual(actor.run()["state"],"idle")
+            self.assertEqual(actor.run(goal=goal,route=route)["state"],"failed")
+            self.assertEqual(actor.retry(goal)["state"],"ready")
+            self.assertEqual(len(prompts),1)
+            self.assertEqual(actor.run(route=route)["text"],"Reviewed.")
+        self.assertEqual(len(prompts),2)
+        self.assertFalse(client_json.contains_key(prompts,(key,)))
+        self.assertNotIn("Discarded conclusion.",str((prompts[1],actor.inspect())))
+        reopened=actor.open_observations([item["id"]])["items"]
+        if mode=="discard":
+            self.assertFalse(reopened)
+            self.assertNotIn(partial["delta"],str((prompts[1],actor.history("Amber"))))
+        else:
+            self.assertEqual(reopened[0]["delivery"],"interrupted")
+            self.assertIn(partial["delta"],prompts[1][0])
+            self.assertIn("interrupted",prompts[1][0])
+        with actor.store() as db:
+            first,last=agent_outcomes.deliveries(db,actor.actor,goal)
+            self.assertFalse(first["eligible"])
+            self.assertTrue(last["delivered"])
+
+    async def test_meet_renderer_caption_memory_excludes_sibling_credentials(self):
+        from studio import agent_call_memory
+        actor,grant,key=self._renderer_observer("Meet")
         partial=agent_call_memory.INPUT_PARTIAL
         complete=agent_call_memory.INPUT_COMPLETE
         forwarded=agent_call_memory.MEET_TEXT

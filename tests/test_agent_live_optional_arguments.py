@@ -82,6 +82,15 @@ class LiveNotepadBoundary(IsolatedAsyncioTestCase):
         self.assertEqual(await self.invoke("short",json.dumps(dict(text=note))),dict(id=agent_notepad.ID,updated=True))
         self.assertEqual(self.note(),note)
         self.assertEqual(self.effect_count(),1)
+    async def test_adapter_keeps_its_last_notepad_version(self):
+        self.assertTrue((await self.invoke("first",'{"text":"First edit"}'))["updated"])
+        actor=self.grant._agent
+        with actor.store(write=True) as db:
+            agent_notepad.write(db,actor.actor,dict(text="Independent work"),now=100)
+        self.assertIn("error",await self.invoke("stale",'{"text":""}'))
+        self.assertEqual(self.note(),"Independent work")
+        self.assertEqual(self.effect_count(),1)
+
     async def test_exact_body_limits_and_encoding(self):
         notes=[("nine", "a"*9000, False),("max", "b"*12000, False),("unicode","界"*4000,True),("escaped","c"*12000,True)]
         for ident,note,escape in notes:

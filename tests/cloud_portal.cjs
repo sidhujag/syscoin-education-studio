@@ -3526,6 +3526,34 @@ test("Viewer profile retires a selection spanning a renamed manager and keeps an
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Profile report age follows the accepted snapshot at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{role:"owner",width});
+  const snapshot=handlers.snapshot(),report={id:92,title:"Release review",kind:"progress",created_at:snapshot.now-58};
+  handlers.snapshot=()=>snapshot;
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"Draft ready",created_at:now-20}],reports:[report]});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep my draft");await p.locator("#profile-toggle").press("Enter");
+  const heading=p.locator("#recent h3"),title=p.locator("#recent p");
+  await heading.filter({hasText:"Just now"}).waitFor();await p.locator("#side-close").focus();
+  const advance=async(seconds,field,expected)=>{
+    await field.evaluate(el=>{
+      const text=el.firstChild;getSelection().setBaseAndExtent(text,text.length,text,0);
+    });
+    const start=reads.length;
+    snapshot.now+=seconds;
+    await p.clock.fastForward(5300);await heading.filter({hasText:expected}).waitFor();
+    assert.equal(reads.slice(start).filter(op=>op==="snapshot").length,1);
+  };
+  await advance(5,heading,"1m ago");
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  await advance(65,title,"2m ago");
+  assert.ok(await title.evaluate(el=>getSelection().anchorNode===el.firstChild&&getSelection().anchorOffset===el.textContent.length));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),report.title);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"side-close");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
+});
+
 test("Profile keeps a selected task title when only its age changes",async t=>{
   const {p,open,handlers,posts}=await portal(t);
   const snapshot=handlers.snapshot(),task={key:"peer:71",title:"Review release notes",active:true,at:now-58};

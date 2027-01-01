@@ -4057,17 +4057,13 @@ function drawMessages(list,auth=session){
   // exact current title attached while unrelated reads update the history.
   const reportKey=owner()&&!thread&&last?.id!=null?
     JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at]):null;
-  if(reportKey&&recentReportKeys.get(title)===reportKey){
-    const heading=title.previousElementSibling,label="Latest report · "+elapsed(last.created_at);
-    if(heading.textContent!==label)prepareProfileFieldChange(heading.firstChild);
-    statusText(heading,label);
-  }else{
+  if(!reportKey||recentReportKeys.get(title)?.key!==reportKey){
     if(title)for(const child of recent.children)prepareProfileFieldChange(child);
     recent.replaceChildren();
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);
       body.dir="auto";
-      if(reportKey)recentReportKeys.set(body,reportKey);
+      if(reportKey)recentReportKeys.set(body,{key:reportKey,at:last.created_at});
       recent.append(heading,body);
     }
   }
@@ -4130,6 +4126,17 @@ function drawMessages(list,auth=session){
 
 }
 
+// The conversation can render before the snapshot that advances state.now.
+// Update the mounted heading with the other Profile ages on that snapshot.
+function refreshReportAge(){
+  const title=$("recent").lastElementChild,report=recentReportKeys.get(title);
+  if(!report)return;
+  const heading=title.previousElementSibling,label="Latest report · "+elapsed(report.at);
+  if(heading.textContent===label)return;
+  const restore=prepareProfileFieldChange(heading.firstChild);
+  statusText(heading,label);
+  restore?.();
+}
 function showWaiting({label,remaining}){
   const copy="Waiting for "+[...remaining].map(memberCaption).join(", ")+".";
   if(label.data!==copy)label.data=copy;
@@ -4358,7 +4365,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
       if(!thread){
-        memberStatus();drawReports(member);
+        memberStatus();drawReports(member);refreshReportAge();
         if(readMember===member&&roster.has(member))restorePlain("dm:"+member);
       }
       refreshComposer();

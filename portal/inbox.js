@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, watchFreshTabLanding, ownedReader, statusText, authoredDisplayName, selectedChildRange } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, watchFreshTabLanding, ownedReader, statusText, authoredDisplayName } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -285,9 +285,22 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const ordered=[...decisions,...current.filter(row=>row.kind!=="decision")];
     // A receipt can remove earlier rows and expose older ones at the end.
     // Drop only the vanished rows when the survivors still lead the list.
-    const selectedRows=dialog.open?selectedChildRange(list,row=>!!row.dataset.thread):[];
-    const selection=selectedRows.length&&document.getSelection();
-    const selectedReading=selection&&{
+    // The selection belongs to the open dialog, even when its Close button
+    // has focus. Still require both ordered Range endpoints inside rows.
+    const ownsReading=()=>dialog.open&&document.hasFocus()&&
+      (document.activeElement===document.body||dialog.contains(document.activeElement));
+    const selection=ownsReading()?document.getSelection():null;
+    const selectedInboxRows=()=>{
+      if(selection?.rangeCount!==1||selection.isCollapsed&&!selection.toString())return [];
+      const range=selection.getRangeAt(0),children=[...list.children];
+      const first=children.findIndex(row=>row.contains(range.startContainer));
+      const last=children.findIndex(row=>row.contains(range.endContainer));
+      if(first<0||last<first)return [];
+      const rows=children.slice(first,last+1);
+      return rows.every(row=>!!row.dataset.thread)?rows:[];
+    };
+    const selectedRows=selectedInboxRows();
+    const selectedReading=selectedRows.length&&{
       anchor:selection.anchorNode,anchorOffset:selection.anchorOffset,
       focus:selection.focusNode,focusOffset:selection.focusOffset,text:selection.toString()
     };
@@ -393,12 +406,13 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     }
     // A removal may retarget a live Range to the list boundary. Do not
     // silently extend its copied text over another newly arrived head.
-    if(selectedReading&&document.hasFocus()&&document.getSelection()===selection&&selection.rangeCount===1&&!selection.isCollapsed&&
+    // A collapsed report with nonempty copied text is still meaningful.
+    if(selectedReading&&ownsReading()&&document.getSelection()===selection&&selection.rangeCount===1&&(!selection.isCollapsed||selection.toString())&&
        list.contains(selection.anchorNode)&&list.contains(selection.focusNode)){
       const localEndpoint=node=>node===list||selectedRows.some(row=>row.contains(node));
       if(localEndpoint(selection.anchorNode)&&localEndpoint(selection.focusNode)){
-        const after=selectedChildRange(list,row=>!!row.dataset.thread);
-        if(selection.anchorNode!==selectedReading.anchor||selection.anchorOffset!==selectedReading.anchorOffset||
+        const after=selectedInboxRows();
+        if(selection.isCollapsed||selection.anchorNode!==selectedReading.anchor||selection.anchorOffset!==selectedReading.anchorOffset||
            selection.focusNode!==selectedReading.focus||selection.focusOffset!==selectedReading.focusOffset||
            selection.toString()!==selectedReading.text||
            after.length!==selectedRows.length||after.some((row,i)=>row!==selectedRows[i]))

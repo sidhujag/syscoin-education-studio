@@ -3886,3 +3886,94 @@ class Channels(Scenarios,TestCase):
         # resolver preserves the old global ambiguity rule if labels collide.
         self.assertIsNone(history._resolve("Shared",{"in":"Shared","out":"shared"}))
         self.assertEqual(history._resolve("in",{"in":"Exact","out":"in"}),"in")
+
+    def _owner_dm_card_add_roster(self, start, end):
+        with self.team.db() as db:
+            db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at)
+                SELECT 'dm-scope-scale-'||i,'coordinator','studio','staff','Unrelated '||i,
+                    'Unrelated','Global','','',1,1 FROM generate_series(%s::integer,%s::integer) i""",(start,end))
+            db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires,identity,public_key)
+                SELECT %s,'placed','dm-scope-scale-'||i,'dm-scope-scale-'||i,'old',1,
+                    'dm-scope-scale-'||i,'key-'||i FROM generate_series(%s::integer,%s::integer) i""",
+                (self.team.batch,start,end))
+            db.execute("ANALYZE org_members,org_arrivals")
+
+    def _owner_dm_card_sample(self,label):
+        full_rows=[]
+        original=org_peer_access._full_roster
+        def full(*args,**kwargs):
+            result=original(*args,**kwargs)
+            full_rows.append(len(result[0]))
+            return result
+        with patch.object(org_peer_access,"_full_roster",side_effect=full), measure_reads() as work:
+            page=self.bob.inbox()["result"]
+        metrics=dict(label=label,whole_reads=len(full_rows),whole_rows=sum(full_rows),
+                     queries=len(work.statements),blocks=work.blocks)
+        print("OWNER_DM_CARD_SCOPE",json.dumps(metrics),flush=True)
+        return page,metrics
+
+    def _owner_dm_card_exact_offer(self,question,page):
+        from studio import org_arrival_mail as mail
+        from studio.agent_store import digest
+        message,=[m for m in page["messages"] if m["id"]==question]
+        self.assertTrue(message["can_reply"])
+        self.assertEqual(message["sender"],"owner")
+        self.assertEqual(message["kind"],"message")
+        with self.team.db() as db:
+            actor=self.ids["Bob"]
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed' ORDER BY id DESC LIMIT 1",(actor,)).fetchone()
+            broad=org_peer_access.Scope(db,self.team.now,actor)
+            narrow=org_peer_access.Scope.current_actors(db,self.team.now,actor)
+            self.assertEqual(broad.eligible_seat(actor),narrow.eligible_seat(actor))
+            self.assertEqual(broad.eligible_seat(actor).grant,narrow.eligible_seat(actor).grant)
+            expected=mail._card_audience(db,self.team.now,applicant,None,scope=broad)
+            self.assertIsInstance(expected,str)
+            self.assertEqual(message["reply_card"],digest([message["source"],expected]))
+        return message
+
+    def test_signed_owner_text_offer_scope_pressure_and_exact_reply(self):
+        empty,empty_metrics=self._owner_dm_card_sample("no-question")
+        self.assertEqual(empty_metrics["whole_reads"],0)
+        actor=self.ids["Bob"]
+        with self.team.db() as db:
+            question=store.event(db,self.team.now,"owner","message","Question","Show a current status.",peer=actor,notify=True)
+        original,small=self._owner_dm_card_sample("sparse")
+        first=self._owner_dm_card_exact_offer(question,original)
+        self._owner_dm_card_add_roster(1,1000)
+        medium,medium_metrics=self._owner_dm_card_sample("1000")
+        self.assertEqual(self._owner_dm_card_exact_offer(question,medium),first)
+        self.assertEqual(medium["messages"],original["messages"])
+        self._owner_dm_card_add_roster(1001,4096)
+        dense,dense_metrics=self._owner_dm_card_sample("4096")
+        self.assertEqual(self._owner_dm_card_exact_offer(question,dense),first)
+        self.assertEqual(dense["messages"],original["messages"])
+        # Each roster size is a complete signed poll. The small directory
+        # intentionally differs from the existing large-directory projection.
+        self.assertEqual(self.bob.inbox()["result"],dense)
+        self.assertTrue(all(x["whole_rows"]==0 for x in (small,medium_metrics,dense_metrics)))
+        self.team.share(False)
+        paused,paused_metrics=self._owner_dm_card_sample("paused")
+        old,=[m for m in paused["messages"] if m["id"]==question]
+        self.assertNotIn("reply_card",old)
+        self.assertEqual(paused_metrics["whole_reads"],0)
+        card=dict(title="Private status",text="A current report.",data={"ready":True})
+        with self.assertRaises(ValueError):
+            self.bob.reply(question,source=first["source"],attachment=card,reply_card=first["reply_card"])
+        self.team.share(True)
+        current,current_metrics=self._owner_dm_card_sample("restored")
+        live=self._owner_dm_card_exact_offer(question,current)
+        self.assertNotEqual(live["source"],first["source"])
+        self.assertNotEqual(live["reply_card"],first["reply_card"])
+        with self.assertRaises(ValueError):
+            self.bob.reply(question,source=live["source"],attachment=card,reply_card=first["reply_card"])
+        result=self.bob.reply(question,source=live["source"],attachment=card,reply_card=live["reply_card"])["result"]
+        self.assertEqual(result,self.bob.reply(question,source=live["source"],attachment=card,reply_card=live["reply_card"])["result"])
+        self.assertEqual(result["observation"]["card_content"],card)
+        self.assertEqual(self.bob.chat.card(result["event"])["data"],card["data"])
+        self.assertRaises(ValueError,self.ada.chat.card,result["event"])
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_chat_answers WHERE message=%s",(question,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_cards WHERE event=%s",(result["event"],)).fetchone()[0],1)
+        print("OWNER_DM_CARD_PARITY",json.dumps(dict(sparse=small,medium=medium_metrics,dense=dense_metrics,
+              resumed=current_metrics,exact_messages=True,exact_current_pin=True,replayed_once=True)),flush=True)

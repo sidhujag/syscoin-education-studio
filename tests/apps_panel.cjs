@@ -3723,3 +3723,25 @@ test("Apps oversized saved result fresh held Tab ownership · "+mode,async t=>{
  assert.equal(await p.evaluate(()=>fx.calls.length),readCount);
  assert.deepEqual(await calls(p,"receipt"),[]);assert.deepEqual(await calls(p,"call"),[]);assert.equal(await p.evaluate(()=>fx.writes.size),0);
 });
+
+for(const width of [320,1180])test("Provider operation required blank values preserve advertised schema · "+width,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(()=>{
+   fx.tool.inputSchema={type:"object",additionalProperties:false,properties:{
+     blank:{type:"string",title:"Explicit blank",minLength:0,maxLength:80},
+     ordinary:{type:"string",title:"Blank by default"},
+     note:{type:"string",title:"Required note",minLength:2},optional:{type:"string",title:"Optional note"}
+   },required:["blank","ordinary","note"]};fx.open();
+ });
+ const blank=p.getByLabel("Explicit blank",{exact:true}),ordinary=p.getByLabel("Blank by default",{exact:true}),note=p.getByLabel("Required note",{exact:true});
+ const run=byName(p,"Run privately");await run.waitFor();
+ await run.press("Enter");assert.deepEqual(await calls(p,"call"),[]);
+ await note.fill("x");await run.press("Enter");assert.deepEqual(await calls(p,"call"),[]);
+ await note.fill("OK");
+ const valid=await p.locator(".ap-form").evaluate(form=>Array.from(form.querySelectorAll("input")).map(e=>({name:e.ariaLabel,required:e.required,valid:e.validity.valid,value:e.value})));
+ console.log("PROVIDER_EMPTY_REQUIRED",JSON.stringify({width,valid}));
+ assert.deepEqual(valid,[{name:"Explicit blank",required:false,valid:true,value:""},{name:"Blank by default",required:false,valid:true,value:""},{name:"Required note",required:true,valid:true,value:"OK"},{name:"Optional note",required:false,valid:true,value:""}]);
+ await run.press("Enter");
+ await p.getByText("Only you in Studio").waitFor();
+ assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{blank:"",ordinary:"",note:"OK"}]);assert.deepEqual(await calls(p,"share"),[]);
+});

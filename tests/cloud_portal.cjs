@@ -74296,3 +74296,58 @@ test("Pass445 Chats passive focused long channel density unread and parking "+[w
  const trusted=await p.evaluate(()=>pass445Wheel);assert.ok(trusted.length>0);await p.keyboard.up("Tab");await p.waitForTimeout(180);const released=await scroll();assert.equal(released.focus,parked.focus);assert.ok(released.scroll.every((v,i)=>Math.abs(v-parked.scroll[i])<=1),JSON.stringify({parked,released,landed}));console.log("PASS445_WHEEL_PARKED",JSON.stringify({landed,parked,released,trusted}));}else await p.keyboard.up("Tab");
  await readAll();assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));console.log("PASS445_LONG_PARKED",JSON.stringify({width,height,scale,first}));
 });
+
+// Ordinary mounted hierarchy display only. All accepted roster data is the
+// existing offline fixture. No conversation, task action, or write occurs.
+for(const width of [320,1180])test("Passive public hierarchy avoids detached reconstruction of unchanged branches "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const members=handlers.snapshot().members,[root,firstLead,firstReport]=members;
+ const leads=Array.from({length:8},(_,i)=>i?{id:"perf-lead-"+i,manager_id:root.id,sector:"studio",name:"Fictional lead "+i,role:"Lead"}:firstLead);
+ const reports=Array.from({length:56},(_,i)=>i?{id:"perf-report-"+i,manager_id:leads[Math.floor(i/7)].id,sector:"studio",name:"Fictional reader "+i,role:"Contributor"}:firstReport);
+ members.splice(0,members.length,root,...leads,...reports);
+ await open();const forest=p.locator("#branches"),cards=p.locator("#root .person,#branches .person");
+ await forest.locator(".report-summary").first().waitFor();assert.equal(await forest.locator(":scope > .report-branch").count(),8);await pauseAfterSetup(p);
+ for(const lead of leads){const disclosure=forest.locator('[data-report-branch="'+lead.id+'"]');if(!await disclosure.evaluate(el=>el.parentElement.open))await disclosure.press("Enter");await p.clock.runFor(100);
+  const child=reports.find(report=>report.manager_id===lead.id);await forest.locator('[data-member="'+child.id+'"]').waitFor({state:"attached"});assert.ok(await disclosure.evaluate(el=>el.parentElement.open));}
+ assert.equal(await cards.count(),65);
+ const held=forest.locator('[data-member="'+reports[2].id+'"]'),changed=forest.locator('[data-member="'+reports[32].id+'"]');
+ await held.focus();const changedLabel="Updated ordinary role caption";
+ await p.evaluate(()=>{
+  const root=document.getElementById("root"),forest=document.getElementById("branches"),make=document.createElement;
+  const sample=()=>[...root.querySelectorAll(".person"),...forest.querySelectorAll(".person")];
+  const probe=window.hierarchyPerf={created:[],root:root.firstElementChild,branches:[...forest.children],cards:sample(),active:document.activeElement};
+  document.createElement=function(...args){const el=make.apply(this,args);probe.created.push(el);return el;};
+  probe.reset=()=>{probe.created=[];probe.root=root.firstElementChild;probe.branches=[...forest.children];probe.cards=sample();probe.active=document.activeElement;};
+  probe.result=()=>({cards:probe.created.filter(el=>el.matches(".person")).length,
+    nodes:probe.created.filter(el=>el.closest(".report-branch")||el.closest(".person.leader")).length,
+    root:root.firstElementChild===probe.root,branches:[...forest.children].map((el,i)=>el===probe.branches[i]),
+    exactOrder:sample().map(el=>el.dataset.member),oldOrder:probe.cards.map(el=>el.dataset.member),
+    active:document.activeElement===probe.active,attached:probe.active.isConnected,
+    open:[...forest.querySelectorAll(".report-tree")].every(el=>el.open)});
+ });
+ const poll=async mutate=>{const count=reads.length,stamp=await p.textContent("#sync");mutate();await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);assert.deepEqual(reads.slice(count),["session","snapshot"]);};
+ await poll(()=>{});const afterExpansion=await p.evaluate(()=>hierarchyPerf.result());
+ assert.equal(afterExpansion.cards,0);assert.equal(afterExpansion.nodes,0);assert.ok(afterExpansion.root&&afterExpansion.branches.every(Boolean)&&afterExpansion.active&&afterExpansion.attached&&afterExpansion.open);
+ await p.evaluate(()=>hierarchyPerf.reset());
+ await poll(()=>{reports[32].role=changedLabel;});await p.waitForFunction(({id,label})=>document.querySelector('#branches [data-member="'+id+'"] .copy small')?.textContent===label+" · Coordination",{id:reports[32].id,label:changedLabel});assert.equal(await changed.locator(".copy small").textContent(),changedLabel+" · Coordination");
+ const changedOnly=await p.evaluate(()=>hierarchyPerf.result());console.log("HIERARCHY_DISPLAY_ALLOCATIONS",JSON.stringify({width,...changedOnly}));
+ assert.equal(changedOnly.cards,8,"Only changed expanded branch should construct cards");assert.ok(changedOnly.nodes<150);
+ assert.equal(changedOnly.root,true);assert.deepEqual(changedOnly.branches,[true,true,true,true,false,true,true,true]);
+ assert.deepEqual(changedOnly.exactOrder,changedOnly.oldOrder);assert.ok(changedOnly.active&&changedOnly.attached&&changedOnly.open);
+ await p.evaluate(()=>hierarchyPerf.reset());await poll(()=>{});
+ const same=await p.evaluate(()=>hierarchyPerf.result());assert.equal(same.cards,0);assert.equal(same.nodes,0);assert.ok(same.root&&same.branches.every(Boolean)&&same.active&&same.attached&&same.open);
+ // Reorder two distant branches; exact retained current focus remains in
+ // the unaffected first branch, and every visible key stays in new order.
+ await p.evaluate(()=>hierarchyPerf.reset());await poll(()=>{const i=members.indexOf(leads[6]),j=members.indexOf(leads[7]);[members[i],members[j]]=[members[j],members[i]];});
+ const reordered=await p.evaluate(()=>hierarchyPerf.result());assert.equal(reordered.cards,16);assert.deepEqual(reordered.branches,[true,true,true,true,true,true,false,false]);
+ const expected=[root.id,...[...leads.slice(0,6),leads[7],leads[6]].flatMap(lead=>[lead.id,...reports.filter(report=>report.manager_id===lead.id).map(report=>report.id)])];
+ assert.deepEqual(reordered.exactOrder,expected);assert.ok(reordered.active&&reordered.attached&&reordered.root&&reordered.open);
+ // A hidden descendant's changed caption does not rebuild the collapsed
+ // branch; the actual local reopening uses its exact current caption.
+ const disclosure=forest.locator('[data-report-branch="'+leads[2].id+'"]');await disclosure.press("Enter");await p.clock.runFor(100);await forest.locator('[data-member="'+reports[14].id+'"]').waitFor({state:"detached"});assert.equal(await cards.count(),58);await held.focus();
+ await p.evaluate(()=>hierarchyPerf.reset());await poll(()=>{reports[14].role="Updated hidden role caption";});
+ const hidden=await p.evaluate(()=>hierarchyPerf.result());assert.equal(hidden.cards,0);assert.equal(hidden.nodes,0);assert.ok(hidden.root&&hidden.branches.every(Boolean)&&hidden.active&&hidden.attached);
+ assert.equal(await forest.locator('[data-member="'+reports[14].id+'"]').count(),0);await disclosure.press("Enter");await p.clock.runFor(100);
+ await p.waitForFunction(id=>document.querySelector('#branches [data-member="'+id+'"] .copy small')?.textContent==="Updated hidden role caption · Coordination",reports[14].id);
+ assert.ok(await disclosure.evaluate(el=>el.parentElement.open));assert.deepEqual(posts,[]);assert.equal(await cards.count(),65);
+});

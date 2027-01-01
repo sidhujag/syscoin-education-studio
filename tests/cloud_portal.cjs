@@ -4851,7 +4851,7 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const scale of 
   // does not require a new script to correct the browser's own scrolling.
   assert.ok(focused.focus&&(focused.height>height?focused.bottom>0&&focused.top<height:focused.top>=-1&&focused.bottom<=height+1),JSON.stringify(focused));
   assert.ok(report.doc<=width&&report.panelScroll<=report.client&&report.errors.length===0,JSON.stringify(report));
-  assert.equal(await p.locator('#jobs [data-shared-row="project:2"] .copy strong').textContent(),title+" · in review");
+  assert.equal(await p.locator('#jobs [data-shared-row="project:2"] .copy strong').textContent(),"Project · "+title+" · in review");
   const ordinary=await first.evaluate(row=>{
     const text=row.querySelector(".copy strong").firstChild,copy=row.querySelector(".copy").getBoundingClientRect(),age=row.querySelector(":scope>small").getBoundingClientRect();
     const range=document.createRange(),offset=text.data.indexOf("review");
@@ -74063,4 +74063,23 @@ test("Workspace goal · native visible label names across Team and Work "+width+
    if(a.native)assert.deepEqual(a.native,{role:"link",name:a.expectedName,ignored:false},JSON.stringify(a));
    assert.ok(a.expectedName.toLowerCase().includes(a.text.toLowerCase()));
  }
+});
+
+for(const width of [360,1180])for(const scale of [1,2])
+test("Pass413 public Activity distinct kind and exact colliding record captions "+width+" "+scale,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width,role:"viewer"});const snap=handlers.snapshot();snap.activity=[];const title="Fictional local review",dupe="Local שלום 123",at=now-90;
+ snap.projects=[{id:17,lead_id:"eng",title,status:"in_review",updated_at:at},{id:18,lead_id:"eng",title:dupe,status:"in_review",updated_at:at-10},{id:19,lead_id:"eng",title:dupe,status:"in_review",updated_at:at-20},{id:20,lead_id:"dev-1",title:dupe,status:"in_review",updated_at:at-30}];
+ snap.cases=[{id:17,lead_id:"eng",title,status:"in_review",updated_at:at},{id:18,lead_id:"eng",title:"Fictional distinct review",status:"in_review",updated_at:at-40}];handlers.snapshot=()=>snap;
+ const labels={"project:17":"Project · "+title+" · in review","case:17":"Case · "+title+" · in review","project:18":"Project · "+dupe+" · in review · #18","project:19":"Project · "+dupe+" · in review · #19","project:20":"Project · "+dupe+" · in review","case:18":"Case · Fictional distinct review · in review"},keys=Object.keys(labels);
+ await p.setViewportSize({width,height:760});await p.emulateMedia({reducedMotion:"reduce"});await pauseBeforeOpen(p,2);await open("/#activity");if(scale===2)await p.evaluate(()=>document.documentElement.dir="rtl");const list=p.locator("#jobs"),row=key=>list.locator('[data-shared-row="'+key+'"]');await row("case:18").waitFor();assert.equal(await list.locator("[data-shared-row]").count(),keys.length);
+ async function enlargeRows(){if(scale!==2)return;const sizes=await list.locator(".copy strong,.copy small,.lineitem > small").evaluateAll(els=>els.map(e=>{const old=parseFloat(getComputedStyle(e).fontSize);if(!e.dataset.pass413Large){e.dataset.pass413Large="true";e.style.setProperty("font-size",old*2+"px","important");return [old,parseFloat(getComputedStyle(e).fontSize)]}return [old/2,old]}));assert.ok(sizes.every(([a,b])=>b===a*2));}
+ await enlargeRows();
+ async function sample(key){const target=row(key);await target.scrollIntoViewIfNeeded();const info=await target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect,labels=[...e.querySelectorAll(".copy strong,.copy small,:scope > small")].map(label=>{const w=document.createTreeWalker(label,NodeFilter.SHOW_TEXT),q=new Range();let glyphs=0,hits=0;for(let n=w.nextNode();n;n=w.nextNode())for(const m of n.textContent.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs++;if(label.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))hits++;}return {text:label.innerText,glyphs,hits};});return {key:e.dataset.sharedRow,member:e.dataset.member,labels,full:a.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});assert.ok(info.full&&info.hit&&info.labels.every(l=>l.glyphs===l.hits),JSON.stringify(info));return {...info,ax:await target.ariaSnapshot()};}
+ const before=[];for(const key of keys)before.push(await sample(key));
+ const {rasterChange}=require("./support/static_raster.cjs");const paintP=await controlPixels(p,row("project:17")),paintC=await controlPixels(p,row("case:17")),paintA=await controlPixels(p,row("project:18")),paintB=await controlPixels(p,row("project:19")),crossInk=await rasterChange(p,paintP,paintC),sameInk=await rasterChange(p,paintA,paintB);
+ await row("project:17").focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await row("project:17").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.keyboard.press("Tab");assert.ok(await row("case:17").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.keyboard.press("Tab");assert.ok(await row("project:18").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const current=await row("project:18").elementHandle();snap.projects[2].updated_at=now-20;await passiveReadingPulse(p);await p.waitForFunction(()=>document.querySelector("#jobs [data-shared-row]").dataset.sharedRow==="project:19");assert.ok(await current.evaluate(e=>e.isConnected&&e===document.activeElement&&e.matches(":focus-visible")));await enlargeRows();
+ const after=[];for(const key of keys)after.push(await sample(key));assert.ok(await current.evaluate(e=>e===document.activeElement));assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);console.log("PASS413_PUBLIC_JOB_DISTINCT",JSON.stringify({width,scale,before,after,crossInk,sameInk}));
+ for(const [i,key] of keys.entries()){for(const v of [before[i],after[i]]){assert.equal(v.labels[0].text,labels[key]);assert.equal(v.member,key==="project:20"?"dev-1":"eng");assert.ok(v.ax.includes(labels[key]));}assert.equal(before[i].labels[0].text,after[i].labels[0].text);}
+ assert.equal(new Set(before.map(v=>v.ax)).size,keys.length);if(crossInk.sameSize)assert.ok(crossInk.changed>3||crossInk.maxRGB>2);if(sameInk.sameSize)assert.ok(sameInk.changed>3||sameInk.maxRGB>2);
 });

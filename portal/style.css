@@ -1631,6 +1631,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task .task-source{background:var(--surface)}
 #team-task .task-source strong{color:var(--mint)}
 #team-task .task-page>.task-nav:first-child button{padding-inline:0}
+/* The inset keyboard ring needs breathing room beside the text Refresh label. */
+#team-task .task-page>.task-nav:first-child button.task-refresh:not(:has(svg)){padding-inline:6px}
 @media(max-width:660px),(max-height:460px){
  #team-task[open]{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}
 }

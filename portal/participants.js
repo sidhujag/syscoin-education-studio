@@ -84,10 +84,18 @@ function updateRows(feed,rows){
 // Retain a selection only when its exact selected passage still exists.
 function preserveTaskSelection(pane,rows){
   if(!document.getSelection||pane.children.length===rows.length&&
-     rows.every((row,i)=>pane.children[i]===row))return;
-  const selected=selectedChildRange(pane,row=>row.matches(".ph-task[data-anchor]"));
-  if(!selected.length)return;
-  const selection=document.getSelection(),range=selection.getRangeAt(0);
+     rows.every((row,i)=>pane.children[i]===row)||!document.hasFocus())return;
+  const owner=pane.parentElement,localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
+  const selection=document.getSelection();
+  if(!localFocus()||selection?.rangeCount!==1||!selection.toString()||
+     !pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))return;
+  // Local search, heading or Close can own focus while the exact task
+  // passage is selected. Capture the Range directly without requiring a
+  // task row to be the active control.
+  const range=selection.getRangeAt(0),children=[...pane.children],
+    first=children.findIndex(row=>row.contains(range.startContainer)),last=children.findIndex(row=>row.contains(range.endContainer));
+  const selected=first>=0&&last>=first?children.slice(first,last+1):[];
+  if(!selected.length||!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
   const {startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
   const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection;
   const copy=selection.toString();
@@ -105,8 +113,10 @@ function preserveTaskSelection(pane,rows){
   const prior=pieces(range,selected);
   if(!prior.length)return;
   return ()=>{
-    if(!document.hasFocus()||document.getSelection()!==selection||
-       (selection.rangeCount&&(!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))))return;
+    if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
+    // A synchronous focus repair may clear the native Range. An actual
+    // newer nonempty selection outside this pane is not ours to change.
+    if(selection.rangeCount&&(!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))&&selection.toString())return;
     let same=false;
     if(pane.contains(start)&&pane.contains(end)){
       const children=[...pane.children],first=children.findIndex(row=>row.contains(start)),
@@ -120,10 +130,12 @@ function preserveTaskSelection(pane,rows){
           after.every((part,i)=>part.every((value,j)=>value===prior[i][j]));
       }catch{}
     }
-    if(!same){if(!selection.isCollapsed)selection.removeAllRanges();return;}
-    if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+    if(!same){selection.removeAllRanges();return;}
+    // Some native retargeting reports collapsed even with unrelated copied
+    // text. Restore only the verified original exact Text passage.
+    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
       selection.setBaseAndExtent(anchor,a,focus,f);
-    if(selection.toString()!==copy)selection.removeAllRanges();
+    if(selection.isCollapsed||selection.toString()!==copy)selection.removeAllRanges();
   };
 }
 
@@ -229,6 +241,7 @@ function replaceDirectory(list,rows,fallback,reader){
     }
   }
   rows=retainActions(list,rows);
+  const restoreSelection=preserveTaskSelection(list,rows);
   const pager=rows.findIndex(row=>row.classList.contains("ph-pages"));
   if(pager>=0)rows[pager]=retainPager(list.querySelector(":scope > .ph-pages"),rows[pager]);
   updateRows(list,rows);list.scrollTop=scroll;
@@ -244,6 +257,7 @@ function replaceDirectory(list,rows,fallback,reader){
     restoreRowFocus(row||fallback,reveal,row?list:null);
     if(moved&&row&&row!==active&&document.activeElement===row)reader.carry(row);
   }
+  restoreSelection?.();
 }
 
 // One signed-in participant. Drafts and unresolved receipts stay in this tab.
@@ -1211,10 +1225,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // A surviving exact parked task keeps its current reading passage,
       // not the previously focused row that the reader scrolled away from.
       const anchors=captureTaskAnchor(current,owned?active:null,rows,offset,visibleFocus);
-      el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       const restoreSelection=preserveTaskSelection(current,rows);
+      el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
-      restoreSelection?.();
       if(paged){
         const next=retainPager(pager,taskPager());
         if(!pager)el.append(next);
@@ -1236,6 +1249,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
       }
       restoreHeading();watchInfoReaders();
+      // Native focus and scroll repair can also retarget the selected text.
+      // Recheck the exact passage only after that synchronous repair.
+      restoreSelection?.();
       return;
     }
     // Each detail owns its panel. Keep the browser's selection and scroll

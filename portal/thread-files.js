@@ -461,7 +461,71 @@ export function threadFiles({root,api,name,jump}){
         }
       }
     }
-    applyRows(rows,relabels,metadataRelabels);
+    return applyRows(rows,relabels,metadataRelabels);
+  }
+  // A copied passage belongs to its exact visible Links text, not a later
+  // caption with the same row or URL key. Native Ranges can silently include
+  // changed interior text even while their endpoints and focus stay intact.
+  function linkPassage(){
+    if(category!=="links")return;
+    const selection=document.getSelection();
+    if(selection?.rangeCount!==1||!selection.toString()||
+       !list.contains(selection.anchorNode)||!list.contains(selection.focusNode))return;
+    const range=selection.getRangeAt(0),copy=selection.toString();
+    const backward=selection.anchorNode===range.endContainer&&selection.anchorOffset===range.endOffset;
+    function pieces(r){
+      const out=[],walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT);
+      for(let n=walker.nextNode();n;n=walker.nextNode())if(r.intersectsNode(n)){
+        const from=n===r.startContainer?r.startOffset:0,to=n===r.endContainer?r.endOffset:n.length;
+        if(to>from)out.push([n,from,to,n.data.slice(from,to)]);
+      }
+      return out;
+    }
+    const prior=pieces(range);
+    if(!prior.length)return;
+    // Retain the original exact boundary. An empty edge of a changed
+    // caption can instead map to its surviving caption's new text edge.
+    const edge=(n,at,start)=>({n,at,parent:n.parentNode,
+      zero:n.nodeType===Node.TEXT_NODE&&(start?at===n.length:at===0),
+      child:n.nodeType!==Node.TEXT_NODE?n.childNodes[start?at:at-1]:null,
+      length:n.nodeType===Node.TEXT_NODE?n.length:n.childNodes.length});
+    const start=edge(range.startContainer,range.startOffset,true),end=edge(range.endContainer,range.endOffset,false);
+    function resolve({n,at,parent,zero,child,length},first){
+      if(list.contains(n)){
+        if(n.nodeType===Node.TEXT_NODE)return at<=n.length?[n,at]:null;
+        if(child?.parentNode===n)return [n,[...n.childNodes].indexOf(child)+(first?0:1)];
+        if(at===0)return [n,0];
+        if(at===length)return [n,n.childNodes.length];
+        return at<=n.childNodes.length?[n,at]:null;
+      }
+      if(zero&&list.contains(parent)&&parent.matches(".shelf-jump,.shelf-link-key")&&
+         parent.childNodes.length===1&&parent.firstChild.nodeType===Node.TEXT_NODE){
+        const text=parent.firstChild;
+        return [text,first?text.length:0];
+      }
+      return null;
+    }
+    return ()=>{
+      // This repair follows the same synchronous redraw and focus handoff.
+      // An already newer, nonempty selection outside Links is not ours.
+      if(selection!==document.getSelection()||category!=="links"||
+         selection.rangeCount&&(!list.contains(selection.anchorNode)||!list.contains(selection.focusNode))&&selection.toString())return;
+      const a=resolve(start,true),b=resolve(end,false);
+      let same=false;
+      if(a&&b)try{
+        const next=document.createRange();next.setStart(...a);next.setEnd(...b);
+        const current=pieces(next);
+        same=!next.collapsed&&current.length===prior.length&&
+          current.every((part,i)=>part.every((value,j)=>value===prior[i][j]));
+      }catch{}
+      if(!same){selection.removeAllRanges();return;}
+      const [anchor,from]=backward?b:a,[focus,to]=backward?a:b;
+      if(selection.isCollapsed||selection.anchorNode!==anchor||selection.anchorOffset!==from||
+         selection.focusNode!==focus||selection.focusOffset!==to||selection.toString()!==copy)
+        selection.setBaseAndExtent(anchor,from,focus,to);
+      if(selection.isCollapsed||selection.anchorNode!==anchor||selection.anchorOffset!==from||
+         selection.focusNode!==focus||selection.focusOffset!==to||selection.toString()!==copy)selection.removeAllRanges();
+    };
   }
   function applyRows(rows,relabels,metadataRelabels){
     // In the compact grid, distinguish otherwise matching open/download
@@ -489,6 +553,7 @@ export function threadFiles({root,api,name,jump}){
     const linkCaption=(metadata,event)=>metadata.when+(metadata.marked?" · Message #"+event:"");
     // An unchanged page needs no layout measurements or DOM edits.
     if(!markers.length&&!linkMarkers.length&&!linkChanges.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    const finishPassage=linkPassage();
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -530,6 +595,7 @@ export function threadFiles({root,api,name,jump}){
       // after focus returns. Complete it in the same layout.
       if(Math.abs(shift)>1)root.scrollBy({top:Math.round(shift),behavior:"instant"});
     }
+    return finishPassage;
   }
   async function load(path,keep=false,revealTarget=null,tab=null){
     if(!thread)return;
@@ -563,12 +629,13 @@ export function threadFiles({root,api,name,jump}){
     // Synchronous page teardown may clamp the pane before the read starts.
     // Only a later scroll (while parked) supersedes the original reveal intent.
     if(parked&&readerFocus===parked){Object.assign(parked,panePosition());parked.reader.reset();}
+    let finishPassage;
     try{
       const data=await request("thread_files",null,"&member="+encodeURIComponent(thread)+
         "&category="+category+(before?"&before="+before:""));
       if(scope!==current||again)return;
       validate(data,thread,category,before);
-      render(data.items,readAt);
+      finishPassage=render(data.items,readAt);
       next=data.before;
       // The exact explicitly selected tab owns a nonempty page completion.
       // Keep the existing live root, with no new visible summary or poll echo.
@@ -579,7 +646,7 @@ export function threadFiles({root,api,name,jump}){
       }else status.textContent=entries.size?"":"No "+(category==="media"?"files or media":category)+(before||next?" on this page.":" yet.");
     }catch{
       if(scope!==current||again)return;
-      render([]);next=0;
+      finishPassage=render([]);next=0;
       status.textContent="Couldn’t load "+category+".";
       retry.hidden=false;
     }finally{
@@ -592,7 +659,7 @@ export function threadFiles({root,api,name,jump}){
         panel.setAttribute("aria-busy","false");
         older.hidden=!next;newer.hidden=!pages.length;
         older.disabled=newer.disabled=false;
-        restoreReaderFocus();
+        restoreReaderFocus();finishPassage?.();
       }
     }
   }
@@ -647,7 +714,7 @@ export function threadFiles({root,api,name,jump}){
       }
       if(relabels.length||metadataRelabels.length){
         rememberReaderScroll();
-        applyRows(entries,relabels,metadataRelabels);
+        applyRows(entries,relabels,metadataRelabels)?.();
       }
     },
     rememberReader(){

@@ -89,6 +89,52 @@ class Reminders(TestCase):
             self.assertEqual(self.provider.call_count,3)
             self.assertFalse(self.pending())
 
+    def test_due_work_alternates_with_earlier_goals_across_restarts(self):
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            plans=[self.a.goal("Plan the next check") for _ in range(3)]
+            tasks=[self.a.goal(f"Review {i}") for i in range(3)]
+            # Deliberately schedule out of order, including an exact tie.
+            for i,offset in enumerate((50,20,20)):
+                self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+offset,f"Check {i}")),(30,8)
+                self.assertEqual(self.a.run()["goal"],plans[i])
+            timers=self.pending()
+            self.assertEqual([r["reason"] for r in timers],["Check 1","Check 2","Check 0"])
+            self.provider.return_value=self.response("answer","Finished.")
+            clock.return_value=now+50
+            for timer,task in zip(timers,tasks):
+                for goal in (timer["id"],task):
+                    result=Agent(self.path).run(decide=goal==task)
+                    self.assertEqual((result["goal"],result["state"]),(goal,"completed"))
+                    if goal==timer["id"]:
+                        self.assertIn(timer["reason"],self.provider.call_args.args[1])
+            self.assertEqual(self.provider.call_count,9)
+            self.assertEqual(Agent(self.path).run()["state"],"idle")
+
+    def test_newer_retry_deadline_cannot_starve_an_already_due_goal(self):
+        self.grant(fixture.B,calls=1)
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            self.a.goal("Plan tomorrow")
+            older=self.a.goal("Narrow allowance",loop=dict(route=fixture.B,effort="low",steps=2,budget_micros=0))
+            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60)),(30,8)
+            self.assertEqual(self.a.run()["state"],"completed")
+            timer,=self.pending()
+            first=self.a.run()
+            self.assertEqual((first["goal"],first["retry_at"]),(older,now+86400))
+            # A separate task used the shared payer before the next automatic
+            # poll. The older route still lacks capacity, the timer has room.
+            self.provider.return_value=self.response("answer","Reviewed.")
+            clock.return_value=now+86400
+            named=self.a.goal("Independent named work")
+            self.assertEqual(self.a.run(goal=named)["state"],"completed")
+            self.assertEqual(Agent(self.path).run()["goal"],timer["id"])
+            retried=self.a.run()
+            self.assertEqual((retried["goal"],retried["retry_at"]),(older,now+172800))
+            self.assertEqual(self.provider.call_count,3)
+
     def test_timer_does_not_supply_unrelated_result_and_invalid_timer_keeps_prose(self):
         self.approve()
         now=1800000000

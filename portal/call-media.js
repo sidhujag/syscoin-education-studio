@@ -398,7 +398,8 @@ function sharing({display,member,events,screenNote},preview){
         sync();
         return;
       }
-      if(current!==version)return;
+      // A cancelled switch can still change the sender before recovery runs.
+      if(current!==version){notice();show();return;}
       if(both){
         // Until the switch succeeds, rejection keeps the original sender.
         // Then release each failed decoder's device, including errors that

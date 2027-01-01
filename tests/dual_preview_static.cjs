@@ -513,3 +513,33 @@ test("a retired "+keep+" replacement resolves while its successor is still waiti
   if(keep==="camera")assert.equal(f.preview.children[0].srcObject,fresh);
   await f.close();
 });
+
+for(const first of ["camera","screen"])for(const result of ["restore","refuse","restart"])
+test("late mix after cancel leaves "+first+" waiting to "+result,async()=>{
+  const f=observedSharing(),second=first==="camera"?"screen":"camera";
+  await f.toggle(first);
+  const original=f.display.track,mixed=f.controls.accept=Promise.withResolvers();
+  await f.toggle(second);
+  const single=f.controls.single=Promise.withResolvers();
+  await f.toggle(second);
+  if(result==="restart"){
+    f.controls[second]=media(second);await f.toggle(second);
+  }
+  assert.equal(f.display.track,original);assert.equal(f.notices.at(-1).active,true);
+  f.controls.accept=null;mixed.resolve();await f.flush();
+  // Check before any resume, mute or other action can refresh the notice.
+  assert.equal(f.display.track.readyState,"ended");assert.equal(original.readyState,"live");
+  assert.equal(f.notices.at(-1).active,false);
+  assert.doesNotMatch(f.status.textContent,/sharing (?:your camera )?with|Mute only stops audio/i);
+  f.controls.single=null;
+  if(result==="refuse")single.reject(Error("rejected"));else single.resolve();
+  await f.flush();
+  if(result==="refuse"){
+    assert.equal(f.display.track,null);assert.equal(original.readyState,"ended");
+    assert.equal(f.notices.at(-1).active,false);
+    f.controls[first]=media(first);await f.toggle(first);
+  }
+  if(result==="restart")f.dual();else assert.equal(f.display.track,f.controls[first].track);
+  assert.equal(f.notices.at(-1).active,true);assert.match(f.status.textContent,/Sharing with Test/);
+  await f.close();
+});

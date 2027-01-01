@@ -4535,6 +4535,10 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     historyFailed();
     learning.lock();
     if(view==="settings")waitForSettings(true);
+    // A warning can push keyboard focus below the viewport even when
+    // the directory itself does not redraw. Respect a parked reader.
+    const control=directoryReaderControl();
+    const prior=control&&!teamDirectoryFocus()?.moved&&elementPlacement(control);
     const freshness=lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…",sync=$("sync");
     if(sync.childNodes.length!==1||sync.firstChild.nodeType!==Node.TEXT_NODE||sync.firstChild.data!==freshness)text("sync",freshness);
     const retryFocus=takeWorkRetry();
@@ -4556,6 +4560,15 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
         chat.presence(roster,selected,thread,rosterLabels);
       }
     }else renderWorkingCount();
+    // A fractional strip edge can round either way. Never move the strip
+    // or scroll the page farther than the control actually moved down.
+    const inStrip=p=>p&&p.rect.left>=p.clip.left-1&&p.rect.right<=p.clip.right+1;
+    if(inStrip(prior)&&prior.rect.top>=prior.clip.top&&prior.rect.bottom<=prior.clip.bottom&&
+       directoryReaderControl()===control){
+      const after=elementPlacement(control);
+      const delta=inStrip(after)&&Math.ceil(Math.min(after.rect.bottom-after.clip.bottom,after.rect.top-prior.rect.top));
+      if(delta>0)scrollBy({top:delta,behavior:"instant"});
+    }
     if(view==="activity"&&workReadPending()){
       // A failed page has no current cards. Offer the existing exact Retry
       // and a real earlier-page escape, without reviving stale actions.

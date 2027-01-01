@@ -146,12 +146,33 @@ test("Board valid giant marks stay inside their card and leave name space "+[wid
     assert.ok(g.mark[0].length>30&&g.within&&g.faceWithin&&g.scroll<=1&&g.label.width>=40,JSON.stringify(g));
     if(portrait)await positivePortrait(p);await positiveMark(p);
     if(width===320&&scale===3&&lane==="attention"&&portrait){
-      const item=p.locator(".team-owner bdi").nth(1),image=await shot(p);
+      const item=p.locator(".team-owner bdi").nth(1),full=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide"});
+      const measure=()=>item.evaluate(e=>{
+        const range=new Range();range.selectNodeContents(e.firstChild);const r=e.getBoundingClientRect(),owner=e.closest(".team-owner"),q=range.getBoundingClientRect();
+        return {text:e.textContent,box:r.toJSON(),owner:owner.getBoundingClientRect().toJSON(),ink:q.toJSON(),
+          hit:q.width>0&&q.height>0&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)),scroll:scrollY};
+      });
+      const before=await measure(),card=await geometry(p),r=before.ink;
+      assert.ok(before.text==="& Sam"&&before.hit&&r.left>=0&&r.right<=width&&r.top>=0&&r.bottom<=height,JSON.stringify(before));
+      // Compare only the exact co-owner's painted glyph aperture. Changing
+      // the overflow layer can repaint an adjacent avatar's own rounded edge.
+      // Its separate positive portrait/mark and geometry checks stay intact.
+      const region={left:Math.max(0,Math.floor(r.left)-2),right:Math.min(width,Math.ceil(r.right)+2),
+        top:Math.max(0,Math.floor(r.top)-2),bottom:Math.min(height,Math.ceil(r.bottom)+2)};
+      const image=await full();
       await item.evaluate(e=>{e.style.overflow="visible";e.style.webkitLineClamp="none";});
       try{
-        const delta=await rasterChange(p,image,await shot(p));
-        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Short co-owner text matches unclipped paint: "+JSON.stringify(delta));
+        assert.deepEqual(await measure(),before,"Unclipped reference retains the exact glyph and owner layout");
+        assert.deepEqual(await geometry(p),card);
+        const delta=await rasterChange(p,image,await full(),region);
+        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideChanged===0,"Short co-owner text matches unclipped paint: "+JSON.stringify(delta));
       }finally{await item.evaluate(e=>{e.style.removeProperty("overflow");e.style.removeProperty("-webkit-line-clamp");});}
+      const shown=await full(),fill=await item.evaluate(e=>[e.style.getPropertyValue("-webkit-text-fill-color"),e.style.getPropertyPriority("-webkit-text-fill-color")]);
+      try{
+        await item.evaluate(e=>e.style.setProperty("-webkit-text-fill-color","transparent","important"));
+        const delta=await rasterChange(p,shown,await full(),region);
+        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideChanged>3&&delta.insideMaxRGB>=24,"Short co-owner has actual independent ink: "+JSON.stringify(delta));
+      }finally{await item.evaluate((e,[value,priority])=>{if(value)e.style.setProperty("-webkit-text-fill-color",value,priority);else e.style.removeProperty("-webkit-text-fill-color");},fill);}
     }
 
     // At the compact Attention seam both short name tails must be

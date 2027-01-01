@@ -593,7 +593,7 @@ def _row(db,agent,item):
         from . import agent_call_memory as calls
         return calls.observation(db,agent,_CALL_CHANNELS[source],event)
     from . import agent_messages as events
-    return db.execute("""SELECT payload,pending,observed FROM arrival_observations WHERE workspace=? AND reference=?
+    return db.execute("""SELECT payload,pending,observed,position FROM arrival_observations WHERE workspace=? AND reference=?
         AND member=? AND event=? AND """+_shared_source(source),
         (*item["scope"],event)).fetchone() if events._has_observations(db) else None
 
@@ -621,6 +621,8 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
         fresh=_attention_view(fresh)
     if pin_item(fresh)!=pin_item(item):
         return None
+    if not pending:
+        fresh["position"]=row["position"]
     return _local_item(fresh,row["pending"])
 
 
@@ -638,6 +640,7 @@ def restore(db,agent,saved):
     for item in saved["items"]:
         if not (fresh:=open_observation(db,agent,item,pending=item["source"]=="personal_mail")):
             raise ValueError("The original local observation changed.")
+        fresh.pop("position",None)  # Intake pages omit history ranking.
         items.append(fresh)
     return dict(saved,items=items)
 
@@ -724,7 +727,7 @@ def iter_observations(db,agent,approved,*,retained=None,recent=None,exclude_tick
 
 
 def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_ticket=None,literal=True,
-                 per_source=False,with_position=False):
+                 per_source=False):
     """Generic source-labelled local recall. No provider, network or shared projection.
 
     Keep bounded recent candidates from each source when the caller needs
@@ -749,15 +752,9 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_tic
         return client_terms._match_score(agent_recall.observation_search_text(item),terms,identifiers,soft)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,exclude_ticket=exclude_ticket)
     if not terms:
-        selected=list(items) if per_source else nlargest(limit,items,key=_chronological)
-    else:
-        scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
-        selected=[item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
-    # Only a caller merging another stream needs the local ranking key.
-    if not with_position:
-        for item in selected:
-            item.pop("position",None)
-    return selected
+        return list(items) if per_source else nlargest(limit,items,key=_chronological)
+    scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
+    return [item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
 
 
 def retained_observations(db,agent,approved,query="",limit=20):

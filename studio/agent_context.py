@@ -419,7 +419,7 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     # session's seen IDs may grow throughout the call and only filter rows.
     depth=min(128,2*limit+len(exclude_events)+len(prompt_ids))
     ordinary=[kind for kind in approved if kind in attention.SOURCES]
-    rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket,with_position=True)
+    rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
     origins={}
     skipped={}
     excluded=set(prompt_ids).union(exclude or ())

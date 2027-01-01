@@ -164,7 +164,8 @@ class UnifiedExperience(TestCase):
             # The pending consideration can see the screened preview. Local
             # search and later retention keep the exact same reference.
             self.assertEqual((first["body"]["title"],first["body"]["text"]),(SUBJECT,""))
-            self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(first))["body"],first["body"])
+            self.assertNotIn("position",attention.pin_item(first))
+            self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(first)),first)
             self.assertEqual([i["id"] for i in attention.observations(db,self.agent,["personal_mail"],query="maintainer")],[first["id"]])
             selector=dict(query="Spruce",cursor="",open=[])
             found,pin=agent_recall.capture_page(db,self.agent,selector)

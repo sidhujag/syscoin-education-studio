@@ -268,12 +268,12 @@ def _inspection_job(db, ident):
 def inspect(db, now, id, *, actor=None, deployment=""):
     """Trusted owner or a currently assigned supervisor, on explicit request only."""
     job = _inspection_job(db,id)
-    return _inspect(_View(db,now,deployment),job,actor)
+    return _inspect(db,now,deployment,job,actor)
 
 
-def _inspect(view, job, actor):
-    db = view.db
+def _inspect(db, now, deployment, job, actor):
     grant = _grant(db,job["grant_id"])
+    view = _View(db,now,deployment,actors=[grant["actor"]])
     if actor is not None and not view.manages(actor,grant):
         raise store.Conflict(_CHANGED)
     receipt = _verify(db,job,grant)
@@ -473,7 +473,7 @@ def exchange(db, now, row, data, state, *, signed, deployment=""):
     """Only the signed arrival route supplies the authenticated application and packet."""
     actor = row["member"]
     action = data.get("action")
-    actors = [actor] if action in ("status","submit","pull") else None
+    actors = [actor] if action in ("status","submit","pull","inspect") else None
     view = _View(db,now,deployment,actors=actors)
     member = view.members.get(actor)
     if (state!="placed" or not member or member[3]!=row["reference"] or row["sponsor"]
@@ -493,9 +493,9 @@ def exchange(db, now, row, data, state, *, signed, deployment=""):
         return _report(view,actor)
     if action=="inspect":
         _shape(data,"id")
-        # Expiry settles jobs, not the current roster or server binding.
-        # Reuse this signed request's authority, but read the post-expiry job.
-        return _inspect(view,_inspection_job(db,data["id"]),actor)
+        # The signer is already checked. Resolve only the exact job's
+        # current reporting lineage, using the post-expiry receipt.
+        return _inspect(db,now,deployment,_inspection_job(db,data["id"]),actor)
     if action=="revoke":
         return _revoke(view,actor,data,signed)
     if action not in ("submit","pull"):

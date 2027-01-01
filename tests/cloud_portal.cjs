@@ -73335,3 +73335,37 @@ for(const width of [360,1180])test("Pass358e Knowledge empty local reader visibl
  }
  console.log("PASS358_KNOWLEDGE_LABEL",JSON.stringify({width,visible,native,exactCount:await exact.count()}));assert.ok(visible.empty&&visible.shown&&visible.full&&visible.hit&&visible.focus);assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.equal(await exact.count(),1,"Accessible name should include the visible exact search cue");assert.ok(await exact.evaluate(e=>e.id==="knowledge-search"));if(native)assert.deepEqual(native,{role:"searchbox",name:expected,ignored:false});
 });
+
+for(const width of [360,1180])for(const operating of [true,false])
+test("Pass382 paused local Settings link exact native visible name "+width+" "+(operating?"compact":"plain"),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ Object.assign(user,{conversations:true,briefing:true,team_board:operating});
+ const goal="Fictional local reading objective",snap=handlers.snapshot();snap.founder_pending=false;snap.shared_work={enabled:false,goal,revision:1};snap.members.forEach(m=>m.independent=true);handlers.snapshot=()=>snap;
+ handlers["team-board"]=(_a,_b,_c,q)=>emptyTeamBoard(snap.now,q);handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.inbox=()=>({unread:0,latest:[]});
+ await p.setViewportSize({width,height:640});await pauseBeforeOpen(p,2);await open();
+ const link=p.locator("#work-paused a"),seen=[],context="Shared work is paused. Agents can still exchange messages. Review shared work in Settings.";await link.waitFor();
+ async function sample(where){
+   const expectedText=operating||where==="Work"?"Shared work paused · Settings":"Settings";
+   const expectedName=expectedText==="Settings"?context:expectedText+". "+context;
+   const text=await link.innerText(),name=await link.getAttribute("aria-label"),exact=p.getByRole("link",{name:expectedName,exact:true});
+   assert.equal(text,expectedText);assert.equal(await link.getAttribute("href"),"#settings");assert.equal(await link.getAttribute("title"),null);
+   const visible=await link.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect;return {full:a.full,visible:a.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+   let native=null;
+   if(p.context().browser()?.browserType().name()==="chromium"){
+     const cdp=await p.context().newCDPSession(p);
+     try{const {root}=await cdp.send("DOM.getDocument"),{nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:"#work-paused a"}),{nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};}finally{await cdp.detach();}
+   }
+   assert.ok(visible.full&&visible.visible&&visible.hit);
+   const roleCount=await exact.count(),exactLink=roleCount===1&&await exact.evaluate(e=>e===document.querySelector("#work-paused a"));
+   seen.push({where,text,name,expectedName,roleCount,exactLink,native,visible});
+ }
+ await sample("Team");await p.locator("#workspace-work").press("Enter");await p.locator("#activity").waitFor();await link.waitFor();await sample("Work");
+ await p.locator("#work-back").press("Enter");await p.locator("#team").waitFor();await link.waitFor();await sample("Team");
+ assert.ok(!reads.includes("settings")&&!reads.includes("assembly"));assert.deepEqual(posts,[]);
+ console.log("PASS382_PAUSED_NATIVE_LABEL",JSON.stringify({width,operating,seen,reads}));
+ for(const a of seen){
+   assert.equal(a.name,a.expectedName,JSON.stringify(a));assert.equal(a.roleCount,1,JSON.stringify(a));assert.ok(a.exactLink);
+   if(a.native)assert.deepEqual(a.native,{role:"link",name:a.expectedName,ignored:false},JSON.stringify(a));
+   assert.ok(a.expectedName.toLowerCase().includes(a.text.toLowerCase()));
+ }
+});

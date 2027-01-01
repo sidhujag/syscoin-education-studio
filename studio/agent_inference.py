@@ -970,6 +970,9 @@ def _presented_history(prompt, instructions, frame, prior=None):
 
 
 def _bound(prompt, instructions, schema, *, preview_count=0, frame=None, prior=None):
+    # Reserve for the expanded provider contract, including optional names.
+    if isinstance(schema,(tuple,list)):
+        schema=models.strict_functions(schema)
     # Each low-detail preview has its own reserve, independent of JPEG byte size.
     return len(_json([prompt, _presented_history(prompt,instructions,frame,prior), schema]).encode()) + 512 + 4096 * preview_count
 

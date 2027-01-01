@@ -444,7 +444,8 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         invalidate();
         index=i;
         container.scrollTop=0;
-        canvas.setAttribute("aria-label",[source.title,step.title,step.text,...step.items].join(". "));
+        const position=source.steps.length>1?"Step "+(i+1)+" of "+source.steps.length:"";
+        canvas.setAttribute("aria-label",[source.title,...(position?[position]:[]),step.title,step.text,...step.items].join(". "));
         caption.replaceChildren(element("small","",source.title),element("strong","",step.title),
           element("p","",step.text));
         if(step.items.length){
@@ -454,8 +455,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         }
         // The compact text reader replaces the canvas, including its
         // visible position in a multi-step presentation.
-        if(source.steps.length>1)
-          caption.firstElementChild.append(" · ",element("bdi","stage-position","Step "+(i+1)+" of "+source.steps.length));
+        if(position)caption.firstElementChild.append(" · ",element("bdi","stage-position",position));
         fitReader();
       }
       const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));

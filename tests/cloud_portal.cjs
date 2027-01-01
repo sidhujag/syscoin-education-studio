@@ -28662,6 +28662,54 @@ async function callShot(p,label){
     path:path.join(process.env.STUDIO_TEST_SHOTS,label+".png"),animations:"disabled"});
 }
 
+// Measure every target in the real five-button row. Centers can still be
+// reachable after the outside edges have scrolled beyond the call bar.
+for(const width of [240,320])for(const dir of ["ltr","rtl"])
+test("Call controls · compact five-button row "+width+" "+dir,async t=>{
+  const {p,open,posts}=await portal(t,{width});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this question");await pauseAfterSetup(p);
+  await p.evaluate(async dir=>{
+    const {callMedia,callButton}=await import("/call-media.js"),get=id=>document.getElementById(id);
+    document.documentElement.dir=dir;
+    Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{
+      getSupportedConstraints:()=>({width:true}),
+      async getUserMedia(){throw new DOMException("Declined","NotAllowedError");},
+      async getDisplayMedia(){throw Error("Unexpected display request");}
+    }});
+    const bar=get("call-bar");bar.classList.add("live");bar.hidden=false;
+    get("call-status").textContent="Connected";get("mute").hidden=get("hangup").hidden=false;
+    callButton(get("mute"),"Mute","mic");callButton(get("hangup"),"End call","end");
+    const call=window.compactCall=callMedia({member:{name:"Sam"},display:{},events:{readyState:"closed"}});
+    call.connected(true);
+    if(!call.offer("demo-1",{title:"Studio",steps:[{title:"Camera",text:"Check the preview."}]}))
+      throw Error("Expected a presentation with More call options");
+  },dir);
+  await resizeViewport(p,width,118);await p.clock.runFor(80);
+  const camera=p.locator("#share-camera"),more=p.locator("#call-more");
+  async function check(){
+    await camera.scrollIntoViewIfNeeded();
+    const row=await p.locator("#call-bar").evaluate(async bar=>{
+      const {elementPlacement}=await import("/ui.js");
+      return {overflow:bar.scrollWidth-bar.clientWidth,buttons:[...bar.querySelectorAll("#call-tools button")]
+        .filter(b=>b.getClientRects().length).map(b=>{
+          const {rect:r,full}=elementPlacement(b);
+          return {id:b.id,full,enabled:!b.disabled,width:r.width,height:r.height,
+            hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+        })};
+    });
+    assert.deepEqual(row.buttons.map(b=>b.id),["mute","share-camera","share-screen","call-more","hangup"]);
+    assert.ok(row.overflow<=1&&row.buttons.every(b=>b.full&&b.hit&&b.enabled&&b.width>=44&&b.height>=44),JSON.stringify(row));
+  }
+  await check();
+  await more.press("Enter");await p.keyboard.press("Escape");
+  assert.ok(await more.evaluate(b=>b===document.activeElement&&b.getAttribute("aria-expanded")==="false"));
+  await camera.press("Enter");await p.waitForSelector("#screen-status:has-text('Camera not shared.')");
+  await check();
+  await p.evaluate(()=>compactCall.close());
+  assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+});
+
 // Do not let Playwright scroll a covered control into view before measuring.
 async function checkCallBar(p){
   const bar=await p.locator("#call-tools").evaluate(el=>{

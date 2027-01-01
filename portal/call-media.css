@@ -72,9 +72,14 @@
 #detail .call-feedback button{font-size:13px;min-height:44px;flex:none}
 @container chat (max-width:540px){
   #detail #call-bar.live{padding:7px 8px;gap:6px}
-  #call-tools{gap:clamp(6px,2.6cqw,12px)}
+  #call-tools{--tool-gap:clamp(6px,2.6cqw,12px);gap:var(--tool-gap)}
+  /* With camera, screen and More together, use the sides of the padded
+     bar and shrink the gaps before cutting into a 44px target. */
+  #call-bar.live #call-tools:has(#call-screen:not([hidden])){
+    margin-inline:-6px;column-gap:clamp(0px,(100% - 5 * 44px) / 4,var(--tool-gap))
+  }
   #detail #call-tools button{width:44px;height:44px}
-  #detail #call-tools #hangup{width:62px}
+  #detail #call-tools #hangup{width:62px;flex-shrink:1}
   #call-visual:has(#call-presentation:not([hidden])):has(:is(.call-room,.call-preview):not([hidden])){
     --visual-limit:min(57cqh,470px);
     display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);grid-template-rows:min-content minmax(0,1fr);

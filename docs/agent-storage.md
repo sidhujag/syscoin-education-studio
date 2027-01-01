@@ -82,8 +82,11 @@ rolling 24 hours on that payer in this slot. For [provider-managed billing](agen
 replace `--budget-micros B` with `--provider-managed`. Keep `--calls N` for a request
 limit or omit it to accept charges without either local ceiling. Add `--private` only with consent.
 Multiple provider labels may coexist. Omit `--stdin` to reuse an existing sealed
-connection for the same provider. A changed key requires `--replace`. Other grants
-pinned to its previous value remain unavailable pending reauthorization.
+connection for the same provider. A changed key requires `--replace`.
+The selected route keeps its payer and [peer limits](agent-inference.md#paid-replies-to-other-members)
+unless you change them. Other routes sharing that label lose their grants.
+When reauthorizing a revoked route, specify its payer and peer limits again.
+A new private grant defaults to `self` and allows paid peer replies.
 
 Use `studio-agent --cloud SLOT forget-connection PROVIDER LABEL` to remove a
 connection and revoke its model grants. This does not revoke the key at its issuer.

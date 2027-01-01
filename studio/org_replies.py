@@ -309,6 +309,37 @@ def inbox_routes(db, now, actor, limit, position, events):
         page["position"] = page.pop("next")
 
 
+def replay_routes(db, now, actor, after, limit, events=None):
+    """Chronological group replay keeps the existing exact pending-route checks."""
+    if events is not None:
+        yield from sorted(pending(db, now, actor=actor, after=after,
+            incoming_groups=True, events=events, committed=True), key=lambda r:r["event"])
+        return
+    # Start with the visible lookahead. If the caller still needs rows
+    # after a full batch, widen the next indexed read geometrically.
+    # The route itself and its immediate question are always authority roots.
+    # Corrections to either can be excluded before the full ancestry check.
+    batch = limit
+    while True:
+        ids = [r[0] for r in db.execute("""SELECT r.event FROM org_chat_routes r
+            WHERE r.member=%s AND r.answer IS NULL AND r.room IS NOT NULL AND r.event>%s
+              AND r.event>(SELECT joined_after FROM org_chat_members
+                           WHERE group_id=r.room AND member_id=r.member)
+              AND NOT EXISTS (SELECT 1 FROM org_chat_corrections
+                              WHERE target IN (r.event,r.question))
+            ORDER BY r.event LIMIT %s""", (actor, after, batch))]
+        if not ids:
+            return
+        yield from sorted(pending(db, now, actor=actor, after=after,
+            incoming_groups=True, events=ids, committed=True), key=lambda r:r["event"])
+        if len(ids) < batch:
+            return
+        # A rejected route still advances the cursor. The original pending
+        # checks remain authoritative for every candidate, including ancestry.
+        after = ids[-1]
+        batch *= 2
+
+
 def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False,page=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     # Resolve ancestry and corrections only for events after the cursor.

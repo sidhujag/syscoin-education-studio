@@ -263,10 +263,10 @@ class ReplayScaleCases:
             pending=org_replies.pending
             # Reproduce the previous complete pending scan in the same
             # transaction, including its full visibility and lineage checks.
-            def without_cursor(*args,**kwargs):
-                kwargs.pop("after",None)
-                return pending(*args,**kwargs)
-            with patch.object(org_replies,"pending",side_effect=without_cursor):
+            def without_cursor(db,now,actor,after,limit,events=None):
+                return sorted(pending(db,now,actor=actor,incoming_groups=True,events=events,
+                                      committed=True),key=lambda r:r["event"])
+            with patch.object(org_replies,"replay_routes",side_effect=without_cursor):
                 before,baseline=instruction_count(db,replay)
             current,window=instruction_count(db,replay)
             self.assertEqual(current,before) # Includes the signed cursor bytes.
@@ -319,7 +319,11 @@ class ReplayScaleCases:
                 SELECT id,%s FROM org_events WHERE id>%s""",(f"group:{other}",start))
             db.execute("""INSERT INTO org_chat_routes(event,member,room)
                 SELECT id,'coordinator',%s FROM org_events WHERE id>%s""",(other,start))
-            with patch.object(org_replies,"pending",side_effect=prior):
+            def without_recipient(db,now,actor,after,limit,events=None):
+                return sorted(pending(db,now,actor=actor,after=after,events=events,
+                                      committed=True),key=lambda r:r["event"])
+            with patch.object(org_replies,"pending",side_effect=prior), \
+                 patch.object(org_replies,"replay_routes",side_effect=without_recipient):
                 baseline=[instruction_count(db,reader) for reader in (replay,inbox)]
             scoped=[instruction_count(db,reader) for reader in (replay,inbox)]
             for (expected,old_work),(actual,new_work),(original,small_work) in zip(baseline,scoped,small):

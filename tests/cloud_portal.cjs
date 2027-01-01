@@ -71853,3 +71853,55 @@ for(const width of [320,1180])test("Knowledge explicit search announces its acce
   assert.ok(terms.includes("obsolete")&&terms.includes("current")&&terms.includes("single")&&terms.includes("empty")&&terms.includes("failure")&&terms.includes("away"));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["resolved one","resolved sibling","unavailable","unavailable newer focus"])
+test("Knowledge explicit search preserves subsequent visible read guidance "+width+" "+mode,async t=>{
+ const {p,row,item,handlers,posts,reads}=await libraryDesk(t,width);
+ const dispute=mode.startsWith("resolved"),sibling=mode==="resolved sibling";
+ Object.assign(item,{status:dispute?"contested":"local",version:"1",author:"eng",byline:"Sam"});
+ const other={...item,key:"method:3",title:"Other fictional disputed reference"};
+ let checked=false;
+ const calls=[],entered=Promise.withResolvers(),reply=Promise.withResolvers();
+ t.after(()=>reply.resolve());
+ handlers.knowledge=async(_a,_b,_c,q)=>{
+   calls.push(Object.fromEntries(q));
+   if(q.has("item")){
+     if(checked){entered.resolve();await reply.promise;
+       return dispute?{item:{...item,status:"local"}}:{status:404,error:"Synthetic reference unavailable"};
+     }
+     return {item};
+   }
+   const items=sibling?[item,other]:[item];
+   return {items,before:"",total:items.length,disputed:dispute?items.length:0};
+ };
+ await p.click("#top-knowledge");await row.waitFor();await pauseAfterSetup(p);
+ const box=p.locator("#knowledge"),field=box.locator("#knowledge-search"),status=box.locator("#knowledge-status"),
+   issues=box.locator("#knowledge-issues"),detail=box.locator("#knowledge-detail"),close=box.locator("#knowledge-close"),refresh=box.locator("#knowledge-refresh");
+ if(dispute){await issues.press("Enter");await row.waitFor();}
+ await field.fill("fictional");await p.clock.fastForward(200);
+ await status.getByText(sibling?"2 results.":"1 result.",{exact:true}).waitFor({state:"attached"});
+ const before=await status.evaluate(e=>({sr:e.classList.contains("sr"),height:e.getBoundingClientRect().height,role:e.getAttribute("role")}));
+ assert.ok(before.sr&&before.height<=4&&before.role==="status");
+ assert.ok(await field.evaluate(e=>e===document.activeElement));
+ if(dispute){
+   checked=true;await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await entered.promise;
+ }else{
+   await row.locator(".kb-card").press("Enter");await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+   checked=true;
+   // The exact local fixture refuses the read before any contact can open.
+   await detail.getByRole("button",{name:"Message Sam",exact:true}).press("Enter");await entered.promise;
+   if(mode==="unavailable newer focus")await close.focus();
+ }
+ const message=dispute?(sibling?"This entry is no longer disputed.":"No disputed entries."):"This reference is no longer available.";
+ const chatReads=reads.filter(op=>op==="messages").length;
+ reply.resolve();await status.getByText(message,{exact:true}).waitFor({state:"attached"});
+ await p.clock.runFor(50);
+ const after=await status.evaluate(e=>({sr:e.classList.contains("sr"),height:e.getBoundingClientRect().height,clip:getComputedStyle(e).clipPath,role:e.getAttribute("role"),text:e.textContent}));
+ console.log("KNOWLEDGE_SEARCH_VISIBLE_GUIDANCE",JSON.stringify({width,mode,before,after,calls}));
+ assert.equal(await row.count(),0);assert.equal(after.text,message);
+ assert.ok(after.height>4&&!after.sr&&after.clip==="none","Visible guidance must not inherit the prior screen-reader-only count");
+ assert.equal(after.role,"status");
+ assert.ok(await (dispute?issues:mode==="unavailable newer focus"?close:refresh).evaluate(e=>e===document.activeElement));
+ if(sibling)assert.equal(await box.locator('[data-item="method:3"]').count(),1);
+ assert.equal(reads.filter(op=>op==="messages").length,chatReads);assert.deepEqual(posts,[]);
+});

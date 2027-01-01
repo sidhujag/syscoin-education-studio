@@ -1023,7 +1023,7 @@ class RelativeReminderMedia(SignedMedia):
         self.assertEqual((await self.open())["type"],"session.started")
         await self.peer.words("relative-clock-user","Remind me to check the runner in five minutes.")
         await until(lambda:len(self.requests)==2 and self.live.reply.done(),duration=8)
-        definition=next(t for t in self.requests[0]["tools"] if t["name"]=="schedule_reminder")
+        definition=next(t for t in self.requests[0]["tools"] if t.get("name")=="schedule_reminder")
         self.assertEqual(set(definition["parameters"]["required"]),{"at","after_seconds","reason"})
         self.assertEqual(definition["parameters"]["properties"]["after_seconds"]["anyOf"],
                          [dict(type="integer"),dict(type="null")])

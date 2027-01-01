@@ -843,17 +843,17 @@ class RelativeReminderWire(Live):
         async def emit(data):
             await self.studio(data)
             if data["type"]=="session.started":
-                definition=next(t for t in self.commands[0]["session"]["delegation"]["responses"]["tools"]
-                                if t["name"]=="schedule_reminder")
-                self.assertEqual(set(definition["parameters"]["required"]),{"at","after_seconds","reason"})
-                self.assertEqual(definition["parameters"]["properties"]["at"]["anyOf"],
-                                 [dict(type="integer"),dict(type="null")])
-                self.assertEqual(definition["parameters"]["properties"]["after_seconds"]["anyOf"],
-                                 [dict(type="integer"),dict(type="null")])
                 self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
                     item=dict(type="function_call",name="schedule_reminder",call_id="relative",
                               arguments=json.dumps(dict(at=None,after_seconds=300,reason="Private follow-up"))))))
         self.exercise(self.packet(True),emit=emit)
+        definition=next(t for t in self.commands[0]["session"]["delegation"]["responses"]["tools"]
+                        if t.get("name")=="schedule_reminder")
+        self.assertEqual(set(definition["parameters"]["required"]),{"at","after_seconds","reason"})
+        self.assertEqual(definition["parameters"]["properties"]["at"]["anyOf"],
+                         [dict(type="integer"),dict(type="null")])
+        self.assertEqual(definition["parameters"]["properties"]["after_seconds"]["anyOf"],
+                         [dict(type="integer"),dict(type="null")])
         self.assertEqual(calls,[("schedule_reminder","relative",dict(at=None,after_seconds=300,reason="Private follow-up"))])
         self.assertEqual(json.loads(next(p["item"]["output"] for p in self.commands if p["type"]=="response.item.create")),
                          {"id":"private-reminder","at":worker.now+420})

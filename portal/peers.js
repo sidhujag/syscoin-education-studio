@@ -158,7 +158,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
     }
     clearTimeout(timer);
     if(decision)showProgress(status,"Saving decision…","Still checking the decision…");
-    else showProgress(status,"Loading receipts…","Still loading receipts…");
+    else showProgress(status,"Loading receipts…","Still loading receipts…",{announce:false});
     if(owned){status.tabIndex=-1;status.focus({preventScroll:true});owned=document.activeElement===status;}
     body.replaceChildren();confirm.hidden=true;
     reload.disabled=older.disabled=newer.disabled=true;
@@ -317,7 +317,7 @@ export function peerPanel({api,owner,library,contact}){
     seen=user;
     clearTimeout(expiry);
     expiry=setTimeout(clear,user.expires_at*1000-Date.now());
-    showProgress(status,"Loading peer work…","Still loading peer work…");
+    showProgress(status,"Loading peer work…","Still loading peer work…",{announce:false});
     const begin=()=>{
       totals.textContent="";body.replaceChildren();
       reload.disabled=older.disabled=newer.disabled=true;

@@ -119,6 +119,53 @@ class ThreadFiles(TestCase):
         with self.assertRaises(ValueError):
             self.page("trash:"+key)
 
+    def test_former_byline_only_for_returned_sources(self):
+        from unittest.mock import patch
+        from studio import org_people_view
+        with store.database(self.f.path, write=True) as db:
+            author = store.member(db, "rpc")["name"]
+            event = store.event(db, self.f.now, "rpc", "handoff", "Tip", "See https://guide.test",
+                                peer="engineering", notify=True)
+            store.event(db, self.f.now, "engineering", "handoff", "Note", "Plain text", peer="rpc", notify=True)
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='rpc'", (self.f.now,))
+        self.hosted([(event, "a", "image/png", 99)])
+        thread = "pair:engineering:rpc"
+        self.assertEqual(cloud_briefing.conversation(self.f.swarm, thread, None)["names"], {"rpc":author})
+        for category in ("media", "links"):
+            with patch.object(org_people_view, "former_names", wraps=org_people_view.former_names) as lookup:
+                row, = self.page(thread, category)["items"]
+            lookup.assert_not_called()  # Thread validation already loaded both members.
+            self.assertEqual((row["id"], row["member_id"], row["byline"]), (event, "rpc", author))
+            self.assertEqual(self.page(thread, category, before=event)["items"], [])
+
+    def test_group_bylines_only_cover_returned_people_and_retired_members(self):
+        from unittest.mock import ANY, patch
+        from studio import org_people, org_people_chat, org_people_view
+        now = self.f.now
+        with store.database(self.f.path, write=True) as db:
+            author = store.member(db, "rpc")["name"]
+            room = org_chat.change(db, now, dict(action="create_group", title="Guide",
+                                   members=["rpc", "engineering"]))["group_id"]
+            guest = org_people.change(db, now, dict(action="add", group_id=room, revision=1,
+                                      name="Sam Dale", email="sam@example.org"), owner="owner@example.org")
+            person = guest["id"]
+            group = dict(group_id=room, revision=guest["revision"])
+            human = org_people_chat.post(db, now, person, dict(group, request_id="link",
+                                         body="See https://guest.test"))["event_id"]
+            past = org_chat.post(db, now, dict(group, body="See https://guide.test"), actor="rpc")["event_id"]
+            org_chat.post(db, now, dict(group, body="Plain text"), actor="engineering")
+            org_people.change(db, now, dict(group, action="remove", id=person), owner="owner@example.org")
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='rpc'", (now,))
+        thread = f"group:{room}"
+        with patch.object(org_people, "names", wraps=org_people.names) as people, \
+                patch.object(org_people_view, "former_names", wraps=org_people_view.former_names) as former:
+            page = self.page(thread)
+            people.assert_called_once_with(ANY, {person})
+            former.assert_called_once_with(ANY, {"rpc"})
+        self.assertEqual([(r["id"], r["byline"]) for r in page["items"]], [(past, author), (human, "Sam Dale")])
+        self.assertNotIn("sam@example.org", str(page))
+        self.assertEqual(self.page(thread, before=human)["items"], [])
+
     def test_original_media_metadata_only_beyond_first_page(self):
         key, removed = self.messages(["Clips", "Removed"])
         swarm = self.hosted([(key, "a", "image/png", 100), (key, "b", "video/mp4", 200),

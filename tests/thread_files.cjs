@@ -226,6 +226,22 @@ test("Shared provides only the two categories with retrievable chat content",asy
   assert(f.calls.every(x=>x.op==="thread_files"));
 });
 
+test("Shared uses the returned source byline only for that message",async t=>{
+  const f=await fixture(t),source=item(14,{member_id:"ren",byline:"Earlier author"});
+  f.read=()=>page([{...source,media:[file("photo")]}]);
+  await f.open();
+  const photo=f.find(".shelf-jump");
+  assert.match(photo.ariaLabel,/Go to message #14 · Earlier author ·/);
+  await f.shelf.refresh();assert.equal(f.find(".shelf-jump"),photo);
+  f.read=()=>page([{...source,links:["https://example.invalid/"]}],"links");
+  await f.tab("links");
+  const link=f.find(".shelf-jump");
+  assert.match(link.textContent,/^Earlier author ·/);assert.match(link.ariaLabel,/message #14 · Earlier author ·/);
+  link.click();assert.deepEqual(f.jumps,[14]);
+  f.read=()=>page([item(15,{member_id:"ren",links:["https://example.invalid/"]})],"links");
+  await f.shelf.refresh();assert.match(f.find(".shelf-jump").textContent,/^Name ren ·/);
+});
+
 test("Only HTTP links without credentials, never load external previews",async t=>{
   const f=await fixture(t);
   f.read=()=>page([]);await f.open();

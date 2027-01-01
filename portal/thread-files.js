@@ -353,7 +353,7 @@ export function threadFiles({root,api,name,jump}){
     const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
-      const author=item.member_id==="owner"?"You":name(item.member_id);
+      const author=item.member_id==="owner"?"You":item.byline||name(item.member_id);
       const date=new Date(item.created_at*1000),when=author+" · "+date.toLocaleString();
       function card(identity,build){
         const id=JSON.stringify([item.id,item.member_id,item.created_at,author,identity]);

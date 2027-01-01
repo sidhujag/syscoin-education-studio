@@ -667,11 +667,10 @@ def preferred(routes, pref, route="", effort=""):
     return chosen, effort, policy
 
 
-def choose(db, actor, *, objective="", route="", effort="", context="minimal",
+def choose(db, actor, *, objective="", route="", effort="", preference_snapshot=_UNSET, context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
-           local_only=False, match_structure=False, match_provider=False, peer_reply=False,_payer_windows=None,
-           preference_snapshot=_UNSET):
+           local_only=False, match_structure=False, match_provider=False, peer_reply=False,_payer_windows=None):
     """Read-only route choice. The dispatch transaction supplies the complete input bound."""
     tools = _tools(tools)
     if (type(delegate) is not bool or type(allow_external) is not bool or type(local_only) is not bool

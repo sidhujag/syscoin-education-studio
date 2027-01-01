@@ -203,7 +203,8 @@ function player(host,source){
     observer=new IntersectionObserver(()=>{
       if(!video.isConnected||video.srcObject||!elementPlacement(video)?.visible)return;
       observer.disconnect();
-      video.onstalled=video.onerror=reject;
+      video.onerror=reject;
+      video.onstalled=()=>{if(!source.track.muted)reject();};
       try{
         video.srcObject=source.stream;
         video.play().then(resolve,reject);
@@ -213,8 +214,13 @@ function player(host,source){
   });
   return {video,track:source.track,ready,stop(){
     observer.disconnect();cancel();video.onstalled=video.onerror=null;
+    video.onloadeddata=video.oncanplay=video.onplaying=video.onresize=null;
     video.pause();video.srcObject=null;video.remove();
   }};
+}
+
+function drawable({video,track}){
+  return !track.muted&&track.readyState!=="ended"&&video.readyState>=2&&video.videoWidth&&video.videoHeight;
 }
 
 // Keep the entire selected view readable. The smaller camera goes in its
@@ -223,8 +229,9 @@ function composite(screen,camera){
   const canvas=node("canvas");
   canvas.width=1280;canvas.height=720;
   const ctx=canvas.getContext("2d",{alpha:false});
-  function fit({video,track},left,width){
-    if(track.muted||video.readyState<2||!video.videoWidth)return;
+  function fit(input,left,width){
+    if(!drawable(input))return;
+    const {video}=input;
     const scale=Math.min(width/video.videoWidth,720/video.videoHeight);
     const w=video.videoWidth*scale,h=video.videoHeight*scale;
     ctx.drawImage(video,left+(width-w)/2,(720-h)/2,w,h);
@@ -323,15 +330,28 @@ function sharing({display,member,events,screenNote},preview){
           // Use the two live share controls as source monitors. The full
           // camera preview can be scrolled out of view independently.
           const left=player(choices.screen,screen);
-          let right;
-          const stop=()=>{left.stop();right?.stop();};
-          mix={stop};
+          let right,wake;
+          const stop=()=>{left.stop();right?.stop();wake?.();};
+          mix={stop,changed(){wake?.();}};
           // Keep sending the first track until both inputs can be drawn.
           await left.ready;
           if(current!==version)return;
           right=player(choices.camera,camera);
           await right.ready;
           if(current!==version)return;
+          // A track may resume before its decoder has a frame. A stop also
+          // wakes this wait so a permanently paused source cannot hold the queue.
+          while(!drawable(left)||!drawable(right)){
+            if(left.video.error||right.video.error)throw Error("Video playback failed");
+            await new Promise((resolve,reject)=>{
+              wake=resolve;
+              for(const {video} of [left,right]){
+                video.onloadeddata=video.oncanplay=video.onplaying=video.onresize=resolve;
+                video.onerror=reject;
+              }
+            });
+            if(current!==version)return;
+          }
           const output=composite(left,right);
           mix={...output,stop(){output.stop();stop();}};
           mix.track.onended=()=>{
@@ -397,7 +417,10 @@ function sharing({display,member,events,screenNote},preview){
         note=reason;drop(kind);sync();
       };
       track.onended=()=>end("");
-      track.onmute=track.onunmute=()=>{show();if(source.attached)notice();};
+      track.onmute=track.onunmute=()=>{
+        if(picked[kind]!==source)return;
+        mix?.changed?.();show();if(source.attached)notice();
+      };
       if(camera)source.showPreview=()=>{
         const view=source.preview=player(preview,source);
         view.ready.catch(()=>{

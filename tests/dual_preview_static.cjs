@@ -27,6 +27,7 @@ function fixture(){
         if(elem.parent===preview&&controls.refuseMirror)return Promise.reject(Error("Playback denied"));
         const camera=elem.srcObject===controls.camera;
         elem.videoWidth=camera?480:640;elem.videoHeight=camera?640:360;
+        if(camera&&elem.parent!==preview&&controls.monitor)return controls.monitor.promise;
         return elem.parent===preview&&controls.wait?controls.wait.promise:Promise.resolve();
       };
     }
@@ -52,6 +53,7 @@ function fixture(){
     fn=>{timers.add(fn);return fn;},fn=>timers.delete(fn),()=>node("svg"),{});
   const display={track:null,async replaceTrack(track){
     if(track?.canvas&&controls.accept)await controls.accept.promise;
+    if(track&&!track.canvas&&controls.single)await controls.single.promise;
     this.track=track;
   }};
   const call=share({display,member:{name:"Test"},events:{readyState:"closed"}},preview);
@@ -91,8 +93,100 @@ function fixture(){
     }
     return canvas;
   }
-  return {preview,toggle,call,display,controls,canvases,flush,close,dual,status:dom["screen-status"],paint:()=>timers.forEach(fn=>fn())};
+  return {preview,toggle,call,display,controls,canvases,players,flush,close,dual,status:dom["screen-status"],paint:()=>timers.forEach(fn=>fn())};
 }
+
+async function pausedStart(first="screen",paused="screen"){
+  const f=fixture(),next=first==="screen"?"camera":"screen";
+  await f.toggle(first);
+  const gate=f.controls.monitor=Promise.withResolvers();
+  await f.toggle(next);
+  const track=f.controls[paused].track;
+  track.muted=true;track.onmute();
+  gate.resolve();await f.flush();
+  assert.equal(f.display.track,f.controls[first].track);
+  assert.equal(f.controls[next].track.readyState,"live");
+  assert.match(f.status.textContent,/Starting/);
+  assert.equal(f.canvases.length,0);
+  return f;
+}
+for(const first of ["screen","camera"])for(const paused of ["screen","camera"])
+test(first+" first, "+paused+" paused while the second player starts",async()=>{
+  const f=await pausedStart(first,paused),track=f.controls[paused].track;
+  track.muted=false;track.onunmute();await f.flush();
+  f.dual();assert.equal(f.canvases.length,1);
+  await f.close();
+});
+for(const first of ["camera","screen"])for(const state of [0,1])
+test(first+" first, play resolves before the first decoded frame at "+state,async()=>{
+  const f=fixture(),other=first==="camera"?"screen":"camera";
+  await f.toggle(first);
+  const gate=f.controls.monitor=Promise.withResolvers();
+  await f.toggle(other);
+  const player=f.players.find(v=>v.srcObject===f.controls[other]&&v.parent!==f.preview);
+  player.readyState=state;
+  gate.resolve();await f.flush();
+  assert.equal(f.display.track,f.controls[first].track);
+  assert.equal(f.controls[other].track.readyState,"live");assert.equal(f.canvases.length,0);
+  player.readyState=2;player.onloadeddata();await f.flush();
+  f.dual();await f.close();
+});
+for(const stop of ["camera","screen"])test("a pending switch to one sender removes the previous combined view on "+stop+" stop",async()=>{
+  const f=fixture();
+  await f.toggle("screen");await f.toggle("camera");
+  const outgoing=f.dual(),gate=f.controls.single=Promise.withResolvers();
+  await f.toggle(stop);
+  assert.equal(outgoing.isConnected,false);
+  assert.equal(f.display.track.readyState,"ended");
+  assert.equal(f.preview.hidden,stop==="camera");
+  gate.resolve();await f.flush();
+  assert.equal(f.display.track,f.controls[stop==="screen"?"camera":"screen"].track);
+  await f.close();
+});
+test("unmute can precede a usable frame, and either input can pause again",async()=>{
+  const f=await pausedStart(),screen=f.controls.screen.track,camera=f.controls.camera.track;
+  const video=f.players.find(v=>v.srcObject===f.controls.screen);
+  video.readyState=1;
+  screen.muted=false;screen.onunmute();await f.flush();
+  assert.equal(f.display.track,screen);assert.equal(camera.readyState,"live");
+  camera.muted=true;camera.onmute();
+  video.readyState=4;video.onloadeddata();await f.flush();
+  assert.equal(f.display.track,screen);assert.equal(camera.readyState,"live");
+  camera.muted=false;camera.onunmute();await f.flush();
+  f.dual();await f.close();
+});
+for(const stop of ["button","ended","disconnect","close"])test("permanent pause releases on "+stop,async()=>{
+  const f=await pausedStart(),track=f.controls.screen.track;
+  if(stop==="close")return f.close();
+  if(stop==="button")await f.toggle("screen");
+  if(stop==="ended"){track.readyState="ended";track.onended();}
+  if(stop==="disconnect")f.call.connected(false);
+  await f.flush();assert.equal(track.readyState,"ended");
+  if(stop==="disconnect")assert.equal(f.display.track,null);
+  else{
+    assert.equal(f.display.track,f.controls.camera.track);
+    f.controls.screen=media("screen");await f.toggle("screen");f.dual();
+  }
+  await f.close();
+});
+test("stopping and immediately replacing a paused addition ignores a late unmute",async()=>{
+  const f=await pausedStart("screen","camera"),old=f.controls.camera.track,late=old.onunmute;
+  const stopped=f.toggle("camera");
+  f.controls.camera=media("camera");
+  const started=f.toggle("camera");
+  await Promise.all([stopped,started]);late();await f.flush();
+  assert.equal(old.readyState,"ended");assert.equal(f.canvases.length,1);
+  f.dual();await f.close();
+});
+test("a stalled, muted monitor can recover after the original play resolves",async()=>{
+  const f=fixture();await f.toggle("screen");
+  const gate=f.controls.monitor=Promise.withResolvers();
+  await f.toggle("camera");
+  const camera=f.controls.camera.track,video=f.players.find(v=>v.srcObject===f.controls.camera);
+  camera.muted=true;video.onstalled();gate.resolve();await f.flush();
+  assert.equal(f.display.track,f.controls.screen.track);assert.equal(camera.readyState,"live");
+  camera.muted=false;camera.onunmute();await f.flush();f.dual();await f.close();
+});
 for(const first of ["camera","screen"])test(first+" first, one outgoing preview even after both stop buttons scroll away",async()=>{
   const f=fixture(),next=first==="screen"?"camera":"screen";
   f.controls.visible=false;

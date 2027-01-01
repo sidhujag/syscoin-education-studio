@@ -4,7 +4,15 @@ const fs=require("node:fs"),path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../portal/apps.js"),"utf8");
 const start=source.indexOf("      // A summary can be a clipped copy"),end=source.indexOf("      if(typeof fields.example",start);
 assert.ok(start>=0&&end>start);
-const render=Function("node","summary","fields","row",source.slice(start,end));
+const helper=source.match(/^  function articleParagraph\(value\)\{[\s\S]*?^  \}/m)?.[0];
+assert.ok(helper,"Exact passive paragraph helper must be present");
+const render=Function("node","summary","fields","row",helper+"\n"+source.slice(start,end));
+// Minimal inert text-node model: execute the actual paragraph helper, including
+// its nested span nodes and literal LF separators, rather than mocking it.
+function node(tag,cls,text){
+  return {tag,children:text==null?[]:[String(text)],append(...children){this.children.push(...children);},
+    get textContent(){return this.children.map(child=>typeof child==="string"?child:child.textContent).join("");}};
+}
 const examples=[
   ["LF","Alpha\nBeta"],["CRLF","Alpha\r\nBeta"],["tab","Alpha\tBeta"],
   ["paragraph separator","Alpha\u2029Beta"],["line separator","Alpha\u2028Beta"],
@@ -36,7 +44,7 @@ const cases=[
 ];
 for(const [name,summary,body,show] of cases)test(name,()=>{
   const paragraphs=[],item=Object.freeze({summary,body});
-  render((tag,cls,text)=>({tag,text}),item.summary,{body:item.body},{append(...nodes){paragraphs.push(...nodes);}});
+  render(node,item.summary,{body:item.body},{append(...nodes){paragraphs.push(...nodes.map(n=>({tag:n.tag,text:n.textContent})));}});
   assert.deepEqual(paragraphs,(show?[summary,body]:[body]).map(text=>({tag:"p",text})));
   assert.deepEqual(item,{summary,body});
 });

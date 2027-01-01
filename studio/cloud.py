@@ -303,6 +303,7 @@ class Service:
                 except ValueError:
                     meet_voice=False
             return response({"member":member, **attendance,
+                             **({"names":history["names"]} if "names" in history else {}),
                              "items":[cloud_briefing.owner_post(item,direct=True) for item in items],
                              "before":history["before"], "reports":reports,
                              "voice":available, "meet_voice":meet_voice,

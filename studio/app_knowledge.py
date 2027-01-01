@@ -92,8 +92,8 @@ def _search(c, args):
     if (not query or not c.signed or c.signed["action"] != "reference-search" or
             c.signed["data"] != dict(selector=digest(selector), purpose=agent_history.PURPOSE)):
         raise ValueError("Sign the exact reference search.")
-    page = library.page(c.db, c.now, c.actor, query)
-    library.record(c.db, c.now, c.actor, c.signed, page, purpose=agent_history.PURPOSE)
+    page = library.history(c.db, c.now, c.actor, query, limit=6, vector=None,
+                           intent=c.signed, checking=False)["library"]
     # Derive navigation keys after recording the unchanged history projection.
     actions = []
     selected = library.citation(query.removeprefix("@guides:"))

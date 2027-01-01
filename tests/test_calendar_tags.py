@@ -262,6 +262,19 @@ class CalendarTags(TestCase):
         self.publish([item])
         with t.db() as db:
             self.assertEqual(self.reader.status(db,t.now)["matched"],2)
+            contacts=cloud_calendar.contacts(db,config=self.config)
+            self.assertEqual(set(contacts),{ACTOR,who})
+            for actor,other in ((ACTOR,who),(who,ACTOR)):
+                with patch.object(org_voice_access,"_grant",wraps=org_voice_access._grant) as checked:
+                    cloud_calendar.verify(db,actor,contacts[actor],config=self.config)
+                self.assertEqual([call.args[1] for call in checked.call_args_list],[actor])
+                with self.assertRaises(store.Conflict):
+                    cloud_calendar.verify(db,actor,contacts[other],config=self.config)
+            with patch.object(org_voice_access,"_grant",wraps=org_voice_access._grant) as checked:
+                with self.assertRaises(store.Conflict):
+                    cloud_calendar.verify(db,"missing",contacts[ACTOR],config=self.config)
+            checked.assert_not_called()
+            self.assertEqual(cloud_calendar.contacts(db,config=self.config),contacts)
             before=self.reader.changes(db,t.now)
             for actor in (ACTOR,who,"missing"):
                 with patch.object(org_voice_access,"_grant",wraps=org_voice_access._grant) as checked:

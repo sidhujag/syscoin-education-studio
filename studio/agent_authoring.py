@@ -97,6 +97,6 @@ def build(db, actor, choices, action, implementation, *, objective, key, now):
     if result["ok"]:
         note = text(f'Private method {name} v{result["version"]} passed {result["passed"]} local cases. '
                     "Independent evaluation is required before sharing.", 500)
-        db.execute("INSERT INTO memories VALUES(?,?,?,?)",
+        db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)",
                    (digest([result["id"], result["version"]]), note, "local practice", now))
     return result

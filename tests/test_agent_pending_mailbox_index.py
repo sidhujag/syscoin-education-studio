@@ -88,7 +88,11 @@ class PendingMailboxIndex(TestCase):
             self.assertEqual([r["id"] for r in mail._observations(db,self.agent,pending=True,event=5977)], [5977])
             self.assertEqual(mail._observations(db,self.agent,pending=True,event=6001),[])
             retained=[r["id"] for r in mail._observations(db,self.agent,retained=True,all_rows=True,recent=24)]
-            self.assertEqual(retained,list(reversed(self.chronology(range(1,5977))))[:24])
+            # Source time is nondecreasing in this fixture. Recent history breaks
+            # ties by insertion position, while pending intake uses observation time.
+            self.assertEqual(retained,list(reversed(range(1,5977)))[:24])
+            prefix=mail._observations(db,self.agent,retained=True,all_rows=True,recent=4)
+            self.assertEqual([r["id"] for r in prefix],retained[:4])
         with self.assertRaisesRegex(RuntimeError,"rollback fixture"):
             with self.agent.store(write=True) as db:
                 mail.consider(db,self.agent,5977,True)

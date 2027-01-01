@@ -104,7 +104,7 @@ def stage_edit(db,actor,request,call,*,at,before):
 
 def settle_edit(db,actor,request):
     """Called in the existing work checkpoint writer after original source checks."""
-    from . import agent_local_effects
+    from . import agent_local, agent_local_effects
     import sqlite3
     row=db.execute("SELECT proposed FROM agent_model_runs WHERE actor=? AND request_id=? AND state='completed'",
                    (actor,request)).fetchone()
@@ -114,6 +114,8 @@ def settle_edit(db,actor,request):
     chosen=proposal.pop("own_pending_effect",None)
     if not chosen:
         return
+    # A checkpoint can resume after intervening edits and a clock tick.
+    at=agent_local.now()
     # No active edit remains in the historical receipt, regardless of outcome.
     db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                (encode(proposal) if proposal else None,actor,request))
@@ -121,9 +123,12 @@ def settle_edit(db,actor,request):
     try:
         if chosen["name"]!=NAME:
             raise ValueError("The working note changed.")
-        result=write(db,actor,chosen["arguments"],now=chosen["at"],expected=chosen["before"])
-        agent_local_effects.record(db,actor,request,chosen["call"],NAME,result,at=chosen["at"],source="work",origins={})
+        result=write(db,actor,chosen["arguments"],now=at,expected=chosen["before"])
+        agent_local_effects.record(db,actor,request,chosen["call"],NAME,result,at=at,source="work",origins={})
     except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
         db.execute("ROLLBACK TO settle_notepad")
+        agent_local_effects.settle_position(db,proposal,NAME,at)
+        db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
+                   (encode(proposal) if proposal else None,actor,request))
     finally:
         db.execute("RELEASE settle_notepad")

@@ -66,13 +66,13 @@ def learn(db, actor, row, objective, request, now, *, preferred=None, retry_unav
     if method["ok"]:
         summary = dict(id=method["id"], version=method["version"], digest=method["digest"],
                        decision=method["decision"], checked=method["checked"], passed=method["passed"])
-        db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+        db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",
                    (row["id"], row["step"], "learn", encode(summary), encode({
                        "usage_ref": method.get("usage_ref"), "demonstrations": digest(parts["examples"])}), now))
         if method["decision"] == "author":
             note = (f'{row["objective"]} · Local method {method["id"]} v{method["version"]} passed '
                     f'{method["passed"]} practice cases. Independent evaluation is still needed for sharing.')
-            db.execute("INSERT INTO memories VALUES(?,?,?,?)",
+            db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)",
                        (digest([method["id"], method["version"]]), note, "local practice", now))
         db.execute("""UPDATE goals SET phase='plan',step=step+1,tool=?,arguments=?,state='ready',reason=''
                       WHERE id=?""", (method["id"], encode(parts["input"]), row["id"]))

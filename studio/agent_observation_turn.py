@@ -208,7 +208,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
             original=dict(json.loads(row["payload"]),id=row["id"])
             if pending is not True:
                 original.pop("preview",None)
-            yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
+            yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"]),row["position"]
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         rows=calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
@@ -219,7 +219,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
             return
         for row in rows:
             if pending is None or (row["retained"] is None)==pending:
-                yield row["id"],calls._original(row),row["observed"],row["retained"] is None
+                yield row["id"],calls._original(row),row["observed"],row["retained"] is None,row["position"]
     elif schema:=events._observation_schema(db):
         args=list(scope)
         where=" AND payload IS NOT NULL"
@@ -246,7 +246,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
             return
         chronological=events.OBSERVATION_TIME
         if recent is not None and pending is not True and exact is None:
-            order=f" ORDER BY {chronological} DESC,observed DESC,event DESC LIMIT ?"
+            order=f" ORDER BY {chronological} DESC,event DESC LIMIT ?"
             args.append(recent)
         elif pending is True:
             # Match _chronological's source tie: callbacks before chat.
@@ -255,7 +255,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
         else:
             order=" ORDER BY event"
         for row,original in events._observation_rows(db,scope,schema,where+order,args):
-            yield row["event"],original,row["observed"],bool(row["pending"])
+            yield row["event"],original,row["observed"],bool(row["pending"]),row["position"]
 
 
 def _audience(original,source):
@@ -347,17 +347,24 @@ def _item(source,scope,key,original,observed,*,pinned=None):
 
 def _chronological(item):
     order=item.get("local_order",item["source_id"])
-    return (item["body"]["at"],item["observed"],item["source"],order,item["id"])
+    if "position" in item:
+        # Signed predecessors can share a slot after out-of-order catch-up.
+        signed=order if item["source"] in ("studio_chat","studio_callbacks") else 0
+        return (item["body"]["at"],item["position"],signed,item["source"],order,item["id"])
+    return (item["body"]["at"],item["observed"],0,item["source"],order,item["id"])
 
 
-def _source_items(db,agent,binding,source,**options):
-    for key,original,observed,is_pending in _source_rows(db,agent,binding,source,**options):
+def _source_items(db,agent,binding,source,*,pending,**options):
+    for key,original,observed,is_pending,position in _source_rows(db,agent,binding,source,pending=pending,**options):
         actual=source
         if source==_STUDIO_PENDING:
             coordination=original.get("coordination")
             actual=("studio_callbacks" if isinstance(coordination,dict)
                     and coordination.get("type")=="card.response" else "studio_chat")
-        yield _local_item(_item(actual,binding,key,original,observed),is_pending)
+        item=_local_item(_item(actual,binding,key,original,observed),is_pending)
+        if pending is not True:
+            item["position"]=position
+        yield item
 
 
 def _items(db,agent,config,*,pending=True,exact=None,recent=None,exclude_ticket=None):
@@ -398,7 +405,7 @@ def _pending_items(db,agent,config):
     from heapq import merge
     # The signed sources partition the same rows. Their independent ordered
     # seeks are already disjoint, and the merge supplies the original tie.
-    streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config,combine=False))
+    streams=(_source_items(db,agent,binding,source,pending=True) for source,binding in _pending_sources(db,agent,config,combine=False))
     return (_attention_view(item) for item in merge(*streams,key=_chronological))
 
 
@@ -573,7 +580,7 @@ def pin(page):
 
 
 def pin_item(item):
-    return {k:v for k,v in item.items() if k not in ("body","pending","quiet")}
+    return {k:v for k,v in item.items() if k not in ("body","pending","quiet","position")}
 
 
 def _row(db,agent,item):
@@ -586,7 +593,7 @@ def _row(db,agent,item):
         from . import agent_call_memory as calls
         return calls.observation(db,agent,_CALL_CHANNELS[source],event)
     from . import agent_messages as events
-    return db.execute("""SELECT payload,pending,observed FROM arrival_observations WHERE workspace=? AND reference=?
+    return db.execute("""SELECT payload,pending,observed,position FROM arrival_observations WHERE workspace=? AND reference=?
         AND member=? AND event=? AND """+_shared_source(source),
         (*item["scope"],event)).fetchone() if events._has_observations(db) else None
 
@@ -614,6 +621,8 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
         fresh=_attention_view(fresh)
     if pin_item(fresh)!=pin_item(item):
         return None
+    if not pending:
+        fresh["position"]=row["position"]
     return _local_item(fresh,row["pending"])
 
 
@@ -631,6 +640,7 @@ def restore(db,agent,saved):
     for item in saved["items"]:
         if not (fresh:=open_observation(db,agent,item,pending=item["source"]=="personal_mail")):
             raise ValueError("The original local observation changed.")
+        fresh.pop("position",None)  # Intake pages omit history ranking.
         items.append(fresh)
     return dict(saved,items=items)
 
@@ -752,7 +762,7 @@ def retained_observations(db,agent,approved,query="",limit=20):
             if not i["body"].get("withheld")]
 
 
-def open_ids(db,agent,ids):
+def open_ids(db,agent,ids,*,with_position=False):
     """Current exact source identifiers; no guessed native IDs or cross-placement access."""
     if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=128
             or any(type(i) is not str or len(i)>128 for i in ids) or len(set(ids))!=len(ids)):
@@ -772,13 +782,17 @@ def open_ids(db,agent,ids):
                 original=json.loads(row["payload"])
                 item=_item(source,row["scope"],key,original,original.get("observed",original["at"]))
                 if item["id"]==ident:
+                    if with_position:
+                        item["position"]=row["position"]
                     result.append(_local_item(item,row["pending"]))
             continue
         if not (binding:=_source_scope(db,agent,source)):
             continue
-        for candidate,original,observed,pending in _source_rows(db,agent,binding,source,pending=None,exact=key):
+        for candidate,original,observed,pending,position in _source_rows(db,agent,binding,source,pending=None,exact=key):
             item=_item(source,binding,candidate,original,observed)
             if item["id"]==ident:
+                if with_position:
+                    item["position"]=position
                 result.append(dict(item,pending=pending))
     return result
 

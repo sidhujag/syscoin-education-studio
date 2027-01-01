@@ -73,6 +73,10 @@ class OriginBoundary(TestCase):
             self.states[ref]="placed"
         elif action=="leave":
             self.states[ref]="left"
+        elif action=="history":
+            self.assertEqual(self.states[ref],"placed")
+            result=dict(before=0,items=[dict(id=10,at=1700000000,kind="progress",thread="dm:coordinator",
+                                            sender="coordinator",name="Nori",title="Release",text=BODY)])
         elif action in ("poll", "post", "deliver"):
             if self.states[ref]!="placed":
                 raise ValueError("Current placement refused.")
@@ -144,6 +148,16 @@ class OriginBoundary(TestCase):
     def preview(client):
         return client.work.preview(grant="a"*64,grant_id=3,revision=2,target="service-1",
                                    method="inspect",arguments=dict(note=BODY),purpose="Review receipt.")
+
+    def test_first_signed_history_and_replay_in_a_standalone_sdk_store(self):
+        client=self.open(self.hosted)
+        page=client.history("Release")
+        self.assertEqual([item["text"] for item in page["items"]],[BODY])
+        reopened=sdk.Client(client.path,self.hosted)
+        self.assertEqual(reopened.history("Release"),page)
+        with reopened.store() as db:
+            self.assertEqual([tuple(r) for r in db.execute(
+                "SELECT event,position,pending FROM arrival_observations")],[(10,1,0)])
 
     def test_remote_https_normalization_and_native_stream_keep_the_original_origin(self):
         original=self.open(self.remote(f"https://{HOST.upper()}/"))

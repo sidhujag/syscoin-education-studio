@@ -356,7 +356,7 @@ class Reference(TestCase):
                                (state,int(decision is not None),reason,goal))
                     if decision:
                         outcome = dict(goal=goal, action=decision, state=state, text=reason)
-                        db.execute("INSERT INTO checkpoints VALUES(?,0,'decision',?,'{}',?)",
+                        db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,0,'decision',?,'{}',?)",
                                    (goal,json.dumps(outcome),p.now))
                 agent_activity.begin(p.agent,p.exchange).finish("idle")
                 self.activity.drain()
@@ -374,7 +374,7 @@ class Reference(TestCase):
         goal=p.agent.goal("Check result",text="Known input.")
         with p.agent.store(write=True) as db:
             db.execute("UPDATE goals SET state='help',step=1 WHERE id=?", (goal,))
-            db.execute("INSERT INTO checkpoints VALUES(?,0,'decision',?,'{}',?)",
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,0,'decision',?,'{}',?)",
                        (goal,'{"action":"decline"}',p.now))
         with patch.object(wire,"report_activity") as report:
             agent_activity.begin(p.agent,p.exchange).finish("idle")

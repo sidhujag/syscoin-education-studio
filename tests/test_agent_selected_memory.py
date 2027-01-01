@@ -94,7 +94,7 @@ class SelectedMemory(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 0)
             # The summary driver uses only the committed tool observation,
             # never the original private note (even when that note is missing).
-            db.execute("INSERT INTO checkpoints VALUES(?,0,'tool',?,'{}',1)",
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,0,'tool',?,'{}',1)",
                        (goal, json.dumps("Verified tool result.")))
             db.execute("UPDATE goals SET phase='summarize',step=1 WHERE id=?", (goal,))
             row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()

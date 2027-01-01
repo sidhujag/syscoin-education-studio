@@ -3,10 +3,11 @@ from base64 import b64decode
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_arrival_mail as mail
+from studio import org_agent_chat, org_arrival_mail as mail
 from tests import test_agent_channel_media as channel, test_arrival_context as owner
 from tests import test_arrival_media as uploads, test_agent_mail_media as worker
 from tests.borrowed_fixture import setup_fixture
+from tests.test_exact_mail_scope import original_scope
 from tests.native_pg_metrics import is_pure_read, measure_reads, plan_blocks
 
 
@@ -34,23 +35,18 @@ def measured(read):
 
 
 def full_question():
-    # Restore both parts of the historical measurement. Requesting the
-    # offer alone now reuses the owner DM's narrow receiving seat.
+    # Before 01524757 a non-source-only _incoming built a full scope even
+    # for owner-created groups, which never offer native channel cards.
     original=mail._question
-    audience=mail._card_audience
-    def full_audience(db, now, applicant, room, *, scope=None):
-        if room is None and getattr(scope, "narrow", False):
-            scope=None  # Let the original audience check build its full scope.
-        return audience(db, now, applicant, room, scope=scope)
     def with_offer(*args, **kwargs):
         kwargs["source_only"]=False
-        with patch.object(mail, "_card_audience", full_audience):
+        with original_scope():
             return original(*args,**kwargs)
     return patch.object(mail,"_question",side_effect=with_offer)
 
 
 class ExactReadProjection(TestCase):
-    def compare(self,f,reads):
+    def compare(self,f,reads,*,current_rosters):
         count=0
         samples=[]
         for size in (10,100,1000):
@@ -63,7 +59,7 @@ class ExactReadProjection(TestCase):
                     read()
                     new=measured(read)
                 self.assertEqual(old[0],new[0],label)
-                self.assertEqual(old[1][4]-new[1][4],1,(label,old[1],new[1]))
+                self.assertEqual((old[1][4],new[1][4]),(current_rosters+1,current_rosters),(label,old[1],new[1]))
                 self.assertEqual(old[1][0]-new[1][0],active,(label,old[1],new[1]))
                 if size==1000:
                     self.assertLess(new[1][2],old[1][2],(label,old[1],new[1]))
@@ -77,7 +73,7 @@ class ExactReadProjection(TestCase):
             return f.call(f.bob,"poll",dict(source,lookup=lookup))
         reads=[("owner worklog",lambda:read(owner.WORK)),
                ("owner resources",lambda:read(dict(action="resources")))]
-        self.compare(f,reads)
+        self.compare(f,reads,current_rosters=1)
         page,reply=f.read(f.bob,source,owner.WORK)
         with full_question():
             self.assertEqual(read(owner.WORK)["page"],page)
@@ -93,6 +89,8 @@ class ExactReadProjection(TestCase):
     def test_group_image_preview_and_recheck_exact_native_roster_work(self):
         c=setup_fixture(self,channel.Channel())
         f=c.f
+        with f.p.db() as db:
+            self.assertFalse(org_agent_chat.native(db,c.room))
         source=c.source()
         def preview():
             return f.call(f.bob,"poll",dict(source,preview=0))
@@ -100,7 +98,7 @@ class ExactReadProjection(TestCase):
             return f.call(f.bob,"poll",dict(source,preview_check=True))
         self.assertEqual(b64decode(preview()["preview"],validate=True),uploads.JPEG)
         self.assertEqual(check(),source)
-        self.compare(f,[("group preview",preview),("group preview check",check)])
+        self.compare(f,[("group preview",preview),("group preview check",check)],current_rosters=0)
         for use_full in (False,True):
             from contextlib import nullcontext
             with full_question() if use_full else nullcontext():

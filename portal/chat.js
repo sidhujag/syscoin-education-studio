@@ -1623,7 +1623,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     if(!link.parentNode)article.append(link);
   }
-  function draw(list,decorate,visible){
+  function draw(list,decorate,visible,restore){
     edits.observe(list,box);
     const current=list.group?.people||[];
     fitDraft();
@@ -1666,12 +1666,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         threadDay=today;
       }
       // Changing zones can split or join days, even with identical posts.
-      if(!formatChanged)return repaintFaces();
+      if(!formatChanged){repaintFaces();restore?.();return;}
     }
-    const restore=rememberPosition(box);
+    // A new history pager can resize the log before this draw. Use that
+    // earlier position once, while the exact replacement is still known.
+    restore??=rememberPosition(box);
     const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
-    const origin=box.contains(action)&&action.matches(".message-more,.edit-history,.quote")&&action.closest("article");
+    const origin=box.contains(action)&&action.matches("article[data-message],.message-more,.edit-history,.quote,.linked-task")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
     const returnTo=summary?Number(action.dataset.root):origin&&Number(origin.dataset.original||origin.dataset.message);
     const reveal=returnTo&&(action===visible||elementPlacement(action)?.full);
@@ -1779,24 +1781,26 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // anchor or the latest lines can be pushed below the composer.
     repaintFaces();
     decorate(box,posts);
-    restore();
     // Edits and thread updates can replace the row after its launcher has
     // regained focus. Follow the same message or thread, never a neighbour.
     if(returnTo&&document.activeElement===document.body){
       const row=messageAt(box,returnTo)||box.querySelector('article[data-original="'+returnTo+'"]');
       const quoted=action.matches(".quote"),quoteId=Number(action.dataset.quote);
       const replacement=summary?box.querySelector('.thread-summary[data-root="'+returnTo+'"]'):
+        action===origin?row:action.matches(".linked-task")?
+          [...row?.querySelectorAll(":scope > .linked-task")||[]].find(chip=>chip.dataset.workLink===action.dataset.workLink):
         row?.querySelector(quoted?".quote":action.matches(".edit-history")?".edit-history":".message-more");
       // A source marker depends on the other quotes on this page. Compare
       // the authored lines separately, even if they contain separators.
       const sameLine=selector=>replacement.querySelector(selector).textContent===action.querySelector(selector).textContent;
       const next=replacement&&(!quoted||Number.isSafeInteger(quoteId)&&quoteId>0&&
         replacement.dataset.quote===action.dataset.quote&&sameLine(".quoted > strong")&&sameLine(".quoted > span"))?replacement:box;
-      if(next===box)box.tabIndex=-1;
-      // The resize observer samples the new reading position on focus.
-      if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(next===box||next===row)next.tabIndex=-1;
+      // Restore the offset before observers sample focus in the new row.
+      restore(next===box?null:next);
+      if(reveal&&next!==box&&!elementPlacement(next)?.full)next.scrollIntoView({block:"nearest",behavior:"instant"});
       next.focus({preventScroll:true});
-    }
+    }else restore();
     signature=key;threadDay=today;displayFormat=format;
     // A hold also withdraws the quote from a draft waiting for its
     // receipt or parked for later restoration.

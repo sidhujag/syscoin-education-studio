@@ -71743,7 +71743,7 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  const snapshot=handlers.snapshot;
  for(const m of members){m.working=false;m.activity_status={state:"unknown"};delete m.live;}
  const observed=members.find(m=>m.id==="eng"),reported=members.find(m=>m.id==="com1");
- observed.working=true;observed.live=[{label:"In Meet"}];reported.activity_status={source:"reported",state:"working",at:now-5,expires:now+180};
+ observed.working=true;observed.live=[{label:"In Meet"}];reported.activity_status={source:"reported",state:"working",at:now-5,expires:now+115};
  await ready();await p.locator("#team-working").press("Enter");
  const count=p.locator("#directory-count"),query=p.locator("#find"),rows=p.locator("#people .person");
  const states=[];

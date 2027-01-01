@@ -1508,7 +1508,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     native_effect = False
     preamble = ""
     reminder_calls = ()
-    local_names = set()
+    local_attempts = ()
     note_call = None
     delay = 0
     try:
@@ -1652,7 +1652,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             answer=models.native_turn(answer.text,answer.call,functions,rejected=answer.rejected)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
             # Keep the intent across adapter validation, revalidation and local filtering.
-            local_names={*answer.rejected,*(c["name"] for c in calls)}.intersection(t["name"] for t in local_tools)
+            offered={tool["name"] for tool in local_tools}
+            # Deferred edits settle after immediate calls in the work checkpoint.
+            local_attempts=sorted((pair for pair in answer.attempts if pair[0] in offered),
+                                  key=lambda pair:pair[0]==agent_notepad.NAME)
             # Refuse a protected credential in just the optional local effect.
             # Independent valid prose and other offered actions still settle.
             safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
@@ -1674,7 +1677,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             actual,reflection=native_calls(answer)
             continuation=None
             native_effect=bool(actual and actual["name"]!="prefer_next_model")
-            if local_names and not native_effect:
+            if local_attempts and not native_effect:
                 # A native call ends the generation at the tool boundary. Its
                 # prose precedes the result and is not a final answer. Only an
                 # already authorized decision can continue from the receipt.
@@ -1751,7 +1754,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
                 if note_call and contains_key(note_call["arguments"],current_keys):
                     note_call=None
-        requested=sorted(local_names) if state=="completed" else []
+        requested=local_attempts if state=="completed" else ()
         reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
         # A completed provider turn is not necessarily a usable goal result.
@@ -1794,8 +1797,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 state,reason,text,proposal="failed","Check the original private action.", "", None
         if requested:
             # Keep the source and time of the attempt, never rejected arguments.
-            attempts=[dict(name=name,source=local_effect_source,at=now+elapsed//1000,
-                           position=observation_position(db)) for name in requested]
+            attempts=[dict(name=name,key=call_key,source=local_effect_source,at=now+elapsed//1000,
+                           position=observation_position(db)) for name,call_key in requested]
             proposal=_json(dict(json.loads(proposal) if proposal else {},own_requests=attempts))
         updated = db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,proposed=?,elapsed_ms=?,
                  inputs=?,outputs=?,cost=?,estimate=?,reserve=max(reserve,?) WHERE actor=? AND request_id=?
@@ -1812,7 +1815,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             for call in reminder_calls:
                 db.execute("SAVEPOINT local_reminder")
                 try:
-                    agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
+                    agent_reminders.settle(db,actor,reminder_generation,[request_id,call["id"]],request_id,call["id"],
                         call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={},offered_at=now)
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")

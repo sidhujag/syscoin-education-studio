@@ -1,6 +1,6 @@
 import { paintPortrait } from "./portraits.js";
 import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
-import { mediaDraft, mediaViewer } from "./media.js";
+import { mediaDraft, mediaViewer, isDocument } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
 // This belongs to the appointment, including independent workers whose
@@ -502,8 +502,7 @@ export function trackDraft(input,pane,send,review){
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
 // text before the writer can review it and counts some characters twice.
-export function messageSize(value){
-  const limit=Number($("draft").dataset.limit);
+export function messageSize(value,limit=Number($("draft")?.dataset.limit||1200)){
   const trimmed=trimUnicodeWhitespace(value),left=limit-Array.from(trimmed).length;
   const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(value);
   return {empty:!trimmed,invalid,over:left<0,hint:invalid?"Use plain text for the message.":
@@ -982,7 +981,21 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       label.textContent=" "+value;$("receipt").append(label);return label;
     };
   }
+  const withPaste=(value,replace=true)=>input.value.slice(0,replace?input.selectionStart:input.selectionEnd)+
+    value+input.value.slice(input.selectionEnd);
   const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),
+    pasteOver:value=>messageSize(withPaste(value)).over,
+    inlineFits:value=>{const size=messageSize(withPaste(value,false));return !size.over&&!size.invalid;},
+    showText(value){
+      // A file-to-text action is deliberate insertion, not replacement
+      // of a previously selected part of the unrelated message.
+      input.focus({preventScroll:true});
+      const at=input.selectionEnd;
+      input.setSelectionRange(at,at);
+      mentions.before({inputType:"insertText"});
+      input.setRangeText(value,at,at,"end");
+      input.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
+    },
     changed(){
       showDelivery();previewPost();
       // Place the warning before a disappearing thumbnail can reset the chat scroll.
@@ -1266,11 +1279,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function previewPost(){
     if(active?.independent)
-      $("post").disabled=busy()||input.readOnly||(!media.available()&&media.list().length>0);
+      $("post").disabled=busy()||input.readOnly||!media.available(media.list())&&media.list().length>0;
   }
   function previews(allowed){
     if(!active?.independent)return;
-    media.setMode(allowed===true?"previews":"none");
+    media.setMode(active.owner?allowed===true?"previews":"documents":"none");
     $("attach").hidden=!media.available();
   }
   function focusComposer(){
@@ -1362,7 +1375,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity="",pairMarker=null}){
     const group=groupId!=null;
     active={title,group,groupId,owner,independent,channel,dm:owner&&person&&!group,pairMarker};
-    media.setMode(channel?"channel":"none");
+    media.setMode(owner&&(group||person)?channel?"channel":"documents":"none");
     $("attach").hidden=!media.available();
     if(person&&!group)setMemberName($("person"),title);
     else{
@@ -1550,6 +1563,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(item.media?.length){
       const frames=node("div","frames");
       for(const file of item.media){
+        if((file.filename!==undefined||file.sha256!==undefined)&&!isDocument(file))continue;
         const frame=files.render(item,file);frame.dataset.file=file.id;frames.append(frame);
       }
       bubble.append(frames);
@@ -1809,13 +1823,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     const size=messageSize(raw);
     if(size.over||size.invalid){resize();input.focus();return;}
-    if(files.length&&!media.available()){
+    if(files.length&&!media.available(files)){
       hint("Preview access changed. Remove the attachments or wait for access to return.");
       return;
     }
     const body=!size.empty?raw:files.length>1?files.length+" attachments":
-        files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
-    if(!body||active?.group&&!validTags(body))return;
+        files[0]?.document?files[0].filename:files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
+    if(!body||active?.group&&!size.empty&&!validTags(body))return;
     const selectedMentions=active?.group?mentions.selected(msg=>{hint(msg);input.focus();}):[];
     if(selectedMentions===null)return;
     const quote=target,visit=draftVisit;
@@ -1837,7 +1851,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     return {
       visit:files.length?null:visit,
       fields:{body,...(selectedMentions.length?{mentions:selectedMentions}:{}),...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
-              ...(active?.channel&&files.length?{share_previews:true}:{}),
+              ...(active?.channel&&files.some(f=>!f.document)?{share_previews:true}:{}),
 },
       separateDraft:()=>submitted.edited,
       changed(){
@@ -1959,8 +1973,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(p){
       const status=p.independent?(sharedVoice()?"Independent worker · Studio voice":
         sharedMeet()?"Independent worker · Meet":
-        media.available()?"Independent worker · Previews":
-        sharedVoice()===false?"Independent worker · Text only":"Independent worker"):
+        media.visual()?"Independent worker · Previews":
+        sharedVoice()===false?"Independent worker · Text & files":"Independent worker"):
         phase||(!p.live&&p.working?"Working now":memberRole(p));
       statusText($("sector"),status);$("sector").title=status;
     }else if(active.independent){statusText($("sector"),"Former member");$("sector").removeAttribute("title");}

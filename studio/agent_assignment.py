@@ -42,7 +42,7 @@ def offer(db,agent,cfg,row,run):
     if not cfg["allow_paid"] and not run["route"].startswith("llama:"):
         return
     spec=dict(route=run["route"],effort=run["effort"],
-              steps=base["steps"] if remaining is None else min(base["steps"],remaining),
+              steps=base["steps"],
               budget_micros=base["budget_micros"])
     if base.get("studio_actions"):
         spec["studio_actions"]=[a for a in base["studio_actions"] if a!="changes"]
@@ -58,6 +58,8 @@ def offer(db,agent,cfg,row,run):
     pin=digest([cfg["link"],cfg["member"],cfg["grant"],target,stamps[str(target)],
                 stamps["assignment"],run["prompt"],run["key"]])
     config["assignment"]=dict(pin=pin,deliveries=deliveries)
+    if remaining is not None:
+        config["assignment"]["decisions"]=remaining
     # The acceptance/revision, not the poll or changed allowance, names work.
     operation="task-work-"+digest([agent.identity,cfg["link"],cfg["member"],target,stamps["assignment"]])
     if _goal(db,dict(operation=operation)):

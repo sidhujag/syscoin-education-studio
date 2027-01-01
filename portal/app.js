@@ -290,7 +290,11 @@ $("draft").addEventListener("input",keepNewDraft);
 $("draft").addEventListener("input",clearSaved);
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
-const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabels,rememberAudience,thread:conversation,apps:()=>apps,
+const tools=conversationTools({api,name:memberName,
+  // The review caption may distinguish two current reviewers with the same
+  // display name, without qualifying an absent or unambiguous member.
+  reviewerName:id=>roster.has(id)?rosterContact(roster.get(id),true):memberName(id),
+  recipientLabels:audienceLabels,rememberAudience,thread:conversation,apps:()=>apps,
   clearInspection(){inspection.clear();meetVideo.close();},
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),

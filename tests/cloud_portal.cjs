@@ -19315,6 +19315,54 @@ for(const grip of ["corner","side"])test("Chat resize · wide touch device rotat
  const count=reads.length;await p.setViewportSize({width:568,height:320});await control.waitFor({state:"hidden"});await ownedResizeTarget(p,grip==="corner"?"#expand-chat":"#side-close");
  await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
+for(const mode of ["restore","newer read","End"])
+test("Chat resize · native desktop log near the end "+mode,async t=>{
+  const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+  handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,items:Array.from({length:40},(_,i)=>({
+    id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."
+  }))});
+  await start();await p.click(aster);
+  const log=p.locator("#messages");
+  await log.locator('[data-message="40"]').waitFor();
+  await p.fill("#draft","Unrelated draft");
+  await log.evaluate(async el=>{
+    (await import("/ui.js")).focusChatReader();
+    new ResizeObserver(([row])=>{el.observedRow=row.contentRect.height;}).observe(document.querySelector("#chat-body"));
+  });
+  async function end(){
+    await p.keyboard.press("End");
+    await p.waitForFunction(()=>{
+      const el=document.querySelector("#messages");
+      return el.scrollHeight-el.clientHeight-el.scrollTop<1;
+    });
+  }
+  async function position(height){
+    if(height){
+      await log.evaluate(el=>delete el.observedRow);
+      await resizeViewport(p,width,height);
+    }
+    await p.waitForFunction(()=>document.querySelector("#messages").observedRow>0);
+    return log.evaluate(async el=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const {readablePosts}=await import("/ui.js"),bounds=el.getBoundingClientRect();
+      const [{id,rect}]=readablePosts(el,bounds);
+      return {id,offset:rect.top-bounds.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,
+        focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
+    });
+  }
+  await end();await position(560);await wheelReader(p,log,-184);
+  let chosen=await position();
+  const tall=await position(760);
+  assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
+  if(mode==="End")await end();
+  if(mode==="newer read"){await wheelReader(p,log,-160);chosen=await position();}
+  const back=await position(560),trace=JSON.stringify({chosen,tall,back});
+  assert.ok(back.focused&&back.draft==="Unrelated draft",trace);
+  if(mode==="End")assert.ok(Math.abs(back.gap)<1,trace);
+  else assert.ok(back.id===chosen.id&&Math.abs(back.offset-chosen.offset)<=1,trace);
+  assert.deepEqual(posts,[]);
+});
 test("Chat resize · compact rail fallback when Maximize is hidden",async t=>{
  const {p,posts,reads}=await libraryDesk(t,1180);await p.fill("#draft","Keep this exact draft through resize.");
  const grip=p.locator(".chat-size");await grip.waitFor();await grip.focus();await p.keyboard.press("ArrowLeft");assert.ok(await grip.evaluate(el=>el===document.activeElement));

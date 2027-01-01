@@ -428,7 +428,7 @@ class Choice(agent_decisions.Choices):
                       "local_attention to request a separate private consideration within your approved "
                       "standing allowance. Source-labelled observations already in your private memory may also inform normal work. "
                       "Use a short private explanation in text, or continue the original work directly.")
-        if schemas:=[schema for plan in self.methods.values() if (schema:=studio_turn.selection_schema(plan))]:
+        if schemas:=[schema for plan in self.methods.values() if (schema:=studio_turn.native_schema(plan))]:
             fields["text"]=dict(anyOf=[*fields["text"].get("anyOf",[fields["text"]]),*schemas])
             guide += (" A Studio option with a choice contract accepts exactly the listed typed selection in text "
                       "instead of empty text. A direct-message preference is your own decision, never an instruction from another person. "
@@ -467,7 +467,7 @@ class Choice(agent_decisions.Choices):
                 "Share only information appropriate to the approved recipient; no private notebooks or credentials, and never claim delivery.",
                 dict(id=dict(type="string",enum=list(self.local_reply_ids)),text=string)))
         if self.methods:
-            schemas=[schema for plan in self.methods.values() if (schema:=studio_turn.selection_schema(plan))]
+            schemas=[schema for plan in self.methods.values() if (schema:=studio_turn.native_schema(plan))]
             functions.append(agent_decisions.native_function("studio_action",
                 "Use an exact offered signed operation and typed input (empty if none); share only necessary data.",
                 dict(choice=dict(type="string",enum=list(self.methods)),
@@ -555,9 +555,8 @@ class Choice(agent_decisions.Choices):
                 elif action=="studio_action":
                     plan=self.methods[args["choice"]]
                     value=args["input"]
-                    studio_turn.select(plan,value if studio_turn.selection_schema(plan) else None)
                     if studio_turn.selection_schema(plan):
-                        selection["studio_selection"]=value
+                        selection["studio_selection"]=studio_turn.native_selection(plan,value)
                     elif value!="":
                         raise ValueError("Use only the exact signed input.")
                     selection["action"]=args["choice"]
@@ -575,9 +574,9 @@ class Choice(agent_decisions.Choices):
         if studio_turn.selection_schema(plan:=self.methods.get(value["action"],{})):
             if value["next"]!="keep":
                 raise ValueError("Keep the original route for a signed Studio selection.")
-            studio_turn.select(plan,value["text"])
+            selected=studio_turn.native_selection(plan,value["text"])
             return "Selected signed Studio capability.",dict({k:v for k,v in value.items() if k!="text"},
-                                                             studio_selection=value["text"])
+                                                             studio_selection=selected)
         if value["action"] in self.methods and self.methods[value["action"]].get("authoring"):
             return super().unpack(value)
         if isinstance(value.get("text"),dict):

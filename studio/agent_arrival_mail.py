@@ -173,6 +173,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone()
     reads = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_reads'").fetchone()
     skipped = fallback
+    before = len(deferred) if preview else None
 
     def hold(event, inactive, **fields):
         result = dict(state="held", event=event, **fields)
@@ -224,6 +225,10 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
         if preview and mode == "new" and not goal and (refused := preview(msg, skipped)):
             skipped = include(refused)
             continue
+        if preview and len(deferred) > before:
+            # Reopen the signed page after the last refusal. The ordinary
+            # path selects and prices the next request before pinning a turn.
+            return msg, skipped, "refresh", goal, first_pin
         # Never transfer an unfinished answer to another audience, workspace
         # or Start. The operator can still answer this refreshed post by hand.
         style = agent_memory.room_stamp(db, msg)
@@ -455,6 +460,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             batch = False
             msg, skipped, mode, pending, first_pin = _next(
                 db, reference, messages, mail_tools, fallback, deferred, decide, preview=check)
+            if mode == "refresh":
+                continue
             if not msg:
                 if automatic and inbox.get("mail_after"):
                     # All actionable rows on this page have been considered.

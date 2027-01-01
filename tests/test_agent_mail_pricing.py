@@ -97,6 +97,34 @@ class MailPricing(TestCase):
         self.assertEqual(self.bounds(), [*(preflight or [quote]),quote])
         return options
 
+    def test_corrected_request_leaves_last_call_for_current_request(self):
+        from studio import agent_mail_context
+        for i in range(2):
+            held = self.f.owner(body=f"Review report {i}?\n" + "word " * 210)["event_id"]
+        older = self.f.owner(body="Use draft A?")["event_id"]
+        current = self.f.owner(body="Use draft B?")["event_id"]
+        self.unspent()
+        # Reserve enough for either short question, including allowance digits.
+        cap = min((sum(q)*20+999)//1000 for q in self.bounds()) + 3
+        self.grant(FAST, cap, calls=1)
+        price = agent_mail_context.price
+        edits = []
+        self.f.p.sent.clear()
+
+        def amend(db, agent, msg, *args, **kwargs):
+            offer = price(db, agent, msg, *args, **kwargs)
+            if msg["id"] == held and not edits:
+                self.assertFalse(offer["available"])
+                edits.append(self.f.owner(body="Withdraw draft A.", reply_to=older, supersedes=older)["event_id"])
+            return offer
+
+        with patch.object(agent_mail_context, "price", side_effect=amend):
+            result = self.step()
+        self.assertEqual(len(edits), 1)
+        self.assertEqual((result["state"], result["event"]), ("delivered", current))
+        self.model.assert_called_once()
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [current])
+
     def test_group_omits_private_guidance_at_the_exact_limit(self):
         # Same payer and effort, but a different provider cannot take the turn.
         with self.f.a.store(write=True) as db:

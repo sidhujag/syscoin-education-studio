@@ -179,7 +179,7 @@ class PushedMail(TestCase):
         fixture.push(peer, fixture.frame(peer, 1))
         bundle = fixture.take()
         self.assertTrue(bundle.current())
-        with patch.object(agent_models, "complete", return_value=RESULT) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=RESULT) as model:
             self.assertEqual(mail.idle(fixture.agent, host.send, pushed=bundle), "held")
             model.assert_not_called()
             agent_cloud.grant_model(fixture.agent, "mail", ROUTE, peer_calls=1, **terms)

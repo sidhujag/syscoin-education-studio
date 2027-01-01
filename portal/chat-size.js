@@ -1,4 +1,4 @@
-import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts,retainedReaderPosition} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
@@ -61,6 +61,21 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       break;
     }
   }
+  if(!mediaOnly&&!navigation)retainedReaderPosition.set(box,()=>{
+    // A redraw at the physical tail must not forget the temporarily
+    // clamped reading position. A newer scroll or focus still wins.
+    if(!anchor||end||keepFocus||box.scrollTop!==top||!atEnd()||
+       !Array.from(box.children).some(row=>id(row)===anchor))return null;
+    const wanted=anchor,position=offset;
+    return ()=>{
+      const row=Array.from(box.children).find(n=>id(n)===wanted);
+      if(!row){box.scrollTop=box.scrollHeight;save();return;}
+      const rect=row.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
+      const target=position+rect.height<=0?22-rect.height:position;
+      box.scrollTop+=rect.top-edge-target;
+      save(true);
+    };
+  });
   box.addEventListener("scroll",()=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.

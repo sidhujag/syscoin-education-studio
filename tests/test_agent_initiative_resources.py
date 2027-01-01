@@ -161,7 +161,7 @@ class Signed(TestCase):
         self.assertEqual(use(),dict(state="waiting",unconfirmed=True))
         self.assertTrue(agent_shared.receipt_pending(self.agent,"review-host-receipt"))
         if superseded_result:
-            self.assertEqual(use(),dict(state="waiting",unconfirmed=True))
+            self.assertEqual(use(),dict(state="waiting",unconfirmed=True,receipt_only=True))
             self.assertEqual(sent.count("host_request"),1)
         state["current"]=False
         recovered=use()

@@ -338,6 +338,21 @@ class NativeAcquisition(TestCase):
         self.assertNotIn(source["source"],str(found))
         grant=perform("call","board",lambda p:p["tool"]["name"]=="opportunities")["data"]["grant"]
         self.assertEqual(grant,self.f.grants[1])
+        # This bounded live visit is spent after the original discovery reads.
+        self.assertEqual(len(reader.records),reader.limit)
+        self.assertEqual(reader._menu(),{})
+        reader.close()
+        # A distinct approved fixture visit starts fresh discovery and retains
+        # the same exact actor, current grant and finite native read allowance.
+        reader=agent_studio_turn.NativeReader(self.agent,self.wire,config,current=lambda _db:True,
+            observer=lambda:True,ticket="native-acquisition-next",snapshot=None)
+        self.addCleanup(reader.close)
+        perform("catalog","next-catalog")
+        page=perform("tools","next-tools",lambda p:p["app"]["id"]==app.APP.id)
+        while not any(item["name"]=="acquire_tool" for item in page["items"]) and page.get("next"):
+            cursor=page["next"]
+            page=perform("tools",f"next-tools-{cursor}",lambda p:p.get("cursor")==cursor)
+        perform("describe","next-acquisition",lambda p:p["tool"]["name"]=="acquire_tool")
         before=self.uses()
         args=dict(grant=grant,target=release,purpose="Inspect the approved source.")
         acquired=perform("call","acquire",lambda p:p["tool"]["name"]=="acquire_tool",args)

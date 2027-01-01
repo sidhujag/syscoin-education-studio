@@ -1865,7 +1865,11 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
     ?state.shared_work.goal:"";
   $("workspace-goal").hidden=!savedGoal;
   $("workspace-goal-link").hidden=sharedPaused();
-  if(enabled)text("workspace-goal-link",view==="team"?"Shared goal":"View goal");
+  if(enabled){
+    const team=view==="team",label=team?"View shared goal in Settings":"View goal in Settings";
+    text("workspace-goal-link",team?"Shared goal":"View goal");
+    if(goalLink.ariaLabel!==label)goalLink.ariaLabel=label;
+  }
   if($("workspace-goal-text").textContent!==savedGoal)text("workspace-goal-text",savedGoal);
   if(enabled&&view==="team"&&savedGoal)$("workspace-goal-link").title=savedGoal;
   else $("workspace-goal-link").removeAttribute("title");

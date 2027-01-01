@@ -76581,3 +76581,87 @@ test("Attachment caption · file name is not authored mention "+surface+" at "+w
    assert.equal(posts[3].body.reply_to,discussion?4:undefined);
  }
 });
+for(const mode of ["restore","newer read","End"])
+test("Chat resize · native desktop log near the end "+mode,async t=>{
+  const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+  handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,items:Array.from({length:40},(_,i)=>({
+    id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."
+  }))});
+  await start();await p.click(aster);
+  const log=p.locator("#messages");
+  await log.locator('[data-message="40"]').waitFor();
+  await p.fill("#draft","Unrelated draft");
+  await log.evaluate(async el=>{
+    (await import("/ui.js")).focusChatReader();
+    new ResizeObserver(([row])=>{el.observedRow=row.contentRect.height;}).observe(document.querySelector("#chat-body"));
+  });
+  async function end(){
+    await p.keyboard.press("End");
+    await p.waitForFunction(()=>{
+      const el=document.querySelector("#messages");
+      return el.scrollHeight-el.clientHeight-el.scrollTop<1;
+    });
+  }
+  async function position(height){
+    if(height){
+      await log.evaluate(el=>delete el.observedRow);
+      await resizeViewport(p,width,height);
+    }
+    await p.waitForFunction(()=>document.querySelector("#messages").observedRow>0);
+    return log.evaluate(async el=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const {readablePosts}=await import("/ui.js"),bounds=el.getBoundingClientRect();
+      const [{id,rect}]=readablePosts(el,bounds);
+      return {id,offset:rect.top-bounds.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,
+        focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
+    });
+  }
+  await end();await position(560);await wheelReader(p,log,-184);
+  let chosen=await position();
+  const tall=await position(760);
+  assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
+  if(mode==="End")await end();
+  if(mode==="newer read"){await wheelReader(p,log,-160);chosen=await position();}
+  const back=await position(560),trace=JSON.stringify({chosen,tall,back});
+  assert.ok(back.focused&&back.draft==="Unrelated draft",trace);
+  if(mode==="End")assert.ok(Math.abs(back.gap)<1,trace);
+  else assert.ok(back.id===chosen.id&&Math.abs(back.offset-chosen.offset)<=1,trace);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320])for(const mode of ["old release at clamp","later release after resize","fresh End at clamp"])
+test("Native held End and newer reader wheel "+width+" "+mode,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ handlers.messages=member=>({member,items:Array.from({length:40},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await start();await p.click(aster);
+ const log=p.locator("#messages");await log.locator('[data-message="40"]').waitFor();await p.fill("#draft","Unrelated draft");
+ await log.evaluate(async el=>{(await import("/ui.js")).focusChatReader();el.nativeHeldEnd=[];const record=event=>el.nativeHeldEnd.push({type:event.type,key:event.key||null,delta:event.deltaY||0,top:el.scrollTop,limit:el.scrollHeight-el.clientHeight,height:el.clientHeight,viewport:innerHeight});for(const type of ["keydown","keyup","wheel","scroll","scrollend"])el.addEventListener(type,e=>{if(e.isTrusted)record(e);},{passive:true});window.addEventListener("resize",record,{passive:true});});
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const sample=()=>log.evaluate(async el=>{const {readablePosts}=await import("/ui.js"),bounds=el.getBoundingClientRect(),first=[...readablePosts(el,bounds)][0];return {width:el.clientWidth,height:el.clientHeight,top:el.scrollTop,limit:el.scrollHeight-el.clientHeight,anchor:first?{id:first.id,y:first.rect.top-bounds.top}:null,focused:document.activeElement===el&&document.hasFocus(),draft:document.querySelector("#draft").value};});
+ async function height(value){await p.setViewportSize({width,height:value});await paint();const first=await sample();await paint();const result=await sample();assert.deepEqual(result,first,"Actual layout settled");return result;}
+ await height(560);
+ await p.keyboard.press("End");
+ await p.waitForFunction(()=>{const el=document.querySelector("#messages");return el.scrollHeight-el.clientHeight-el.scrollTop<1;});
+ await paint();const pinned=await sample();assert.ok(pinned.focused&&pinned.top===pinned.limit);
+ await log.evaluate(el=>el.nativeHeldEnd=[]);
+ if(mode!=="fresh End at clamp")await p.keyboard.down("End");
+ const bounds=await log.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-100);
+ await p.waitForFunction(top=>{const el=document.querySelector("#messages"),event=el.nativeHeldEnd.findLast(x=>x.type==="scrollend");return el.scrollTop<top-40&&event?.top===el.scrollTop;},pinned.top);
+ await paint();const chosen=await sample();assert.ok(chosen.limit-chosen.top>40&&chosen.anchor&&chosen.focused);
+ const tall=await height(760);
+ assert.ok(tall.height>pinned.height&&tall.top===tall.limit&&chosen.top>tall.limit,JSON.stringify({pinned,chosen,tall}));
+ if(mode==="old release at clamp")await p.keyboard.up("End");
+ if(mode==="fresh End at clamp")await p.keyboard.press("End");
+ await paint();const atRelease=await sample();
+ const back=await height(560);
+ if(mode==="later release after resize")await p.keyboard.up("End");
+ await paint();const final=await sample(),events=await log.evaluate(el=>el.nativeHeldEnd.slice());
+ console.log("NATIVE_HELD_END",JSON.stringify({width,mode,pinned,chosen,tall,atRelease,back,final,events}));
+ assert.ok(final.focused&&final.draft==="Unrelated draft"&&final.height===pinned.height&&final.width===pinned.width);
+ assert.deepEqual(posts,[]);
+ assert.deepEqual(events.filter(x=>x.type==="keydown"||x.type==="keyup"||x.type==="wheel").map(x=>x.type==="wheel"?"wheel":x.type+" "+x.key),mode==="fresh End at clamp"?["wheel","keydown End","keyup End"]:["keydown End","wheel","keyup End"]);
+ if(mode==="fresh End at clamp")assert.equal(final.top,final.limit);
+ else assert.ok(back.anchor.id===chosen.anchor.id&&Math.abs(back.anchor.y-chosen.anchor.y)<=1&&final.anchor.id===chosen.anchor.id&&Math.abs(final.anchor.y-chosen.anchor.y)<=1,JSON.stringify({chosen,back,final}));
+});

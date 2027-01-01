@@ -313,7 +313,7 @@
 .ap-table table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.4}
 /* Keep the existing cap at ordinary text sizes. Enlarged comparison
    text needs room for whole words while long identifiers stay bounded. */
-.ap-table :is(th,td){text-align:start;vertical-align:top;padding:9px clamp(7px,1.2vw,12px);min-width:4.7rem;max-width:max(16rem,11em);overflow-wrap:break-word;white-space:pre-wrap}
+.ap-table :is(th,td){text-align:start;vertical-align:top;padding:9px clamp(7px,1.2vw,12px);min-width:4.7rem;max-width:max(16rem,13em);overflow-wrap:break-word;white-space:pre-wrap}
 .ap-table th{color:var(--ap-note);font-weight:600;background:#1b3329}
 .ap-table td{font-variant-numeric:tabular-nums;border-top:1px solid var(--ap-line)}
 .ap-table tr:nth-child(even) td{background:#192a24}

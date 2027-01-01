@@ -40093,6 +40093,30 @@ async function boardDesk(t,width,options){
   return {...f,board,data,cards,members,ready,question,shared_work};
 }
 
+test("Team Work · a board name and a missing roster entry stay distinct through recovery",async t=>{
+  const {p,board,ready,data,cards,members,posts,config}=await boardDesk(t,320);
+  const first="member-126affcc876746fbb1be989c1ea5e987",second="member-38a00bd9e68f4daebcc803db491e3f0a";
+  Object.assign(cards[1],{assignees:[first,second],assignee_count:2});
+  Object.assign(data.names,{[first]:second,[second]:"\u2800"});
+  await pauseBeforeOpen(p,2);await ready();
+  const names=board.locator('[data-task-key="peer:32"] .team-owner bdi');
+  const read=()=>names.evaluateAll(async els=>{
+    const {visibleName}=await import("/ui.js");
+    return els.map(e=>visibleName(e.textContent.replace(/^& /,"")));
+  });
+  const faces=board.locator('[data-task-key="peer:32"] .team-owner .avatar');
+  const before=await read();assert.equal(await faces.count(),0);
+  for(const id of [first,second])members.push({...members[3],id,name:data.names[id],portrait:""});
+  config.version++;
+  await p.clock.fastForward(5200);await faces.nth(1).waitFor({state:"attached"});
+  const after=await read();
+  for(const labels of [before,after]){
+    assert.equal(labels.length,2);assert.ok(labels.every(label=>label.includes(second)));
+    assert.notEqual(labels[0],labels[1]);
+  }
+  assert.notEqual(after[1],before[1]);assert.ok(after[0].includes(first));assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+});
+
 const captureTeam=async(p,name)=>{
   if(!process.env.STUDIO_TEST_SHOTS)return;
   await require("node:fs/promises").writeFile(path.join(process.env.STUDIO_TEST_SHOTS,name+".png"),await controlPixels(p));
@@ -73334,4 +73358,44 @@ for(const width of [360,1180])test("Pass358e Knowledge empty local reader visibl
   native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};
  }
  console.log("PASS358_KNOWLEDGE_LABEL",JSON.stringify({width,visible,native,exactCount:await exact.count()}));assert.ok(visible.empty&&visible.shown&&visible.full&&visible.hit&&visible.focus);assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.equal(await exact.count(),1,"Accessible name should include the visible exact search cue");assert.ok(await exact.evaluate(e=>e.id==="knowledge-search"));if(native)assert.deepEqual(native,{role:"searchbox",name:expected,ignored:false});
+});
+
+for(const width of [360,1180])for(const operating of [true,false])
+test("Workspace goal · native visible label names across Team and Work "+width+" "+(operating?"operating":"plain"),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ Object.assign(user,{conversations:true,briefing:true,team_board:operating});
+ const goal="Fictional local reading objective",snap=handlers.snapshot();snap.founder_pending=false;snap.shared_work={enabled:true,goal,revision:1};if(!operating)snap.members.forEach(m=>m.independent=true);handlers.snapshot=()=>snap;
+ handlers["team-board"]=(_a,_b,_c,q)=>emptyTeamBoard(snap.now,q);handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.inbox=()=>({unread:0,latest:[]});
+ await p.setViewportSize({width,height:640});await pauseBeforeOpen(p,2);await open();
+ const link=p.locator("#workspace-goal-link"),seen=[];
+ await link.waitFor();
+ async function sample(where){
+   const text=await link.innerText(),expectedText=operating&&where==="Team"?"Shared goal":"View goal";
+   const expectedName=operating?(where==="Team"?"View shared goal in Settings":"View goal in Settings"):expectedText;
+   const domName=await link.getAttribute("aria-label");
+   const roleCount=await p.getByRole("link",{name:expectedName,exact:true}).count();
+   const visible=await link.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e);return {full:a.full,visible:a.visible};});
+   let native=null;
+   if(p.context().browser()?.browserType().name()==="chromium"){
+     const cdp=await p.context().newCDPSession(p);
+     try{
+       const {root}=await cdp.send("DOM.getDocument"),{nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:"#workspace-goal-link"}),{nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});
+       native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};
+     }finally{await cdp.detach();}
+   }
+   assert.equal(text,expectedText);assert.equal(await link.getAttribute("href"),"#settings");
+   assert.equal(await link.getAttribute("title"),operating&&where==="Team"?goal:null);
+   assert.ok(visible.full&&visible.visible);
+   seen.push({where,text,expectedName,domName,roleCount,native,visible});
+ }
+ await sample("Team");await p.locator("#workspace-work").press("Enter");await p.locator("#activity").waitFor();await link.waitFor();await sample("Work");
+ await p.locator("#work-back").press("Enter");await p.locator("#team").waitFor();await link.waitFor();await sample("Team");
+ assert.ok(!reads.includes("settings")&&!reads.includes("assembly"));assert.deepEqual(posts,[]);
+ console.log("WORKSPACE_GOAL_NATIVE_VISIBLE_NAME",JSON.stringify({width,operating,seen,reads}));
+ for(const a of seen){
+   assert.equal(a.domName,operating?a.expectedName:null,JSON.stringify(a));
+   assert.equal(a.roleCount,1,JSON.stringify(a));
+   if(a.native)assert.deepEqual(a.native,{role:"link",name:a.expectedName,ignored:false},JSON.stringify(a));
+   assert.ok(a.expectedName.toLowerCase().includes(a.text.toLowerCase()));
+ }
 });

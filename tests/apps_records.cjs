@@ -635,15 +635,54 @@ for(const [width,height,scale] of [
   const end=await region.evaluate(el=>el.scrollLeft);
   await last.scrollIntoViewIfNeeded(); // vertical reveal after horizontal end
   const reach=await last.evaluate(el=>{
-    const range=document.createRange();range.selectNodeContents(el);
+    // Select the authored label's text range, not the wrapper and its
+    // duplicate inline box. A real wrapped word still has multiple rects.
+    const range=document.createRange();range.selectNodeContents(el.querySelector(":scope > .ap-label-text"));
     const r=range.getBoundingClientRect(),region=el.closest(".ap-table"),box=region.getBoundingClientRect();
     const parent=el.closest(".ap-scroll").getBoundingClientRect();
     return {left:region.scrollLeft,focused:document.activeElement===region,
-      visible:range.getClientRects().length===1&&r.left>=Math.max(0,box.left,parent.left)&&r.right<=Math.min(innerWidth,box.right,parent.right)&&
+      visible:range.getClientRects().length===1&&r.width>0&&r.height>0&&r.left>=Math.max(0,box.left,parent.left)&&r.right<=Math.min(innerWidth,box.right,parent.right)&&
         r.top>=Math.max(0,box.top,parent.top)&&r.bottom<=Math.min(innerHeight,box.bottom,parent.bottom)&&
         el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};
   });
-  assert.ok(reach.focused&&reach.left===end&&reach.visible,JSON.stringify({end,reach}));
+  assert.ok(reach.focused&&reach.left===end,JSON.stringify({end,reach}));
+  if(!reach.visible){
+    // If the intact word is physically wider than the visible scrollport,
+    // require every glyph to be fully readable across actual keyboard travel.
+    const readable=()=>last.evaluate(el=>{
+      const label=el.querySelector(":scope > .ap-label-text"),region=el.closest(".ap-table"),
+        box=region.getBoundingClientRect(),parent=el.closest(".ap-scroll").getBoundingClientRect(),
+        left=Math.max(0,box.left+region.clientLeft,parent.left),
+        right=Math.min(innerWidth,box.left+region.clientLeft+region.clientWidth,parent.right),
+        top=Math.max(0,box.top+region.clientTop,parent.top),
+        bottom=Math.min(innerHeight,box.top+region.clientTop+region.clientHeight,parent.bottom);
+      const range=document.createRange();range.selectNodeContents(label);const q=range.getBoundingClientRect();
+      const visible=[],walker=document.createTreeWalker(label,NodeFilter.SHOW_TEXT);let total=0;
+      for(let n;(n=walker.nextNode());){let offset=0;for(const ch of n.data){
+        const glyph=document.createRange();glyph.setStart(n,offset);offset+=ch.length;glyph.setEnd(n,offset);
+        if(!ch.trim())continue;
+        const rects=[...glyph.getClientRects()];
+        if(rects.length===1){const r=rects[0];if(r.width>0&&r.height>0&&r.left>=left&&r.right<=right&&r.top>=top&&r.bottom<=bottom&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)))visible.push(total);}
+        total++;
+      }}
+      return {focused:document.activeElement===region,offset:region.scrollLeft,total,visible,
+        width:q.width,port:right-left,lines:range.getClientRects().length,vertical:q.height>0&&q.top>=top&&q.bottom<=bottom,
+        rightReached:q.right<=right};
+    });
+    const rightFrame=await readable();
+    assert.ok(rightFrame.focused&&rightFrame.offset===end&&rightFrame.width>rightFrame.port&&rightFrame.lines===1&&rightFrame.vertical&&rightFrame.rightReached&&rightFrame.visible.includes(rightFrame.total-1),JSON.stringify(rightFrame));
+    await p.keyboard.press("ArrowLeft");
+    await p.waitForFunction(end=>document.activeElement.scrollLeft<end,end);
+    await settleHorizontal();
+    const leftFrame=await readable();
+    assert.ok(leftFrame.focused&&leftFrame.offset<end&&leftFrame.total===rightFrame.total&&leftFrame.lines===1&&leftFrame.vertical&&leftFrame.visible.includes(0),JSON.stringify(leftFrame));
+    assert.deepEqual([...new Set([...rightFrame.visible,...leftFrame.visible])].sort((a,b)=>a-b),Array.from({length:rightFrame.total},(_,i)=>i),"Every intact header glyph is fully reachable with native horizontal keys");
+    await p.keyboard.press("ArrowRight");
+    await p.waitForFunction(end=>document.activeElement.scrollLeft===end,end);
+    await settleHorizontal();
+    assert.ok(await region.evaluate((el,end)=>el===document.activeElement&&el.scrollLeft===end,end));
+    console.log("SAVED_TABLE_OVERSIZED_HEADER",JSON.stringify({width,height,scale,rightFrame,leftFrame}));
+  }
   if(process.env.STUDIO_PASS31_CAPTURE&&scale===2)await p.screenshot({path:"/tmp/studio-pass31-table-fixed-"+width+"x"+height+"-text2.png"});
   await p.keyboard.press("ArrowLeft");
   await p.waitForFunction(end=>document.activeElement.scrollLeft<end,end);
@@ -855,8 +894,16 @@ for(const width of [320,1180])for(const kind of ["spacing","canonical","invisibl
   if(expected){
     await table.waitFor();
     const headers=table.getByRole("columnheader"),text=await headers.allTextContents();
-    const ax=await p.context().newCDPSession(p);const tree=await ax.send("Accessibility.getFullAXTree");await ax.detach();
-    const names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="columnheader").map(n=>n.name?.value);
+    let names;
+    if(process.env.ENGINE==="webkit"){
+      assert.equal(await headers.count(),expected.length);
+      names=[];
+      for(const name of expected){const header=table.getByRole("columnheader",{name,exact:true});assert.equal(await header.count(),1);names.push(name);}
+      console.log("SAVED_TABLE_NATIVE_ROLE_SNAPSHOT",await table.ariaSnapshot());
+    }else{
+      const ax=await p.context().newCDPSession(p);const tree=await ax.send("Accessibility.getFullAXTree");await ax.detach();
+      names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="columnheader").map(n=>n.name?.value);
+    }
     console.log("SAVED_TABLE_COLUMN_IDENTITY",JSON.stringify({width,kind,text,names}));
     assert.deepEqual(await table.getByRole("cell").allTextContents(),rows.flat().map(String));
     assert.deepEqual(text,expected);assert.deepEqual(names.sort(),[...expected].sort());

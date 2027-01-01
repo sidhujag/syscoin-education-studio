@@ -8,7 +8,8 @@ const uiURL='data:text/javascript;base64,'+Buffer.from(ui).toString('base64');
 const node=ui.match(/export function node\(tag, cls, value\) \{[\s\S]*?\n}/)?.[0].replace(/^export /,'');
 const exact=src.match(/^const exact=.*;$/m)?.[0],display=src.match(/^const display=.*;$/m)?.[0];
 assert.ok(node&&exact&&display);
-const draft=slice('    const initial=input.value;','    // Only the native Studio operation path');
+// Extract only draft restoration; this detached fixture builds its own label.
+const draft=slice('    const initial=input.value;','    wrap.append(input);');
 const code=[node,exact,display,slice('const referenceApplicators=','function selectedTarget('),`
  let draft=new Map(),entry,current;
  window.draw=(spec,retain=false)=>{

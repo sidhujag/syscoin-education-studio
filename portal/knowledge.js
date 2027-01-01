@@ -74,12 +74,59 @@ function badge(item){
   tags.append(status,node("span","kb-kind",item.skill?"Skill":kindName[item.kind]));
   return tags;
 }
-function facts(item,extra=""){
+const datedFacts=new WeakMap();
+function factProjection(item,extra=""){
   const official=item.scope==="Public guide";
   const date=calendarDate(item.timestamp,official);
-  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date,extra));
-  if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
+  return {caption:line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date,extra),
+    title:item.timestamp&&!official?new Date(item.timestamp*1000).toLocaleString():""};
+}
+function facts(item,extra=""){
+  const {caption,title}=factProjection(item,extra);
+  const box=node("span","kb-meta",caption);
+  if(title)box.title=title;
+  if(item.timestamp)datedFacts.set(box,{item,extra});
   return box;
+}
+function refreshFactDates(reader){
+  // A same-record read can change only the local presentation of a
+  // timestamp. Do not rebuild the selected detail's authored passages.
+  for(const el of reader.querySelectorAll(".kb-meta")){
+    const source=datedFacts.get(el);
+    if(!source)continue;
+    const {caption,title}=factProjection(source.item,source.extra);
+    if(el.textContent!==caption){
+      const text=el.firstChild,selection=document.getSelection();
+      if(text?.nodeType===Node.TEXT_NODE){
+        // Replace only the changed portion of this generated caption.
+        // An unchanged author prefix or trailing reference stays selected.
+        const old=text.data;
+        let start=0,end=old.length,nextEnd=caption.length;
+        while(start<end&&start<nextEnd&&old[start]===caption[start])start++;
+        while(end>start&&nextEnd>start&&old[end-1]===caption[nextEnd-1]){end--;nextEnd--;}
+        let boundary;
+        if(selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
+           reader.contains(selection.focusNode)&&selection.getRangeAt(0).intersectsNode(el)){
+          const range=selection.getRangeAt(0);
+          const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
+          const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
+          if(from<end&&to>start)selection.removeAllRanges();
+          else{
+            const {anchorNode,anchorOffset,focusNode,focusOffset}=selection;
+            const offset=(n,i)=>n===text&&(i>end||i===end&&(end>start||from>=start))?i+nextEnd-end:i;
+            const a=offset(anchorNode,anchorOffset),f=offset(focusNode,focusOffset);
+            boundary=()=>{
+              if(selection.anchorNode!==anchorNode||selection.anchorOffset!==a||selection.focusNode!==focusNode||selection.focusOffset!==f)
+                selection.setBaseAndExtent(anchorNode,a,focusNode,f);
+            };
+          }
+        }
+        text.replaceData(start,end-start,caption.slice(start,nextEnd));
+        boundary?.();
+      }else el.textContent=caption;
+    }
+    if(el.title!==title){if(title)el.title=title;else el.removeAttribute("title");}
+  }
 }
 function evidence(item){
   const panel=node("section","kb-evidence");
@@ -701,11 +748,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           inline.replaceChildren();present(b,current);
           // Both readers fetch the full record. A newer read of the selected
           // card supersedes an older Details request, including its actions.
-          if(key===current.key&&target===b&&JSON.stringify(displayed)!==JSON.stringify(current)){
-            pick.abort();pick=new AbortController();
-            sourceFocus=authorContact=null;
-            if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
-            draw(current,sourceVersion);
+          if(key===current.key&&target===b){
+            if(JSON.stringify(displayed)!==JSON.stringify(current)){
+              pick.abort();pick=new AbortController();
+              sourceFocus=authorContact=null;
+              if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
+              draw(current,sourceVersion);
+            }else refreshFactDates(detail);
           }
           if((mode==="cite"||mode==="copy")&&!canCite(current))inline.textContent=inReview(current)?
             "This revision is awaiting approval.":"This version has no shareable reference.";

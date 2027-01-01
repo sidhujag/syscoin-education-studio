@@ -454,7 +454,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     function revoke(url){
       URL.revokeObjectURL(url);local.delete(url);urls.delete(url);
     }
-    frame.release=(retiring=false)=>{
+    frame.release=(retiring=false,focusRoot=root)=>{
       if(released)return;
       released=true;opening?.abort();
       const dialog=$("photo-view"),photo=local.has($("photo-full").src);
@@ -464,9 +464,9 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       if(photo)close();
       const active=document.activeElement;
       const retiringFocus=frame.contains(active)||ownedPhoto&&(active===document.body||dialog.contains(active));
-      if(root&&retiringFocus){
-        if(!root.hasAttribute("tabindex"))root.tabIndex=-1;
-        root.focus({preventScroll:true});
+      if(focusRoot&&retiringFocus){
+        if(!focusRoot.hasAttribute("tabindex"))focusRoot.tabIndex=-1;
+        focusRoot.focus({preventScroll:true});
       }else if(retiring&&ownedPhoto&&retiringFocus)retirePhoto?.(button);
       observer.unobserve(button);
       for(const url of local)revoke(url);

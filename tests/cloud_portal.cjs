@@ -72547,3 +72547,139 @@ test("Profile direct report rename preserves exact adjacent boundary · "+width+
  }
  assert.equal(await p.inputValue("#draft"),"Private unsaved reply");assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const order of ["older Shared","older Chat"])
+test("Shared exact retained byline follows current read order "+width+" "+order,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,width);await pauseAfterSetup(p);
+ const current=handlers.messages,nowName="Samuel retained",source={id:81,member_id:"eng",created_at:now-468,links:["https://guide.invalid/"]};
+ const first=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>first.resolve());
+ let hold=true,named=false;
+ handlers.messages=async(...args)=>{
+   const data=current(...args),result= named?{...data,names:{eng:nowName}}:data;
+   if(order==="older Chat"&&hold){hold=false;started.resolve();await first.promise;}
+   return result;
+ };
+ handlers.thread_files=async(thread,_before,_job,q)=>{
+   const category=q.get("category"),items=category==="links"?[{...source,...(named?{byline:nowName}:{})}]:[];
+   if(category==="links"&&order==="older Shared"&&hold){hold=false;started.resolve();await first.promise;}
+   return {thread,category,before:0,items};
+ };
+ const open=async()=>{await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");};
+ if(order==="older Shared"){
+   await open();await started.promise;named=true;
+   await p.clock.fastForward(16000);
+   await p.waitForFunction(name=>document.querySelector('#messages [data-message="81"] .message-byline strong')?.textContent===name,nowName);
+   first.resolve();
+ }else{
+   await p.clock.fastForward(16000);await started.promise;named=true;
+   await open();await p.locator("#side-shared .shelf-jump").waitFor();
+   first.resolve();
+   await p.waitForTimeout(100);
+ }
+ const jump=p.locator("#side-shared .shelf-jump");await jump.waitFor();
+ assert.match(await jump.getAttribute("aria-label"),/message #81 · Samuel retained ·/);
+ const exact=await jump.elementHandle();await jump.focus();
+ await p.clock.fastForward(16000);
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement&&e.ariaLabel.includes("Samuel retained")));
+ assert.deepEqual(posts,[]);await kept();
+});
+
+for(const [old,mode] of [["chat","success"],["shared","success"],["chat","failure"],["chat","removal"],["chat","native action"],["chat","initial autoplay"],["chat","rejected initial"]])
+test("Shared latest recording intent fences delayed "+old+" "+mode,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,1180);await pauseAfterSetup(p);
+ // A long fictional silent PCM clip avoids an ending before the late read.
+ const wav=Buffer.alloc(44+16000*8);silence().buffer.copy(wav,0,0,44);
+ wav.writeUInt32LE(wav.length-8,4);wav.writeUInt32LE(wav.length-44,40);
+ const media=id=>({id,mime:"audio/wav",size:wav.length}),oldId="fixture-old-"+old,newId="fixture-new-"+old;
+ const chatId=old==="chat"?oldId:newId,shelfId=old==="shared"?oldId:newId;
+ const messages=handlers.messages;
+ let removed=false;
+ handlers.messages=(...args)=>{const data=messages(...args);return {...data,items:data.items.map(m=>m.id===81&&!removed?{...m,media:[media(chatId)]}:m)};};
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,items:q.get("category")==="media"?[{id:80,member_id:"eng",created_at:now-120,media:[media(shelfId)]}]:[]});
+ const waiting=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>waiting.resolve());
+ handlers.media=async body=>{
+   assert.equal(body.part,0);assert.equal(body.event_id,body.id===chatId?81:80);
+   if(mode==="initial autoplay"){
+     if(body.id===newId){started.resolve();await waiting.promise;}else assert.equal(body.id,oldId);
+   }else if(body.id===oldId){started.resolve();await waiting.promise;if(mode==="failure")return {status:503,error:"Fictional interrupted recording"};}
+   else assert.equal(body.id,newId);
+   return {data:wav.toString("base64")};
+ };
+ await p.clock.fastForward(16000);
+ await p.locator('#messages [data-message="81"] .preview').waitFor();
+ await p.click("#open-shared");
+ const chat=p.locator('#messages [data-message="81"] .chat-file'),shared=p.locator("#side-shared .shelf-entry");
+ await shared.locator(".preview").waitFor();
+ const older=old==="chat"?chat:shared,newer=old==="chat"?shared:chat;
+ await p.evaluate(()=>{window.recordingPlays=[];document.addEventListener("play",e=>{
+   if(e.target.matches("audio"))recordingPlays.push(e.target.closest("#side-shared")?"shared":"chat");
+ },true);});
+ // One fixture-only delay/rejection of Studio's own initial call, not a
+ // substitute for the genuine native Play action in the resume cases.
+ if(mode==="initial autoplay"||mode==="rejected initial")await p.evaluate(mode=>{
+   const play=HTMLMediaElement.prototype.play;
+   let first=true;
+   HTMLMediaElement.prototype.play=function(){
+     if(first){
+       first=false;
+       window.initialPlaybackCalled=true;
+       if(mode==="rejected initial")return Promise.reject(new Error("Fictional autoplay refusal"));
+       return new Promise((resolve,reject)=>{
+         window.releaseInitialPlayback=()=>play.call(this).then(resolve,reject);
+       });
+     }
+     return play.call(this);
+   };
+ },mode);
+ if(mode==="initial autoplay"){
+   // Let the old initial play() request exist, but defer its actual native
+   // transition until a newer explicit request owns the pending media read.
+   await older.locator(".preview").press("Enter");await older.locator("audio").waitFor();
+   await p.waitForFunction(()=>initialPlaybackCalled&&typeof releaseInitialPlayback==="function");
+   await newer.locator(".preview").press("Enter");await started.promise;
+   await p.evaluate(()=>releaseInitialPlayback());
+   await p.waitForFunction(()=>recordingPlays.length===1);
+   assert.deepEqual(await p.evaluate(()=>recordingPlays),["chat"]);
+   await older.locator("audio").evaluate(e=>e.pause());
+   waiting.resolve();
+   await newer.locator("audio").waitFor();
+   // The already initiated old autoplay's late event must not suppress this.
+   await p.waitForFunction(()=>recordingPlays.length===2);
+ }else if(mode==="native action"||mode==="rejected initial"){
+   await newer.locator(".preview").press("Enter");await newer.locator("audio").waitFor();
+   if(mode==="native action"){
+     await p.waitForFunction(()=>recordingPlays.length===1);
+     await newer.locator("audio").evaluate(e=>e.pause());
+   }else{
+     await p.waitForFunction(()=>initialPlaybackCalled);
+     assert.deepEqual(await p.evaluate(()=>recordingPlays),[]);
+   }
+   await older.locator(".preview").press("Enter");await started.promise;
+   // Real browser-native Play controls. Their measured raster shows
+   // Chromium leading Play at x28 and WebKit Play at x57 after rewind-15.
+   // The actual playback transition is mandatory in both engines.
+   const player=newer.locator("audio");
+   const bounds=await player.boundingBox();assert.ok(bounds&&bounds.width>80&&bounds.height>20);
+   const playX=process.env.ENGINE==="webkit"?57:28;
+   await p.waitForFunction(e=>e.paused&&e.controls&&e.readyState>=2,await player.elementHandle());
+   await player.click({position:{x:playX,y:bounds.height/2}});
+   await p.waitForFunction(n=>recordingPlays.length===n,mode==="native action"?2:1);
+   assert.ok(await player.evaluate(e=>!e.paused),"Native Play must actually resume the current recording.");
+ }else{
+   await older.locator(".preview").press("Enter");await started.promise;
+   await newer.locator(".preview").press("Enter");await newer.locator("audio").waitFor();
+   await p.waitForFunction(()=>recordingPlays.length===1);
+ }
+ const exact=await newer.locator("audio").elementHandle(),focus=await p.evaluateHandle(()=>document.activeElement);
+ if(mode==="removal"){
+   removed=true;await p.clock.fastForward(16000);await chat.waitFor({state:"detached"});
+ }
+ waiting.resolve();
+ if(mode==="failure")await older.locator(".preview").getByText("Try again",{exact:true}).waitFor();
+ else if(mode==="removal")await p.waitForTimeout(100);
+ else if(mode!=="initial autoplay"){await older.locator("audio").waitFor();assert.ok(await older.locator("audio").evaluate(e=>e.paused));}
+ const played=await p.evaluate(()=>recordingPlays.slice());
+ assert.deepEqual(played,mode==="initial autoplay"?["chat","shared"]:Array(mode==="native action"?2:1).fill(old==="chat"?"shared":"chat"));
+ assert.ok(await exact.evaluate(e=>e.isConnected));assert.ok(await focus.evaluate(e=>e===document.activeElement));
+ assert.ok(posts.every(r=>r.op==="media"));await kept();
+});

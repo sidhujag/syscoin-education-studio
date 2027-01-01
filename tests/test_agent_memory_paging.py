@@ -736,6 +736,28 @@ class IterativePageRecoveryCases:
         self.assertFalse(self.cold().reflections("Fiber"))
         self.assertEqual(self.cold().reflections("Aspen")[0]["id"],independent["id"])
 
+    def test_pause_keeps_selected_history_and_finished_answer(self):
+        note = self.a.remember("Cypress private reference.")
+        for selector in (dict(query="", cursor="", open=[note]), dict(query="Cypress", cursor="", open=[])):
+            with self.subTest(selector=selector):
+                self.model.reset_mock(side_effect=True)
+                goal = self.choose_page(selector)
+
+                def pause(*args, **kwargs):
+                    self.assertIn("Cypress private reference.", args[1])
+                    self.cold().pause()
+                    return self.choice("answer", "I found the reference.")
+
+                self.model.side_effect = pause
+                self.assertEqual(self.cold().run(goal=goal, steps=1)["state"], "interrupted")
+                receipt = self.receipt(goal)
+                self.cold().resume()
+                for _ in range(2):
+                    result = self.cold().run(goal=goal, steps=1)
+                    self.assertEqual((result["state"], result["text"]), ("completed", "I found the reference."))
+                self.assertEqual(self.receipt(goal), receipt)
+                self.assertEqual(self.model.call_count, 2)
+
     def test_terminal_lookup_recovery_uses_original_page_after_history_growth(self):
         for i in range(8):
             self.a.remember(f"Cypress private reference {i}.")

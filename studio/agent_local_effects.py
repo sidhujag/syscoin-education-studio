@@ -9,6 +9,10 @@ FIELD="own_effects"
 LIVE_SOURCES=("private_call","meet")
 SOURCES=("work","direct","group",*LIVE_SOURCES)
 
+class AlreadyHandled(ValueError):
+    """A local call identifier cannot describe a second change."""
+
+
 def settled(proposal):
     """One entry per settled native request. A missing effect means it failed."""
     if not isinstance(proposal,dict) or not proposal.get("own_requests"):
@@ -42,15 +46,8 @@ def settle_position(db,proposal,name,at):
     return position
 
 
-def recorded(db,actor,request,call):
-    """Check a call in the same local writer before applying a mutable operation."""
-    return db.execute("""SELECT 1 FROM agent_model_runs r, json_each(r.proposed,?) e
-        WHERE r.actor=? AND r.request_id=? AND json_extract(e.value,'$.key')=? LIMIT 1""",
-        ("$."+FIELD,actor,request,digest(call))).fetchone() is not None
-
-
 def record(db, actor, request, call, name, result, *, at, source, origins):
-    """Record one exact completed local effect in the same writer as its action."""
+    """Record an effect in the same writer as its action. Return False on exact replay."""
     if (source not in SOURCES or type(at) is not int or not isinstance(origins,dict)
             or not isinstance(name,str) or not isinstance(result,dict)):
         raise ValueError("Invalid local tool result.")
@@ -69,9 +66,10 @@ def record(db, actor, request, call, name, result, *, at, source, origins):
     for prior in effects:
         if prior["key"]==key:
             if prior["name"]!=name or prior["result"]!=result or prior["source"]!=source:
-                raise ValueError("The original local tool result changed.")
-            return
+                raise AlreadyHandled("This local tool call was already handled.")
+            return False
     position=settle_position(db,proposal,name,at)
     effects.append(dict(key=key,name=name,result=result,at=at,source=source,origins=origins,position=position))
     db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                (encode(proposal),actor,request))
+    return True

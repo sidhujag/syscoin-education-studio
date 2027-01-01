@@ -219,7 +219,9 @@ class Notepad(TestCase):
         def edit(call,body):
             return grant.local_notepad(call,json.dumps(dict(text=body)))["result"]
 
-        self.assertIn("error",edit("unseen","Blind replacement"))
+        for _ in range(2):
+            self.assertEqual(edit("unseen","Blind replacement"),
+                             {"error":"The working note changed. Read it again before editing."})
         self.assertEqual(read()[0]["text"],"Original")
         for during in ("Temporary",""):
             with self.subTest(during=during):
@@ -235,12 +237,17 @@ class Notepad(TestCase):
         self.assertEqual(read()[0]["text"],"Concurrent edit")
         self.assertFalse(self.write("Concurrent edit")["updated"])
         self.assertTrue(edit("replace","Deliberate replacement")["updated"])
+        self.assertEqual(edit("replace","Deliberate replacement"), {"error":"This local tool call was already handled."})
         self.assertTrue(edit("delete","")["updated"])
         self.assertEqual(read(),[])
         # A callback retry after the clear cannot bring the previous note back.
+        with self.agent.store() as db:
+            cleared=agent_notepad.stamp(db)
         for body in ("Deliberate replacement","Another replacement"):
             self.assertIn("error",edit("replace",body))
             self.assertEqual(read(),[])
+            with self.agent.store() as db:
+                self.assertEqual(agent_notepad.stamp(db),cleared)
         self.write("Short lived")
         self.write("")
         self.assertIn("error",edit("stale-empty","Stale creation"))

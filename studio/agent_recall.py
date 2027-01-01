@@ -1787,8 +1787,9 @@ def decode_page_pin(value):
 
 
 def _history_binding(db, query, exclude):
-    # A portable restore advances the local epoch and assigns fresh observation positions.
-    identity,actor,epoch=db.execute("SELECT identity,actor,epoch FROM person").fetchone()
+    # Pausing keeps local positions. A portable restore builds a new ordering clock.
+    identity,actor,generation=db.execute(
+        "SELECT identity,actor,generation FROM person CROSS JOIN agent_observation_clock").fetchone()
     seat=agent_store.placement(db)
     # The cursor is not authority. Refuse a page chain across changed
     # placement or mailbox generation, and recheck every source on each read.
@@ -1799,7 +1800,7 @@ def _history_binding(db, query, exclude):
             mail=agent_mailbox._policy(db).get("permission")
         except ValueError:
             pass
-    return agent_store.digest([identity,actor,epoch,list(seat) if seat else None,mail,query.strip(),exclude])
+    return agent_store.digest([identity,actor,generation,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
 def _cursor(binding,rank):

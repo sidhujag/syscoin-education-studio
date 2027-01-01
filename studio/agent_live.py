@@ -668,7 +668,7 @@ class Grant:
             return {"result":{"error":"Choose a valid future local time or an exact pending reminder."}}
 
     def local_notepad(self,call_id,arguments):
-        from . import agent_notepad, agent_models
+        from . import agent_notepad, agent_models, agent_local_effects
         from .agent_studio_turn import read_current
         if not self.current() or not read_current(self.observer_current,self.current):
             return None
@@ -685,9 +685,6 @@ class Grant:
                 from .client_json import contains_key
                 keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
                 _require(not contains_key(args,keys))
-                from . import agent_local_effects
-                if agent_local_effects.recorded(db,self._agent.actor,call["request"],call_id):
-                    return {"result":{"error":"This local tool call was already handled."}}
                 at=int(time.time())
                 note=_call_note(self)
                 source="meet" if self.context=="meet" else "private_call"
@@ -698,13 +695,15 @@ class Grant:
                         agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
                             agent_notepad.NAME,dict(ok=False),at=at,source=source,origins={})
                     return {"result":{"error":str(error)}}
-                agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
-                    agent_notepad.NAME,result,at=at,source=source,origins={})
+                if not agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
+                        agent_notepad.NAME,result,at=at,source=source,origins={}):
+                    # The same result can describe a second edit. Roll it back with the writer.
+                    raise agent_local_effects.AlreadyHandled("This local tool call was already handled.")
                 after=agent_notepad.stamp(db)
             note.clear()
             note["version"]=after
             return {"result":result}
-        except agent_notepad.Changed as error:
+        except (agent_notepad.Changed,agent_local_effects.AlreadyHandled) as error:
             return {"result":{"error":str(error)}}
         except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
             return {"result":{"error":"Choose a valid private working note within its size limit."}}

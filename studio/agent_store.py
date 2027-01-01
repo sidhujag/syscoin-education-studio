@@ -17,8 +17,9 @@ _LOCAL_MODELS = ("local:extractive", "bm25:passages")
 
 
 OBSERVATION_CLOCK = """CREATE TABLE IF NOT EXISTS agent_observation_clock(
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL)"""
-_TICK = """INSERT INTO agent_observation_clock VALUES(1,1)
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL,
+    generation TEXT NOT NULL DEFAULT '')"""
+_TICK = """INSERT INTO agent_observation_clock(singleton,position) VALUES(1,1)
     ON CONFLICT(singleton) DO UPDATE SET position=position+1"""
 
 
@@ -39,6 +40,7 @@ def observation_position(db):
 
 _SCHEMA = (
     OBSERVATION_CLOCK,
+    "INSERT INTO agent_observation_clock VALUES(1,0,hex(randomblob(16)))",
     """CREATE TABLE person (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT UNIQUE NOT NULL,
        actor TEXT NOT NULL, name TEXT NOT NULL, preferences TEXT NOT NULL,

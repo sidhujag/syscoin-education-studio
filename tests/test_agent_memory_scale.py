@@ -91,7 +91,15 @@ class HistoryScale:
                     "withdrawn", "", NOW))
         self.agent.export(archive)
         clone = Agent.restore(self.root / "restored", archive)
-        self.assertEqual(clone.history("Amber compiler")["personal"], before)
+        with self.assertRaisesRegex(ValueError, "Reopen"):
+            clone.history("Amber compiler", cursor=before["cursor"])
+        restored = clone.history("Amber compiler")["personal"]
+        for _ in range(2):
+            original_cursor = before.pop("cursor")
+            restored_cursor = restored.pop("cursor")
+            self.assertEqual(restored, before)
+            before, _ = self.read("Amber compiler", cursor=original_cursor)
+            restored = clone.history("Amber compiler", cursor=restored_cursor)["personal"]
         with clone.store() as db:
             self.assertIsNone(agent_recall.open_local_record(db, "note-0"))
             self.assertIsNone(agent_recall.open_local_record(db, "note-4"))

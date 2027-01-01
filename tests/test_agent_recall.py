@@ -512,7 +512,8 @@ class Recall(TestCase):
         self.assertEqual(len(page["items"]), 2)
         self.assertFalse({table for table, _ in reads} - {
             "person","memories","goals","originated","selected","checkpoints","agent_tools",
-            "agent_tool_versions","sqlite_master","agent_model_runs","json_each"})
+            "agent_tool_versions","sqlite_master","agent_model_runs","json_each","agent_observation_clock"})
+        self.assertEqual({column for table,column in reads if table=="agent_observation_clock"}, {"generation"})
         # The only virtual-table fields used to expand actual committed local
         # effects from the already permitted own-context JSON.
         self.assertEqual({column.lower() for table,column in reads if table=="json_each"},{"key","value"})

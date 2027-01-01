@@ -74517,3 +74517,96 @@ test("Shared Links focus preserves adjacent URL and byline ink "+[width,height,s
  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(categories.slice(0,2),["media","links"]);assert.ok(categories.slice(2).every(c=>c==="links"));assert.equal(reads.filter(op=>op==="media").length,0);assert.deepEqual(posts,[]);
 });
 
+
+for(const [width,height,scale,dir] of [[390,760,1,"ltr"],[1180,760,1,"ltr"],[390,480,2,"rtl"]])test("Pass580 passive paired History current header identity "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(m=>m.id==="dev-1"),eng=people.find(m=>m.id==="eng");
+ Object.assign(dev,{name:"Alex Reed",role:"Researcher",sector:"engineering",portrait:null});people.push({...dev,id:"dev-2"});
+ const pairs=["pair:dev-1:eng","pair:dev-2:eng","pair:dev-1:dev-2"],history=pairs.map(thread=>({thread,preview:"Historical reading note",created_at:now-80}));
+ handlers.briefing=()=>({threads:history,items:[],retired:[]});
+ const localReads=[];handlers.conversation=thread=>{assert.ok(pairs.includes(thread),"Only fictional paired fixtures are permitted");localReads.push(thread);return {thread,group:{},items:[{id:11+pairs.indexOf(thread),member_id:thread===pairs[2]?"dev-1":"eng",body:"Historical reading note",created_at:now-80}]};};
+ handlers.media=()=>{throw Error("No media bytes permitted");};
+ await p.setViewportSize({width,height});await open("/#activity");await p.evaluate(dir=>document.documentElement.dir=dir,dir);await enterHistory(p);
+ await p.locator('#conversations [data-thread="'+pairs[1]+'"]').waitFor();
+ const rows=p.locator('#conversations [data-thread^="pair:"]');
+ const observed=await rows.evaluateAll(es=>es.map(e=>({thread:e.dataset.thread,title:e.querySelector("strong").textContent,full:e.innerText})));
+ assert.deepEqual(observed.map(r=>r.thread),pairs);assert.notEqual(observed[0].title,observed[1].title);
+ for(const r of observed.slice(0,2))assert.ok(r.title.includes("Conversation "+r.thread),JSON.stringify(r));
+ assert.ok(!observed[2].title.includes("Conversation "));
+ const firstLabels=observed.map(r=>r.title);
+ const header=()=>p.evaluate(()=>{const visible=e=>!!e&&e.getClientRects().length>0&&e.checkVisibility();const item=e=>e?{text:e.innerText,visible:visible(e),rect:e.getBoundingClientRect().toJSON()}:null;return {title:item(document.querySelector("#person")),key:item(document.querySelector("#chat-member-key")),sector:item(document.querySelector("#sector")),profileOpen:visible(document.querySelector("#person-more")),contacts:[...document.querySelectorAll("#reports [data-pair-contact]")].map(item),body:[...document.querySelectorAll("#messages .message-byline")].map(item),header:item(document.querySelector(".chat-head")),send:visible(document.querySelector("#send"))};});
+ const glyphs=()=>p.locator("#chat-member-key").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),placement=elementPlacement(e),box=e.getBoundingClientRect(),clip=placement?.clip,q=new Range(),w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),sample=[];for(let n=w.nextNode();n;n=w.nextNode())for(const m of n.data.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const rects=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);sample.push({char:m[0],rects:rects.length,hit:!!clip&&rects.length>0&&rects.every(r=>r.left>=Math.max(clip.left,box.left)-.5&&r.right<=Math.min(clip.right,box.right)+.5&&r.top>=Math.max(clip.top,box.top)-.5&&r.bottom<=Math.min(clip.bottom,box.bottom)+.5&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))});}const dialog=document.querySelector("#detail");return {sample,full:placement?.full,horizontal:[document.documentElement.scrollWidth-innerWidth,dialog.scrollWidth-dialog.clientWidth,e.scrollWidth-e.clientWidth],font:getComputedStyle(e).fontSize};});
+ const states=[],returnedFocus=[];
+ for(const [i,thread] of pairs.entries()){
+  await p.locator('#conversations [data-thread="'+thread+'"] [role="button"],#conversations [role="button"][data-thread="'+thread+'"]').press("Enter");
+  await p.waitForSelector('#messages article[data-message="'+(11+i)+'"]');
+  await p.locator('#reports [data-pair-contact="'+(i===1?"dev-2":"dev-1")+'"]').waitFor({state:"attached"});
+  const initial=await header();assert.ok(!initial.send);assert.ok(initial.contacts.some(c=>c.text.includes(i===1?"dev-2":"dev-1")),JSON.stringify(initial));
+  if(initial.profileOpen)await p.locator("#profile-toggle").press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#person-more").checkVisibility());
+  const compact=await header();assert.ok(!compact.profileOpen&&!compact.send);
+  const normalInk=await glyphs();
+  let enlargedInk=null;
+  if(scale>1){await p.locator(".chat-head").evaluate((root,scale)=>{const all=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);window.__pairFixtureFonts=all.map(e=>[e,e.style.cssText,parseFloat(getComputedStyle(e).fontSize)]);for(const [e,_,size] of window.__pairFixtureFonts)if(Number.isFinite(size))e.style.setProperty("font-size",size*scale+"px","important");},scale);await p.waitForTimeout(180);enlargedInk=await glyphs();}
+  if(scale>1)await p.evaluate(()=>{for(const [e,style] of window.__pairFixtureFonts)e.style.cssText=style;delete window.__pairFixtureFonts;});
+  states.push({thread,initial,compact,normalInk,enlargedInk});
+  await p.locator("#close").press("Enter");await p.waitForSelector("#chat-history[open]");
+  await p.locator('#conversations [data-thread="'+thread+'"]').waitFor();
+  await p.waitForFunction(thread=>document.activeElement?.dataset.thread===thread,thread);
+  returnedFocus.push(await p.evaluate(()=>({thread:document.activeElement.dataset.thread,focus:document.activeElement.matches(":focus-visible")})));
+ }
+ const returned=await rows.evaluateAll(es=>es.map(e=>e.querySelector("strong").textContent));assert.deepEqual(returned,firstLabels);
+ assert.ok(pairs.every(thread=>localReads.includes(thread)));assert.deepEqual(posts,[]);assert.ok(!reads.includes("media"));
+ console.log("PASS580_PAIR_IDENTITY",JSON.stringify({width,height,scale,dir,observed,states,returned,returnedFocus,localReads}));
+ assert.deepEqual(returnedFocus.map(x=>x.thread),pairs);
+ for(const [i,{thread,initial,compact,normalInk,enlargedInk}] of states.entries()){
+  if(i>=2){assert.ok(!compact.key.visible,JSON.stringify(compact));continue;}
+  assert.equal(initial.key.text,"Conversation "+thread);assert.equal(compact.key.text,"Conversation "+thread);assert.ok(compact.key.visible);
+  for(const ink of [normalInk,...(enlargedInk?[enlargedInk]:[])]){assert.equal(ink.sample.map(g=>g.char).join(""),("Conversation "+thread).replace(/\s/g,""));assert.ok(ink.sample.every(g=>g.hit&&g.rects>0)&&ink.horizontal.every(v=>v<=1),JSON.stringify({thread,ink}));}
+  if(enlargedInk)assert.ok(parseFloat(enlargedInk.font)>parseFloat(normalInk.font)*1.8);
+ }
+ const compactNames=states.map(s=>[s.compact.title,s.compact.key,s.compact.sector].filter(x=>x?.visible).map(x=>x.text).join(" · "));
+ // Diagnostic strict expected current context; default Profile contacts are separately reported.
+ assert.notEqual(compactNames[0],compactNames[1],"Distinct previously-identified paired conversations must not become indistinguishable in the current reader header");
+});
+
+for(const width of [390,1180])test("Pass580 current pair History marker arrival and retirement "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(m=>m.id==="dev-1");
+ people.push({...dev,id:"dev-2"});
+ const thread="pair:dev-1:eng",other="pair:dev-2:eng",title="Fictional paired reading";
+ const history=[{thread,title,preview:"Historical reading note",created_at:now-70}];
+ handlers.briefing=()=>({threads:history,items:[],retired:[]});
+ const localReads=[];handlers.conversation=key=>{assert.equal(key,thread);localReads.push(key);return {thread,group:{},items:[{id:11,member_id:"eng",body:"Historical reading note",created_at:now-80}]};};
+ handlers.media=()=>{throw Error("No media bytes permitted");};
+ await p.setViewportSize({width,height:760});await open("/#activity");await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="'+thread+'"]'),key=p.locator("#chat-member-key");
+ await row.waitFor();assert.doesNotMatch(await row.locator("strong").textContent(),/Conversation pair:/);
+ await row.press("Enter");const message=p.locator('#messages article[data-message="11"]');await message.waitFor();
+ await p.locator('#reports [data-pair-contact="dev-1"]').waitFor({state:"attached"});
+ assert.ok(await key.isHidden());
+ if(await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ await p.waitForFunction(()=>!document.querySelector("#person-more").checkVisibility());
+ const original=await message.elementHandle(),readCount=localReads.length,draft=await p.inputValue("#draft");
+ const sample=()=>p.evaluate(()=>({marker:document.getElementById("chat-member-key").textContent,visible:!document.getElementById("chat-member-key").hidden,
+   reader:document.querySelector('#messages article[data-message="11"]')?.textContent,focus:document.activeElement?.id||document.activeElement?.dataset?.thread||document.activeElement?.tagName,
+   focusConnected:!!document.activeElement?.isConnected,history:document.getElementById("chat-history").open}));
+ history.push({thread:other,title,preview:"Other fictional reading note",created_at:now-80});
+ await enterHistory(p);await p.locator('#conversations [data-thread="'+other+'"]').waitFor();
+ assert.match(await row.locator("strong").textContent(),/Conversation pair:dev-1:eng/);
+ await row.press("Enter");await p.waitForSelector("#chat-history",{state:"hidden"});
+ const arrival=await sample();
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.querySelector('#messages article[data-message="11"]')));
+ assert.equal(localReads.length,readCount);assert.equal(await p.inputValue("#draft"),draft);
+ history.pop();
+ await enterHistory(p);await row.waitFor();await p.waitForFunction(thread=>{const rows=[...document.querySelectorAll("#conversations [data-thread]")];return rows.length===1&&rows[0].dataset.thread===thread&&!rows[0].querySelector("strong").textContent.includes("Conversation ");},thread);
+ await row.press("Enter");await p.waitForSelector("#chat-history",{state:"hidden"});
+ const retired=await sample();
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.querySelector('#messages article[data-message="11"]')));
+ assert.equal(localReads.length,readCount);assert.equal(await p.inputValue("#draft"),draft);
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("media"));
+ console.log("PASS580_CURRENT_PAIR_MARKER",JSON.stringify({width,arrival,retired,localReads,readCount}));
+ assert.ok(arrival.visible&&arrival.marker==="Conversation "+thread,JSON.stringify(arrival));
+ assert.ok(!retired.visible&&retired.marker==="",JSON.stringify(retired));
+ assert.ok(arrival.focusConnected&&retired.focusConnected&&!arrival.history&&!retired.history);
+});

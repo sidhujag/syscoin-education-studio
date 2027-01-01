@@ -2262,7 +2262,7 @@ function requestHistory(fresh=false){
     });
   }else refresh();
 }
-function showConversation(row,fresh=false,cursor=null){
+function showConversation(row,fresh=false,cursor=null,pairIdentity=""){
   returnHistory=null;
   const [kind,id]=row.thread.split(":");
   // A pending People return belongs to this exact channel visit, not to
@@ -2273,7 +2273,8 @@ function showConversation(row,fresh=false,cursor=null){
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=cursor;pendingPost=null;
   chat.begin({title:kind==="group"?row.title||"":threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",groupId:kind==="group"?id:null,person:kind==="group",
-    channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:""});
+    channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:"",
+    pairMarker:kind==="pair"?{thread:row.thread,identity:pairIdentity}:null});
   tools.begin();
   text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Channel":"Read only");
@@ -3271,7 +3272,7 @@ function drawBriefing(next){
   const returned=revealChats&&focusHistory&&document.activeElement===$("history-close");
   if(returned)maxChats=Math.max(maxChats,filtered.findIndex(row=>row.thread===focusHistory)+1);
   const presented=filtered.slice(0,maxChats).map(row=>{
-    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
+    const channel=channels.get(row.thread),identity=channel?labels.get(channel.id):row.thread.startsWith("pair:")?privateMarks.get(row.thread):undefined;
     return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):
       line(privateRows.get(row.thread).title,privateMarks.get(row.thread))};
   });
@@ -3335,12 +3336,17 @@ function drawBriefing(next){
     btn.append(copy,stamp);
     selectableButton(btn,e=>{
       if(!historyOpen())return;
-      if(conversation()===row.thread){closeHistory();return;}
+      if(conversation()===row.thread){
+        if(row.thread.startsWith("pair:"))chat.markPair(row.thread,identity);
+        closeHistory();return;
+      }
       const reason=switchReason();
       if(reason){historyNotice(reason);$("history-notice").scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});return;}
       if(!canLeaveChat())return;
       closeHistory(false);
-      showConversation(identity?{...row,identity}:row);returnHistory=row.thread;
+      if(row.thread.startsWith("pair:"))showConversation(row,false,null,identity);
+      else showConversation(identity?{...row,identity}:row);
+      returnHistory=row.thread;
       if(!e.detail)chat.focusComposer();
     });
     return btn;

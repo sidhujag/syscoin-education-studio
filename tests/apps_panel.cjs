@@ -419,7 +419,8 @@ test("Late directory responses, pagination and filters never replace newer choic
   await p.locator(".ap-row").nth(1).waitFor();
   assert.equal(await search.inputValue(),"matching");
   assert.equal(await p.getByLabel("Filter apps").inputValue(),"enabled");
-  assert.equal(await p.evaluate(()=>document.activeElement?.dataset.returnKey),"other");
+  assert.ok(await p.locator(".ap-row").nth(1).evaluate(row=>row===document.activeElement));
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.returnKey),JSON.stringify(["catalog","other"]));
 });
 
 test("In-flight calls block double submits, context changes keep later edits and a new session clears drafts",async t=>{
@@ -792,7 +793,8 @@ test("Returning from details keeps the directory filter, reading position and ex
   await p.getByText("Team 8",{exact:true}).waitFor();await activate(byName(p,"Back"));
   await selected.waitFor();
   assert.equal(await p.getByLabel("Filter apps").inputValue(),"enabled");
-  assert.equal(await p.evaluate(()=>document.activeElement.dataset.returnKey),"app8");
+  assert.ok(await selected.evaluate(row=>row===document.activeElement));
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.returnKey),JSON.stringify(["catalog","app8"]));
   assert.ok(Math.abs((await selected.boundingBox()).y-pos)<1);
   await click(p,"Updates");await click(p,"Browse");
   await selected.waitFor();

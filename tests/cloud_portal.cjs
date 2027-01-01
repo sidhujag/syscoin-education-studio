@@ -76250,14 +76250,15 @@ for(const width of [320,1180])test("Chat files · group mixed document and visua
 });
 for(const width of [320,1180])test("Chat files · document upload and retry ignore unrelated preview withdrawal at "+width,async t=>{
   const {p,page,handlers,posts}=await previewDM(t,width,true),sent=Promise.withResolvers(),response=Promise.withResolvers();
-  t.after(()=>response.resolve({ok:true}));let attempts=0;
+  t.after(()=>response.resolve({ok:true}));let attempts=0,dispatched;
   handlers.upload=body=>{sent.resolve(body);return response.promise;};
-  handlers.message=()=>++attempts===1?"drop":{event_id:36};
+  handlers.message=body=>{dispatched=body;return ++attempts===1?"drop":{event_id:36};};
   await p.fill("#draft","Read this");await p.setInputFiles("#files",{name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("exact notes")});
   await p.locator("#post").press("Enter");const first=await sent.promise;
   page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector('#attach[title*="Visual previews unavailable"]');
-  response.resolve({ok:true});await p.waitForSelector("#receipt:has-text('unconfirmed')");
-  assert.deepEqual(posts.map(r=>r.op),["upload","message"]);
+  response.resolve({ok:true});await p.waitForSelector("#receipt:has-text('No confirmation received')");
+  assert.deepEqual(posts.map(r=>r.op),["upload","message"]);assert.deepEqual(dispatched,posts[1].body);
+  assert.deepEqual(dispatched.media,[first.id]);
   assert.equal(await p.inputValue("#draft"),"Read this");assert.ok(await p.isVisible(".document-thumb"));
   await p.locator("#post").press("Enter");await p.waitForSelector("#attachments",{state:"hidden"});
   assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);

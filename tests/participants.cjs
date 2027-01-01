@@ -9504,3 +9504,207 @@ for(const [width,height] of [[360,640],[820,640]])test("Pass333 mixed directory 
  assert.ok(await p.evaluate(()=>trustedWheel>0));assert.ok(await exact.evaluate(e=>e.isConnected&&document.activeElement===e));assert.ok(after.focus&&!after.full&&!after.hit&&after.bottom<after.clip.top);assert.ok(currentMarker.hit&&Math.abs(currentMarker.top-marker.top)<=1,JSON.stringify({marker,currentMarker}));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
  console.log("PASS333_TRUSTED_PARKED",JSON.stringify({width,height,first,parked,after,marker,currentMarker}));
 });
+
+// Passive public viewer Tasks cache: lawful positive task IDs and ordered
+// public page, no task-detail activation, action, or external requests.
+for(const width of [390,1180])test("Pass585 public Tasks actual passive changed-row allocation and reader continuity "+width,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const p=await mount(t,width,"UTC",{height:640,mouse:true,passiveDirectory:["Ana Cruz","Kai Lee"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{
+  fixture.info.members[0].id="ana";fixture.info.members[1].id="kai";
+  const tasks=Array.from({length:41},(_,i)=>({key:"peer:"+(41-i),title:"Public outcome "+(41-i),updated:1800000000,state:"open",workers:[],links:[]}));
+  Object.assign(tasks[0],{state:"working",workers:["ana"]});
+  fixture.info.tasks=tasks.slice(0,40);fixture.info.before="1800000000:2";fixture.pages={first:{tasks:fixture.info.tasks,before:fixture.info.before},"1800000000:2":{tasks:tasks.slice(40)}};
+  await home.refresh();
+ });
+ await p.locator('[data-anchor="tasks"]').press("Enter");
+ const pane=p.locator(".ph-main .ph-content"),rows=pane.locator(":scope > button.ph-task"),selected=pane.locator('[data-anchor="task:peer:41"]');
+ await selected.waitFor();assert.equal(await rows.count(),40);assert.match(await selected.innerText(),/Ana Cruz/);
+ // Keep a distinct unaffected row focused while the changed first row is
+ // outside the reading window. A trusted wheel parks this keyboard visit.
+ const focused=pane.locator('[data-anchor="task:peer:38"]');await focused.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const first=await taskGeometry(p,'.ph-main [data-anchor="task:peer:38"]');assert.ok(first.focused&&first.top>=first.paneTop&&first.bottom<=Math.min(first.paneBottom,first.height),JSON.stringify(first));
+ await wheelReader(p,pane,420);const parked=await taskGeometry(p,'.ph-main [data-anchor="task:peer:38"]');assert.ok(parked.focused&&parked.bottom<parked.paneTop&&parked.scroll>first.scroll,JSON.stringify({first,parked}));
+ const before=await pane.evaluate(el=>{
+  const b=el.getBoundingClientRect(),top=Math.max(0,b.top+el.clientTop),bottom=Math.min(innerHeight,b.top+el.clientTop+el.clientHeight);
+  const marker=[...el.querySelectorAll(':scope > button.ph-task')].find(e=>{const r=e.getBoundingClientRect();return r.top>=top&&r.bottom<=bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+  const title=marker?.querySelector('strong')?.firstChild,s=getSelection();
+  if(!title)throw Error('No visible passive title');s.setBaseAndExtent(title,title.length,title,0);
+  window.pass585Tasks={pane:el,rows:[...el.children],focus:document.activeElement,marker,title,copied:s.toString(),top:marker.getBoundingClientRect().top};
+  return {copied:s.toString(),title:title.data,focus:document.activeElement.dataset.anchor,marker:marker.dataset.anchor,top:marker.getBoundingClientRect().top};
+ });
+ assert.equal(before.copied,before.title);assert.equal(before.focus,"task:peer:38");
+ // Instrument detached constructions, including discarded baseline clones.
+ // Count only actual task buttons and their elements in the public pane
+ // (never synthetic logs, directory rows, or unrelated portal controls).
+ const pulse=mutation=>p.evaluate(async mutation=>{
+  const f=fixture;f.calls.length=0;const create=document.createElement,created=[];
+  document.createElement=function(...args){const node=create.apply(this,args);created.push(node);return node;};
+  try{
+   if(mutation==="rename")f.info.members[0].name="Ana Reed";
+   await home.refresh();
+  }finally{document.createElement=create;}
+  const built=created.filter(e=>e.matches?.('button.ph-task')&&e.parentElement?.matches('.ph-content'));
+  const saved=window.pass585Tasks,s=getSelection(),current=[...saved.pane.children];
+  return {buttons:built.length,rowElements:created.filter(e=>built.some(b=>b===e||b.contains(e))).length,
+   samePane:saved.pane===document.querySelector('.ph-main .ph-content'),sameFocus:document.activeElement===saved.focus,
+   sameRows:current.map((e,i)=>e===saved.rows[i]),marker:saved.marker.isConnected,offset:saved.marker.getBoundingClientRect().top-saved.top,
+   copied:s.toString(),sameTitle:s.anchorNode===saved.title&&s.focusNode===saved.title,backward:s.anchorOffset===saved.title.length&&s.focusOffset===0,
+   calls:f.calls.map(c=>c.op)};
+ },mutation);
+ const equal=await pulse("equal"),changed=await pulse("rename");
+ console.log("PASS585_PUBLIC_TASK_ALLOCATION",JSON.stringify({width,first,parked,before,equal,changed}));
+ assert.equal(equal.buttons,0);assert.equal(equal.rowElements,0);assert.ok(equal.sameRows.every(Boolean)&&equal.samePane&&equal.sameFocus&&equal.marker&&equal.sameTitle&&equal.backward&&equal.copied===before.copied&&Math.abs(equal.offset)<=1);
+ assert.equal(changed.buttons,1);assert.equal(changed.rowElements,4);assert.deepEqual(changed.sameRows,[false,...Array(39).fill(true)]);assert.ok(changed.samePane&&changed.sameFocus&&changed.marker&&changed.sameTitle&&changed.backward&&changed.copied===before.copied&&Math.abs(changed.offset)<=1);
+ assert.deepEqual(equal.calls,["channel-list"]);assert.deepEqual(changed.calls,["channel-list"]);assert.match(await selected.innerText(),/Ana Reed/);
+ const after=await taskGeometry(p,'.ph-main [data-anchor="task:peer:38"]');assert.ok(after.focused&&after.bottom<after.paneTop,JSON.stringify(after));
+ // Current state/reorder/collision use the legal snapshot only. No title
+ // mutation: introduce a new positive key with the same authored title.
+ await p.evaluate(async()=>{getSelection().removeAllRanges();fixture.calls.length=0;const task=fixture.info.tasks.find(t=>t.key==="peer:39");Object.assign(task,{state:"working",workers:["kai"],updated:1800000001});fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));await home.refresh();});
+ assert.equal(await rows.first().getAttribute("data-anchor"),"task:peer:39");assert.match(await rows.first().innerText(),/Kai Lee/);assert.ok(await focused.evaluate(e=>e===document.activeElement));
+ await p.evaluate(async()=>{fixture.calls.length=0;const title=fixture.info.tasks.find(t=>t.key==="peer:40").title;fixture.info.tasks.splice(1,0,{key:"peer:42",title,updated:1800000000,state:"open",workers:[],links:[]});fixture.info.tasks.pop();await home.refresh();});
+ assert.equal(await rows.count(),40);assert.match(await pane.locator('[data-anchor="task:peer:42"]').innerText(),/peer:42/);assert.match(await pane.locator('[data-anchor="task:peer:40"]').innerText(),/peer:40/);assert.ok(await focused.evaluate(e=>e===document.activeElement));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.tasks=[];delete fixture.info.before;fixture.pages=null;await home.refresh();});
+ assert.equal(await rows.count(),0);assert.equal(await pane.locator('.ph-empty').textContent(),"No public tasks to show yet.");assert.ok(await p.locator('.ph-main #ph-current').evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
+});
+
+for(const width of [390,1180])test("Pass585 public Tasks shared directory helper preserves the current local filter "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true,passiveDirectory:["Ana Cruz","Kai Lee"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{fixture.info.members[0].id="ana";fixture.info.members[1].id="kai";fixture.info.tasks=Array.from({length:40},(_,i)=>({key:"peer:"+(41-i),title:"Selected reading "+(i%2?"Beta":"Alpha")+" "+(41-i),updated:1800000000,state:"open",workers:[],links:[]}));Object.assign(fixture.info.tasks[0],{state:"working",workers:["ana"]});delete fixture.info.before;await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox"),rows=p.locator('.ph-list button.ph-task');await search.focus();await p.keyboard.insertText("selected reading alpha");await search.evaluate(e=>e.setSelectionRange(9,15,"backward"));
+ assert.equal(await rows.count(),20);
+ await rows.evaluateAll(nodes=>window.pass585FilterRows=new Map(nodes.map(n=>[n.dataset.anchor,n])));
+ const before=await search.evaluate(e=>({value:e.value,selection:[e.selectionStart,e.selectionEnd,e.selectionDirection],focused:e===document.activeElement}));assert.deepEqual(before,{value:"selected reading alpha",selection:[9,15,"backward"],focused:true});
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members[0].name="Ana Reed";await home.refresh();});
+ assert.equal(await rows.count(),20);assert.match(await rows.first().innerText(),/Ana Reed/);
+ assert.deepEqual(await rows.evaluateAll(nodes=>nodes.map(n=>n===window.pass585FilterRows.get(n.dataset.anchor))),[false,...Array(19).fill(true)]);
+ assert.deepEqual(await search.evaluate(e=>({value:e.value,selection:[e.selectionStart,e.selectionEnd,e.selectionDirection],focused:e===document.activeElement})),before);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
+});
+
+
+// Passive public task list: native selection must never copy unrelated rows
+// after an ordinary ordered read-only snapshot changes one task timestamp.
+for(const width of [390,1180])for(const backward of [false,true])
+for(const mode of ["one-moved","one-stationary","unchanged-passage","contaminated-passage","changed-endpoint","outside"])
+test("Pass593 public Tasks exact selection after reorder "+[width,backward?"backward":"forward",mode].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true,passiveDirectory:["Ana Cruz","Kai Lee"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{
+  fixture.info.members[0].id="ana";fixture.info.members[1].id="kai";
+  const rows=Array.from({length:41},(_,i)=>({key:"peer:"+(41-i),title:"Public reading "+(41-i),updated:1800000000,state:"open",workers:[],links:[]}));
+  fixture.info.tasks=rows.slice(0,40);fixture.info.before="1800000000:2";fixture.pages={first:{tasks:fixture.info.tasks,before:fixture.info.before},"1800000000:2":{tasks:rows.slice(40)}};await home.refresh();
+ });
+ await p.locator('[data-anchor="tasks"]').press("Enter");
+ const pane=p.locator(".ph-main .ph-content"),rows=pane.locator(":scope > button.ph-task");
+ await rows.nth(39).waitFor({state:"attached"});assert.equal(await rows.count(),40);
+ const before=await pane.evaluate((el,{backward,mode})=>{
+  const find=id=>el.querySelector('[data-anchor="task:peer:'+id+'"]'),focused=find(33),
+   ids=mode==="one-moved"?[41,41]:(mode==="one-stationary"||mode==="changed-endpoint")?[36,36]:mode==="unchanged-passage"?[38,37]:[36,34],
+   first=find(ids[0]),last=find(ids[1]),start=first.querySelector("strong").firstChild,end=last.querySelector("strong").firstChild,
+   selection=getSelection(),outside=el.parentElement.querySelector(".ph-heading h2").firstChild,
+   anchorStart=mode==="outside"?outside:start,anchorEnd=mode==="outside"?outside:end;
+  first.scrollIntoView({block:"center",behavior:"instant"});focused.focus({preventScroll:true});
+  if(backward)selection.setBaseAndExtent(anchorEnd,anchorEnd.length,anchorStart,0);else selection.setBaseAndExtent(anchorStart,0,anchorEnd,anchorEnd.length);
+  window.pass593Tasks={el,focused,first,last,start,end,anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset,copy:selection.toString()};
+  return {copy:selection.toString(),exact:selection.anchorNode===(backward?anchorEnd:anchorStart)&&selection.focusNode===(backward?anchorStart:anchorEnd),focused:document.activeElement===focused,collapsed:selection.isCollapsed};
+ },{backward,mode});
+ assert.ok(before.copy&&before.exact&&before.focused&&!before.collapsed);
+ const after=await p.evaluate(async mode=>{
+  const old=window.pass593Tasks,records=[],observer=new MutationObserver(r=>records.push(...r));observer.observe(old.el,{childList:true});fixture.calls.length=0;
+  const row=fixture.info.tasks.find(t=>t.key==="peer:36");row.updated=1800000001;if(mode==="changed-endpoint"){row.state="working";row.workers=["ana"];}
+  fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));
+  await home.refresh();records.push(...observer.takeRecords());observer.disconnect();
+  const s=getSelection(),moved=records.some(r=>[...r.removedNodes].includes(old.first)&&[...records].some(q=>[...q.addedNodes].includes(old.first)));
+  return {first:old.el.firstElementChild.dataset.anchor,focus:document.activeElement===old.focused,
+   rows:old.first.isConnected&&old.last.isConnected&&old.el.contains(old.first)&&old.el.contains(old.last),
+   texts:old.first.querySelector("strong").firstChild===old.start&&old.last.querySelector("strong").firstChild===old.end,
+   moved,copy:s.toString(),exact:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,collapsed:s.isCollapsed,calls:fixture.calls.map(c=>c.op)};
+ },mode);
+ console.log("PASS593_PUBLIC_TASKS_SELECTION",JSON.stringify({width,backward,mode,before,after}));
+ assert.equal(after.first,"task:peer:36");assert.ok(after.focus);if(mode==="changed-endpoint")assert.ok(!after.rows);else assert.ok(after.rows&&after.texts);assert.deepEqual(after.calls,["channel-list"]);await noParticipantWrites(p);
+ if(mode==="one-moved")assert.ok(after.moved);
+ if(mode==="one-stationary")assert.ok(!after.moved);
+ if(mode==="contaminated-passage"||mode==="changed-endpoint"){assert.ok(after.collapsed);assert.equal(after.copy,"");}
+ else{assert.ok(after.exact&&!after.collapsed);assert.equal(after.copy,before.copy);}
+});
+
+// Peer-shaped passive public Tasks reader controls. Positive keys, fixed
+// authored titles and ordered read-only timestamps; no task operation.
+for(const width of [390,1180])for(const backward of [false,true])
+for(const mode of ["moved peer31","span peer31 to29","search insert33","focused sibling repair","local heading","newer selection",...(width===390?["local Close"]:[])])
+test("Pass593 public Tasks local passage repair "+[width,backward?"backward":"forward",mode].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true,passiveDirectory:["Ana Cruz","Kai Lee"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ const searchMode=mode==="search insert33"||mode==="local Close";
+ await p.evaluate(async ({mode})=>{
+  fixture.info.members[0].id="ana";fixture.info.members[1].id="kai";
+  const row=(id,updated=1800000000)=>({key:"peer:"+id,title:"Public reading "+id,updated,state:"open",workers:[],links:[]});
+  fixture.info.tasks=mode==="search insert33"?[row(32,1800000002),row(31)]:[34,33,32,31,30,29].map(id=>row(id));
+  if(mode==="focused sibling repair")Object.assign(fixture.info.tasks[0],{state:"working",workers:["ana"]});
+  delete fixture.info.before;fixture.pages=null;await home.refresh();fixture.calls.length=0;
+ },{mode});
+ const search=p.getByRole("searchbox");
+ if(searchMode){await search.focus();await p.keyboard.insertText("Public reading");}
+ else await p.locator('[data-anchor="tasks"]').press("Enter");
+ const pane=p.locator(searchMode?".ph-list":".ph-main .ph-content"),row=id=>pane.locator('[data-anchor="task:peer:'+id+'"]');await row(31).waitFor();
+ const expected=mode==="search insert33"?[32,31]:[34,33,32,31,30,29],rows=pane.locator(":scope > button.ph-task");
+ assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>Number(e.dataset.anchor.slice(10)))),expected);
+ const focusTarget=mode==="search insert33"?search:mode==="local Close"?p.getByRole("button",{name:"Back to workspace",exact:true}):
+  mode==="local heading"?p.locator(".ph-main #ph-current"):row(34);
+ if(mode==="local heading")await focusTarget.evaluate(e=>e.tabIndex=-1);
+ await focusTarget.focus();if(mode==="search insert33"){
+  await search.evaluate(e=>e.setSelectionRange(2,5,"backward"));
+  assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Public reading",2,5,"backward"]);
+ }
+ const exactFocus=await focusTarget.elementHandle();assert.ok(exactFocus&&await exactFocus.evaluate(e=>e===document.activeElement));
+ const [a,b]=mode==="span peer31 to29"?[31,29]:["search insert33","focused sibling repair"].includes(mode)?[32,31]:[31,31];
+ const select=async(a,b)=>pane.evaluate((el,{a,b,backward,searchMode})=>{
+  const find=id=>el.querySelector('[data-anchor="task:peer:'+id+'"]'),first=find(a),last=find(b),start=first.querySelector("strong").firstChild,end=last.querySelector("strong").firstChild,s=getSelection();
+  if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+  const input=document.querySelector('.ph-sidebar input[type="search"]');
+  window.pass593LocalPassage={el,first,last,start,end,anchor:s.anchorNode,a:s.anchorOffset,focus:s.focusNode,f:s.focusOffset,copy:s.toString()};
+  return {copy:s.toString(),exact:s.anchorNode===(backward?end:start)&&s.focusNode===(backward?start:end),offsets:[s.anchorOffset,s.focusOffset],
+   collapsed:s.isCollapsed,range:s.rangeCount,active:document.activeElement?.dataset.anchor||document.activeElement?.id||document.activeElement?.getAttribute("aria-label"),
+   caret:searchMode&&input?[input.value,input.selectionStart,input.selectionEnd,input.selectionDirection]:null};
+ },{a,b,backward,searchMode});
+ let before=await select(a,b);assert.ok(before.copy&&before.exact&&before.range===1&&!before.collapsed,JSON.stringify(before));
+ assert.ok(await exactFocus.evaluate(e=>e===document.activeElement));
+ if(mode==="search insert33"){
+  // Creating a native document Range can itself collapse an input range.
+  // Preserve the actual post-Range caret through the accepted read instead.
+  assert.equal(before.caret?.[0],"Public reading");
+  assert.ok(Number.isInteger(before.caret[1])&&Number.isInteger(before.caret[2])&&before.caret[1]>=0&&before.caret[2]>=before.caret[1]&&before.caret[2]<=before.caret[0].length&&["forward","backward","none"].includes(before.caret[3]),JSON.stringify(before));
+ }
+ if(mode==="span peer31 to29")assert.ok(before.copy.includes("Public reading 30"),before.copy);
+ let newest=exactFocus;
+ if(mode==="newer selection"){
+  await p.evaluate(()=>{fixture.info.tasks.find(t=>t.key==="peer:31").updated=1800000001;fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));fixture.holdDirectory=true;fixture.pass593Pending=home.refresh();});
+  await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");await row(33).focus();newest=await row(33).elementHandle();before=await select(32,32);
+  assert.ok(before.copy==="Public reading 32"&&before.exact&&!before.collapsed);assert.ok(await newest.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pass593Pending;});
+ }else await p.evaluate(async mode=>{
+  if(mode==="search insert33")fixture.info.tasks.splice(1,0,{key:"peer:33",title:"Public reading 33",updated:1800000001,state:"open",workers:[],links:[]});
+  else if(mode==="focused sibling repair")fixture.info.members[0].name="Ana Reed";
+  else {fixture.info.tasks.find(t=>t.key==="peer:31").updated=1800000001;fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));}
+  await home.refresh();
+ },mode);
+ const after=await pane.evaluate((el,searchMode)=>{const old=pass593LocalPassage,s=getSelection(),input=document.querySelector('.ph-sidebar input[type="search"]');return {
+  order:[...el.querySelectorAll(":scope > button.ph-task")].map(e=>Number(e.dataset.anchor.slice(10))),copy:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,
+  exact:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,
+  rows:old.first.isConnected&&old.last.isConnected,texts:old.start.isConnected&&old.end.isConnected&&old.first.querySelector("strong").firstChild===old.start&&old.last.querySelector("strong").firstChild===old.end,
+  caret:searchMode&&input?[input.value,input.selectionStart,input.selectionEnd,input.selectionDirection]:null,calls:fixture.calls.map(c=>c.op)};},searchMode);
+ const focused=mode==="focused sibling repair"?await row(34).evaluate(e=>e===document.activeElement&&e.textContent.includes("Ana Reed")):await newest.evaluate(e=>e.isConnected&&e===document.activeElement);
+ const oldStill=await exactFocus.evaluate(e=>e.isConnected);console.log("PASS593_TASK_LOCAL_PASSAGE",JSON.stringify({width,backward,mode,before,after,focused,oldStill}));
+ assert.deepEqual(after.order,mode==="search insert33"?[32,33,31]:mode==="focused sibling repair"?expected:[31,34,33,32,30,29]);
+ assert.ok(focused&&after.rows&&after.texts,JSON.stringify({after,focused}));if(mode==="focused sibling repair")assert.ok(!oldStill);
+ assert.deepEqual(after.calls,["channel-list"]);await noParticipantWrites(p);
+ if(mode==="search insert33"){
+  assert.deepEqual(after.caret.slice(0,3),before.caret.slice(0,3));
+  // A collapsed native caret has no selected direction. Clearing a backward
+  // document Range can canonicalize that caret to forward; preserve the
+  // actual endpoints and require exact direction for a real input range.
+  if(before.caret[1]!==before.caret[2])assert.equal(after.caret[3],before.caret[3]);
+  else assert.equal(after.caret[1],after.caret[2]);
+ }
+ if(["span peer31 to29","search insert33"].includes(mode))assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
+ else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
+});

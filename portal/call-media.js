@@ -240,7 +240,7 @@ function composite(screen,camera){
   const [track]=canvas.captureStream(10).getVideoTracks();
   if(!track)throw Error("Cannot combine these views");
   const timer=setInterval(paint,100);
-  return {track,stop(){clearInterval(timer);track.stop();}};
+  return {canvas,track,stop(){clearInterval(timer);track.stop();}};
 }
 
 function sharing({display,member,events,screenNote},preview){
@@ -268,7 +268,7 @@ function sharing({display,member,events,screenNote},preview){
     }
     const live=Object.values(picked).filter(s=>s?.attached);
     const paused=live.some(s=>s.track.muted);
-    preview.hidden=!picked.camera?.attached||picked.camera.track.muted;
+    preview.hidden=live.length===2?live.every(s=>s.track.muted):!picked.camera?.preview||picked.camera.track.muted;
     const state=live.length?"Sharing with "+member.name+" · Mute only stops audio.":"";
     const pending=Object.entries(picked).filter(([,s])=>s?.track&&!s.attached).map(([kind])=>kind);
     const starting=pending.length?"Starting "+pending.join(" and ")+"…":"";
@@ -297,6 +297,7 @@ function sharing({display,member,events,screenNote},preview){
     const source=picked[kind];
     picked[kind]=null;
     if(!source?.track)return;
+    if(mix?.canvas&&preview.children[0]===mix.canvas)preview.replaceChildren();
     mix?.stop();mix=null;
     const {track}=source;
     source.preview?.stop();
@@ -325,7 +326,7 @@ function sharing({display,member,events,screenNote},preview){
           await right.ready;
           if(current!==version)return;
           const output=composite(left,right);
-          mix={track:output.track,stop(){output.stop();stop();}};
+          mix={...output,stop(){output.stop();stop();}};
           mix.track.onended=()=>{
             if(current!==version)return;
             release();
@@ -345,6 +346,16 @@ function sharing({display,member,events,screenNote},preview){
       }
       if(current!==version)return;
       for(const source of [camera,screen])if(source?.track)source.attached=true;
+      // Show exactly the accepted outgoing frame. Only a solo camera needs
+      // a separate, mirrored preview player.
+      if(camera?.track){
+        if(both){
+          camera.preview?.stop();
+          camera.preview=null;
+          preview.replaceChildren(mix.canvas);
+        }else if(!camera.preview)camera.showPreview();
+        preview.setAttribute("aria-label",both?"Your shared screen and camera":"Your camera");
+      }
       notice();show();
     });
   }
@@ -384,10 +395,12 @@ function sharing({display,member,events,screenNote},preview){
       };
       track.onended=()=>end("");
       track.onmute=track.onunmute=()=>{show();if(source.attached)notice();};
-      if(camera){
-        source.preview=player(preview,source);
-        source.preview.ready.catch(()=>end("Video playback interrupted. Try again."));
-      }
+      if(camera)source.showPreview=()=>{
+        const view=source.preview=player(preview,source);
+        view.ready.catch(()=>{
+          if(source.preview===view)end("Video playback interrupted. Try again.");
+        });
+      };
       note="";
       sync(kind);
     }catch(error){
@@ -444,7 +457,7 @@ export function callMedia(call,readScreen){
   panel.id="call-media";visual.id="call-visual";controls.id="call-controls";
   stageHost.id="call-presentation";stageHost.hidden=controls.hidden=true;
   const room=node("div","call-room"),preview=node("div","call-preview");
-  preview.setAttribute("aria-label","Your camera");
+  preview.setAttribute("role","img");
   preview.hidden=room.hidden=true;
   visual.append(room,preview,stageHost);
   panel.append(visual);

@@ -44,13 +44,17 @@
   overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:6px}
 #call-presentation{min-width:0;flex:1;align-self:flex-start}
 .call-room,.call-preview{position:relative;flex:1;min-width:0;border-radius:12px;overflow:hidden;background:#0b1412}
-.call-room :is(canvas,video),.call-preview video{display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
+.call-room :is(canvas,video),.call-preview :is(canvas,video){display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
 .call-preview video{transform:scaleX(-1);max-height:min(18dvh,142px)}
 .portrait-audio{display:block;text-align:center;font-size:11px;padding:2px 4px;color:var(--mint)}
 .call-preview::after{position:absolute;bottom:5px;left:5px;padding:2px 5px;background:#091511d9;color:white;
   font-weight:500;font-size:11px;border-radius:5px;content:"You"}
 .call-room:not([hidden])+.call-preview{flex:0 0 24%}
+/* Leave both columns of the outgoing frame unobstructed and unmirrored. */
+.call-preview:has(>canvas)::after{content:none}
+.call-room:not([hidden])+.call-preview:has(>canvas){flex:2}
 #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:0 0 22%;max-width:185px}
+#call-visual:has(#call-presentation:not([hidden])) .call-preview:has(>canvas){flex:0 0 34%;max-width:100%}
 /* Give playback its own scroll area. Following a long lesson or a clip
    should not move a participant's camera off the screen. */
 #call-visual:has(#call-presentation:not([hidden])){
@@ -101,6 +105,11 @@
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room :is(canvas,video),.call-preview video){
     height:min(10cqh,106px);width:auto;max-width:100%;margin:auto
   }
+  #call-visual:has(#call-presentation:not([hidden])):has(.call-preview>canvas){
+    grid-template-columns:minmax(0,1fr) minmax(0,2fr);--visual-limit:clamp(108px,57cqh,470px)
+  }
+  #call-visual:has(#call-presentation:not([hidden])) .call-preview:has(>canvas){width:100%}
+  #call-visual:has(#call-presentation:not([hidden])) .call-preview canvas{max-height:clamp(44px,18cqh,138px)}
   #call-visual:not(:has(.call-room:not([hidden])+.call-preview:not([hidden]))) :is(.call-room,.call-preview){
     grid-column:1/-1
   }
@@ -169,7 +178,7 @@
   #call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
     flex:auto;max-width:none
   }
-  #call-bar.call-pane-wide #call-visual :is(.call-room :is(canvas,video),.call-preview video){height:100%;min-height:0;max-height:100%}
+  #call-bar.call-pane-wide #call-visual :is(.call-room :is(canvas,video),.call-preview :is(canvas,video)){height:100%;min-height:0;max-height:100%}
 }
 
 /* Reserve the buttons' row from microphone permission through hangup.

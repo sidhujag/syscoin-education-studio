@@ -71,6 +71,51 @@ class Conversations(TestCase):
         values=dict(topic=topic,insight=insight,summary='',importance='high',feeling='',performance=None,used=[],replaces=0)
         return ('remember_reflection',{k:values[k] for k in props})
 
+    def test_short_owner_mail_keeps_full_menu_and_prices_the_entire_request(self):
+        from studio import agent_inference as ai, cloud_usage
+        f = self.fresh(memory=False)
+        f.msg.update(body="Which batch was tested?", recipient_rank="coordinator", reply_card="b"*64)
+        f.rows[-1]["text"] = f.msg["body"]
+        route = "openai:quick"
+        self.enterContext(patch.dict("os.environ", TEST_MAIL_MODEL="synthetic-local-fixture-only"))
+        f.model.side_effect = None
+        f.model.return_value = agent_models.NativeTurn("Amber."), cloud_usage.Usage((32,11), {}, cost_micros=40)
+
+        def wake():
+            return agent_arrival_mail.run_one(Agent(f.agent.path), f.send, mail_tools=True, apps=True)["state"]
+
+        def grant(cap):
+            with f.agent.store(write=True) as db:
+                ai.grant(db, f.agent.actor, route=route, payer="demo", key_env="TEST_MAIL_MODEL",
+                         private=True, efforts=["low"], calls=50, input_rate=20, output_rate=20, budget_micros=cap)
+
+        grant(80)
+        f.agent.prefer(route, effort="low")
+        self.assertEqual(wake(), "held")
+        f.model.assert_not_called()
+        self.assertFalse(f.delivered)
+        grant(134)
+        self.assertEqual(wake(), "delivered")
+        self.assertEqual(wake(), "idle")
+        f.model.assert_called_once()
+        self.assertEqual(len(f.delivered), 1)
+        _, prompt = f.model.call_args.args
+        options = f.model.call_args.kwargs
+        tools = options["functions"]
+        self.assertEqual({t["name"] for t in tools}, {"read_worklog", "read_task", "read_studio_history",
+                         "search_conversations", "read_conversation", "search_apps", "read_app_updates", "reply_card"})
+        self.assertTrue(all(t["strict"] for t in tools))
+        for term in ("local_checks", "local_uses", "contested", "untrusted", "private notes"):
+            self.assertIn(term, options["instructions"])
+        payload = json.dumps([prompt, options["instructions"], tools], ensure_ascii=False, separators=(",", ":"))
+        self.assertEqual(options["limit"], 1024)
+        with f.agent.store() as db:
+            row, = db.execute("SELECT reserve,cost FROM agent_model_runs")
+        # Retain the original allowance ceiling. Future reductions are welcome.
+        self.assertLessEqual(row["reserve"], 134)
+        self.assertEqual(row["cost"], 40)
+        self.assertEqual(row["reserve"], ((len(payload.encode()) + 512 + 1024) * 20 + 999) // 1000)
+
     def test_owner_dm_natural_text_with_and_without_memory(self):
         for memory in (True,False):
             with self.subTest(memory=memory):

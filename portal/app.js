@@ -1311,7 +1311,11 @@ function directory(passive=false){
   // Keep the exact department visible even when a native picker clips its label.
   const scope=teamEnabled&&filter?$("filters").querySelector('option:checked,button[aria-pressed="true"]')?.textContent:"";
   const unavailable=onlyWorking&&$("alert").dataset.offline;
-  const activity=!onlyWorking?"":state.members.some(p=>p.working)?"Active · ":"Working · ";
+  // The current filtered count can mix observations and self-reports.
+  // Describe the matching rows, not unrelated members outside the filter.
+  const observed=onlyWorking&&people.some(p=>p.working),reported=onlyWorking&&people.some(p=>!p.working);
+  const activity=!onlyWorking?"":observed&&reported?"Active or reported working · ":
+    observed?"Active · ":reported?"Reported working · ":"Working · ";
   const total=(filtered?people.length+" of "+state.members.length:people.length)+(scope?"":state.members.length===1?" member":" members");
   const count=(scope?scope+" · ":"")+(unavailable?"Active members":activity+total);
   if($("directory-count").textContent!==count)text("directory-count",count);

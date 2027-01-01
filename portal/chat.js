@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -147,32 +147,6 @@ function linkPreview(body){
   card.append(node("strong","",url.host+" ↗"));
   if(path)card.append(node("small","",graphemeBudget(path,90)));
   return card;
-}
-
-function attachedWork(api,item){
-  const work=item.work,detail=node("details","trace"),body=node("div");
-  detail.append(node("summary","","Work #"+work.id+" · Revision "+work.version+" · "+work.title),body);
-  let serial=0;
-  detail.ontoggle=async()=>{
-    const request=++serial;
-    if(!detail.open){body.replaceChildren();return;}
-    const current=()=>detail.isConnected&&detail.open&&serial===request;
-    // Keep the same live region for an asynchronous refusal as for
-    // loading while the disclosure retains keyboard focus.
-    const feedback=node("small");feedback.setAttribute("role","status");
-    body.replaceChildren(showProgress(feedback,"Loading…","Still loading file…",{announce:false}));
-    try{
-      const data=await api("briefing",null,"&item=update:"+item.id);
-      if(!current())return;
-      if(data.message_id!==item.id||data.work?.id!==work.id||data.work.version!==work.version||
-         data.work.title!==work.title||typeof data.work.body!=="string")
-        throw Error("This attachment changed. Refresh the conversation.");
-      body.replaceChildren(node("p","answer",data.work.body));
-    }catch(error){
-      if(current())feedback.textContent=error.message||"Reopen the attachment to retry.";
-    }
-  };
-  return detail;
 }
 
 const liveDelivery=new Map([
@@ -1602,10 +1576,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(active?.owner&&!item.held&&!item.simulated)references?.(body);
       bubble.append(body);
       if(link)bubble.append(link);
-    }
-    if(!item.held){
-      if(item.work)bubble.append(attachedWork(api,item));
-      else if(item.work_unavailable)bubble.append(node("small","","Attachment no longer available."));
     }
     article.append(bubble);
     const delivery=meetReceipt(item,list);

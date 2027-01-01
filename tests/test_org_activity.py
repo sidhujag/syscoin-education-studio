@@ -2,7 +2,6 @@
 import json
 import os
 from hashlib import sha256
-from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -71,16 +70,17 @@ class Activity(TestCase):
         self.p.decide("auxpow", 1, body="Review the updated example.")
         self.assertFalse(self.detail("project:1")["card"]["closed"])
 
-    def test_owner_submission_is_not_ordinary_owner_chat(self):
+    def test_project_submission_is_not_ordinary_owner_chat(self):
         key = self.p.work("engineering")
-        archived.owner_update(self.db, self.p.now, self.p.person("engineering"), {},
-                              dict(to="owner", subject="Results", body="Private update text.", attach_work=-1), key)
-        self.assertEqual(self.keys(), ["work:1"])
-        result = self.detail("work:1")
+        store.event(self.db, self.p.now, "engineering", "owner", "Results", "Private update text.", work_id=key)
+        self.hidden(f"work:{key}")
+        project = self.p.decide("engineering", title="Results", work=key)
+        self.assertEqual(self.keys(), [f"project:{project}", f"work:{key}"])
+        result = self.detail(f"work:{key}")
         self.assertIn("Private implementation detail.", result["summary"])
         self.assertNotIn("Private update text.", str(result))
         self.p.work("engineering", previous=key)
-        self.assertFalse(self.keys())
+        self.assertEqual(self.keys(), [f"project:{project}"])
 
     def test_pages_skip_superseded_submitted_revisions(self):
         from tests.native_pg_metrics import trace_statements
@@ -88,8 +88,8 @@ class Activity(TestCase):
 
         def submit(author, previous=0):
             key = self.p.work(author, previous=previous)
-            archived.owner_update(self.db, self.p.now, self.p.person(author), {},
-                                  dict(to="owner", subject="Results", body="Private update text.", attach_work=-1), key)
+            # Keep a real pin for every submitted revision, including retired ones.
+            self.p.decide(author, title=f"Submitted draft {key}", work=key)
             return key
 
         retired = 0
@@ -105,6 +105,7 @@ class Activity(TestCase):
             with trace_statements() as statements:
                 result = activity.cards(self.db, self.p.now, actor, **filters)
             assert_read_only(statements)
+            result = [card for card in result if card["key"].startswith("work:")]
             self.assertEqual([card["key"] for card in result], expected)
             lookups = [q for q in statements if
                        "SELECT id,title,member_id,kind,created_at,body,ok FROM org_work w" in q]
@@ -117,8 +118,8 @@ class Activity(TestCase):
         read(keys, search="validation example")
         read(keys[1:], "engineering")
         read(keys[1:], "engineering", search="validation example")
-        read(keys[:1], limit=1)
-        read(keys[1:], before=(items[0]["updated"], items[0]["key"]), limit=1)
+        read(keys[:1], limit=1, search="validation example")
+        read(keys[1:], before=(items[0]["updated"], items[0]["key"]), limit=1, search="validation example")
         cursor = (items[-1]["updated"], items[-1]["key"])
         read([], before=cursor)
         read([], "engineering", before=cursor, search="validation example")
@@ -169,11 +170,9 @@ class Activity(TestCase):
                     url=f"https://github.com/syscoin/syscoin/issues/{1000+i}",
                     title=f"Scope case {i} – café",due_at=p.now+3600))
         retired=p.work("engineering")
-        archived.owner_update(self.db,p.now,p.person("engineering"),{},
-            dict(to="owner",subject="Results",body="Earlier submission.",attach_work=-1),retired)
+        p.decide("engineering",title="Earlier submission",work=retired)
         current=p.work("engineering",previous=retired)
-        archived.owner_update(self.db,p.now,p.person("engineering"),{},
-            dict(to="owner",subject="Results",body="Current submission.",attach_work=-1),current)
+        p.decide("engineering",title="Current submission",work=current)
         hidden=org_projects.apply(self.db,p.person("community"),p.now,
             dict(action="create",id=0,title="Private exercise café",body="Private.",
                  status="active",lead_id="community"))
@@ -190,6 +189,12 @@ class Activity(TestCase):
             assert_read_only(statements)
             lookups=sum("FROM org_projects p WHERE" in q or
                         ("FROM org_cases" in q and "criteria,next_action,status" in q) for q in statements)
+            if db.repeatable_snapshot:
+                # The Work card independently rechecks its exact project. Count
+                # that check separately from the batched project and case pages.
+                direct=sum("FROM org_projects p WHERE p.id=%s" in q for q in statements)
+                self.assertEqual(direct,sum(item["key"].startswith("work:") for item in items))
+                lookups-=direct
             return items,lookups
 
         self.assertFalse(self.db.repeatable_snapshot)

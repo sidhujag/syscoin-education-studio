@@ -845,6 +845,10 @@ export function createApps(host){
       position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)})};
   }
   frame.addEventListener("focusin",e=>{
+    // Entering the frame itself starts a new choice. Only a dock change
+    // may resume the control that just lost focus.
+    if(e.target!==movingFocus&&e.target.matches("iframe.ap-view-frame"))
+      e.target.contentWindow?.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus-reset"},"*");
     if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus){
       const input=e.target;
       // Keyboard focus can arrive before ResizeObserver sees larger text.

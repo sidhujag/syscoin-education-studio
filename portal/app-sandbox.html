@@ -54,6 +54,8 @@ if(window.origin==="null"&&parent!==window){
     addEventListener("message",e=>{
       if(e.source!==parent||e.origin!=="null"||e.ports.length||e.data?.jsonrpc!=="2.0")return;
       const {method,params}=e.data;
+      // An earlier reset must leave a new departure awaiting its own reply.
+      if(method==="ui/notifications/sandbox-focus-reset"&&candidate?.leftFrame)candidate=null;
       if(method==="ui/notifications/sandbox-visibility")apply(params?.paused===true);
       if(method==="ui/notifications/sandbox-departed"&&pending){
         if(--pending===0&&candidate)candidate.leftFrame=params?.leftFrame===true;
@@ -93,7 +95,8 @@ if(window.origin==="null"&&parent!==window){
         pause(packet.params.paused===true);
         view.srcdoc=packet.params.html+"<script>("+followVisibility+")("+view.inert+")<\/script>";
         document.body.append(view);
-      }else if(view&&!reserved)view.contentWindow.postMessage(packet,"*");
+      }else if(view&&(!reserved||packet.method==="ui/notifications/sandbox-focus-reset"))
+        view.contentWindow.postMessage(packet,"*");
     }else if(view&&e.source===view.contentWindow&&e.origin==="null"){
       if(!reserved)parent.postMessage(packet,host);
       else if(packet.method==="ui/notifications/sandbox-departed"){

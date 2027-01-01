@@ -641,7 +641,7 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(p.frames().length,1);
     assert.equal(log("call").length,1);assert.deepEqual(log("share"),[]);
   });
-  for(const action of ["selection","Tab","blur","immediate blur"])test(role+" Parcel planner across docks after "+action,async t=>{
+  for(const action of ["selection","Tab","blur","immediate blur","outer frame"])test(role+" Parcel planner across docks after "+action,async t=>{
     const {p,tool,state,log}=await mount(t,role,width,"on",false);
     state.html=require("node:fs").readFileSync(path.join(__dirname,"../ops/apps/parcel-planner/view.html"),"utf8");
     const names=["length_cm","width_cm","height_cm","weight_g"];
@@ -654,8 +654,18 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     await frame.locator("#next").click();
     const weight=field("weight_g");
     await weight.fill("2500");
+    const outer=action==="outer frame";
+    if(outer)assert.ok(await weight.evaluate(i=>document.hasFocus()&&document.activeElement===i));
     await button(p,"Expand app").click();await button(p,"Return to panel").click();
-    await weight.click();await weight.evaluate(i=>i.setSelectionRange(0,2,"backward"));
+    if(outer){
+      // Re-enter only the host frame. Expand left the provider without a field.
+      assert.ok(await p.locator(".ap-view-frame").evaluate(e=>{
+        e.focus({preventScroll:true});return document.activeElement===e;
+      }));
+      assert.ok(await weight.evaluate(()=>!document.hasFocus()&&document.activeElement===document.body));
+    }else{
+      await weight.click();await weight.evaluate(i=>i.setSelectionRange(0,2,"backward"));
+    }
     if(action==="Tab")await p.keyboard.press("Tab");
     if(action==="blur")await weight.evaluate(i=>i.blur());
     const check=async()=>{
@@ -664,10 +674,10 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
         const active=document.activeElement;
         return [document.hasFocus(),active.name||active.id||active.tagName,i.value,i.selectionStart,i.selectionEnd,i.selectionDirection];
       });
-      assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action.endsWith("blur")?"BODY":"weight_g","2500"]);
+      assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action==="selection"?"weight_g":"BODY","2500"]);
       if(action==="selection")assert.deepEqual(state.slice(3),[0,2,"backward"]);
     };
-    if(action!=="immediate blur")await check();
+    if(!outer&&action!=="immediate blur")await check();
     for(const w of [width===320?1320:390,width]){
       // No wait for paint between leaving the field and changing docks.
       if(action==="immediate blur"){

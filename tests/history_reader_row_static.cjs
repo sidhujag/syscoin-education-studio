@@ -17,11 +17,11 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
   await p.evaluate(async({construction,scale,ui})=>{
     const d=document.querySelector("#chat-history"),list=document.querySelector("#conversations");
     const {node,authoredDisplayName,channelTitle,selectableButton}=await import(ui);
-    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity","authoredDisplayName","channelTitle","selectableButton",construction+"return btn;");
+    const privateRows=new Map(),historyRowMarks=new WeakMap(),make=new Function("privateRows","node","row","title","elapsed","historyRowMarks","identity","authoredDisplayName","channelTitle","selectableButton",construction+"return btn;");
     const rows=[["Release review","Example!"],["Release review","اختبار!"],["مراجعة النتيجة","Example!"],["مراجعة النتيجة","اختبار!"]];
     for(const [index,[title,preview]] of rows.entries()){
       const row={thread:"group:"+(index+1),title,preview,created_at:1,archived:true},identity=undefined,caption="# "+title;
-      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity,authoredDisplayName,channelTitle,selectableButton);
+      const btn=make(privateRows,node,row,caption,()=>"Just now",historyRowMarks,identity,authoredDisplayName,channelTitle,selectableButton);
       if(historyRowMarks.get(btn)!==JSON.stringify([row,identity,caption]))throw Error("Missing exact History row projection mark");
       list.append(btn);
     }

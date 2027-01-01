@@ -6,12 +6,13 @@ const read=n=>fs.readFileSync(path.join(__dirname,"../portal",n),"utf8"),app=rea
 const ui="data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64"),markup=read("index.html").match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0];
 const start=app.indexOf('    const btn=node("div","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    const privateTitle=",start);
 assert.ok(start>=0&&end>start);const construction=app.slice(start,end),elapsedSource=app.match(/function elapsed\(t\)\{[\s\S]*?\n\}/)[0];
-const landingStart=app.indexOf('watchFreshTabLanding($("chat-history")'),landingEnd=app.indexOf("// An intervening focus move",landingStart),landing=app.slice(landingStart,landingEnd);
-assert.ok(landing.includes("title.scrollIntoView")&&landing.includes("elementPlacement(target)"));
+const landingStart=app.indexOf('watchFreshTabLanding($("chat-history")'),landingEnd=app.indexOf("// An intervening focus move",landingStart),resizeStart=app.indexOf("function watchHistoryResize(dialog){",landingStart),landing=app.slice(landingStart,resizeStart>=0&&resizeStart<landingEnd?resizeStart:landingEnd);
+assert.ok(landing.includes("title.scrollIntoView")&&landing.includes("elementPlacement(target)")&&!landing.includes("watchHistoryResize("));
 const hook=app.match(/function watchHistoryResize\(dialog\)\{[\s\S]*?\n\}/)?.[0]||"";
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const [dir,scale,forcedColors,order,park=false,interrupt="",scrollKey] of [["ltr",3,"active",[[320,340],[1180,760],[240,400]],false,"oversized key","ArrowDown"],["ltr",3,"active",[[320,340],[1180,760],[240,400]],false,"oversized key","PageDown"]])test("History immutable current row native resize "+[dir,scale,forcedColors,JSON.stringify(order),park?"parked":"owned",interrupt,scrollKey].join(" "),async t=>{
  const [width,height]=order[0],p=await browser.newPage({viewport:{width,height},hasTouch:true,forcedColors,colorScheme:dir==="rtl"?"dark":"light",reducedMotion:"reduce",offline:true,serviceWorkers:"block"});t.after(()=>p.close());
+ const errors=[];p.on("pageerror",error=>errors.push(error.message));
  const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style>'+markup+'</html>');
  const expected=await p.evaluate(async({construction,elapsedSource,landing,hook,ui,dir,scale})=>{
@@ -114,5 +115,5 @@ for(const [dir,scale,forcedColors,order,park=false,interrupt="",scrollKey] of [[
    assert.ok(parked.focus&&parked.same&&(parked.rect.top<parked.clip.top||parked.rect.bottom>parked.clip.bottom)&&parkEvidence.events.some(e=>e.type==="keydown"&&e.trusted&&e.key===scrollKey&&e.target==="group:99")&&parkEvidence.events.some(e=>e.type==="scroll"&&e.trusted));
   }
  }
- assert.deepEqual(requests,[]);assert.deepEqual(await p.evaluate(()=>actions),[]);assert.equal(await p.evaluate(()=>focusLog.filter(x=>x==="group:99").length),1);
+ assert.deepEqual(errors,[]);assert.deepEqual(requests,[]);assert.deepEqual(await p.evaluate(()=>actions),[]);assert.equal(await p.evaluate(()=>focusLog.filter(x=>x==="group:99").length),1);
 });

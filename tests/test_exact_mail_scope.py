@@ -118,7 +118,7 @@ class ExactMailScope(TestCase):
             self.assertEqual(actual, expected)
             self.assertEqual(actual["messages"], [msg])
             self.assertEqual(bool(msg.get("reply_card")), enabled)
-            self.assertEqual(wide.call_count, int(enabled))
+            self.assertEqual(wide.call_count, int(enabled and msg["kind"] == "group"))
         compare(initial, True)
         f.join(room, f.ada, f.cam, "exact-scope-changed")
         changed = next(m for m in f.bob.inbox()["result"]["messages"] if m["id"] == event)

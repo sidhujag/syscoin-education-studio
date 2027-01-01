@@ -34,12 +34,18 @@ def measured(read):
 
 
 def full_question():
-    # Reproduce the prior full offer only in this isolated measurement.
-    # The candidate's actual signed route performs the source-only read.
+    # Restore both parts of the historical measurement. Requesting the
+    # offer alone now reuses the owner DM's narrow receiving seat.
     original=mail._question
+    audience=mail._card_audience
+    def full_audience(db, now, applicant, room, *, scope=None):
+        if room is None and getattr(scope, "narrow", False):
+            scope=None  # Let the original audience check build its full scope.
+        return audience(db, now, applicant, room, scope=scope)
     def with_offer(*args, **kwargs):
         kwargs["source_only"]=False
-        return original(*args,**kwargs)
+        with patch.object(mail, "_card_audience", full_audience):
+            return original(*args,**kwargs)
     return patch.object(mail,"_question",side_effect=with_offer)
 
 
@@ -53,8 +59,9 @@ class ExactReadProjection(TestCase):
                 with full_question():
                     read()
                     old=measured(read)
-                read()
-                new=measured(read)
+                with patch.object(mail, "_card_audience", side_effect=AssertionError("Source-only read requested a card")):
+                    read()
+                    new=measured(read)
                 self.assertEqual(old[0],new[0],label)
                 self.assertEqual(old[1][4]-new[1][4],1,(label,old[1],new[1]))
                 self.assertEqual(old[1][0]-new[1][0],active,(label,old[1],new[1]))

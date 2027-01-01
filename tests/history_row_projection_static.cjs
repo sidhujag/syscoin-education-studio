@@ -6,7 +6,7 @@ const filterSource=source.slice(start,end).includes("historyFilterRead")?(assert
 const shared=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
 async function fixture(){
  const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,selectableButton}=await shared;
- let made=0,rows=0,age="Now";const visits=[];
+ let made=0,rows=0,age="Now";const visits=[],handoffs=[],reselected=[],reselectedTitles=[],state={thread:null};
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=String(value??"");this.children=[];this.dataset={};this.parent=null;this.hidden=false;this.scrollTop=0;this.id="";}
   append(...nodes){
@@ -39,18 +39,18 @@ async function fixture(){
  for(const id of ["stale-filter","archived-filter","chat-back","chat-more","history-close","work-history-title"]){const el=fields[id]=new El("button");el.id=id;dialog.append(el);}
  const $=id=>fields[id];
  const node=(tag,cls,value)=>{made++;if(tag==="div"&&cls==="lineitem")rows++;return new El(tag,cls,value);};
- const build=Function("selectableButton","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","line","elapsed","visit",`
+ const build=Function("selectableButton","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","line","elapsed","visit","state","reselected","reselectedTitles",`
    const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=66,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
    const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
-   const conversation=()=>null,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){}},text=(id,v)=>$(id).textContent=v;
+   const conversation=()=>state.thread,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){},markPair(thread,identity,title){reselected.push([thread,identity]);reselectedTitles.push(title);}},text=(id,v)=>$(id).textContent=v;
    const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
    ${filterSource}
    ${source.slice(start,end+2)}
    return (threads,explicit=false)=>{if(explicit){briefing=null;revealChats=true;}drawBriefing({items:[],threads,more_threads:false});};`);
- const draw=build(selectableButton,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,()=>ageRow(),row=>visits.push(row));
+ const draw=build(selectableButton,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,()=>ageRow(),(row,...args)=>{visits.push(row);handoffs.push(args);},state,reselected,reselectedTitles);
  function ageRow(){return age;}
  filterControl.focus();
- return {draw,list,document,filterControl,visits,counts:()=>({made,rows}),age:value=>age=value};
+ return {draw,list,document,filterControl,visits,handoffs,state,reselected,reselectedTitles,counts:()=>({made,rows}),age:value=>age=value};
 }
 const heads=()=>Array.from({length:64},(_,i)=>({
  thread:"group:"+(64-i),title:"Fictional conversation "+(64-i),preview:"Fictional preview",
@@ -91,4 +91,41 @@ test("History displays the exact channel marker and opens the selected conversat
   button.onclick({detail:0});assert.deepEqual(f.visits[i],{...rows[i],identity});
  }
  assert.equal(f.list.children[2].firstChild.firstChild.textContent,"↔ Ana & Lee");
+});
+
+test("History carries only the exact already visible colliding pair marker",async()=>{
+ const f=await fixture(),rows=[{thread:"pair:a:b",title:"Fictional private exchange",created_at:3},
+ {thread:"pair:c:b",title:"Fictional private exchange",created_at:2},
+ {thread:"pair:d:b",title:"Distinct fictional exchange",created_at:1}];
+ f.draw(rows);
+ for(let i=0;i<3;i++){
+  const button=f.list.children[i],caption=button.firstChild.firstChild;
+  const marker=i<2?"Conversation "+rows[i].thread:undefined;
+  if(marker)assert.match(caption.textContent,new RegExp(marker));
+  else assert.equal(caption.textContent,"↔ "+rows[i].title);
+  button.onclick({detail:0}); // Detached fake visit only; no navigation or actual reads.
+  assert.equal(f.visits[i],rows[i]);
+  assert.equal(f.handoffs[i][2],marker);
+ }
+});
+
+test("Reselect current History pair reconciles its current visible mark without a new visit",async()=>{
+ const f=await fixture(),first={thread:"pair:a:b",title:"Fictional reading",created_at:3},second={thread:"pair:c:b",title:first.title,created_at:2};
+ f.draw([first]);f.state.thread=first.thread;f.draw([first,second],true);
+ const row=f.list.children[0];assert.match(row.firstChild.firstChild.textContent,/Conversation pair:a:b/);
+ row.onclick({detail:0});assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread]]);assert.deepEqual(f.visits,[]);
+ f.draw([first],true);f.list.children[0].onclick({detail:0});assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread],[first.thread,undefined]]);assert.deepEqual(f.visits,[]);
+});
+
+test("Reselect current exact same-marker pair forwards the current visible bare title",async()=>{
+ const f=await fixture(),first={thread:"pair:a:b",title:"Alex & Sam",created_at:3},second={thread:"pair:c:b",title:first.title,created_at:2};
+ f.draw([first,second]);f.state.thread=first.thread;
+ const renamed={...first,title:"Jo & Sam"},renamedOther={...second,title:renamed.title};
+ f.draw([renamed,renamedOther],true);
+ assert.equal(f.list.children[0].firstChild.firstChild.textContent,"↔ Jo & Sam · Conversation pair:a:b");
+ f.list.children[0].onclick({detail:0});
+ assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread]]);
+ assert.deepEqual(f.reselectedTitles,[renamed.title]);assert.deepEqual(f.visits,[]);
+ f.draw([renamed],true);f.list.children[0].onclick({detail:0});
+ assert.deepEqual(f.reselectedTitles,[renamed.title,renamed.title]);assert.deepEqual(f.visits,[]);
 });

@@ -9381,3 +9381,28 @@ test("Member task sibling refresh after recovered heading "+width+" "+recovery+"
  assert.equal(await mountedHeading.evaluate(e=>e.getAttribute("tabindex")),"-1");
  await noParticipantWrites(p);
 });
+
+for(const [width,height] of [[360,640],[820,640],[1180,760]])
+test("Public participant task directory native retained row allocation "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height,passiveDirectory:["Fictional reader A","Fictional reader B"]});await menu(p,width);
+ await p.evaluate(async()=>{fixture.info.tasks=Array.from({length:64},(_,i)=>({key:"task:"+i,title:"Review "+(i%2?"Alpha":"Beta")+" reference "+i,state:"open",workers:["reader-0"],links:[]}));await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox");await search.focus();await p.keyboard.insertText("review");
+ const rows=p.locator('.ph-list [data-anchor^="task:"]');await p.waitForFunction(()=>document.querySelectorAll('.ph-list [data-anchor^="task:"]').length===64);
+ await p.evaluate(()=>{window.savedRows=new Map([...document.querySelectorAll('.ph-list [data-anchor^="task:"]')].map(e=>[e.dataset.anchor,e]));window.created=[];const original=document.createElement;document.createElement=function(tag,...args){created.push(tag);return original.call(this,tag,...args)};});
+ await p.keyboard.insertText(" alpha");
+ const state=await p.evaluate(()=>({count:document.querySelectorAll('.ph-list [data-anchor^="task:"]').length,
+  order:[...document.querySelectorAll('.ph-list [data-anchor^="task:"]')].map(e=>e.dataset.anchor),retained:[...document.querySelectorAll('.ph-list [data-anchor^="task:"]')].every(e=>savedRows.get(e.dataset.anchor)===e),created:[...created],
+  focused:document.activeElement.matches('input[type="search"]'),caret:[document.activeElement.selectionStart,document.activeElement.selectionEnd]}));
+ console.log("PASS317_NATIVE_TASK_ALLOC",JSON.stringify({width,...state}));
+ assert.equal(state.count,32);assert.ok(state.retained&&state.focused);assert.deepEqual(state.caret,[12,12]);assert.deepEqual(state.order,Array.from({length:32},(_,i)=>"task:task:"+(2*i+1)));
+ await p.evaluate(async()=>{fixture.info.tasks[1].workers=[...fixture.info.tasks[1].workers];fixture.info.tasks[3].title="Review Alpha revised sibling";fixture.info.tasks[3].workers=["reader-1"];await home.refresh();});
+ const changed=await p.evaluate(()=>{const a=document.querySelector('[data-anchor="task:task:1"]'),b=document.querySelector('[data-anchor="task:task:3"]'),c=document.querySelector('[data-anchor="task:task:5"]');return {a:a===savedRows.get("task:task:1"),b:b!==savedRows.get("task:task:3"),c:c===savedRows.get("task:task:5"),text:b.textContent,focus:document.activeElement.matches('input[type="search"]'),caret:[document.activeElement.selectionStart,document.activeElement.selectionEnd]};});
+ assert.ok(changed.a&&changed.b&&changed.c&&changed.focus);assert.match(changed.text,/Review Alpha revised sibling.*Fictional reader B/);assert.deepEqual(changed.caret,[12,12]);
+ await p.evaluate(async()=>{fixture.info.tasks[3].title=fixture.info.tasks[1].title;await home.refresh();});
+ const collision=await p.evaluate(()=>{const a=document.querySelector('[data-anchor="task:task:1"]'),b=document.querySelector('[data-anchor="task:task:3"]'),c=document.querySelector('[data-anchor="task:task:5"]');return {a:a.textContent,b:b.textContent,changed:a!==savedRows.get("task:task:1"),sibling:c===savedRows.get("task:task:5"),count:document.querySelectorAll('.ph-list [data-anchor^="task:"]').length,focus:document.activeElement.matches('input[type="search"]'),caret:[document.activeElement.selectionStart,document.activeElement.selectionEnd]};});
+ assert.ok(collision.changed&&collision.sibling&&collision.focus);assert.match(collision.a,/task:1/);assert.match(collision.b,/task:3/);assert.equal(collision.count,32);assert.deepEqual(collision.caret,[12,12]);
+ await search.press("Control+a");await p.keyboard.press("Backspace");assert.equal(await rows.count(),0);assert.equal(await search.inputValue(),"");assert.ok(await search.evaluate(e=>e===document.activeElement));assert.ok(await p.locator('[data-anchor="tasks"]').isVisible());
+ assert.ok(await p.evaluate(()=>fixture.calls.every(x=>x.op==="channel-list"&&x.body==null)));assert.equal(await p.evaluate(()=>fixture.calls.length),2);
+ console.log("PASS317_NATIVE_TASK_COLLISION",JSON.stringify({width,changed,collision}));
+ assert.deepEqual(state.created,["div","strong","small","span","h3"],"Only existing profile and section heading are constructed");
+});

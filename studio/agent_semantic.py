@@ -4,6 +4,8 @@ from contextlib import closing
 from http.client import HTTPSConnection
 import json
 import math
+import struct
+import sqlite3
 
 from . import agent_store, model
 from .agent_store import encode
@@ -111,7 +113,75 @@ def rank(value, vectors):
     return result
 
 
-def openai(route, prompt, key, *, accounts=False, on_throttle=None, before_post=None):
+# Derived actor-local cache only. A bounded FIFO limits retained vectors to
+# at most 48 MiB of float64 data for the currently supported largest model.
+_CACHE_CHUNKS = 2048
+
+
+class _Cache:
+    """One admitted selected page, never a second search or durable request."""
+    def __init__(self, db, actor, route, value):
+        self.actor,self.route,self.value=actor,route,value
+        self.grant=_grant(db,actor,route)
+        self.generation=self.grant["generation"] if self.grant else None
+        self.cached={}
+        self.fetched={}
+        self.keys=[(item["offset"],agent_store.digest(item["text"])) for item in value["chunks"]]
+        if self.generation is None or not agent_store.has_table(db,"actor_file_embeddings"):
+            return
+        for i,key in enumerate(self.keys):
+            try:
+                row=db.execute("""SELECT vector FROM actor_file_embeddings WHERE actor=? AND id=? AND sha256=?
+                    AND route=? AND generation=? AND offset=? AND chunk=?""",
+                    (actor,value["id"],value["sha256"],route,self.generation,*key)).fetchone()
+                if row:
+                    vector=struct.unpack(f"<{ROUTES[route]}d",row[0])
+                    if all(math.isfinite(n) for n in vector) and math.isfinite(norm:=math.hypot(*vector)) and norm:
+                        self.cached[i]=vector
+            except (sqlite3.Error,struct.error,TypeError):
+                # A missing/corrupt derived cache never substitutes a vector.
+                pass
+
+    def input(self, route, value):
+        if route!=self.route or value!=self.value:
+            raise ValueError("Check the original selected file page.")
+        missing=[i for i in range(len(self.keys)) if i not in self.cached]
+        return missing,[value["query"],*[value["chunks"][i]["text"] for i in missing]]
+
+    def bound(self):
+        _,inputs=self.input(self.route,self.value)
+        return len(encode(dict(model=self.route.partition(":")[2],input=inputs,encoding_format="float")).encode())
+
+    def vectors(self, missing, received):
+        query,*chunks=received
+        self.fetched=dict(zip(missing,chunks))
+        full=dict(self.cached)
+        full.update(self.fetched)
+        return [query,*[full[i] for i in range(len(self.keys))]]
+
+    def retain(self, db):
+        if not self.fetched:
+            return
+        db.execute("""CREATE TABLE IF NOT EXISTS actor_file_embeddings(
+            actor TEXT NOT NULL,id TEXT NOT NULL,sha256 TEXT NOT NULL,route TEXT NOT NULL,
+            generation TEXT NOT NULL,offset INTEGER NOT NULL,chunk TEXT NOT NULL,vector BLOB NOT NULL,
+            PRIMARY KEY(actor,id,sha256,route,generation,offset,chunk))""")
+        # Drop only derived records whose original local revision or approved
+        # embedding model/grant no longer exists. Never affect file/history.
+        db.execute("""DELETE FROM actor_file_embeddings AS c WHERE c.actor=? AND (
+            NOT EXISTS (SELECT 1 FROM actor_files f WHERE f.id=c.id AND f.sha256=c.sha256)
+            OR NOT EXISTS (SELECT 1 FROM agent_model_grants g WHERE g.actor=c.actor
+                AND g.route=c.route AND g.generation=c.generation AND g.private=1))""",(self.actor,))
+        for i,vector in self.fetched.items():
+            db.execute("""INSERT OR REPLACE INTO actor_file_embeddings VALUES(?,?,?,?,?,?,?,?)""",
+                (self.actor,self.value["id"],self.value["sha256"],self.route,self.generation,*self.keys[i],
+                 struct.pack(f"<{ROUTES[self.route]}d",*vector)))
+        db.execute("""DELETE FROM actor_file_embeddings WHERE rowid IN
+            (SELECT rowid FROM actor_file_embeddings WHERE actor=? ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
+            (self.actor,_CACHE_CHUNKS))
+
+
+def openai(route, prompt, key, *, accounts=False, on_throttle=None, before_post=None, cache=None):
     """Stateless embeddings; the existing inference caller owns authorization and receipts."""
     from . import agent_model_pool as pools
     from .client_provider import _unique
@@ -120,8 +190,9 @@ def openai(route, prompt, key, *, accounts=False, on_throttle=None, before_post=
         if route not in ROUTES or not value["chunks"] or not key or not callable(before_post):
             raise ValueError
         name=route.partition(":")[2]
-        body=encode(dict(model=name,input=[value["query"],*[item["text"] for item in value["chunks"]]],
-                         encoding_format="float")).encode()
+        missing,inputs=cache.input(route,value) if cache is not None else (
+            list(range(len(value["chunks"]))),[value["query"],*[item["text"] for item in value["chunks"]]])
+        body=encode(dict(model=name,input=inputs,encoding_format="float")).encode()
         if key.encode() in body or len(body)>model.MAX_REQUEST_BYTES:
             raise ValueError
     except (ValueError,KeyError,TypeError,RecursionError):
@@ -158,7 +229,7 @@ def openai(route, prompt, key, *, accounts=False, on_throttle=None, before_post=
             counts=model._usage(dict(input_tokens=usage["prompt_tokens"],output_tokens=0))
         if (not counts or status!=200 or reply.get("error") is not None or reply.get("object")!="list"
                 or reply.get("model")!=name or type(reply.get("data")) is not list
-                or len(reply["data"])!=len(value["chunks"])+1):
+                or len(reply["data"])!=len(inputs)):
             raise ValueError
         vectors={}
         for item in reply["data"]:
@@ -167,9 +238,11 @@ def openai(route, prompt, key, *, accounts=False, on_throttle=None, before_post=
                     or type(item.get("embedding")) is not list or len(item["embedding"])!=ROUTES[route]):
                 raise ValueError
             vectors[item["index"]]=item["embedding"]
-        if set(vectors)!=set(range(len(value["chunks"])+1)):
+        if set(vectors)!=set(range(len(inputs))):
             raise ValueError
-        result=rank(value,[vectors[i] for i in range(len(vectors))])
+        received=[vectors[i] for i in range(len(vectors))]
+        full=cache.vectors(missing,received) if cache is not None else received
+        result=rank(value,full)
         return encode(result),counts
     except (ValueError,KeyError,TypeError,RecursionError,OverflowError):
         raise model.StepError("No usable embedding response. Check the receipt.",usage=counts,
@@ -373,11 +446,13 @@ class Tools:
             if paused:
                 return ai._hold(route,"Check the current actor.")
             value=page(db,agent.actor,ident,sha256,offset,query)
+            cache=_Cache(db,agent.actor,route,value)
         def current(tx):
             try:
                 identity,actor,now,paused=tx.execute("SELECT identity,actor,epoch,paused FROM person").fetchone()
                 return (identity==agent.identity and actor==agent.actor and now==epoch and not paused
                         and (not before_send or before_send(tx))
+                        and cache.grant is not None and ai._grant_current(tx,cache.grant)
                         and page(tx,agent.actor,ident,sha256,offset,query)==value
                         and not contains_key(value,ai._disclosure_keys(tx,None,(),actor=agent.actor))
                         and (not validate or validate(value)))
@@ -390,12 +465,20 @@ class Tools:
             receipt=ai.infer(db,agent.actor,encode(value),objective=objective,request_id=operation,
                 now=agent_local.now(),route=route,effort="low",kind="helper",context="private",
                 modality="embedding",output_limit=16,before_send=current,verify_source=verify_source,
-                peer_reply=_peer_reply,_embedding_goal=_goal,_embedding_parent=_parent)
+                peer_reply=_peer_reply,_embedding_goal=_goal,_embedding_parent=_parent,_embedding_cache=cache)
         if receipt["state"]=="completed":
-            with agent.store() as db:
-                if not current(db):
-                    return dict(receipt,state="held",reason="The selected file changed. Search its current revision.",text="")
             if not receipt["text"]:
                 return dict(receipt,state="held",reason="The original local search result is unavailable.")
+            try:
+                with agent.store(write=bool(cache.fetched)) as db:
+                    if not current(db):
+                        return dict(receipt,state="held",reason="The selected file changed. Search its current revision.",text="")
+                    cache.retain(db)
+            except sqlite3.Error:
+                # Cache retention is optional. A failed derived write cannot
+                # invalidate a usable paid receipt or authorize stale bytes.
+                with agent.store() as db:
+                    if not current(db):
+                        return dict(receipt,state="held",reason="The selected file changed. Search its current revision.",text="")
             return dict(receipt,result=json.loads(receipt["text"]))
         return receipt

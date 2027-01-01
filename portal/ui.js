@@ -249,6 +249,9 @@ export function* readablePosts(box,bounds){
     yield {id,rect};
   }
 }
+// Preserve the requested post when a taller pane temporarily shows the end.
+export const clampedReaders=new WeakMap();
+
 // scrollTop can be fractional. A full pixel above the end belongs to the reader.
 export function readerAtEnd(box){
   return box.scrollHeight-box.clientHeight-box.scrollTop<1;
@@ -257,12 +260,14 @@ export function readerAtEnd(box){
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
 export function rememberPosition(box,{requireAnchor=false}={}){
-  const end=readerAtEnd(box);
+  const atEnd=readerAtEnd(box);
   // A focused action is a more precise reading position than either
   // the first visible post or the tail. Earlier messages can grow and
   // new ones can arrive together. Never pull a scrolled-away action back.
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
+  const held=atEnd&&!focus?.full&&clampedReaders.get(box)?.();
+  const end=atEnd&&!held;
   if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
@@ -285,12 +290,15 @@ export function rememberPosition(box,{requireAnchor=false}={}){
       }
     }
     if(end){box.scrollTop=box.scrollHeight;return;}
-    const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
+    const rows=Array.from(box.children),id=el=>el.dataset.message||el.dataset.threadRoot;
+    const requested=held&&rows.find(el=>id(el)===held.anchor);
+    const live=requested||rows.find(el=>anchors.has(id(el)));
     if(live){
       // Measure first. Layout may already have anchored the reader.
       const delta=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
-        anchors.get(live.dataset.message||live.dataset.threadRoot);
+        (requested?Math.round(held.offset):anchors.get(id(live)));
       if(delta)box.scrollTop+=delta;
+      if(held)held.save(!!requested);
     }
     // A freshly authorized page may cover a different part of history.
     // Let its caller offer paging instead of landing on an unrelated post.

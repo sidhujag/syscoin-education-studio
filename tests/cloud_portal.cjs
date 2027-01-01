@@ -19315,11 +19315,12 @@ for(const grip of ["corner","side"])test("Chat resize · wide touch device rotat
  const count=reads.length;await p.setViewportSize({width:568,height:320});await control.waitFor({state:"hidden"});await ownedResizeTarget(p,grip==="corner"?"#expand-chat":"#side-close");
  await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
-for(const mode of ["restore","short read","newer read","End"])
+for(const mode of ["restore","short read","incoming","newer read","End"])
 test("Chat resize · native desktop log near the end "+mode,async t=>{
   const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
   handlers.snapshot().members[0].independent=true;
-  handlers.messages=member=>({member,items:Array.from({length:40},(_,i)=>({
+  let count=40;
+  handlers.messages=member=>({member,items:Array.from({length:count},(_,i)=>({
     id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."
   }))});
   await start();await p.click(aster);
@@ -19358,6 +19359,12 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
   else assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
   if(mode==="End")await end();
   if(mode==="newer read"){await wheelReader(p,log,-160);chosen=await position();}
+  if(mode==="incoming"){
+    // Let a normal refresh append a post while the pane forces us to the end.
+    count++;
+    await log.locator('[data-message="41"]').waitFor();
+    await position();
+  }
   const back=await position(560),trace=JSON.stringify({chosen,tall,back});
   assert.ok(back.focused&&back.draft==="Unrelated draft",trace);
   if(mode==="End")assert.ok(Math.abs(back.gap)<1,trace);

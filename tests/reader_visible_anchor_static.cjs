@@ -2,7 +2,7 @@
 const withReaderClientLeft=require("./support/reader_client_left.cjs");
 const {before,after,test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),{chromium,webkit}=require('playwright-core');
 const ui=fs.readFileSync(path.join(__dirname,'../portal/ui.js'),'utf8'),fn=n=>ui.match(new RegExp('(?:export )?function[*]? '+n+'\\([\\s\\S]*?\\n}'))[0].replace('export ','');
-const source=withReaderClientLeft(ui,fn('elementPlacement')+'\n'+fn('focusedPostControl')+'\n'+fn('readablePosts')+'\n'+fn('readerAtEnd')+'\n'+fn('rememberPosition'));let browser;
+const source=withReaderClientLeft(ui,'const clampedReaders=new WeakMap();\n'+fn('elementPlacement')+'\n'+fn('focusedPostControl')+'\n'+fn('readablePosts')+'\n'+fn('readerAtEnd')+'\n'+fn('rememberPosition'));let browser;
 const useW=process.env.STUDIO_STATIC_WEBKIT==='1';
 before(async()=>browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 for(const width of [320,1180])test(`Visible reader anchor past trailing padding at ${width}`,async t=>{

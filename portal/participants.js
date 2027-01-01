@@ -79,6 +79,54 @@ function updateRows(feed,rows){
   }
 }
 
+
+// A native Range can follow an insertBefore into unrelated task text.
+// Retain a selection only when its exact selected passage still exists.
+function preserveTaskSelection(pane,rows){
+  if(!document.getSelection||pane.children.length===rows.length&&
+     rows.every((row,i)=>pane.children[i]===row))return;
+  const selected=selectedChildRange(pane,row=>row.matches(".ph-task[data-anchor]"));
+  if(!selected.length)return;
+  const selection=document.getSelection(),range=selection.getRangeAt(0);
+  const {startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
+  const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection;
+  const copy=selection.toString();
+  function pieces(r,items){
+    const parts=[];
+    for(const item of items){
+      const walker=document.createTreeWalker(item,NodeFilter.SHOW_TEXT);
+      for(let n=walker.nextNode();n;n=walker.nextNode())if(r.intersectsNode(n)){
+        const left=n===r.startContainer?r.startOffset:0,right=n===r.endContainer?r.endOffset:n.length;
+        if(right>left)parts.push([n,left,right,n.data.slice(left,right)]);
+      }
+    }
+    return parts;
+  }
+  const prior=pieces(range,selected);
+  if(!prior.length)return;
+  return ()=>{
+    if(!document.hasFocus()||document.getSelection()!==selection||
+       (selection.rangeCount&&(!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))))return;
+    let same=false;
+    if(pane.contains(start)&&pane.contains(end)){
+      const children=[...pane.children],first=children.findIndex(row=>row.contains(start)),
+        last=children.findIndex(row=>row.contains(end));
+      const current=first>=0&&last>=first?children.slice(first,last+1):[];
+      if(current.length===selected.length&&current.every((row,i)=>row===selected[i]))try{
+        const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
+        const after=pieces(next,current);
+        same=!next.collapsed&&next.startContainer===start&&next.startOffset===from&&
+          next.endContainer===end&&next.endOffset===to&&after.length===prior.length&&
+          after.every((part,i)=>part.every((value,j)=>value===prior[i][j]));
+      }catch{}
+    }
+    if(!same){if(!selection.isCollapsed)selection.removeAllRanges();return;}
+    if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+      selection.setBaseAndExtent(anchor,a,focus,f);
+    if(selection.toString()!==copy)selection.removeAllRanges();
+  };
+}
+
 function uniqueAnchors(rows){
   const keys=new Map();
   for(const row of rows){
@@ -1164,7 +1212,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // not the previously focused row that the reader scrolled away from.
       const anchors=captureTaskAnchor(current,owned?active:null,rows,offset,visibleFocus);
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
+      const restoreSelection=preserveTaskSelection(current,rows);
       updateRows(current,rows);
+      restoreSelection?.();
       if(paged){
         const next=retainPager(pager,taskPager());
         if(!pager)el.append(next);

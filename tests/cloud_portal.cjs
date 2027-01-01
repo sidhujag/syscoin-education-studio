@@ -36014,6 +36014,13 @@ for(const width of [320,1180])for(const mode of ["earlier","terminal","retry","p
   await draft.fill("Retain this private draft.");await draft.focus();
   for(let i=0;i<24&&!await control.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
   await exact(mode==="newer"?"newer":mode.startsWith("latest")?"latest":"older");
+  if(mode==="pointer")await p.evaluate(()=>{
+    const trace=window.__historyPointerTrace=[],pages=document.querySelector("#pages");
+    const snap=(event,target,detail)=>trace.push({event,target,detail,active:document.activeElement.id||document.activeElement.tagName,inert:pages.inert});
+    for(const name of ["pointerdown","pointerup","click","focusin","focusout"])document.addEventListener(name,e=>snap(name,e.target.id||e.target.tagName,e.detail),true);
+    new MutationObserver(()=>snap("pager inert")).observe(pages,{attributes:true,attributeFilter:["inert"]});
+    snap("before pointer");
+  });
   hold=true;if(mode==="pointer")await control[width===320?"tap":"click"]();else await p.keyboard.press("Enter");
   const {reply,cursor}=await started.promise;await status.waitFor();
   if(mode!=="pointer"){assert.ok(await status.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));assert.ok(await p.locator("#pages").evaluate(el=>el.inert));}
@@ -36047,7 +36054,15 @@ for(const width of [320,1180])for(const mode of ["earlier","terminal","retry","p
       const target=mode==="latest without pages"?"messages":mode==="terminal"||returning?"pages":"older";await exact(target);
       if(target!=="older"){const count=requests.length;await p.keyboard.press("Enter");await p.waitForTimeout(120);assert.equal(requests.length,count);await exact(target);}
     }
-    else assert.ok(!await p.locator("#older").evaluate(el=>el===document.activeElement));
+    else {
+      const evidence=await p.locator("#older").evaluate(el=>({focused:el===document.activeElement,trace:window.__historyPointerTrace}));
+      const {trace}=evidence,detail=JSON.stringify(evidence);
+      assert.ok(!evidence.focused,detail);
+      assert.equal(trace[0].active,"older",detail);
+      assert.ok(trace.some(e=>e.event==="click"&&e.target==="older"&&e.detail===1),detail);
+      const inert=trace.findIndex(e=>e.event==="pager inert"&&e.inert);
+      assert.ok(inert>0&&trace[inert].active!=="older"&&trace.slice(0,inert).some(e=>e.event==="focusout"&&e.target==="older"),detail);
+    }
     assert.equal(await draft.inputValue(),"Retain this private draft."+(mode==="newer draft"?" Newer typing.":""));
     assert.deepEqual(requests.slice(count),failure?[["eng",cursor]]:[]);
   }

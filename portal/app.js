@@ -2057,7 +2057,7 @@ function parkHistoryPage(preferred,origin,loading,current,mount,finish){
   clearHistoryPager();
   const reader=origin&&ownedReader(origin,{port:$("chat"),current});
   mount();
-  const lock=()=>{finish?.();$("pages").inert=true;};
+  const lock=()=>{finish?.();if(!reader&&document.activeElement===preferred)preferred.blur();$("pages").inert=true;};
   if(reader)reader.park(loading.firstChild,lock);else lock();
   if(preferred)historyPager={preferred,reader,current,loading};
 }

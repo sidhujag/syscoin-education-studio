@@ -3772,3 +3772,64 @@ test("An overlapping catalog refresh keeps the current reader "+width+" "+mode,a
   assert.equal(calls.filter(d=>d.action==="catalog"&&d.filter==="all").length,3);
   assert.ok(calls.every(d=>d.action==="catalog"||mode==="Back"&&d.action==="tools"));
 });
+
+for(const width of [360,1180])for(const end of ["caption","title","outside"])
+test("Catalog text drag keeps Find open until keyboard activation "+width+" "+end,async t=>{
+  const {p,panel,directory,pick,state,calls}=await mount(t,width,760,false,true,6000);
+  const app={...state.app,id:"east",name:"Studio planner east",provider:"Local reference"};
+  const other={...state.app,id:"west",name:"Reading list"};
+  state.hook=d=>d.action==="catalog"?{items:[other,app],next:null,pins:[],discover:true}:null;
+  await directory();
+  const row=pick(app.name);
+  await pick(other.name).focus();await p.keyboard.press("Tab");
+  const points=await row.evaluate((el,end)=>{
+    const bounds=(selector,n)=>{
+      const text=el.querySelector(selector).firstChild,r=new Range();
+      r.setStart(text,0);r.setEnd(text,n);
+      return r.getBoundingClientRect();
+    };
+    const start=bounds(".ap-catalog-source",5),finish=end==="title"?bounds("strong",1):start;
+    const x=end==="outside"?Math.max(0,el.getBoundingClientRect().left-7):finish.left+.1,y=finish.y+finish.height/2;
+    return {from:[start.right-.1,start.y+start.height/2],to:[x,y],inside:el.contains(document.elementFromPoint(x,y)),
+      focused:document.activeElement===el};
+  },end);
+  assert.ok(points.focused);assert.equal(points.inside,end!=="outside");
+  const inspect=el=>{
+    const s=getSelection();
+    return [document.activeElement===el,el.contains(s.anchorNode)&&el.contains(s.focusNode),s.toString(),s.anchorOffset,s.focusOffset];
+  };
+  await p.mouse.move(...points.from);await p.mouse.down();
+  await p.mouse.move(...points.to,{steps:10});
+  const selected=await row.evaluate(inspect);
+  await p.mouse.up();
+  assert.ok(selected[0]&&selected[1]);assert.match(selected[2],end==="title"?/Studio planner east\s*Local$/:/Local$/);
+  assert.deepEqual(await row.evaluate(inspect),selected);
+  const old=await row.elementHandle();
+  other.name="Reading list revised";state.appRevision++;await p.clock.fastForward(16000);
+  await pick(other.name).waitFor();
+  assert.deepEqual(await row.evaluate(inspect),selected);
+  assert.equal(await old.evaluate(el=>{if(el.isConnected)return false;el.click();return true;}),true);
+  assert.deepEqual(await row.evaluate(inspect),selected);
+  assert.ok(calls.every(d=>d.action==="catalog"));
+  await p.keyboard.press(end==="caption"?"Space":"Enter");
+  await panel.locator(".ap-operation-row").first().waitFor();
+  assert.deepEqual(calls.filter(d=>d.action==="tools").map(d=>[d.app,d.revision]),[[app.id,app.revision]]);
+});
+
+test("Catalog click with unrelated selected text opens once and can retry a failed read",async t=>{
+  const {panel,directory,pick,button,state,calls}=await mount(t);
+  let fail=true;
+  state.hook=d=>d.action==="tools"&&fail?{syntheticReadFailure:true}:null;
+  await directory();
+  const row=pick(state.app.name);await row.waitFor();
+  await panel.locator(".ap-heading").evaluate(el=>getSelection().selectAllChildren(el));
+  await row.click();await button("Try again").waitFor();
+  const reads=()=>calls.filter(d=>d.action==="tools").map(d=>[d.app,d.revision]);
+  const exact=[state.app.id,state.app.revision];
+  assert.deepEqual(reads(),[exact]);
+  fail=false;await button("Try again").click();
+  await panel.locator(".ap-operation-row").first().waitFor();
+  assert.deepEqual(reads(),[exact,exact]);
+  await button("Back").click();
+  assert.ok(await row.evaluate(el=>el===document.activeElement));
+});

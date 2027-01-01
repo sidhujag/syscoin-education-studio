@@ -19,7 +19,8 @@
   border-radius:10px;background:#1b2c25;color:var(--ap-ink);font:550 14px/1.35 -apple-system,system-ui,sans-serif;
   text-align:center;white-space:normal;overflow-wrap:anywhere;
 }
-:is(#participant-home .ap-btn,.ap-panel .ap-btn,.ap-card .ap-btn):enabled:hover{
+.ap-btn[role=button]{cursor:pointer}
+:is(#participant-home .ap-btn,.ap-panel .ap-btn,.ap-card .ap-btn):is(:enabled,[role=button]):hover{
   border-color:#709b86;background:#233e32;color:var(--ap-accent);
 }
 :is(#participant-home .ap-panel,.ap-panel,.ap-card) :focus-visible{

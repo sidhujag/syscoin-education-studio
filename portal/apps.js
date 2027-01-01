@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchFreshTabLanding,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,referenceKinds,referenceKind,referenceTitle,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,selectableButton,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchFreshTabLanding,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,referenceKinds,referenceKind,referenceTitle,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -106,13 +106,14 @@ function status(text=""){
 const progressInStatus=(el,text,slow,updateSlow)=>showProgress(el,text,slow,{announce:false,updateSlow});
 const declined="Studio declined this change.";
 const unavailable="This operation is no longer available to you.";
-function row(title,subtitle,run,name){
-  const b=button("",event=>{
+function row(title,subtitle,run,name,{selectable=false}={}){
+  const activate=event=>{
     // WebKit may leave focus on the dialog after a click or tap. Give
     // Back the same row and reading position as a keyboard activation.
     b.focus({preventScroll:true});
     return run(event);
-  },"ap-row");
+  };
+  const b=selectable?selectableButton(node("div","ap-btn ap-row"),activate):button("",activate,"ap-row");
   if(name)b.append(logo(name));
   const copy=node("span","ap-copy");
   copy.append(...labelPair(title,subtitle));
@@ -2207,7 +2208,7 @@ export function createApps(host){
       if(!hit.kind){
         // Installation and enabled state identify the actual opening.
         // Only the description is a lossy preview.
-        const entry=row(hit.name,line(appSource(hit),appPreference(hit)),()=>openApp(hit),hit.name);
+        const entry=row(hit.name,line(appSource(hit),appPreference(hit)),()=>openApp(hit),hit.name,{selectable:true});
         entry.dataset.returnKey=JSON.stringify(["catalog",hit.id]);
         if(typeof hit.id==="string"&&hit.id&&typeof hit.revision==="string"&&hit.revision)
           catalogRowIdentity.set(entry,JSON.stringify([hit.id,hit.revision]));

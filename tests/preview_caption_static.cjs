@@ -5,10 +5,11 @@ const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwr
 const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const read=n=>fs.readFileSync(path.join(__dirname,"../portal",n),"utf8"),style=read("style.css")+"\n"+read("stage.css"),css=read("call-media.css");
 const overlay='/* A narrow portrait may be smaller than its ordinary caption. Let the\n   label use the surrounding presentation gutter without resizing the\n   tile; the picture itself keeps its rounded clipping. */\n#call-visual:has(#call-presentation:not([hidden])) .call-preview{overflow:visible}\n#call-visual:has(#call-presentation:not([hidden])) .call-preview video{border-radius:inherit}\n#call-visual:has(#call-presentation:not([hidden])) .call-preview::after{\n  --caption-pad:clamp(0px,calc((100% - 2em - 5px) / 2),5px);\n  width:max-content;white-space:nowrap;padding-inline:var(--caption-pad);\n  bottom:min(5px,calc(100% - 1.5em - 4px));\n  --caption-left:min(5px,max(calc((100% - 2em) / 2),calc(100% - 2em - 2 * var(--caption-pad))));\n  left:var(--caption-left)\n}\n/* Keep the label on the available inner side when a right-to-left wide\n   camera rail places the preview flush at its physical left edge. */\n#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(rtl)::after{left:max(0px,var(--caption-left))}\n';
-const compact="bottom:min(0px,calc(100% - 1em));left:min(0px,calc((100% - 2em) / 2));padding:0;line-height:1";
+const compact="inset-inline-end:calc(100% + 3px);inset-inline-start:auto;bottom:50%;transform:translateY(50%);padding:0;line-height:1;background:none;white-space:nowrap";
 const keyboard='  #detail.keyboard #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{\n    --caption-pad:clamp(0px,calc((100% - 2em - 1px) / 2),3px);\n    left:min(1px,max(calc((100% - 2em) / 2),calc(100% - 2em - 2 * var(--caption-pad))));\n    bottom:min(1px,calc(100% - 1.5em - 2px));padding:1px var(--caption-pad)\n  }\n';
-for(const part of [overlay,compact,keyboard])assert.equal(css.split(part).length,2,"exact one focal caption rule");
-const old=css.replace(overlay,"").replace(compact,"bottom:0;left:0;padding:0;line-height:1").replace(keyboard,"");
+const keyboardFlow="/* A compact keyboard camera column may be too narrow for an absolute\n   side label. Keep the caption in the column, beside or below the picture. */\n@container chat (max-width:540px) and (max-height:280px){\n  #detail.keyboard #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview{\n    display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px;background:none\n  }\n  #detail.keyboard #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview video{flex:none;margin:0}\n  #detail.keyboard #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{position:static;flex:none;padding:0;line-height:1;background:none;white-space:nowrap}\n}\n";
+for(const part of [overlay,compact,keyboard,keyboardFlow])assert.equal(css.split(part).length,2,"exact one focal caption rule");
+const old=css.replace(overlay,"").replace(compact,"bottom:0;left:0;padding:0;line-height:1").replace(keyboard,"").replace(keyboardFlow,"").replace("/* In the short presentation grid use the interior gutter for the label.\n   A tiny camera tile remains visible instead of sitting under its caption. */","/* A short presentation tile can be only 12px high. Keep its whole\n   ordinary caption inside the picture instead of clipping the label. */");
 assert.notEqual(old,css);
 const useW=process.env.STUDIO_STATIC_WEBKIT==="1";let browser,page;const requests=[];
 before(async()=>{browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH});page=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});await page.route("**/*",r=>{requests.push(r.request().url());return r.abort()});});
@@ -21,9 +22,9 @@ const intersect=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Mat
 const contains=(a,b)=>b.left>=a.left-.5&&b.right<=a.right+.5&&b.top>=a.top-.5&&b.bottom<=a.bottom+.5;
 async function measure(){return page.evaluate(()=>{
   const e=document.querySelector(".call-preview"),bar=e.closest("#call-bar"),port=e.closest("#call-visual"),detail=e.closest("#detail"),s=getComputedStyle(e,"::after"),box=x=>x.getBoundingClientRect().toJSON(),r=box(e),br=box(bar),pr=box(port),dr=box(detail),canvas=document.createElement("canvas").getContext("2d");
-  canvas.font=s.font;const advances=[0,...["Y","Yo","You"].map(x=>canvas.measureText(x).width)],num=k=>parseFloat(s[k])||0,origin=r.x+num("left")+num("paddingLeft")+num("borderLeftWidth");
-  const width=num("width")+(s.boxSizing==="border-box"?0:num("paddingLeft")+num("paddingRight")+num("borderLeftWidth")+num("borderRightWidth")),height=num("height")+(s.boxSizing==="border-box"?0:num("paddingTop")+num("paddingBottom")+num("borderTopWidth")+num("borderBottomWidth")),left=r.left+num("left"),top=r.bottom-num("bottom")-height;
-  return {r,video:box(e.firstChild),bar:br,port:pr,detail:dr,room:box(port.querySelector(".call-room")),stage:box(port.querySelector("#call-presentation")),tools:box(document.querySelector("#call-tools")),controls:[...document.querySelectorAll("#call-tools button")].map(box),tracks:[getComputedStyle(port).gridTemplateColumns,getComputedStyle(port).gridTemplateRows],scroll:[bar.scrollTop,bar.scrollHeight,bar.clientHeight,port.scrollTop,scrollX,scrollY],font:s.font,fontSize:s.fontSize,style:[s.bottom,s.left,s.padding,s.lineHeight,s.content],advances,origin,caption:{left,right:left+width,top,bottom:top+height,width,height},visible:r.width>0&&r.height>0&&r.top>=br.top-.5&&r.bottom<=br.bottom+.5&&r.top>=pr.top-.5&&r.bottom<=pr.bottom+.5&&r.top>=dr.top-.5&&r.bottom<=dr.bottom+.5&&r.left>=0&&r.right<=innerWidth};
+  canvas.font=s.font;const advances=[0,...["Y","Yo","You"].map(x=>canvas.measureText(x).width)],num=k=>parseFloat(s[k])||0;
+  const width=num("width")+(s.boxSizing==="border-box"?0:num("paddingLeft")+num("paddingRight")+num("borderLeftWidth")+num("borderRightWidth")),height=num("height")+(s.boxSizing==="border-box"?0:num("paddingTop")+num("paddingBottom")+num("borderTopWidth")+num("borderBottomWidth")),left=s.left==="auto"?r.right-num("right")-width:r.left+num("left"),top=r.bottom-num("bottom")-height+(s.transform==="none"?0:new DOMMatrix(s.transform).f),origin=left+num("paddingLeft")+num("borderLeftWidth");
+  return {r,video:box(e.firstChild),bar:br,port:pr,detail:dr,room:box(port.querySelector(".call-room")),stage:box(port.querySelector("#call-presentation")),tools:box(document.querySelector("#call-tools")),controls:[...document.querySelectorAll("#call-tools button")].map(box),tracks:[getComputedStyle(port).gridTemplateColumns,getComputedStyle(port).gridTemplateRows],scroll:[bar.scrollTop,bar.scrollHeight,bar.clientHeight,port.scrollTop,scrollX,scrollY],font:s.font,fontSize:s.fontSize,background:s.backgroundColor,style:[s.bottom,s.left,s.padding,s.lineHeight,s.content],advances,origin,caption:{left,right:left+width,top,bottom:top+height,width,height},visible:r.width>0&&r.height>0&&r.top>=br.top-.5&&r.bottom<=br.bottom+.5&&r.top>=pr.top-.5&&r.bottom<=pr.bottom+.5&&r.top>=dr.top-.5&&r.bottom<=dr.bottom+.5&&r.left>=0&&r.right<=innerWidth};
 });}
 // Decode each screenshot only once for the independent strong glyph masks.
 // Exact same-origin unclipped reference, with the established >32/<=2
@@ -66,8 +67,15 @@ for(const [width,height,mode] of cases)for(const dir of ["ltr","rtl"])for(const 
     restoredRaster(await rasterChange(page,base.A,next.A));
   }else{
     assert.ok(base.g.visible&&next.g.visible,"whole blank preview reachable within native layout");
-    assert.ok([next.g.port,next.g.bar,next.g.detail].every(box=>contains(box,next.g.caption)),"complete caption rect inside visual/bar/detail bounds");
-    assert.ok([next.g.room,next.g.stage,next.g.tools].every(box=>!intersect(box,next.g.caption)),"caption background envelope cannot cover neighboring content or controls");
+    if(mode==="short"){
+      // The side caption has no background. A transparent line box can
+      // extend beyond the tiny aperture, but every painted glyph must be
+      // inside the visual with no loss versus the same-origin reference.
+      assert.equal(next.g.background,"rgba(0, 0, 0, 0)");
+    }else{
+      assert.ok([next.g.port,next.g.bar,next.g.detail].every(box=>contains(box,next.g.caption)),"complete caption rect inside visual/bar/detail bounds");
+      assert.ok([next.g.room,next.g.stage,next.g.tools].every(box=>!intersect(box,next.g.caption)),"caption background envelope cannot cover neighboring content or controls");
+    }
     assert.ok(next.ink.counts.every(n=>n>0)&&next.ink.reference>0,"independent visible ink for each literal glyph");
     assert.equal(next.ink.missing,0,"no strong glyph pixel lost versus same-origin unclipped reference");
     assert.equal(next.ink.visualOut,0,"no caption ink beyond visual");assert.equal(next.ink.neighbor,0,"no caption ink over neighboring peer/stage/tools");
@@ -75,7 +83,7 @@ for(const [width,height,mode] of cases)for(const dir of ["ltr","rtl"])for(const 
     // For a roomy tile, keep the original placement; opening the rounded
     // tile clip can recover an edge pixel but must not lose existing ink.
     const roomy=mode==="short"?base.g.r.width>=22&&base.g.r.height>=11:base.g.r.width>=37&&base.g.r.height>=25.5;
-    if(roomy){assert.deepEqual(next.g.style,base.g.style,"roomy caption placement unchanged");assert.ok(next.ink.n>=base.ink.n,"ordinary caption has no ink loss");}
+    if(roomy&&mode!=="short"){assert.deepEqual(next.g.style,base.g.style,"roomy caption placement unchanged");assert.ok(next.ink.n>=base.ink.n,"ordinary caption has no ink loss");}
   }
   assert.deepEqual(requests,[]);
 });

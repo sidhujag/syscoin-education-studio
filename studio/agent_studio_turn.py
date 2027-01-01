@@ -419,6 +419,30 @@ def selection_schema(plan):
             required=["member","mode"],additionalProperties=False)
 
 
+def native_schema(plan):
+    """Permit null as the omission marker without requiring it from sparse callers."""
+    schema=selection_schema(plan)
+    if not schema:
+        return
+    properties=schema["properties"]
+    required=set(schema.get("required",()))
+    if required==properties.keys():
+        return schema
+    omit=dict(type="null",description="Omit this optional input.")
+    fields={k:v if k in required else dict(anyOf=[v,omit]) for k,v in properties.items()}
+    return dict(schema,properties=fields)
+
+
+def native_selection(plan,value):
+    """Remove only omission markers for declared optional inputs before pinning."""
+    if isinstance(value,dict):
+        schema=selection_schema(plan)
+        optional=schema["properties"].keys()-set(schema.get("required",()))
+        value={k:v for k,v in value.items() if v is not None or k not in optional}
+    select(plan,value)
+    return value
+
+
 def select(plan,choice):
     schema=selection_schema(plan)
     if schema is None:

@@ -45,6 +45,10 @@ const taskDateOptions={month:"short",day:"numeric",year:"numeric"};
 const taskClockFormatter=()=>new Intl.DateTimeFormat(undefined,{
   year:"numeric",month:"numeric",day:"numeric",hour:"numeric",minute:"numeric",second:"numeric"
 });
+const taskClockText=(clock,at)=>{
+  const date=new Date(at*1000);
+  return Number.isFinite(date.getTime())?clock.format(date):date.toLocaleString();
+};
 function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -959,7 +963,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   function discussionTitle(m,title=m.title){
     return m.thread.startsWith("group:")?channelTitle(title,m.thread.slice(6),team?"#":""):title||"Discussion";
   }
-  function discussion(box,data){
+  function discussion(box,data,clock){
     const m=page.message;
     if(data.thread!==m.thread)throw Error();
     const nav=heading(box);
@@ -991,8 +995,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     for(const item of data.items.slice(Math.max(0,start-5),start+1)){
       const post=node("article","task-update");
       post.classList.toggle("task-target",item.id===m.id);
-      post.append(node("strong","",item.member_id==="owner"?"You":display(data.names,item.member_id)),
-        node("small","",new Date(item.created_at*1000).toLocaleString()));
+      const stamp=node("small","",taskClockText(clock,item.created_at));
+      stamp.dataset.discussionTime=item.created_at;
+      post.append(node("strong","",item.member_id==="owner"?"You":display(data.names,item.member_id)),stamp);
       // Earlier context also shows original bodies, including amended ones.
       if(item.superseded_by||item.superseded)
         post.append(node("small","","Amended · historical discussion"));
@@ -1106,16 +1111,25 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       lastRead=Date.now();
       if(mark===signature&&previous===page){
         // A clock-only read has new labels, not a new page or focus target.
-        if(Number.isFinite(observed)){
+        if(m||Number.isFinite(observed)){
           const clock=taskClockFormatter(),key=JSON.stringify(clock.resolvedOptions()),changed=key!==clockFormat;
-          let format;
-          const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
-          for(const t of root.querySelectorAll("time[data-task-time]")){
-            const at=Number(t.dataset.taskTime),label=relativeTime(at,observed,day);
-            if(t.textContent!==label)t.textContent=label;
-            if(changed){
-              const date=new Date(at*1000),title=Number.isFinite(date.getTime())?clock.format(date):date.toLocaleString();
-              if(t.title!==title)t.title=title;
+          // Linked discussions have absolute message times, but no observed
+          // clock in their response. Refresh only when the local format changes.
+          if(m){
+            if(changed)for(const t of root.querySelectorAll("[data-discussion-time]")){
+              const label=taskClockText(clock,Number(t.dataset.discussionTime));
+              if(t.textContent!==label)t.textContent=label;
+            }
+          }else{
+            let format;
+            const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
+            for(const t of root.querySelectorAll("time[data-task-time]")){
+              const at=Number(t.dataset.taskTime),label=relativeTime(at,observed,day);
+              if(t.textContent!==label)t.textContent=label;
+              if(changed){
+                const title=taskClockText(clock,at);
+                if(t.title!==title)t.title=title;
+              }
             }
           }
           clockFormat=key;
@@ -1124,10 +1138,11 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       }
       let box=node("div","task-page");
       let grid;
-      if(m)discussion(box,data);
+      const clock=taskClockFormatter();
+      clockFormat=JSON.stringify(clock.resolvedOptions());
+      if(m)discussion(box,data,clock);
       else{
-        const clock=taskClockFormatter(),timestamp=taskTimeFormatter(observed,clock);
-        clockFormat=JSON.stringify(clock.resolvedOptions());
+        const timestamp=taskTimeFormatter(observed,clock);
         if(page.item)detail(box,data,contacts,timestamp);
         else grid=list(box,data,timestamp);
       }

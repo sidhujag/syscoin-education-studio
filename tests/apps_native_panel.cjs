@@ -2712,3 +2712,30 @@ for(const width of [320,1180])test("Private native saved receipt still describes
  const visible=await p.innerText(".ap-panel");assert.match(visible,/This receipt contains status only. Open a fresh view for current details./);assert.doesNotMatch(visible,/Saved result/);
  await click(p,"Back");await selected.waitFor();assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[id]);assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [360,1180])for(const id of ["updates","shared","directory","search","manage","planner"])
+test("Back returns to the configured app even when a panel control has its ID "+width+" "+id,async t=>{
+  const p=await mount(t,width,760);
+  await p.evaluate(id=>{
+    const app={...fx.app,id,native:false,provider:"Workshop",name:"Project planner"};
+    fx.items=[app];
+    fx.hook=d=>d.action==="catalog"?{items:fx.items,next:null,pins:[],discover:true,manage:true}:null;
+    fx.panel.open();
+  },id);
+  const row=p.locator(".ap-list>.ap-row").filter({hasText:"Project planner"});
+  await row.waitFor();
+  assert.deepEqual(await p.locator(".ap-segment").allTextContents(),["Browse","Shared","Updates"]);
+  await p.locator(".ap-manage").waitFor();
+  await p.locator(".ap-search input").waitFor();
+  await row.click();
+  await p.locator(".ap-operation-row").first().waitFor();
+  await click(p,"Back");await row.waitFor();
+  assert.ok(await row.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  await p.locator(".ap-operation-row").first().waitFor();
+  assert.deepEqual((await calls(p,"tools")).map(d=>d.app),[id,id]);
+  await p.evaluate(()=>{fx.items=[{...fx.items[0],id:"archive",name:"Archive"}];});
+  await click(p,"Back");await text(p,"Archive").waitFor();
+  assert.ok(await p.locator(".ap-heading").evaluate(el=>el===document.activeElement));
+  assert.ok(await p.evaluate(()=>fx.calls.every(d=>["catalog","tools"].includes(d.action))));
+});

@@ -125,6 +125,14 @@
 /* In the short presentation grid use the interior gutter for the label.
    Keep the caption off the visible picture. */
 @container chat (max-width:540px) and (max-height:280px){
+  /* Let the grid contain both rows. A lesson longer than the visible
+     call bar scrolls inside its own keyboard reader. */
+  #detail:not(.keyboard) #chat-main #call-visual:has(#call-presentation>.stage-player){
+    height:auto;max-height:none;grid-template-rows:min-content auto;
+    & #call-presentation{max-height:var(--call-height,100%);padding-block:0}
+    & .stage-text{padding-block:2px}
+    & .stage-text strong{margin-top:2px}
+  }
   #detail:not(.keyboard) #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
     inset-inline-end:calc(100% + 3px);inset-inline-start:auto;bottom:50%;transform:translateY(50%);padding:0;line-height:1;background:none;white-space:nowrap
   }

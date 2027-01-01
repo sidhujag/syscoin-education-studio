@@ -28785,7 +28785,18 @@ test("Private video · show a replacement camera after scrolling the compact cal
 // Real scroll events and synthetic media. Inspect the fitted image before a
 // locator can move the bar, including the transition back from a live mix.
 for(const [dir,portrait,wideCamera] of [["ltr",false,false],["rtl",true,false],["rtl",false,true]])
-test("Private video · compact lesson, camera and shared screen "+dir+(wideCamera?" wide camera":""),async t=>{
+test("Private video · compact lesson, camera and shared screen "+dir+(wideCamera?" wide camera":""),
+  t=>compactLesson(t,dir,portrait,wideCamera));
+// Hold the local camera shape constant while crossing the remote portrait
+// with both writing directions. Keep these distinct from the original three.
+for(const [dir,portrait] of [["ltr",true],["rtl",false]])
+test("Private video · compact lesson keyboard "+dir+(portrait?" with portrait":" without portrait"),
+  t=>compactLesson(t,dir,portrait,false));
+
+for(const dir of ["ltr","rtl"])test("Private video · fitting lesson behind controls "+dir,
+  t=>compactLesson(t,dir,dir==="rtl",false,true));
+
+async function compactLesson(t,dir,portrait,wideCamera,short=false){
   const {p,open,handlers,posts}=await portal(t,{width:240,wheel:true,nativeClock:true});
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
   await p.fill("#draft","Keep this question");
@@ -28849,11 +28860,23 @@ test("Private video · compact lesson, camera and shared screen "+dir+(wideCamer
       assert.ok(state.mixed===mixed&&state.fit==="contain"&&state.inputs&&state.width>=32&&Math.round(state.height)>=44&&state.visible,JSON.stringify(state));
       if(wide)assert.ok(state.lesson&&state.controls,JSON.stringify(state));
     }
-    async function narrow(mixed){
-      await resize(240,118);await more.press("Enter");await p.keyboard.press("Escape");
+    async function compactResize(height){
+      await resize(240,height);
+      // The first resize keeps the same width. Observe the bar's new
+      // layout and the next frame before beginning keyboard traversal.
+      await p.locator("#call-bar").evaluate(bar=>new Promise(done=>{
+        const observer=new ResizeObserver(()=>{observer.disconnect();requestAnimationFrame(()=>done());});
+        observer.observe(bar,{box:"border-box"});
+      }));
+      await more.press("Enter");await p.keyboard.press("Escape");
       assert.ok(await more.evaluate(e=>e===document.activeElement));
+    }
+    async function narrow(mixed){
+      await compactResize(118);
       for(let i=0;i<6&&!await p.locator("#call-presentation:focus").count();i++)await nextAction(p,true);
       const stage=p.locator("#call-presentation:focus");await stage.waitFor();
+      assert.ok(await stage.evaluate(el=>el.tabIndex===0&&el.getAttribute("role")==="region"&&
+        el.clientHeight<=el.closest("#call-bar").clientHeight&&el.scrollHeight>el.clientHeight));
       for(const key of ["Home","End"]){
         await p.keyboard.press(key);
         await p.waitForFunction(key=>{
@@ -28882,6 +28905,40 @@ test("Private video · compact lesson, camera and shared screen "+dir+(wideCamer
       await image(mixed,false);
     }
     await camera.click();await local();if(portrait)await p.waitForSelector(".portrait-audio");
+    // Before compression the entire text fits and adds no keyboard stop.
+    await p.waitForFunction(()=>{
+      const el=document.getElementById("call-presentation");
+      return el.clientHeight>0&&el.clientHeight===el.scrollHeight&&!el.hasAttribute("tabindex");
+    });
+    assert.ok(await p.locator(".stage-text").evaluate(async e=>
+      (await import("/ui.js")).elementPlacement(e).full&&!e.closest("#call-presentation").hasAttribute("role")));
+    if(short){
+      await p.evaluate(()=>layoutProbe.call.offer("short",{title:"Lesson",steps:[{title:"Review",text:"Read."}]}));
+      await compactResize(180);
+      // The lesson fits without an inner scrollbar but starts below the bar.
+      const stage=p.locator("#call-presentation");
+      assert.ok(await stage.evaluate(async e=>{
+        const {elementPlacement}=await import("/ui.js"),bar=e.closest("#call-bar");
+        return document.activeElement.id==="call-more"&&e.clientHeight===e.scrollHeight&&
+          e.clientHeight>0&&e.clientHeight<bar.clientHeight&&!elementPlacement(e.querySelector("small")).visible;
+      }));
+      for(let i=0;i<6&&!await stage.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+      await p.waitForFunction(()=>document.activeElement.id==="call-presentation"&&document.activeElement.tabIndex===-1);
+      assert.ok(await stage.evaluate(async e=>{
+        const {elementPlacement}=await import("/ui.js");
+        return e.getAttribute("role")==="region"&&[...e.querySelectorAll("small,strong,p")].every(line=>{
+          const {full,rect:r}=elementPlacement(line);
+          return full&&line.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        });
+      }));
+      await nextAction(p);await resize(240,760);
+      await p.waitForFunction(()=>{
+        const e=document.getElementById("call-presentation");
+        return !e.hasAttribute("tabindex")&&!e.hasAttribute("role")&&!e.hasAttribute("aria-label");
+      });
+      assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+      return;
+    }
     await narrow(false);
     for(const h of [240,320]){
       await resize(640,h);await image(false,true);
@@ -28896,10 +28953,26 @@ test("Private video · compact lesson, camera and shared screen "+dir+(wideCamer
     await resize(640,240);await image(true,true);await screen.click();await local();await image(false,true);
     await camera.click();await p.waitForFunction(()=>!layoutProbe.track&&layoutProbe.tracks.every(t=>t.readyState==="ended"));
     assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+  }catch(error){
+    // Measure only after failure. A locator action could reveal the missing text.
+    const geometry=await p.evaluate(async()=>{
+      const {elementPlacement}=await import("/ui.js");
+      const read=selector=>{
+        const el=document.querySelector(selector);
+        if(!el)return null;
+        const {top,bottom}=el.getBoundingClientRect();
+        return {top,bottom,clip:elementPlacement(el)?.clip,tab:el.getAttribute("tabindex"),
+          scroll:el.scrollTop,height:el.clientHeight,content:el.scrollHeight,overflow:getComputedStyle(el).overflowY};
+      };
+      return {focus:document.activeElement.id,bar:read("#call-bar"),visual:read("#call-visual"),
+        lesson:read("#call-presentation"),heading:read("#call-presentation strong"),last:read("#call-presentation li:last-child")};
+    }).catch(()=>null);
+    console.log("COMPACT_LESSON_FAILURE",JSON.stringify({dir,portrait,wideCamera,geometry}));
+    throw error;
   }finally{
     await p.evaluate(()=>window.layoutProbe?.call?.close());hold.resolve();
   }
-});
+}
 
 // Do not let Playwright scroll a covered control into view before measuring.
 async function checkCallBar(p){

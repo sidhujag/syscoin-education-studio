@@ -539,15 +539,20 @@ export function callMedia(call,readScreen){
   const bar=$("call-bar"),tools=$("call-tools");
   // The outer conversation can retain its width while a profile/rail
   // takes part of this pane. Observe the bar's full box, not its padded tracks.
-  const paneWidth=()=>bar.classList.toggle("call-pane-wide",bar.getBoundingClientRect().width>=541);
+  function fitPane(){
+    bar.classList.toggle("call-pane-wide",bar.getBoundingClientRect().width>=541);
+    // A scrollable lesson must fit through the actual call bar.
+    const height=bar.clientHeight;
+    stageHost.style.setProperty("--call-height",height?height+"px":"");
+  }
   // The wide layout can itself resize the observed bar. Apply the class
   // after the observer's delivery cycle, using the current physical width.
   let paneFrame=null;
   const paneObserver=new ResizeObserver(()=>{
     if(paneFrame!==null)return;
-    paneFrame=requestAnimationFrame(()=>{paneFrame=null;paneWidth();});
+    paneFrame=requestAnimationFrame(()=>{paneFrame=null;fitPane();});
   });
-  paneWidth();paneObserver.observe(bar,{box:"border-box"});
+  fitPane();paneObserver.observe(bar,{box:"border-box"});
   const feedback=node("div","call-feedback"),notice=node("span"),retry=button("retry-video",call.avatar?"Retry video":"Retry portrait");
   notice.setAttribute("role","status");
   feedback.hidden=true;

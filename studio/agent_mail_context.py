@@ -15,8 +15,8 @@ class MailDecision(Choices):
     remember_own_text = True
     history_parent: str = ""
 
-    def native_local_result(self,reflection):
-        return "",dict(action="reconsider",history_parent=self.history_parent),reflection
+    def native_local_result(self,text,reflection):
+        return text,dict(action="reconsider",history_parent=self.history_parent),reflection
 
 
 @dataclass(frozen=True)

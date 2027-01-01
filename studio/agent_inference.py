@@ -1580,11 +1580,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 answer=models.NativeTurn(answer)
             if not isinstance(answer,models.NativeTurn):
                 raise ValueError("Expected a completed native tool or text turn.")
-            rejected=answer.rejected
-            answer=models.native_turn(answer.text,answer.call,functions)
+            answer=models.native_turn(answer.text,answer.call,functions,rejected=answer.rejected)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
             # Keep the intent across adapter validation, revalidation and local filtering.
-            local_names={*rejected,*answer.rejected,*(c["name"] for c in calls)}.intersection(t["name"] for t in local_tools)
+            local_names={*answer.rejected,*(c["name"] for c in calls)}.intersection(t["name"] for t in local_tools)
             # Refuse a protected credential in just the optional local effect.
             # Independent valid prose and other offered actions still settle.
             safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
@@ -1605,8 +1604,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             from .agent_decisions import native_calls
             actual,reflection=native_calls(answer)
             continuation=None
-            if personal is not None and (reminder_calls or note_call) and not actual and not answer.text.strip():
-                continuation=personal.native_local_result(reflection)
+            if local_names and not actual:
+                # A native call ends the generation at the tool boundary. Its
+                # prose precedes the result and is not a final answer. Only an
+                # already authorized decision can continue from the receipt.
+                if personal is not None:
+                    continuation=personal.native_local_result(answer.text,reflection)
+                if not continuation:
+                    answer=answer._replace(text="")
             native_effect = bool(continuation or actual and actual["name"] != "prefer_next_model")
             if personal is not None:
                 answer,selection,reflection=continuation or personal.native_unpack(answer)

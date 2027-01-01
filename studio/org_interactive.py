@@ -255,10 +255,10 @@ def event_visible(db,now,applicant,payload,pin,*,scope=None,committed=False):
         actor=applicant["member"]
         dm=row["thread"]=="owner:"+actor
         room=None if dm else int(row["thread"][6:])
-        # The enclosing replay already owns its current actor's complete
-        # transaction authority. Reuse it for this exact DM author only;
-        # group callback checks keep their existing owner view.
-        if not dm or scope is None:
+        # Both callbacks belong to this exact receiving author. Reuse the
+        # enclosing current placement/grant; the group still checks exact
+        # signed history below. Standalone callers keep the owner fallback.
+        if scope is None:
             scope=seats.Scope(db,now,None,owner=True)
         elif scope.db is not db or scope.now!=now or not scope.owner and scope.actor!=actor:
             return False

@@ -622,6 +622,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const keep=root.contains(document.activeElement)||!modal&&event?.type==="close";
     const focus=keep?document.activeElement:null;
     panel.relocateFocus(focus,()=>preserve(()=>{
+      // Move focus within the open dialog before changing its native mode.
+      // Closing first can collapse the app while its field still owns focus.
+      if(focus?.contentWindow&&root.contains(focus))root.focus({preventScroll:true});
       closeLayer(root);
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.

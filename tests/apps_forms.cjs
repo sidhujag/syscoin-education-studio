@@ -746,6 +746,47 @@ for(const role of ["owner","participant"]){
     assert.equal(state.frames,1);assert.equal(log("view").length,1);
     assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
   });
+  test(role+" returns from chat and clicks a different app field without focus recovery",async t=>{
+    const {p,log,state,frame,open}=await interactive(t,role,1320);
+    state.html=state.html.replace("ask.disabled=!schema;","ask.disabled=!schema;document.querySelector('input').focus();");
+    // Remove the fixture's own window-focus restoration. The new target
+    // has never held focus and must receive the user's first real click.
+    state.html=state.html.replace('<button disabled id="ask">','<p><input id="other" value="261"></p><button disabled id="ask">')
+      .replace(/ let lastField;[\s\S]*? let schema;/,`
+        const other=document.querySelector("#other");
+        other.received=[];
+        for(const type of ["pointerdown","click","keydown","input"])
+          other.addEventListener(type,e=>{if(e.isTrusted)other.received.push(e.key||type);});
+        let schema;`);
+    assert.ok(!state.html.includes("lastField")&&state.html.includes("other.received"));
+    let release;
+    state.wait="view";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+    const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="view");
+    await open.click();await request;
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
+    release();await frame.locator("#ask:enabled").waitFor({state:"attached"});
+    await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
+    const resume=button(p,"Return to app");
+    await resume.click();assert.equal(await frame.locator("#build").inputValue(),"735");
+    await frame.locator("#build").fill("748");
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(7,13));
+    await frame.locator("#build").evaluate(el=>el.focus());
+    await p.keyboard.type("publish");
+    assert.equal(await draft.inputValue(),"Do not publish.");
+    await resume.press("Enter");
+    assert.equal(await frame.locator("#build").inputValue(),"748");
+    // Returning must re-enable real editing without remounting the form.
+    const field=frame.locator("#other");
+    await field.click();await p.keyboard.press("Home");
+    await p.keyboard.type("9");
+    const result=await field.evaluate(e=>({events:e.received,focused:e===document.activeElement&&document.hasFocus(),value:e.value}));
+    assert.deepEqual(result,{events:["pointerdown","click","Home","9","input"],focused:true,value:"9261"});
+    assert.equal(await frame.locator("#build").inputValue(),"748");
+    assert.equal(await draft.inputValue(),"Do not publish.");
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
 }
 
 async function visibility(p,hidden){

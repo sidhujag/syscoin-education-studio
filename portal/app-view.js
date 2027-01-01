@@ -357,7 +357,11 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       summary.remove();
       context.textContent=before;
       updateView(false);
-      slot.querySelector("iframe")?.focus({preventScroll:true});
+      // Return to the app document, including its nested frame. The relay
+      // rechecks focus so a later choice in the chat still wins.
+      const frame=slot.querySelector("iframe");
+      frame?.focus({preventScroll:true});
+      frame?.contentWindow?.postMessage({jsonrpc:"2.0",method:sandbox+"focus"},"*");
     }));
     main.append(summary);
   }

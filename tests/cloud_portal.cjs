@@ -73201,3 +73201,15 @@ function expectOperationStatus(samples){
    if(one.native){assert.equal(one.native.role,"status");assert.equal(one.native.live,"polite");}
  }
 }
+for(const width of [360,1180])test("Pass358e Knowledge empty local reader visible search cue native accessible name "+width,async t=>{
+ const {p,open,handlers,user,posts,reads}=await portal(t,{width});Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.knowledge=(_m,_b,_j,q)=>{assert.ok(!q.has("search")&&!q.has("item"));return {items:[],before:"",total:0,disputed:0};};
+ await p.setViewportSize({width,height:760});await pauseBeforeOpen(p,2);await open("/#activity");await p.locator("#open-knowledge").press("Enter");const search=p.locator("#knowledge-search");await search.waitFor();await p.locator("#knowledge-status").getByText("Nothing shared here yet.",{exact:true}).waitFor();await search.focus();
+ const visible=await search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,s=getComputedStyle(e,"::placeholder");return {placeholder:e.placeholder,empty:e.value==="",shown:e.matches(":placeholder-shown"),opacity:s.opacity,color:s.color,full:at.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:e===document.activeElement};});
+ const expected=visible.placeholder+": Knowledge",exact=p.getByRole("searchbox",{name:expected,exact:true});let native=null;
+ if(p.context().browser()?.browserType().name()==="chromium"){
+  const cdp=await p.context().newCDPSession(p),{root}=await cdp.send("DOM.getDocument"),{nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:"#knowledge-search"}),{nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});await cdp.detach();
+  native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};
+ }
+ console.log("PASS358_KNOWLEDGE_LABEL",JSON.stringify({width,visible,native,exactCount:await exact.count()}));assert.ok(visible.empty&&visible.shown&&visible.full&&visible.hit&&visible.focus);assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.equal(await exact.count(),1,"Accessible name should include the visible exact search cue");assert.ok(await exact.evaluate(e=>e.id==="knowledge-search"));if(native)assert.deepEqual(native,{role:"searchbox",name:expected,ignored:false});
+});

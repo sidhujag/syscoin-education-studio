@@ -9,6 +9,7 @@ const page=(items,category="media",before=0,thread="dm:ren")=>({items,category,t
 class Element extends EventTarget{
   constructor(tag){super();Object.assign(this,{tag,children:[],dataset:{},className:"",scrollTop:0,scrollLeft:0,classList:{
     add:token=>{this.className+=" "+token;},
+    contains:token=>this.className.split(/\s+/).includes(token),
     remove:(...tokens)=>{this.className=this.className.split(/\s+/).filter(c=>c&&!tokens.includes(c)).join(" ");}
   }});}
   get isConnected(){return !!(this.attached||this.parent?.isConnected);}
@@ -84,7 +85,7 @@ async function fixture(t,name=id=>"Name "+id){
     allocations.set(tag,(allocations.get(tag)||0)+1);
     const el=new Element(tag);
     if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");
-    el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
+    el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.({isTrusted:false,target:el,currentTarget:el});};
     return el;
   }});
   document.createElementNS=(_,tag)=>Object.assign(new Element(tag),{style:{}});

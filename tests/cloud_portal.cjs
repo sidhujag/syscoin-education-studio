@@ -71779,3 +71779,63 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+for(const [width,height,scale] of [[240,180,3],[320,160,2],[568,180,3]])for(const dir of ["ltr","rtl"])
+test("Pass293 Profile Calendar tag local keyboard reading aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});
+ user.voice=true;handlers.snapshot().members[1].independent=true;
+ const tag="[Studio:国際環境研究グループ共同調査委員-1679f0929e36d47df34c]";
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);
+ await p.setViewportSize({width,height});
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const root=document.getElementById("detail"),nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),fonts=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",fonts[i]*scale+"px","important"));
+ },{scale,dir});
+ const copy=p.locator("#copy-calendar-tag"),code=p.locator("#calendar-tag");
+ await copy.focus();await p.clock.runFor(80);await p.keyboard.press("Tab");await p.clock.runFor(100);await p.waitForTimeout(100);
+ const measure=()=>code.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=e.getBoundingClientRect(),range=document.createRange(),text=e.firstChild;
+  range.setStart(text,0);range.setEnd(text,1);
+  const glyph=range.getBoundingClientRect();
+  return {focus:e===document.activeElement,full:at?.full,rect:r.toJSON(),clip:at?.clip,glyph:glyph.toJSON(),hit:e.contains(document.elementFromPoint(glyph.left+glyph.width/2,glyph.top+glyph.height/2)),overflow:document.querySelector("#person-more").scrollWidth>document.querySelector("#person-more").clientWidth+1};
+ });
+ const first=await measure();
+ await p.setViewportSize({width:1180,height:400});await p.clock.runFor(80);await p.setViewportSize({width,height});await p.clock.runFor(100);await p.waitForTimeout(100);
+ const rotated=await measure();
+ console.log("PASS293_CALENDAR_CODE",JSON.stringify({width,height,scale,dir,first,rotated}));
+ assert.ok([first,rotated].every(s=>s.focus&&s.hit&&!s.overflow&&s.glyph.width>0&&s.glyph.height>0&&s.glyph.top>=s.clip.top-1&&s.glyph.bottom<=s.clip.bottom+1&&s.glyph.left>=s.clip.left-1&&s.glyph.right<=s.clip.right+1),JSON.stringify({first,rotated}));
+ assert.equal(await code.textContent(),tag);assert.equal(await p.evaluate(()=>getSelection()?.toString()),"");
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("media")&&!reads.includes("briefing"));
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["held wheel","newer focus"])
+test("Pass293 Calendar tag Tab release respects newer reader "+dir+" "+mode,async t=>{
+ const width=320,height=160,scale=2,{p,user,handlers,open,posts,reads}=await portal(t,{width});
+ user.voice=true;handlers.snapshot().members[1].independent=true;
+ const tag="[Studio:国際環境研究グループ共同調査委員-1679f0929e36d47df34c]";
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);
+ await p.setViewportSize({width,height});
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;
+  const root=document.getElementById("detail"),nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),fonts=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+  nodes.forEach((n,i)=>n.style.setProperty("font-size",fonts[i]*scale+"px","important"));
+ },{scale,dir});
+ const copy=p.locator("#copy-calendar-tag"),code=p.locator("#calendar-tag"),reader=p.locator("#person-more"),close=p.locator("#side-close");
+ await copy.focus();await p.clock.runFor(80);
+ await p.keyboard.down("Tab");await p.clock.runFor(100);assert.ok(await code.evaluate(e=>e===document.activeElement));
+ if(mode==="held wheel"){
+  const initial=await reader.evaluate(e=>e.scrollTop),box=await reader.boundingBox();
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,50);await p.clock.runFor(80);
+  await p.waitForFunction(y=>Math.abs(document.getElementById("person-more").scrollTop-y)>1,initial);
+  const parked=await reader.evaluate(e=>e.scrollTop);await p.keyboard.up("Tab");await p.clock.runFor(100);await p.waitForTimeout(80);
+  const after=await reader.evaluate(e=>e.scrollTop);
+  console.log("PASS293_PARKED_TAB",JSON.stringify({dir,mode,initial,parked,after}));
+  assert.ok(Math.abs(after-parked)<=1);assert.ok(await code.evaluate(e=>e===document.activeElement));
+ }else{
+  await close.focus();const parked=await reader.evaluate(e=>e.scrollTop);await p.keyboard.up("Tab");await p.clock.runFor(100);await p.waitForTimeout(80);
+  assert.ok(await close.evaluate(e=>e===document.activeElement));assert.ok(Math.abs(await reader.evaluate(e=>e.scrollTop)-parked)<=1);
+ }
+ assert.equal(await p.evaluate(()=>getSelection()?.toString()),"");assert.deepEqual(posts,[]);assert.ok(!reads.includes("media")&&!reads.includes("briefing"));
+});

@@ -82,7 +82,7 @@ async function fixture(t,name=id=>"Name "+id){
     observe(target){this.targets.add(target);measured.add(target);}
     disconnect(){for(const target of this.targets)measured.delete(target);this.targets.clear();}
   };
-  global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
+  global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getSelection:()=>null,getElementById:get,createElement:tag=>{
     allocations.set(tag,(allocations.get(tag)||0)+1);
     const el=new Element(tag);
     if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");

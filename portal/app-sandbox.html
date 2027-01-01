@@ -19,15 +19,25 @@ if(window.origin==="null"&&parent!==window){
   // iframe alone does not prevent its descendants taking keyboard focus.
   function followVisibility(paused){
     const root=document.documentElement;
-    let held=false,leaving,resume;
-    // Only this document knows the control. Compare the two synchronous
-    // observations on a common time origin and ignore an earlier blur.
+    let held=false,candidate,pending=0;
     document.addEventListener("focusout",e=>{
-      leaving=e.relatedTarget?null:{control:e.target,at:performance.timeOrigin+performance.now()};
+      if(held||e.relatedTarget)return;
+      candidate={control:e.target};
+      ++pending;
+      parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-departed"},"*");
     },true);
-    document.addEventListener("focusin",()=>{leaving=resume=null;},true);
-    addEventListener("blur",()=>{resume=leaving;leaving=null;});
+    document.addEventListener("focusin",()=>{candidate=null;},true);
+    addEventListener("blur",()=>{if(candidate)candidate.away=true;});
+    function restore(){
+      if(!candidate?.authorized||!candidate.away||!document.hasFocus())return;
+      const {control}=candidate;
+      candidate=null;
+      if(control.isConnected&&document.activeElement===document.body)
+        control.focus({preventScroll:true});
+    }
+    addEventListener("focus",restore);
     function apply(hidden){
+      if(hidden)candidate=null;
       if(hidden===held||hidden&&(root.inert||root.hidden))return;
       // The relay and its child resume on different event loops. Expose
       // the form only when its fields can take the next edit.
@@ -40,17 +50,18 @@ if(window.origin==="null"&&parent!==window){
       if(e.source!==parent||e.origin!=="null"||e.ports.length||e.data?.jsonrpc!=="2.0")return;
       const {method,params}=e.data;
       if(method==="ui/notifications/sandbox-visibility")apply(params?.paused===true);
-      if(method==="ui/notifications/sandbox-focus"){
-        const prior=resume;
-        resume=null;
-        if(!held&&prior&&Number.isFinite(params?.since)&&prior.at>=params.since&&
-           document.hasFocus()&&document.activeElement===document.body&&prior.control.isConnected)
-          prior.control.focus({preventScroll:true});
+      if(method==="ui/notifications/sandbox-departed"&&pending){
+        if(--pending===0&&candidate)candidate.docked=params?.docking===true;
+      }
+      if(method==="ui/notifications/sandbox-focus"&&!held&&candidate?.docked){
+        candidate.authorized=true;
+        restore();
       }
     });
   }
-  let view;
+  let view,docking=false;
   function pause(paused){
+    docking=false;
     view.inert=paused;
     view.hidden=paused;
   }
@@ -63,9 +74,13 @@ if(window.origin==="null"&&parent!==window){
         pause(packet.params?.paused===true);
         view.contentWindow.postMessage(packet,"*");
       }
-      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus()){
-        view.contentWindow.focus();
-        view.contentWindow.postMessage(packet,"*");
+      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-docking")docking=true;
+      if(view&&packet.method==="ui/notifications/sandbox-focus"){
+        docking=false;
+        if(!view.inert&&document.hasFocus()){
+          view.contentWindow.focus();
+          view.contentWindow.postMessage(packet,"*");
+        }
       }
       if(!view&&packet.method===load&&typeof packet.params?.html==="string"){
         view=document.createElement("iframe");
@@ -77,8 +92,10 @@ if(window.origin==="null"&&parent!==window){
         view.srcdoc=packet.params.html+"<script>("+followVisibility+")("+view.inert+")<\/script>";
         document.body.append(view);
       }else if(view&&!reserved)view.contentWindow.postMessage(packet,"*");
-    }else if(view&&e.source===view.contentWindow&&e.origin==="null"&&!reserved){
-      parent.postMessage(packet,host);
+    }else if(view&&e.source===view.contentWindow&&e.origin==="null"){
+      if(!reserved)parent.postMessage(packet,host);
+      else if(packet.method==="ui/notifications/sandbox-departed")
+        view.contentWindow.postMessage({jsonrpc:"2.0",method:packet.method,params:{docking}},"*");
     }
   });
   parent.postMessage({jsonrpc:"2.0",method:ready,params:{}},host);

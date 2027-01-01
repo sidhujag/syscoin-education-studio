@@ -2526,7 +2526,8 @@ channelReader.addEventListener("focusin",()=>fitProfileControl());
 // Tab can finish before the browser scrolls to a newly focused control.
 // Place that control for the next key, respecting a newer reader gesture.
 channelReader.addEventListener("keyup",event=>{
-  if(event.key==="Tab"&&event.target===profileButton()&&!channelMotion.focused())
+  if(event.key==="Tab"&&(event.target===profileButton()||event.target===$("calendar-tag"))&&
+     event.target===document.activeElement&&!channelMotion.focused())
     revealChannelAction(event.target);
 });
 // Closing a disclosure hides its actions. Don't treat that alone as

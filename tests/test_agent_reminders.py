@@ -103,6 +103,55 @@ class Reminders(TestCase):
                 self.assertEqual(self.a.run(goal=goal)["text"],"Actual text.")
                 self.assertEqual(len(self.pending()),1)
 
+    def test_valid_timer_due_during_its_own_inference_keeps_original_deadline(self):
+        from types import SimpleNamespace
+        from studio import agent_inference
+        self.approve()
+        now=1800000000
+        due=now+10
+        ticks=[0]
+        fake_time=SimpleNamespace(monotonic_ns=lambda:ticks[0],time=lambda:now+ticks[0]/1e9)
+        with patch.object(agent_local,"now",return_value=now) as clock, patch.object(agent_inference,"time",fake_time):
+            first=self.a.goal("Check in ten seconds")
+            def delayed(route,prompt,**kw):
+                offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
+                self.assertIn(f"(now {now})",offered["description"])
+                ticks[0]=11_000_000_000
+                return agent_models.NativeTurn("Scheduled.",self.call(due,"Check the later evidence")),(30,8)
+            self.provider.side_effect=delayed
+            result=self.a.run(goal=first)
+            self.assertEqual((result["state"],result["text"]),("completed","Scheduled."))
+            self.assertEqual(len(self.pending()),1,"A valid timer became due while its own inference was running")
+            pending,=self.pending()
+            self.assertEqual(pending["at"],due)
+            self.assertEqual(pending["reason"],"Check the later evidence")
+            self.assertNotEqual(pending["id"],first)
+            effects=[r for r in self.a.history("schedule_reminder")["personal"]["items"] if r.get("tool")=="schedule_reminder"]
+            self.assertEqual(len(effects),1)
+            self.assertIn(str(due),effects[0]["text"])
+            self.assertEqual(Agent(self.path).run(goal=first),result)
+            self.assertEqual(self.provider.call_count,1)
+            # A deadline already in the past when the next tool is offered
+            # remains invalid. Independent valid prose is not an effect.
+            clock.return_value=now+11
+            ticks[0]=0
+            second=self.a.goal("An independent result")
+            def invalid(route,prompt,**kw):
+                offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
+                self.assertIn(f"(now {now+11})",offered["description"])
+                ticks[0]=11_000_000_000
+                return agent_models.NativeTurn("Independent result.",self.call(due,"Already past")),(30,8)
+            self.provider.side_effect=invalid
+            self.assertEqual(self.a.run(goal=second)["text"],"Independent result.")
+            self.assertEqual(self.pending(),[pending])
+            self.provider.side_effect=None
+            self.provider.return_value=self.response("answer","I checked the later evidence.")
+            restarted=Agent(self.path)
+            self.assertEqual(restarted.run()["text"],"I checked the later evidence.")
+            self.assertEqual(restarted.run()["state"],"idle")
+            self.assertEqual(self.provider.call_count,3)
+            self.assertFalse(self.pending())
+
     def test_explicit_cancel_only_pending_and_other_work_unchanged(self):
         self.approve()
         now=1800000000

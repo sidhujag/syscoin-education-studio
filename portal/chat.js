@@ -1831,7 +1831,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       return;
     }
     const body=!size.empty?raw:files.length>1?files.length+" attachments":
-        files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;
     const selectedMentions=active?.group?mentions.selected(msg=>{hint(msg);input.focus();}):[];

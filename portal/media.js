@@ -1,9 +1,9 @@
 import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
-const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
-  "audio/wav","audio/mpeg","audio/mp4","audio/webm","audio/ogg"]);
-const normalize=type=>({"audio/x-wav":"audio/wav","audio/x-m4a":"audio/mp4"}[type]||type.split(";")[0]);
+const previewTypes=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/quicktime","video/webm"]);
+const formats=new Set([...previewTypes,"audio/wav","audio/mpeg","audio/mp4","audio/webm","audio/ogg"]);
+const normalize=type=>type.split(";")[0];
 
 function encode(blob){
   return new Promise((resolve,reject)=>{
@@ -14,10 +14,11 @@ function encode(blob){
   });
 }
 
+const previewFailure="Your browser can’t preview this file.";
 function wait(el,event) {
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>el.onerror(),12000);
-    el.onerror=()=>{clearTimeout(timer);reject(Error("Your browser can’t preview this file."));};
+    el.onerror=()=>{clearTimeout(timer);reject(Error(previewFailure));};
     el["on"+event]=()=>{clearTimeout(timer);resolve();};
   });
 }
@@ -32,7 +33,7 @@ async function sample(entry){
   try{
     await ready;
     const width=source.videoWidth||source.naturalWidth,height=source.videoHeight||source.naturalHeight;
-    if(!width||!height)throw Error("Missing image dimensions.");
+    if(!width||!height)throw Error(previewFailure);
     const strip=video&&Number.isFinite(source.duration)&&source.duration>0.3;
     const stops=strip?[.1,.5,.9]:[0];
     const scale=Math.min(1,960/(width*stops.length),800/height);
@@ -53,7 +54,7 @@ async function sample(entry){
       const preview=await new Promise(r=>canvas.toBlob(r,"image/jpeg",quality));
       if(preview?.size && preview.size<=48*1024)return preview;
     }
-    throw Error("Try a smaller picture.");
+    throw Error("Try a smaller file.");
   }finally{
     source.onerror=null;source.removeAttribute("src");
     if(video)source.load();
@@ -101,16 +102,11 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(previews.scrollWidth>previews.clientWidth&&event.target.matches(":focus-visible"))
       event.target.scrollIntoView({inline:"center",block:"nearest",behavior:"instant"});
   });
-  const types=input.accept,title=attach.title,label=attach.ariaLabel;
   const available=()=>mode!=="none";
   function setMode(next){
     if(mode===next)return;
     mode=next;revision++;
-    const limited=true;
-    input.accept=limited?types.split(",").filter(t=>!t.startsWith("audio/")).join(","):types;
     input.disabled=!available();
-    attach.title=limited?"Add photos or videos · Previews only":title;
-    attach.ariaLabel=limited?"Attach photos or videos for preview":label;
     if(entries.length)draw();
     if(!available()&&document.activeElement===attach)focusAttachment();
   }
@@ -167,7 +163,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
           discard([entry]);
           if(active===remove||active===$("detail"))focusAttachment();
         };
-        frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
+        frame.append(image,remove);
         if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
       }
       // A second file may share the first one's name. Keep the exact local
@@ -176,7 +172,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       const title=mark?label:"";
       if(entry.remove.title!==title)entry.remove.title=title;
       const image=entry.frame.querySelector("img");
-      if(image&&entry.poster){
+      if(entry.poster){
         if(image.alt!==name)image.alt=name;
         if(!image.src)image.src=entry.poster;
       }
@@ -261,7 +257,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // rejection, the draft and the control that opened the chooser.
     if(!files.length)return;
     if(files.some(f=>!f.size))return reject("Empty file.");
-    if(files.some(f=>!formats.has(normalize(f.type))||f.type.startsWith("audio/")))
+    if(files.some(f=>!previewTypes.has(normalize(f.type))))
       return reject(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
         "Choose a photo or video. This agent receives visual previews only.","Use photo or video.");
     const tooMany=entries.length+files.length>4;
@@ -273,7 +269,6 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       const order=Math.max(0,...entries.map(entry=>entry.order))+1;
       const f={id:crypto.randomUUID(),order,file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
-      if(f.mime.startsWith("audio/")){f.prepared=Promise.resolve("");continue;}
       f.prepared=sample(f).then(async blob=>{
         if(!kept(f))return;
         f.poster=URL.createObjectURL(blob);

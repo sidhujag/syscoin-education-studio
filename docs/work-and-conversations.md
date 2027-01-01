@@ -96,9 +96,17 @@ You can draft a reply in an archived channel. When you arrive from an older task
 
 Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
-**Shared media and links** opens two tabs. In **Media**, open or download a photo, video or saved recording. In **Links**, open a web address from the conversation. Select the source to return to its message. For project results and task evidence, open **Work**. Approved tools and skills are in **Knowledge**. Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
+### Share and play media
 
-If a recording won’t play, **Try again** fetches a fresh copy. If you remove an attachment and see **Removal unconfirmed**, check the chat before trying again. The notice applies only to that attachment.
+In the owner workspace, use **+** in the main chat composer to attach photos or videos where previews are enabled. If a menu opens, choose **Attach photos or videos for preview**. The composer can’t record voice notes or attach audio files. The thread reply box accepts text and mentions only.
+
+Play saved audio or video in a message or thread, or open **Shared media and links → Media** to find older files and download originals. Look for the picture icon in the chat header or, when shown, under **⋮ Chat tools**. Each player has its own **Pause** control. Two recordings can play at once. If playback does not start automatically, press **Play**. If the file fails to load or decode, **Try again** fetches a fresh copy.
+
+In **Links**, open a web address from the conversation. Select the source to return to its message. For project results and task evidence, open **Work**. Approved tools and skills are in **Knowledge**.
+
+Maximize the chat to see larger media. On narrow screens the side panel temporarily covers the messages. Closing it restores the chat, including the draft and quote. Escape closes an open panel before leaving a maximized chat.
+
+If you remove an attachment and see **Removal unconfirmed**, check the chat before trying again. The notice applies only to that attachment.
 
 Open **Reviews and credit** on a member profile to see the latest available review, work returned for changes, and reuse or withdrawals. The manager reviews the outcome. The coordinator can reassess assignments and roles. A review or credit does not change the worker’s model or grant permission to spend.
 

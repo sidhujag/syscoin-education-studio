@@ -9,7 +9,6 @@ from studio import agent_arrival as wire, agent_cli, agent_cloud, agent_managed 
 from studio import agent_session_controls as control, agent_shared
 from studio.agent import Agent
 from tests import test_agent_managed as base, test_agent_model_pool as pool
-from tests.test_agent_arrival import PROFILE
 
 
 UPDATE = "Also check the subtraction in Python."
@@ -394,6 +393,38 @@ class Worker(_Wire,TestCase):
         self.assertFalse(self.posts)
         self.assertEqual(len(self.wire),1)
 
+    def _correct_after_reopen(self):
+        missing = managed.use(self.agent, self.entry, base.PURPOSE, {"cents": 8}, "no-brief", current=lambda db: True)
+        self.assertEqual(missing, {"state": "held"})
+        self.assertFalse(control.status(self.agent)["sessions"])
+        job = self.use()["job"]
+        self.agent = Agent(self.agent.path)
+        saved, = control.status(self.agent)["sessions"]
+        self.assertEqual((saved["job"], saved["state"]), (job, "waiting"))
+        queued = self.steer(saved["job"])
+        self.assertEqual(queued["state"], "queued")
+        self.assertEqual(self.steer("sample"), queued)
+        self.assertFalse(self.posts)
+        self.assertEqual(self.sweep(), "unknown")
+        self.assertEqual(self.steer(job)["state"], "accepted")
+        self.assertEqual(self.settle(), "completed")
+        self.assertEqual(self.steer(job)["state"], "confirmed")
+        self.assertEqual(self.steer(job, key="after-finish"), dict(state="held"))
+        self.assertEqual((len(self.records), len(self.posts)), (1, 1))
+
+    def test_managed_slot_can_correct_running_job_after_reopen(self):
+        self._correct_after_reopen()
+
+    def test_standalone_file_can_correct_running_job_after_reopen(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        self.agent = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "worker", "Reader")
+        with self.agent.store(write=True) as db:
+            base.ai.grant(db, self.agent.actor, route=pool.MODEL, key_env=pool.NAMES[0], private=True,
+                          tools=[managed.TOOL], **dict(pool.LIMITS, budget_micros=500000))
+        self.entry, = managed.menu(self.agent)
+        self._correct_after_reopen()
+
     def test_cli_reads_only_its_slot_and_steers_via_stdin(self):
         job = self.use()["job"]
         def command(*args, body="", slot="alpha", expected=0):
@@ -430,6 +461,7 @@ class Owner(_Wire,TestCase):
 
     def join(self):
         from studio import org_arrivals
+        from tests.test_agent_arrival import PROFILE
         from tests.test_agent_hiring import NOW
         f = self.host.f
         with f.db() as db:

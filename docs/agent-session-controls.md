@@ -27,7 +27,7 @@ To stop that assignment, run the following command.
 studio-agent --cloud alpha session cancel JOB
 ```
 
-Status reads the worker's saved receipts without calling the provider. Keep the worker running to collect delivery and final usage. A job waiting for a confirmed provider session ID cannot accept corrections yet. A finished job cannot restart through these controls. Sessions created before the worker started recording their original instructions support inspection and cancellation only.
+Status reads the worker's saved receipts without calling the provider. After a restart, reopen the same worker store and use the saved job ID. You can correct a running job once the provider confirms its session ID, while the original permission and spending allowance remain active. Keep the worker running to collect delivery and final usage. These controls cannot restart a finished job.
 
 | Update status | Meaning |
 | --- | --- |

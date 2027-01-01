@@ -1,4 +1,4 @@
-import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts,readerAtEnd,clampedReaders} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts,readerAtEnd,readerPositions} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
@@ -66,12 +66,12 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       break;
     }
   }
-  if(!mediaOnly&&!navigation)clampedReaders.set(box,()=>{
+  if(!mediaOnly&&!navigation)readerPositions.set(box,{save,clamped(){
     // A poll can run before the resize observer or the scroll event.
     // Keep only an unchanged position or a new clamp, never a scroll down.
     if(!anchor||end||keepFocus||box.scrollTop!==top&&(!paneResized()||box.scrollTop>top))return;
-    if(Array.from(box.children).some(n=>id(n)===anchor))return {anchor,offset,save};
-  });
+    if(Array.from(box.children).some(n=>id(n)===anchor))return {anchor,offset};
+  }});
   box.addEventListener("scroll",()=>{
     // A temporary resize can clamp the log and return to the old size
     // before the observer runs. Keep the original row and offsets until

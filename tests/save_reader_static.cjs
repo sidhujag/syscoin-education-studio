@@ -43,7 +43,7 @@ test("A delayed handoff respects a focused scrollport after thumb travel",async(
 });
 
 test("Restoring a reader only corrects movement left after native anchoring",async()=>{
-  const {rememberPosition}=await ui;
+  const {rememberPosition,readerPositions}=await ui;
   for(const change of [-75,40])for(const native of [0,change,Math.trunc(change/2)]){
     let offset=300,shift=0,pending=0;
     const writes=[];
@@ -56,10 +56,15 @@ test("Restoring a reader only corrects movement left after native anchoring",asy
     const box={clientTop:0,clientHeight:200,scrollHeight:900,children:[row],
       getClientRects:()=>[],getBoundingClientRect:()=>({top:0,bottom:200}),
       get scrollTop(){return offset;},set scrollTop(value){writes.push(value);offset=value;}};
+    // A resize can clamp the reader before its scroll event arrives.
+    // Its owner needs the actual post-redraw position, even without a write.
+    let recorded;
+    readerPositions.set(box,{save(){recorded=box.scrollTop;}});
     const restore=rememberPosition(box,{requireAnchor:true});
     shift=change;pending=native;
     restore();
     assert.deepEqual(writes,native===change?[]:[300+change],`shift ${change}, native ${native}`);
     assert.equal(row.getBoundingClientRect().top,100);
+    assert.equal(recorded,300+change);
   }
 });

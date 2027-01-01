@@ -249,8 +249,8 @@ export function* readablePosts(box,bounds){
     yield {id,rect};
   }
 }
-// Preserve the requested post when a taller pane temporarily shows the end.
-export const clampedReaders=new WeakMap();
+// Polling and resizing share the last position observed in each reader.
+export const readerPositions=new WeakMap();
 
 // scrollTop can be fractional. A full pixel above the end belongs to the reader.
 export function readerAtEnd(box){
@@ -266,7 +266,8 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   // new ones can arrive together. Never pull a scrolled-away action back.
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
-  const held=atEnd&&!focus?.full&&clampedReaders.get(box)?.();
+  const reader=readerPositions.get(box);
+  const held=atEnd&&!focus?.full&&reader?.clamped();
   const end=atEnd&&!held;
   if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
@@ -298,7 +299,8 @@ export function rememberPosition(box,{requireAnchor=false}={}){
       const delta=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
         (requested?Math.round(held.offset):anchors.get(id(live)));
       if(delta)box.scrollTop+=delta;
-      if(held)held.save(!!requested);
+      // A redraw may see a new scroll position before the scroll event.
+      if(box.clientHeight)reader?.save(!!requested);
     }
     // A freshly authorized page may cover a different part of history.
     // Let its caller offer paging instead of landing on an unrelated post.

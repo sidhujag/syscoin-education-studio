@@ -14,7 +14,10 @@ const labels=take(ui,"export const visibleName=","// Keep readable schema keys")
   .replace("export const visibleName=","const visibleName=")
   .replace("export function identitySuffixes(","function identitySuffixes(");
 const line=ui.match(/^export const line=.*$/m)[0].replace("export const line=","const line=");
-const render=source.slice(source.indexOf("  function render(items){"),source.indexOf("  async function load(path,"));
+const author=take(source,"  const observed=","  function pruneObserved(");
+const order=take(source,"let readOrder=","const positive=").replace("export ","");
+const member=ui.match(/^export const memberDisplayName=.*$/m)[0].replace("export ","");
+const render=take(source,"  function relabel(","  async function load(path,");
 const constants=source.match(/^const endings=.*$/m)[0]+source.match(/^const positive=.*$/m)[0];
 const validation=mediaSource.slice(mediaSource.indexOf("const chunk="),mediaSource.indexOf("const normalize="))+
   mediaSource.slice(mediaSource.indexOf("export function validMedia("),mediaSource.indexOf("export function mediaViewer(")).replace("export ","");
@@ -47,7 +50,8 @@ function fixture(category="media",Intl=globalThis.Intl){
   const save=(_title,_name,_original)=>new Element();
   const args={Intl,list,node,button,viewer,save,validMedia,category,name:id=>id,request:null,jump:null,
     rememberReaderScroll(){},entryControl:()=>false,document:{activeElement:null},readingAnchor:()=>{changes.anchor++;return null;}};
-  const run=Function(...Object.keys(args),constants+";\n"+line+"\n"+labels+"\n"+linkLabels+"\nlet entries=new Map();\n"+render+"\nreturn render;")(...Object.values(args));
+  const setup=[constants,line,labels,linkLabels,order,member,author,"let entries=new Map();",render,"return render;"];
+  const run=Function(...Object.keys(args),setup.join("\n"))(...Object.values(args));
   return {run,list,changes};
 }
 const now=Date.UTC(2026,10,2,3,4)/1000;

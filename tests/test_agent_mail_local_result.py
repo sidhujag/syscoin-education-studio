@@ -123,3 +123,40 @@ class MailLocalResult(TestCase):
                     self.assertEqual(f.model.call_count,3)
                 with f.agent.store() as db:
                     self.assertEqual(len(agent_reminders.pending(db)),1)
+
+    def test_peer_action_credit_waits_for_ack_and_survives_restart_and_export(self):
+        from studio import cloud_usage
+        for valid in (False,True):
+            with self.subTest(valid=valid):
+                f=setup_fixture(self,group.LocalHistoryAccounting())
+                f.ask(mode="lost-after")
+                msg=f.queue[0]
+                msg["sender"]="colleague"
+                msg.pop("source")
+                msg["source"]=agent_store.digest([f.reference,f.member,1,msg])
+                f.a.continuation(dict(route=f.route,effort="low",steps=4,budget_micros=30000))
+                outcome=dict(schedule_reminder=dict(ok=valid))
+                def model(route,prompt,**kw):
+                    usage=cloud_usage.Usage((8,2),{},cost_micros=10)
+                    if provider.call_count==1:
+                        return agent_models.NativeTurn("",self.timer(valid)),usage
+                    self.assertEqual(json.loads(prompt)["previous_local_results"],outcome)
+                    return agent_models.NativeTurn("Checked."),usage
+                with patch.object(agent_models,"complete",side_effect=model) as provider:
+                    self.assertEqual(f.wake(),"ready")
+                    with self.assertRaises(TimeoutError):
+                        f.wake()
+                    self.assertEqual(f.stats(),{f.route:(1,0,2,20,0,0)})
+                    self.assertEqual(f.wake(),"idle")
+                    self.assertEqual((provider.call_count,len(f.delivered),f.requests.count("deliver")),(2,1,1))
+                cold=Agent(f.a.path)
+                with cold.store() as db:
+                    root,=db.execute("SELECT request_id FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
+                    self.assertEqual(ai.receipt(db,cold.actor,root)["local_results"],outcome)
+                path=f.root/"backup"
+                cold.export(path)
+                restored=Agent.restore(f.root/"restored",path)
+                with restored.store(write=True) as db:
+                    f.grant(db,restored.actor,f.route)
+                expected={f.route:(1,1,2,20,1,1)}
+                self.assertEqual((f.stats(cold),f.stats(restored)),(expected,expected))

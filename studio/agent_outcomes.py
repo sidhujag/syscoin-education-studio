@@ -370,7 +370,9 @@ def _mail_compacted(row, root):
         public=operation_proposal(proposal)
         # This marker is written only by the exact signed archive, retaining
         # private intermediate words but no longer an executable selection.
-        return isinstance(proposal.get("own_context"),dict) and (
+        retained = isinstance(proposal.get("own_context"),dict) or (
+            not row["text"] and ("own_requests" in proposal or "own_effects" in proposal))
+        return retained and "own_pending_effect" not in proposal and (
             not public or mail_operation_pointer(row["request_id"],public)
             or row["request_id"]==root and public=={"status_only":True})
     return not row["text"] and mail_operation_pointer(row["request_id"],proposal)

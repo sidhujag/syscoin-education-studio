@@ -190,6 +190,9 @@ def compact(db, reference, event, reply, source, checksum):
             receipt=encode(saved)
         if proposal and ("own_effects" in proposal or "own_requests" in proposal):
             saved=json.loads(receipt or "{}")
+            # A private tool result can survive the signed archive even
+            # when this step supplied no words of its own.
+            saved["mail_compacted"]=True
             saved.update({k:proposal[k] for k in ("own_effects","own_requests") if k in proposal})
             receipt=encode(saved)
         db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",

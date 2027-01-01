@@ -377,6 +377,101 @@ class MailProgress(TestCase):
         _,target,_=self._held_group(prior=1)
         self._first_group_delivery(target,arrive=lambda _:self.f.a.prefer(routing.FAST,effort="low"))
 
+    def test_restarting_a_legacy_scan_respects_another_workers_progress(self):
+        agent=self.f.a
+        self.f.owner(body="Which release?\nThe Amber release.")
+        with agent.store(write=True) as db:
+            mail.advance_mail(db,None,"legacy")
+        def concurrent(packet):
+            reply=self.send(packet)
+            if packet["action"]=="poll":
+                with agent.store(write=True) as db:
+                    mail.advance_mail(db,"legacy","moved")
+            return reply
+        result=mail.run_one(agent,concurrent,automatic=True)
+        self.assertEqual(result["state"],"held")
+        self.model.assert_not_called()
+        with agent.store() as db:
+            self.assertEqual(mail.mail_position(db),"moved")
+
+    def test_unrelated_preference_churn_preserves_interrupted_group_scan(self):
+        agent=self.f.a
+        _,target,_=self._held_group(prior=1)
+        with agent.store() as db:
+            first=json.loads(mail.mail_position(db))
+        for i in range(MAIL_PAGE+1):
+            self.f.owner(body=f"Private report {i}?\n"+"编译 "*340)
+        agent.prefer(routing.FAST,effort="low",objective="Inventory")
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
+        self.model.assert_not_called()
+        with agent.store() as db:
+            resumed=json.loads(mail.mail_position(db))
+        self.assertTrue(set(first["objectives"]) <= set(resumed["objectives"]))
+        self.assertTrue(agent.undo_preference(objective="Inventory"))
+        result=self.wake(decide=True,mail_tools=True)
+        self.assertEqual((result["state"],result["event"]),("delivered",target))
+        for packet in self.f.p.sent:
+            if packet["action"]=="poll":
+                self.assertNotIn("objectives",packet["data"])
+                self.assertNotIn("preferences",packet["data"])
+                self.assertNotIn("goal:",json.dumps(packet["data"]))
+        self.model.assert_called_once()
+
+    def test_explicit_equivalent_default_keeps_group_progress(self):
+        with patch.object(agent_inference,"choose",wraps=agent_inference.choose) as choose:
+            _,target,_=self._held_group(prior=1)
+        key=next(c.kwargs["objective"] for c in choose.call_args_list if c.kwargs.get("input_bound"))
+        with self.f.a.store(write=True) as db:
+            agent_inference.prefer(db,self.f.a.actor,route=routing.FAST,objective=key,now=1)
+        result=self.wake(decide=True,mail_tools=True)
+        self.assertEqual((result["state"],result["event"]),("delivered",target))
+        self.model.assert_called_once()
+
+    def test_earlier_preference_survives_intervening_private_page(self):
+        self._change_earlier_choice(interrupt=True)
+
+    def test_earlier_preference_rechecked_before_peer_reservation(self):
+        self._change_earlier_choice(interrupt=False)
+
+    def _change_earlier_choice(self,*,interrupt):
+        from contextlib import contextmanager
+        agent=self.f.a
+        # One call on the shared payer can fund either request.
+        with agent.store(write=True) as db:
+            agent_inference.grant(db,agent.actor,route=routing.CHEAP,key_env="TEST_MAIL_PROGRESS",
+                private=True,efforts=["high"],calls=1,budget_micros=10,input_rate=1,output_rate=1)
+        with patch.object(agent_inference,"choose",wraps=agent_inference.choose) as choose:
+            earlier,target,_=self._held_group(prior=1 if interrupt else MAIL_PAGE)
+        key=next(c.kwargs["objective"] for c in choose.call_args_list if c.kwargs.get("input_bound"))
+        store=Agent.store
+        def change():
+            with store(agent,write=True) as db:
+                agent_inference.prefer(db,agent.actor,route=routing.CHEAP,effort="high",objective=key,now=1)
+        if interrupt:
+            for i in range(MAIL_PAGE+1):
+                self.f.owner(body=f"Private report {i}?\n"+"编译 "*340)
+            self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
+            self.model.assert_not_called()
+            change()
+            self._first_group_delivery(earlier[0])
+        else:
+            changed=False
+            @contextmanager
+            def between_transactions(worker,*args,**kwargs):
+                nonlocal changed
+                with store(worker,*args,**kwargs) as db:
+                    yield db
+                if selected.called and not changed:
+                    changed=True
+                    change()
+            with patch.object(agent_inference,"preference_anchor",wraps=agent_inference.preference_anchor) as selected:
+                with patch.object(Agent,"store",between_transactions):
+                    self._first_group_delivery(earlier[0])
+            self.assertTrue(changed)
+        self.assertEqual(self.model.call_args.args[0],routing.CHEAP)
+        self.model.reset_mock()
+        self._first_group_delivery(target)
+
     def test_peer_is_affordable_while_owner_exceeds_remaining_allowance(self):
         self._group_charge_expiry("later")
 

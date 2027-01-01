@@ -652,6 +652,16 @@ def inspect_grants(db, actor, now):
     return grants
 
 
+def preferred(routes, pref, route="", effort=""):
+    """Resolve the effective selection once, before pricing alternatives."""
+    chosen = route or (pref["route"] if pref else _DEFAULT)
+    policy = "fixed" if route or not pref else pref["policy"]
+    effort = effort or (pref["effort"] if pref and not route else "")
+    if not effort and chosen in routes:
+        effort = routes[chosen]["efforts"][0]
+    return chosen, effort, policy
+
+
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
@@ -671,18 +681,13 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     pref = preference(db, actor, objective)
     if local_only and pref and pref["route"] not in models.LOCAL:
         pref = None
-    chosen = route or (pref["route"] if pref else _DEFAULT)
-    policy = "fixed" if route or not pref else pref["policy"]
-    effort = effort or (pref["effort"] if pref and not route else "")
     routes = {c["route"]: c for c in discover(db, actor)}
+    chosen, effort, policy = preferred(routes, pref, route, effort)
     selected = routes.get(chosen)
     base = dict(route=chosen, available=False, external=chosen not in models.LOCAL)
     if not selected:
         return dict(base, reason="Grant the selected route on this machine or choose another one.")
 
-    # Resolve the configured default once, before pricing alternatives.
-    # A different order of the same approved efforts must not change it.
-    effort = effort or selected["efforts"][0]
     paid_peer = peer_reply and peer_limits(selected, routes.values())
     if paid_peer and selected["peer_calls"] == 0:
         return dict(base, reason=_PEER_OFF)
@@ -1086,22 +1091,9 @@ def ordinary_offer(db,actor,now,prompt,*,goal,context,objective,allow_external,l
     return choose(db,actor,**options,allow_external=allow_external,now=now,input_bound=size,_payer_windows=payer_windows)
 
 
-def mail_terms(db, actor, now, *, preference_memo=None, payer_windows=None):
+def mail_terms(db, actor, now, *, payer_windows=None):
     """Shared inputs to local mail quotes, excluding per-message content."""
     from . import agent_context, agent_memory, agent_reminders
-    # A preference row is only appended or undone. The active count and
-    # greatest active ID prove the same active row set in successive local
-    # snapshots of this wake. Import only creates a fresh store.
-    token = (actor, *db.execute("""SELECT count(*),max(id) FROM agent_model_preferences
-        WHERE actor=? AND undone=0""", (actor,)).fetchone())
-    memo = preference_memo if preference_memo is not None else {}
-    if memo.get("token") != token:
-        prefs = db.execute("""SELECT objective,route,effort,policy FROM agent_model_preferences
-            WHERE id IN (SELECT max(id) FROM agent_model_preferences
-                         WHERE actor=? AND undone=0 GROUP BY objective)
-            ORDER BY objective""", (actor,))
-        # Compare effective values, never append IDs or undo timestamps.
-        memo.update(token=token, digest=_digest([tuple(row) for row in prefs]))
     # Only actual rolling usage changes the eligibility projection, not the
     # passing of time. A peer refusal need not carry its own retry_at.
     routes = discover(db, actor)
@@ -1113,7 +1105,7 @@ def mail_terms(db, actor, now, *, preference_memo=None, payer_windows=None):
     # The clock advances within instructions. Only their size affects cost.
     overhead = _bound("", agent_context.self_status_text(db, actor, now),
                       agent_reminders.contract(db, actor, now))
-    return (routes, memo["digest"], overhead, agent_memory.revision(db),
+    return ({r["route"]: r for r in routes}, overhead, agent_memory.revision(db),
             agent_memory.note_revision(db), agent_memory.room_profile(db),
             windows, peer_windows)
 

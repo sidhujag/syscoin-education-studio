@@ -314,3 +314,10 @@ def _direct_cursor(messages):
     """A second, group-only read is valid for this exact set of direct requests."""
     from .agent_store import digest
     return digest([m["source"] for m in messages if automatic_reply(m)])
+
+
+def _group_prefix(messages, selected):
+    """Bind the selected post and earlier group quotes, including optional cards."""
+    from .agent_store import digest
+    return digest([[reply_evidence(m), m.get("reply_card")]
+                   for m in messages[:messages.index(selected) + 1]])

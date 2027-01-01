@@ -196,9 +196,14 @@ class MailCursorRequalification(TestCase):
 
     def test_effective_preference_projection_work(self):
         f=self.f
-        # Only measure the new full preference projection when it exists.
-        # Baseline point preference lookup is a different operation, not an
-        # equivalent performance claim. Both use the same lawful synthetic rows.
+        # Recheck a saved page with default lookups against a growing set
+        # of unrelated active preferences. Include the shared quote inputs.
+        page = [client_expenses.objective_id(f"Inbox question {i}") for i in range(MAIL_PAGE)]
+        def projection(db, keys):
+            shared = ai.mail_terms(db, f.a.actor, agent_local.now())
+            prefs = {key: ai.preferred(shared[0], ai.preference(db, f.a.actor, key)) for key in keys}
+            return agent_store.digest([shared, prefs])
+
         for size in (10,100,1000,10000):
             with f.a.store(write=True) as db:
                 db.execute("DELETE FROM agent_model_preferences WHERE objective!=''")
@@ -206,10 +211,8 @@ class MailCursorRequalification(TestCase):
                     VALUES(?,?,?,?,?,?)""",[(f.a.actor,client_expenses.objective_id(f"Objective {i}"),
                     FAST,"low","fixed",agent_local.now()) for i in range(size)])
             with f.a.store() as db:
-                memo={}
-                fn=lambda:ai.mail_terms(db,f.a.actor,agent_local.now(),preference_memo=memo)
+                fn=lambda:projection(db, page)
                 initial=fn()
-                self.assertEqual(memo["digest"],initial[1])
                 samples=[]
                 for _ in range(3):
                     steps=[0]
@@ -227,16 +230,15 @@ class MailCursorRequalification(TestCase):
                 self.emit("CURSOR_PREFERENCES",size=size,samples=samples)
                 if size==10000:
                     self.assertLess(max(s[0] for s in samples),200000)
-        # A same effective append and its undo preserve the cursor digest.
-        # Mutating another objective (including within the same second) must
-        # invalidate the in-wake memo rather than return a stale projection.
-        memo={}
+        # Both objectives were consulted. Removing either fixed choice
+        # now exposes a different default policy, even in the same second.
         now=agent_local.now()
         target=client_expenses.objective_id("Objective 0")
         other=client_expenses.objective_id("Objective 1")
         with f.a.store(write=True) as db:
+            ai.prefer(db,f.a.actor,route=FAST,effort="low",policy="fast",now=now)
             def terms():
-                return ai.mail_terms(db,f.a.actor,now,preference_memo=memo)[1]
+                return projection(db, (target, other))
             start=terms()
             ai.prefer(db,f.a.actor,route=FAST,effort="low",objective=target,now=now)
             self.assertEqual(terms(),start)

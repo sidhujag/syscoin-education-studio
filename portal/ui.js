@@ -268,8 +268,8 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   // the first visible post or the tail. Earlier messages can grow and
   // new ones can arrive together. Never pull a scrolled-away action back.
   const active=!requireAnchor&&focusedPostControl(box);
-  const focus=active&&elementPlacement(active);
-  const held=atEnd&&!focus?.full&&reader?.clamped();
+  const held=(atEnd||active)&&reader?.held?.();
+  const focus=!held&&active&&elementPlacement(active);
   const end=atEnd&&!held;
   // A redraw can change the scroll range without moving the reader or firing
   // a scroll event. Publish the final position on every successful restore.
@@ -315,6 +315,9 @@ export function rememberPosition(box,{requireAnchor=false}={}){
     else if(requireAnchor&&anchors.size)return false;
     else box.scrollTop=scroll;
     record(!!requested);
+    // When the reading row survived, a temporarily visible action must
+    // not displace it as focus passes to the exact replacement.
+    if(requested&&active&&replacement&&document.activeElement===document.body)reader.transfer(replacement);
   };
 }
 

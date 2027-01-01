@@ -1798,8 +1798,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(next===box||next===row)next.tabIndex=-1;
       // Restore the offset before observers sample focus in the new row.
       restore(next===box?null:next);
-      if(reveal&&next!==box&&!elementPlacement(next)?.full)next.scrollIntoView({block:"nearest",behavior:"instant"});
-      next.focus({preventScroll:true});
+      if(document.activeElement===document.body){
+        if(reveal&&next!==box&&!elementPlacement(next)?.full)next.scrollIntoView({block:"nearest",behavior:"instant"});
+        next.focus({preventScroll:true});
+      }
     }else restore();
     signature=key;threadDay=today;displayFormat=format;
     // A hold also withdraws the quote from a draft waiting for its

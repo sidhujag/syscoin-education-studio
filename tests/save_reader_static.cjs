@@ -80,11 +80,11 @@ async function readers(t){
     ResizeObserver:class{constructor(cb){this.fire=()=>cb([]);}observe(){}unobserve(){}}};
   const prior=Object.fromEntries(Object.keys(globals).map(k=>[k,global[k]]));
   Object.assign(global,globals);t.after(()=>Object.assign(global,prior));
-  return (top,thread=false)=>{
+  return (top,thread=false,buttonRow=35)=>{
     const rect=(y,height)=>({top:y,bottom:y+height,height,left:0,right:200});
     const children=Array.from({length:40},(_,i)=>({dataset:{[thread?"threadRoot":"message"]:String(i+1)},
       getBoundingClientRect:()=>rect(45+i*75.5-top,67.5)}));
-    const article=children[35],button={getClientRects:()=>[{}],matches:()=>false,
+    const article=children[buttonRow],button={getClientRects:()=>[{}],matches:()=>false,
       closest:s=>s==="article"||s.includes("data-message")?article:null,
       getBoundingClientRect:()=>rect(article.getBoundingClientRect().top+15,25)};
     const writes=[],box=Object.assign(surface(),{children,clientWidth:861,clientHeight:557,clientTop:0,scrollHeight:3071,
@@ -226,5 +226,71 @@ test("Travel visible at passive input survives a clamp before scroll delivery",a
     resize();draw(0);
     box.clientHeight-=158;resize();
     assert.equal(box.scrollTop,2514-gap);
+  }
+});
+test("A resize alone cannot reclaim a scrolled-away action, but a new visible choice can",async t=>{
+  const reader=await readers(t);
+  for(const thread of [false,true])for(const passive of [false,true])
+  for(const poll of [false,true])for(const newer of [false,true]){
+    const {box,button,move,focus,draw,resize}=reader(2514,thread,39);
+    button.popoverTargetElement={};
+    button.matches=s=>s==="button,a[href]";
+    const bounds=()=>button.getBoundingClientRect();
+    const height=h=>{
+      global.innerHeight=box.clientHeight=h;
+      move(Math.min(box.scrollTop,box.scrollHeight-h));
+      resize();
+    };
+    height(557);focus(button);
+    assert.ok(bounds().bottom<=box.clientHeight);
+    if(passive)move(2421);
+    box.emit("wheel",{deltaY:-93});
+    if(!passive){move(2421);box.emit("scroll");}
+    assert.ok(bounds().top>=box.clientHeight);
+    height(741);box.emit("scroll");
+    assert.ok(bounds().bottom<=box.clientHeight);
+    if(poll){draw(130);draw(0);}
+    if(newer){
+      box.emit("wheel",{deltaY:-1});move(box.scrollTop-1);box.emit("scroll");
+      assert.ok(bounds().bottom<=box.clientHeight);
+    }
+    const minimum=Math.ceil(bounds().bottom+box.scrollTop-557);
+    height(557);
+    assert.equal(document.activeElement,button);
+    assert.equal(box.scrollTop,newer?minimum:2421);
+    assert.equal(bounds().bottom<=box.clientHeight,newer);
+  }
+});
+test("Returning focus to a replacement preserves a held row until a new Tab or End",async t=>{
+  const reader=await readers(t),{rememberPosition}=await ui;
+  document.body={};
+  for(const choice of ["passive","Tab before","Tab after","End"]){
+    const {box,button,move,focus,resize}=reader(2514,false,39);
+    const height=h=>{
+      global.innerHeight=box.clientHeight=h;
+      move(Math.min(box.scrollTop,box.scrollHeight-h));resize();
+    };
+    const blur=target=>{box.emit("focusout",{target});document.activeElement=document.body;};
+    const tab=target=>{blur(target);focus(target);box.emit("keyup",{key:"Tab",target});};
+    height(557);focus(button);
+    box.emit("wheel",{deltaY:-93});move(2421);box.emit("scroll");
+    assert.ok(button.getBoundingClientRect().top>=box.clientHeight);
+    height(741);box.emit("scroll");
+    assert.ok(button.getBoundingClientRect().bottom<=box.clientHeight);
+    if(choice==="Tab before")tab(button);
+    const restore=rememberPosition(box);
+    blur(button);
+    const next={...button,focus(){focus(next);}};
+    box.contains=target=>target===box||target===next;
+    restore(next);
+    if(document.activeElement===document.body)next.focus({preventScroll:true});
+    assert.equal(document.activeElement,next);
+    if(choice==="Tab after")tab(next);
+    if(choice==="End"){blur(next);focus(box);box.emit("keydown",{key:"End"});box.emit("keyup",{key:"End"});}
+    height(557);
+    assert.equal(document.activeElement,choice==="End"?box:next);
+    if(choice==="passive")assert.equal(box.scrollTop,2421);
+    else if(choice==="End")assert.equal(box.scrollTop,2514);
+    else assert.ok(next.getBoundingClientRect().bottom<=box.clientHeight);
   }
 });

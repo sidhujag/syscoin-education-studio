@@ -19327,23 +19327,24 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
   const log=p.locator("#messages");
   await log.locator('[data-message="40"]').waitFor();
   await p.fill("#draft","Unrelated draft");
-  await log.evaluate(async el=>{
+  const geometry=process.env.CHAT_READER_GEOMETRY==="1";
+  await log.evaluate(async (el,geometry)=>{
     (await import("/ui.js")).focusChatReader();
     const body=document.querySelector("#chat-body"),main=document.querySelector("#chat-main");
     // Record the cap separately from the grid height. A poll can fall
     // between a viewport change and the first reader resize delivery.
-    el.layoutTrace=[];
+    if(geometry)el.layoutTrace=[];
     const sample=phase=>el.layoutTrace.push({phase,viewport:innerHeight,
       body:body.clientHeight,main:main.clientHeight,cap:main.style.getPropertyValue("--chat-body-height"),
       composer:document.querySelector("#send").offsetHeight,reader:el.clientHeight,
       top:el.scrollTop,limit:el.scrollHeight-el.clientHeight});
-    window.addEventListener("resize",()=>sample("resize"));
+    if(geometry)window.addEventListener("resize",()=>sample("resize"));
     new ResizeObserver(([row])=>{
-      sample("body");
+      if(geometry)sample("body");
       if(row.contentRect.height>0)el.observedRow??={body:row.contentRect.height,reader:el.clientHeight};
     }).observe(body);
-    new ResizeObserver(()=>sample("reader")).observe(el);
-  });
+    if(geometry)new ResizeObserver(()=>sample("reader")).observe(el);
+  },geometry);
   async function end(){
     await p.keyboard.press("End");
     await p.waitForFunction(()=>{
@@ -19367,15 +19368,15 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
       const header=dialog.querySelector(".chat-head").getBoundingClientRect(),composer=document.querySelector("#send").getBoundingClientRect();
       return {id,offset:rect.top-bounds.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,
         height:bounds.height,reader:el.clientHeight,first:el.observedRow,body:body.clientHeight,
-        cap:document.querySelector("#chat-main").style.getPropertyValue("--chat-body-height"),
-        layout:el.layoutTrace.splice(0),
+        ...(el.layoutTrace?{cap:document.querySelector("#chat-main").style.getPropertyValue("--chat-body-height"),
+          layout:el.layoutTrace.splice(0)}:{}),
         available:dialog.clientHeight-header.height,main:document.querySelector("#chat-main").clientHeight,
         spacing,composer:composer.height,focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
     });
   }
-  await end();await position(560);await wheelReader(p,log,mode==="short read"?-33:-184);
+  await end();const pinned=await position(560);await wheelReader(p,log,mode==="short read"?-33:-184);
   const initial=await position(),tall=await position(760);
-  let chosen=initial;
+  let chosen=initial,incoming;
   if(mode==="short read")assert.ok(chosen.gap>=1&&chosen.gap<40&&tall.gap<1,JSON.stringify({chosen,tall}));
   else assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
   if(mode==="End")await end();
@@ -19384,10 +19385,10 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
     // Let a normal refresh append a post while the pane forces us to the end.
     count++;
     await log.locator('[data-message="41"]').waitFor({timeout:11000});
-    await position();
+    incoming=await position();
   }
-  const back=await position(560),trace=JSON.stringify({initial,chosen,tall,back});
-  console.log("CHAT_READER_GEOMETRY",mode,trace);
+  const back=await position(560),trace=JSON.stringify({initial,chosen,tall,back,...(geometry?{pinned,incoming}:{})});
+  if(geometry)console.log("CHAT_READER_GEOMETRY",mode,trace);
   // A stale cap can leave the same post visible in a much smaller reader.
   // Compare available space after fixed layout frames, including a full return trip.
   const room=frame=>frame.available-frame.composer-frame.spacing;

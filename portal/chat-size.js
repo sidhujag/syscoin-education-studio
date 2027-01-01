@@ -18,7 +18,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight),
     // A passive input can expose actual travel before its scroll event.
     // Keep that position if the next layout clamps it out of reach.
-    sampled:(scroll,owner)=>{if(!scroll&&owner===box&&!changed())save(false,true);}});
+    sampled:(scroll,owner)=>{if(!scroll&&owner&&!mediaOnly&&!navigation&&!changed())save(false,true);}});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
   const changed=()=>pendingClamp||paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
@@ -45,7 +45,9 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   }
   function save(restoring=false,sampling=false){
     pendingClamp=false;
-    keepFocus=inView(focusedControl());
+    // A taller pane can expose a control the reader already scrolled past.
+    // Layout alone does not make it the reading position again.
+    if(!restoring||!anchor||keepFocus)keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
@@ -77,7 +79,9 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       break;
     }
   }
-  if(!mediaOnly&&!navigation)readerPositions.set(box,{save,sync,clamped(){
+  if(!mediaOnly&&!navigation)readerPositions.set(box,{save,sync,transfer(target){
+    motion.park(target,()=>target.focus({preventScroll:true}));
+  },held(){
     // A poll can run before the resize observer or the scroll event.
     // Keep only an unchanged position or a new clamp, never a scroll down.
     if(!anchor||end||keepFocus||box.scrollTop!==top&&(!paneResized()||box.scrollTop>top))return;
@@ -127,7 +131,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // the launcher the browser actually returned to when the viewer closed.
     if(target===photoOrigin&&relatedTarget?.closest("#photo-view"))revealPhoto(target);
     photoOrigin=null;
-    keepFocus=target!==box&&inView(target);
+    // A parked replacement keeps the reading position until a new focus.
+    keepFocus=target!==box&&!motion.focused()&&inView(target);
     // Text zoom can reflow messages after the pane has settled.
     article=navigation?target:target.closest("article");
     articleHeight=article?.offsetHeight;

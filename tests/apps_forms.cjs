@@ -722,6 +722,33 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
   });
 }
 for(const role of ["owner","participant"]){
+  test(role+" returns to an editable provider window before restoring a keyboard selection",async t=>{
+    const {p,state,frame,log,start}=await interactive(t,role,1320);
+    await start();
+    const field=frame.locator("#build");
+    await field.fill("748");
+    await field.evaluate(el=>el.setSelectionRange(1,2,"backward"));
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Keep this private.");
+    await frame.locator("html[hidden][inert]").waitFor({state:"attached"});
+    await field.evaluate(el=>{
+      el.entered=[];
+      window.addEventListener("focus",()=>{
+        const root=document.documentElement;
+        el.entered.push([root.hidden,root.inert]);
+      });
+    });
+    await button(p,"Return to app").press("Enter");
+    // Observe the actual handoff. Do not focus or click the field to repair it.
+    await frame.locator("#build:focus").waitFor();
+    assert.deepEqual(await field.evaluate(el=>[el.entered,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+      [[[false,false]],1,2,"backward"]);
+    await p.keyboard.type("9");
+    assert.equal(await field.inputValue(),"798");
+    assert.equal(await draft.inputValue(),"Keep this private.");
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
   test(role+" can switch between chat and an app that focuses its first field",async t=>{
     const {p,log,state,frame,open}=await interactive(t,role,1320);
     state.html=state.html.replace("ask.disabled=!schema;","ask.disabled=!schema;document.querySelector('input').focus();");

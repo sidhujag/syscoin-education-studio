@@ -567,9 +567,11 @@ export function threadFiles({root,api,name,jump}){
       retry.hidden=false;
     }finally{
       if(scope===current){
-        pendingRead=null;pruneObserved();
-        explicitTab=null;busy=false;
-        if(again){again=false;return load(path,true);}
+        pendingRead=null;pruneObserved();busy=false;
+        // A removal can replace an unfinished read. Carry the choice
+        // forward unless focus left the tab while the read was pending.
+        if(again){again=false;return load(path,true,null,explicitTab);}
+        explicitTab=null;
         panel.setAttribute("aria-busy","false");
         older.hidden=!next;newer.hidden=!pages.length;
         older.disabled=newer.disabled=false;

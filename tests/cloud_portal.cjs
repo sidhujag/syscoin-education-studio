@@ -73113,6 +73113,79 @@ test("Shared latest recording intent fences delayed "+old+" "+mode,async t=>{
 });
 
 
+for(const mode of ["resume","resume and pause","hidden","same recording","decode failure"])
+test("Shared latest recording intent during "+mode,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,mode==="hidden"?320:1180);await pauseAfterSetup(p);
+ const wav=Buffer.alloc(44+16000*8);silence().buffer.copy(wav,0,0,44);
+ wav.writeUInt32LE(wav.length-8,4);wav.writeUInt32LE(wav.length-44,40);
+ const media=id=>({id,mime:"audio/wav",size:wav.length}),messages=handlers.messages;
+ handlers.messages=(...args)=>{
+   const data=messages(...args);return {...data,items:data.items.map(m=>m.id===81?{...m,media:[media("A")]}:m)};
+ };
+ const broken=mode==="decode failure",same=mode==="same recording"||broken,hidden=mode==="hidden";
+ let reads=0;
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,items:[
+   {id:same?81:80,member_id:"eng",created_at:now-(same?468:120),media:same?[media("A")]:[media("B"),media("C")]}
+ ]});
+ const held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.media=async body=>{
+   assert.equal(body.part,0);assert.equal(body.event_id,body.id==="A"?81:80);
+   if(hidden||body.id!=="A")await held.promise;
+   const data=broken&&++reads===2?Buffer.alloc(wav.length):wav;
+   return {data:data.toString("base64")};
+ };
+ await p.clock.fastForward(16000);
+ const chat=p.locator('#messages [data-message="81"] .chat-file'),a=chat.locator("audio"),cells=p.locator("#side-shared .shelf-entry");
+ await p.evaluate(()=>{
+   window.recordingCalls=[];
+   const play=HTMLMediaElement.prototype.play;
+   HTMLMediaElement.prototype.play=function(){recordingCalls.push(this);return play.call(this);};
+ });
+ await chat.locator(".preview").press("Enter");
+ if(!hidden)await p.waitForFunction(()=>recordingCalls[0]?.currentTime>0);
+ if(!await p.isVisible("#open-shared"))await p.press("#chat-tools","Enter");
+ await p.press("#open-shared","Enter");await cells.first().waitFor();
+ if(hidden){
+   assert.ok(await chat.isHidden());
+   const selected=await p.evaluateHandle(()=>document.activeElement);
+   held.resolve();await a.waitFor({state:"attached"});
+   assert.ok(await a.evaluate(e=>e.paused&&e.controls&&!recordingCalls.length));
+   assert.ok(await selected.evaluate(e=>e===document.activeElement));
+ }else if(same){
+   assert.ok(await a.evaluate(e=>!e.paused));
+   const play=cells.first().locator(".preview");
+   await play.press("Enter");
+   if(broken){
+     await play.getByText("Try again",{exact:true}).waitFor();
+     assert.ok(await a.evaluate(e=>!e.paused));
+     await play.press("Enter");
+   }
+   await p.waitForFunction(()=>recordingCalls.at(-1)?.currentTime>0&&recordingCalls[0].paused);
+   assert.equal(await p.evaluate(()=>recordingCalls.length),broken?3:2);
+   assert.ok(await a.evaluate(e=>e.paused));
+ }else{
+   await a.evaluate(e=>{e.addEventListener("pause",()=>{window.pausedA=true;},{once:true});e.pause();});
+   await p.waitForFunction(()=>window.pausedA);
+   // Make the two newer choices before the browser delivers A's queued
+   // resume event. Use the real paused state, including a second pause.
+   const queued=await a.evaluate((e,pause)=>{
+     window.resumedA=false;
+     e.addEventListener("play",()=>{window.resumedA=true;},{once:true});
+     e.play().catch(()=>{}); // A second pause can reject the pending promise.
+     const active=!e.paused;
+     if(pause)e.pause();
+     for(const button of document.querySelectorAll("#side-shared .preview"))button.click();
+     return active&&e.paused===pause&&!window.resumedA;
+   },mode==="resume and pause");
+   assert.ok(queued);await p.waitForFunction(()=>window.resumedA);held.resolve();
+   const b=cells.nth(0).locator("audio"),c=cells.nth(1).locator("audio");
+   await b.waitFor();await c.waitFor();
+   assert.ok(await b.evaluate(e=>e.paused));
+   assert.ok(await c.evaluate(e=>recordingCalls.length===3&&recordingCalls[2]===e&&!e.paused));
+ }
+ assert.ok(posts.every(r=>r.op==="media"));await kept();
+});
+
 for(const width of [320,1180])for(const newer of ["unrelated","same unknown","same known"])
 test("Shared exact retained byline survives intervening accepted page "+width+" "+newer,async t=>{
  const {p,handlers,posts,kept,link,frames,until,requests}=await taskChat(t,width,false,false,{streamed:true});await pauseAfterSetup(p);

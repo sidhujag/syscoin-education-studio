@@ -401,7 +401,14 @@ export function validMedia(file){
 
 // The latest local recording action owns automatic playback across Chats,
 // threads and Shared. Older valid reads may still mount a paused player.
-let recordingIntent=0;
+let recordingIntent;
+const recordingSources=new WeakMap();
+const recordings=()=>document.querySelectorAll(".chat-file :is(audio,video)");
+function chooseRecording(){
+  // A native resume changes paused before its queued play event arrives.
+  // Record that state at the choice, independent of event delivery order.
+  return recordingIntent=new WeakSet([...recordings()].filter(player=>!player.paused));
+}
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
@@ -543,7 +550,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       // Keep the focused launcher available to the keyboard during its
       // original read, but never let a repeated activation start another.
       const guard=opening=new AbortController(),prior=document.activeElement;
-      const intent=video||audio?++recordingIntent:0;
+      const intent=video||audio?chooseRecording():null;
       pending.add(guard);guard.signal.addEventListener("abort",()=>pending.delete(guard),{once:true});
       // A late thumbnail can grow below the log edge in the very frame
       // that the original arrives, before the resize observer runs.
@@ -612,17 +619,25 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
           const currentPlayer=()=>valid()&&frame.contains(player);
-          const choose=e=>{if(e.isTrusted&&currentPlayer())++recordingIntent;};
+          const choose=e=>{if(e.isTrusted&&currentPlayer())recordingIntent=null;};
           player.addEventListener("pointerdown",choose);
           player.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter")choose(e);});
-          // Native controls may consume input inside the browser's closed
-          // media UI. A later actual playback transition takes precedence
-          // over pending older autoplay, but our own initial call is not
-          // a new playback decision.
-          let initialPlay=false;
+          const source=JSON.stringify([item.id,file.id]);
+          recordingSources.set(player,source);
+          let initialPlay=false,older=false;
+          player.addEventListener("pause",()=>{if(player.paused)recordingIntent?.delete(player);});
           player.addEventListener("play",()=>{
-            if(initialPlay){initialPlay=false;return;}
-            if(currentPlayer())++recordingIntent;
+            older=initialPlay?intent!==recordingIntent:recordingIntent?.has(player);
+            initialPlay=false;
+            if(!currentPlayer()||player.paused)return;
+            if(!older)recordingIntent=null;
+          });
+          // A play request can still fail to decode. Hand over only
+          // when the other copy of this same attachment actually starts.
+          player.addEventListener("playing",()=>{
+            if(!currentPlayer()||player.paused)return;
+            for(const other of recordings())if(other!==player&&!other.paused&&recordingSources.get(other)===source)
+              (older?player:other).pause();
           });
           const recording=readOnly?recordingName:attachment;
           player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");
@@ -630,7 +645,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);
           if(focused)player.focus({preventScroll:!reveal});
-          if(intent===recordingIntent){
+          if(intent===recordingIntent&&currentPlayer()&&!document.hidden&&player.getClientRects().length){
             initialPlay=true;
             player.play().catch(()=>{initialPlay=false;});
           }

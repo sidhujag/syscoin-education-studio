@@ -59,6 +59,7 @@ class Element extends EventTarget{
   }
   querySelector(sel){return this.querySelectorAll(sel)[0];}
   focus(){this.focused=true;document.activeElement=this;}
+  get paused(){return !this.playing;}
   async play(){this.playing=true;}
   pause(){this.playing=false;}
   load(){this.unloaded=true;}
@@ -84,6 +85,7 @@ async function fixture(t,name=id=>"Name "+id){
   global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
     allocations.set(tag,(allocations.get(tag)||0)+1);
     const el=new Element(tag);
+    if(tag==="audio"||tag==="video")el.getClientRects=()=>el.isConnected&&!el.hidden?[{}]:[];
     if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.({isTrusted:false,target:el,currentTarget:el});};
     return el;
@@ -105,6 +107,10 @@ async function fixture(t,name=id=>"Name "+id){
   });
   t.mock.method(URL,"revokeObjectURL",id=>blobs.delete(id));
   const root=get("shelf");
+  document.querySelectorAll=selector=>{
+    assert.equal(selector,".chat-file :is(audio,video)");
+    return root.querySelectorAll("audio,video").filter(el=>el.closest(".chat-file"));
+  };
   const f={get,root,saved,blobs,jumps,calls,observers,measured,allocations,find:s=>root.querySelector(s),all:s=>root.querySelectorAll(s)};
   f.api=async(op,body,query,_,signal)=>{
     calls.push({op,body,query,signal});
@@ -488,6 +494,30 @@ test("Passive Shared polling joins a slow read without invalidating its accepted
   }finally{
     second.resolve(page([item(21,{media:[file("next")]})]));await opening;
   }
+});
+
+for(const departed of [false,true])test("Shared category completion after confirmed removal · "+(departed?"departed":"owned"),async t=>{
+  const f=await fixture(t),first=Promise.withResolvers(),second=Promise.withResolvers();
+  f.read=()=>page([]);await f.open();
+  f.read=()=>page([],"links");await f.tab("links");
+  const tab=f.all(".shelf-tab").find(el=>el.dataset.category==="media");
+  // Supply the DOM focus and attribute reads used by the trusted handler.
+  document.hasFocus=()=>true;tab.getAttribute=key=>tab[key];
+  f.read=()=>first.promise;
+  const reading=tab.onclick({isTrusted:true,currentTarget:tab});
+  const panel=f.find(".shelf-panel"),status=f.find(".shelf-status");
+  assert.equal(document.activeElement,tab);
+  f.shelf.removed(11,"old");f.read=()=>second.promise;
+  first.resolve(page([item(11,{media:[file("old")]})]));await tick();
+  assert.equal(panel["aria-busy"],"true");assert.equal(status.textContent,"Loading…");
+  assert.equal(f.find("article"),undefined);
+  if(departed){tab.dispatchEvent(new Event("blur"));document.body.focus();tab.focus();}
+  second.resolve(page([item(21,{media:[file("new")]})]));await reading;
+  assert.equal(panel["aria-busy"],"false");assert.equal(document.activeElement,tab);
+  assert.equal(f.find(".shelf-status"),status);assert.equal(status.role,"status");
+  assert.equal(status.textContent,departed?"":"1 media item on this page.");
+  assert.equal(status.classList.contains("sr"),!departed);
+  assert.equal(f.find("article").dataset.event,21);assert.equal(f.calls.length,4);
 });
 
 test("Confirmed Shared removal still discards an overlapping obsolete page despite passive polling",async t=>{

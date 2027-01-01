@@ -1039,6 +1039,19 @@ def ordinary_offer(db,actor,now,prompt,*,goal,context,objective,allow_external,l
     return choose(db,actor,**options,allow_external=allow_external,now=now,input_bound=size,_payer_windows=payer_windows)
 
 
+def mail_terms(db, actor, now):
+    """Shared inputs to local mail quotes, excluding per-message content."""
+    from . import agent_context, agent_memory, agent_reminders
+    # Preferences are appended or withdrawn. Changes to either the last
+    # active id or the number active invalidate a scan, even for one goal.
+    prefs = db.execute("""SELECT max(id),count(*) FROM agent_model_preferences
+                          WHERE actor=? AND undone=0""", (actor,)).fetchone()
+    # The clock advances within instructions. Only their size affects cost.
+    overhead = _bound("", agent_context.self_status_text(db, actor, now),
+                      agent_reminders.contract(db, actor, now))
+    return discover(db, actor), tuple(prefs), overhead, agent_memory.revision(db), agent_memory.room_profile(db)
+
+
 def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,peer_reply=False,payer_windows=None):
     """Price the first mail decision before committing its route or fetching images."""
     from . import agent_reflection

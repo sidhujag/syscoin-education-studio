@@ -307,12 +307,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     if (type(mail_tools) is not bool or type(resources) is not bool or type(apps) is not bool
             or apps and not mail_tools):
         raise ValueError("Choose whether to allow private Studio reads.")
+
     def offers(db):
-        # This scan skipped quotes under these local terms. Renewing the
-        # same offer changes its generation, but not what it can buy.
-        rows = db.execute("SELECT * FROM agent_model_grants WHERE actor=? ORDER BY route", (agent.actor,))
+        # Keep only a local comparison key. A scan never authorizes a call.
         return agent_store.digest([route, effort, mail_tools, resources, apps, decide,
-                                   [{k: row[k] for k in row.keys() if k != "generation"} for row in rows]])
+                                   agent_inference.mail_terms(db, agent.actor, agent_local.now())])
 
     with agent.store() as db:
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
@@ -493,6 +492,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
+            if checked and not declined and not after:
+                # Bind this page to the terms in force before repricing.
+                terms = offers(db)
             if (due and due <= agent_local.now()) or (terms and terms != offers(db)):
                 advance_mail(db, saved_position)
                 return {"state": "held"}

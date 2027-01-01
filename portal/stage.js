@@ -452,6 +452,10 @@ export function createStage(container,{controls,name,onChange,readScreen}){
           for(const text of step.items)list.append(element("li","",text));
           caption.append(list);
         }
+        // The compact text reader replaces the canvas, including its
+        // visible position in a multi-step presentation.
+        if(source.steps.length>1)
+          caption.firstElementChild.append(" · ",element("bdi","stage-position","Step "+(i+1)+" of "+source.steps.length));
         fitReader();
       }
       const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));

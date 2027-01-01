@@ -8978,6 +8978,32 @@ test("Participant portrait choice passive roster sharing is current "+width+" "+
  await dialog.waitFor({state:"detached"});await noParticipantWrites(p);
 });
 
+for(const width of [320,1180])for(const role of ["participant","viewer"])
+test("Participant portrait denial returns focus to terminal workspace notice "+width+" "+role,async t=>{
+ const p=await mount(t,width,"UTC");
+ await p.evaluate(async role=>{
+   Object.assign(fixture.auth,{role,channels:true});
+   fixture.info.portrait="p01";await home.refresh();fixture.calls.length=0;
+ },role);
+ await menu(p,width);
+ await button(p,"Change your portrait").press("Enter");
+ const dialog=p.locator(".portrait-picker[open]");
+ await dialog.locator('input[value="p01"]').press("ArrowRight");
+ assert.ok(await dialog.locator('input[value="p02"]').evaluate(e=>e.checked&&e===document.activeElement));
+ await p.evaluate(async()=>{fixture.directoryError=403;await home.refresh();});
+ await dialog.waitFor({state:"detached"});
+ const notice=p.locator("#participant-home > .ph-notice");
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ await noParticipantWrites(p);
+ const target=await notice.evaluate(e=>e===document.activeElement?"notice":document.activeElement.tagName);
+ await p.evaluate(async()=>{delete fixture.directoryError;fixture.info.portrait="p03";await home.refresh();});
+ await menu(p,width);
+ await button(p,"Change your portrait").press("Enter");
+ assert.ok(await dialog.locator('input[value="p03"]').isChecked());
+ await p.keyboard.press("Escape");await noParticipantWrites(p);
+ assert.equal(target,"notice");
+});
+
 for(const [width,dir] of [[320,"rtl"],[1280,"ltr"]])
 test("Participant preview · equivalent mixed-direction captions within one minute "+dir,async t=>{
  const p=await mount(t,width,"UTC");

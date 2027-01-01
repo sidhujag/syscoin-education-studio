@@ -74527,3 +74527,44 @@ for(const [width,height,scale,dir] of [[390,760,1,"ltr"],[1180,760,1,"ltr"],[390
  // Diagnostic strict expected current context; default Profile contacts are separately reported.
  assert.notEqual(compactNames[0],compactNames[1],"Distinct previously-identified paired conversations must not become indistinguishable in the current reader header");
 });
+
+for(const width of [390,1180])test("Pass580 current pair History marker arrival and retirement "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(m=>m.id==="dev-1");
+ people.push({...dev,id:"dev-2"});
+ const thread="pair:dev-1:eng",other="pair:dev-2:eng",title="Fictional paired reading";
+ const history=[{thread,title,preview:"Historical reading note",created_at:now-70}];
+ handlers.briefing=()=>({threads:history,items:[],retired:[]});
+ const localReads=[];handlers.conversation=key=>{assert.equal(key,thread);localReads.push(key);return {thread,group:{},items:[{id:11,member_id:"eng",body:"Historical reading note",created_at:now-80}]};};
+ handlers.media=()=>{throw Error("No media bytes permitted");};
+ await p.setViewportSize({width,height:760});await open("/#activity");await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="'+thread+'"]'),key=p.locator("#chat-member-key");
+ await row.waitFor();assert.doesNotMatch(await row.locator("strong").textContent(),/Conversation pair:/);
+ await row.press("Enter");const message=p.locator('#messages article[data-message="11"]');await message.waitFor();
+ await p.locator('#reports [data-pair-contact="dev-1"]').waitFor({state:"attached"});
+ assert.ok(await key.isHidden());
+ if(await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ await p.waitForFunction(()=>!document.querySelector("#person-more").checkVisibility());
+ const original=await message.elementHandle(),readCount=localReads.length,draft=await p.inputValue("#draft");
+ const sample=()=>p.evaluate(()=>({marker:document.getElementById("chat-member-key").textContent,visible:!document.getElementById("chat-member-key").hidden,
+   reader:document.querySelector('#messages article[data-message="11"]')?.textContent,focus:document.activeElement?.id||document.activeElement?.dataset?.thread||document.activeElement?.tagName,
+   focusConnected:!!document.activeElement?.isConnected,history:document.getElementById("chat-history").open}));
+ history.push({thread:other,title,preview:"Other fictional reading note",created_at:now-80});
+ await enterHistory(p);await p.locator('#conversations [data-thread="'+other+'"]').waitFor();
+ assert.match(await row.locator("strong").textContent(),/Conversation pair:dev-1:eng/);
+ await row.press("Enter");await p.waitForSelector("#chat-history",{state:"hidden"});
+ const arrival=await sample();
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.querySelector('#messages article[data-message="11"]')));
+ assert.equal(localReads.length,readCount);assert.equal(await p.inputValue("#draft"),draft);
+ history.pop();
+ await enterHistory(p);await row.waitFor();await p.waitForFunction(thread=>{const rows=[...document.querySelectorAll("#conversations [data-thread]")];return rows.length===1&&rows[0].dataset.thread===thread&&!rows[0].querySelector("strong").textContent.includes("Conversation ");},thread);
+ await row.press("Enter");await p.waitForSelector("#chat-history",{state:"hidden"});
+ const retired=await sample();
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.querySelector('#messages article[data-message="11"]')));
+ assert.equal(localReads.length,readCount);assert.equal(await p.inputValue("#draft"),draft);
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("media"));
+ console.log("PASS580_CURRENT_PAIR_MARKER",JSON.stringify({width,arrival,retired,localReads,readCount}));
+ assert.ok(arrival.visible&&arrival.marker==="Conversation "+thread,JSON.stringify(arrival));
+ assert.ok(!retired.visible&&retired.marker==="",JSON.stringify(retired));
+ assert.ok(arrival.focusConnected&&retired.focusConnected&&!arrival.history&&!retired.history);
+});

@@ -6,7 +6,7 @@ const filterSource=source.slice(start,end).includes("historyFilterRead")?(assert
 const shared=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
 async function fixture(){
  const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,selectableButton}=await shared;
- let made=0,rows=0,age="Now";const visits=[],handoffs=[];
+ let made=0,rows=0,age="Now";const visits=[],handoffs=[],reselected=[],state={thread:null};
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=String(value??"");this.children=[];this.dataset={};this.parent=null;this.hidden=false;this.scrollTop=0;this.id="";}
   append(...nodes){
@@ -39,18 +39,18 @@ async function fixture(){
  for(const id of ["stale-filter","archived-filter","chat-back","chat-more","history-close","work-history-title"]){const el=fields[id]=new El("button");el.id=id;dialog.append(el);}
  const $=id=>fields[id];
  const node=(tag,cls,value)=>{made++;if(tag==="div"&&cls==="lineitem")rows++;return new El(tag,cls,value);};
- const build=Function("selectableButton","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","line","elapsed","visit",`
+ const build=Function("selectableButton","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","line","elapsed","visit","state","reselected",`
    const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=66,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
    const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
-   const conversation=()=>null,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){}},text=(id,v)=>$(id).textContent=v;
+   const conversation=()=>state.thread,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){},markPair(thread,identity){reselected.push([thread,identity]);}},text=(id,v)=>$(id).textContent=v;
    const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
    ${filterSource}
    ${source.slice(start,end+2)}
    return (threads,explicit=false)=>{if(explicit){briefing=null;revealChats=true;}drawBriefing({items:[],threads,more_threads:false});};`);
- const draw=build(selectableButton,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,()=>ageRow(),(row,...args)=>{visits.push(row);handoffs.push(args);});
+ const draw=build(selectableButton,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,()=>ageRow(),(row,...args)=>{visits.push(row);handoffs.push(args);},state,reselected);
  function ageRow(){return age;}
  filterControl.focus();
- return {draw,list,document,filterControl,visits,handoffs,counts:()=>({made,rows}),age:value=>age=value};
+ return {draw,list,document,filterControl,visits,handoffs,state,reselected,counts:()=>({made,rows}),age:value=>age=value};
 }
 const heads=()=>Array.from({length:64},(_,i)=>({
  thread:"group:"+(64-i),title:"Fictional conversation "+(64-i),preview:"Fictional preview",
@@ -107,4 +107,12 @@ test("History carries only the exact already visible colliding pair marker",asyn
   assert.equal(f.visits[i],rows[i]);
   assert.equal(f.handoffs[i][2],marker);
  }
+});
+
+test("Reselect current History pair reconciles its current visible mark without a new visit",async()=>{
+ const f=await fixture(),first={thread:"pair:a:b",title:"Fictional reading",created_at:3},second={thread:"pair:c:b",title:first.title,created_at:2};
+ f.draw([first]);f.state.thread=first.thread;f.draw([first,second],true);
+ const row=f.list.children[0];assert.match(row.firstChild.firstChild.textContent,/Conversation pair:a:b/);
+ row.onclick({detail:0});assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread]]);assert.deepEqual(f.visits,[]);
+ f.draw([first],true);f.list.children[0].onclick({detail:0});assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread],[first.thread,undefined]]);assert.deepEqual(f.visits,[]);
 });

@@ -25,3 +25,18 @@ test("Unique pair and unrelated direct/group retain ordinary identity semantics"
  assert.deepEqual(project("group:7",null,"Channel #7","7",null,new Map()),{initial:"Channel #7",redrawn:"Channel #7"});
  assert.equal(project("pair:new:eng",{thread:"pair:old:eng",identity:"Conversation pair:old:eng"},"",null,null,new Map()).redrawn,"");
 });
+
+test("Current pair marker is updated or retired in place, and cannot transfer to another reader",()=>{
+ const start=source.indexOf("  function markPair("),end=source.indexOf("  function channelIdentity(",start);
+ // Baseline lacks the display-only entry point; a no-op models its prior same-reader closure.
+ const mark=start<0?"function markPair(){}":source.slice(start,end);
+ const model=Function("thread",`let active={pairMarker:{thread,identity:""}},writes=[];
+ const identifyContact=label=>writes.push(label);
+ `+mark+`return {markPair,writes,current:()=>active.pairMarker,reset:()=>active=null};`);
+ const thread="pair:a:b",m=model(thread),identity="Conversation "+thread;
+ m.markPair("pair:other:b","Conversation pair:other:b");assert.deepEqual(m.writes,[]);
+ m.markPair(thread,identity);const current=m.current();assert.deepEqual(current,{thread,identity});assert.deepEqual(m.writes,[identity]);
+ m.markPair(thread,identity);assert.equal(m.current(),current);assert.deepEqual(m.writes,[identity]);
+ m.markPair(thread);assert.deepEqual(m.current(),{thread,identity:""});assert.deepEqual(m.writes,[identity,""]);
+ m.reset();m.markPair(thread,identity);assert.deepEqual(m.writes,[identity,""]);
+});

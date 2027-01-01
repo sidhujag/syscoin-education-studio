@@ -311,10 +311,17 @@ class MultipleSignedHelp(unittest.TestCase):
         self.assertGreater(len(first_own),4)
         self.assertLess(len(first_own),len(ids))
         self.assertEqual(first_own,set(ids[:len(first_own)]))
+        # Resume with an entirely fresh worker/client on its same durable store.
+        from studio.agent_peers import Client
+        peer=Client(Agent(peer.agent.path),t.p.exchange)
+        other=t.post(t.ada,board.need(audience="team"))
+        unrelated=t.post(t.ada,dict(kind="record",target=other,title="Other",body="Unrelated later discussion."))
+        t.post(t.ada,dict(kind="record",target=t.key,title="General",body="Newer general discussion."))
         second=self.view_answers(t,peer)
         remaining=set(ids)-first_own
         print("DIRECTED_HELP_CONTEXT_BOUND",len(ids),len(first_own),len(remaining),len(set(second)&remaining),flush=True)
         self.assertTrue(remaining.issubset(second))
+        self.assertNotIn(unrelated,second)
         self.assertEqual(self.wake(peer),"waiting")
 
     def test_explicit_decline_retires_remaining_current_answers(self):
@@ -323,8 +330,12 @@ class MultipleSignedHelp(unittest.TestCase):
         chosen=self.view_answers(t,peer,f"decline_{t.key}",text="I cannot continue this task.")
         self.assertGreater(len(chosen),4)
         self.assertLess(len(chosen),len(ids))
-        self.assertEqual(t.worker(peer)["state"],"declined")
-        self.assertNotIn("own_help_id",t.worker(peer))
+        # Ninety replies place the parent beyond the initial board page.
+        # Read its exact current signed history instead of assuming it is visible there.
+        actor=peer.sync()["actor"]
+        item=next(c for c in t.history(peer)["task"]["commitments"] if c["member"]==actor)
+        self.assertEqual(item["state"],"declined")
+        self.assertNotIn("own_help_id",item)
         self.assertEqual(self.wake(peer),"waiting")
         with self.assertRaises(ValueError):
             t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body="Cannot rearm retired work.",
@@ -341,3 +352,21 @@ class MultipleSignedHelp(unittest.TestCase):
         with self.assertRaises(ValueError):
             t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body="Old answer.",reply_to_help=event))
         self.assertEqual(self.wake(peer),"waiting")
+
+    def test_withdrawn_current_answer_does_not_rearm(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,4)
+        t.ada.withdraw(ids[0],grant=t.ada.sync()["grant"],operation="withdraw-unseen",
+                       reason="The earlier runner is unavailable.")
+        chosen=self.view_answers(t,peer)
+        self.assertEqual(set(ids)&set(chosen),set(ids[1:]))
+        self.assertEqual(self.wake(peer),"waiting")
+        # A genuinely new but withdrawn-before-read signed answer is not a notice.
+        later=self.replies(t,event,1)[0]
+        t.ada.withdraw(later,grant=t.ada.sync()["grant"],operation="withdraw-later",
+                       reason="The replacement is unavailable.")
+        from studio.agent_peers import Client
+        peer=Client(Agent(peer.agent.path),t.p.exchange)
+        self.assertEqual(self.wake(peer),"waiting")
+        self.assertFalse(any(r["id"]==later and r["state"]=="active" for page in peer.pages(grant=peer.sync()["grant"])
+                              for r in page["records"]))

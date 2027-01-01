@@ -9288,3 +9288,70 @@ test("Participant thread · wrapping quote references preserve the channel readi
   }
   await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const driver of ["Space","pointer"])test("Member task sibling refresh holds exact native action "+width+" "+driver,async t=>{
+ const p=await mount(t,width,undefined,{height:760,mouse:driver==="pointer"}),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{
+   const first=fixture.info.tasks[0];
+   fixture.info.tasks=[first,...Array.from({length:23},(_,i)=>({key:"peer:"+(100+i),title:"Fictional sibling "+i,state:"open",workers:["ana"],links:[]}))];
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator('.ph-sidebar [data-anchor="member:ana"]').press("Enter");
+ const pane=side.locator(".ph-content"),row=pane.locator('[data-anchor="task:peer:3"]');
+ await row.waitFor();await row.focus();assert.equal(await pane.locator("button[data-anchor]").count(),24);
+ await pane.evaluate(e=>{window.memberTaskRows=[...e.querySelectorAll("button[data-anchor]")];fixture.calls.length=0;});
+ if(driver==="Space")await p.keyboard.down("Space");
+ else {const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();}
+ await p.evaluate(async()=>{fixture.info.tasks.at(-1).title="Updated fictional sibling";await home.refresh();});
+ const observed=await pane.evaluate(e=>({kept:memberTaskRows.filter(x=>x.isConnected).length,active:memberTaskRows[0]===document.activeElement,changed:!memberTaskRows.at(-1).isConnected,current:e.querySelectorAll("button[data-anchor]").length}));
+ console.log("MEMBER_TASK_SIBLING_HELD",JSON.stringify({width,driver,...observed}));
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ assert.deepEqual(observed,{kept:23,active:true,changed:true,current:24});
+ await side.locator(".ph-title").waitFor({state:"visible",timeout:1000});
+ assert.equal(await side.locator(".ph-title").textContent(),"Check the release notes");
+ assert.equal(await side.locator(".ph-link").getAttribute("data-anchor"),"discussion:1:40");
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const recovery of ["removed","retry"])for(const driver of ["Space","pointer"])
+test("Member task sibling refresh after recovered heading "+width+" "+recovery+" "+driver,async t=>{
+ const p=await mount(t,width,undefined,{height:760,mouse:driver==="pointer"}),side=p.locator(".ph-side");
+ await p.evaluate(async recovery=>{
+   const first=fixture.info.tasks[0];
+   fixture.info.tasks=[first,...Array.from({length:recovery==="removed"?24:23},(_,i)=>({key:"peer:"+(100+i),title:"Fictional sibling "+i,state:"open",workers:["ana"],links:[]}))];
+   await home.refresh();
+ },recovery);
+ await menu(p,width);await p.locator('.ph-sidebar [data-anchor="member:ana"]').press("Enter");
+ const pane=side.locator(".ph-content"),row=pane.locator('[data-anchor="task:peer:3"]'),heading=side.locator(".ph-heading h2");
+ await row.waitFor();
+ if(recovery==="removed"){
+   const retired=pane.locator('[data-anchor="task:peer:123"]');
+   await retired.focus();
+   await p.evaluate(async()=>{fixture.info.tasks.pop();await home.refresh();});
+   assert.equal(await retired.count(),0);
+ }else{
+   await row.focus();
+   const retry=button(p.locator("#participant-home > .ph-notice"),"Try again");
+   await p.evaluate(async()=>{fixture.directoryError=503;await home.refresh();});
+   await retry.waitFor();await retry.focus();
+   await p.evaluate(()=>{delete fixture.directoryError;});
+   await p.keyboard.press("Enter");await retry.waitFor({state:"detached"});
+ }
+ assert.ok(await heading.evaluate(e=>e===document.activeElement&&e.getAttribute("tabindex")==="-1"));
+ const mountedHeading=await heading.elementHandle();
+ await row.focus();await row.evaluate(e=>e.scrollIntoView({block:"nearest",behavior:"instant"}));
+ assert.equal(await pane.locator("button[data-anchor]").count(),24);
+ await pane.evaluate(e=>{window.memberTaskRows=[...e.querySelectorAll("button[data-anchor]")];fixture.calls.length=0;});
+ if(driver==="Space")await p.keyboard.down("Space");
+ else {const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();}
+ await p.evaluate(async()=>{fixture.info.tasks.at(-1).title="Updated fictional sibling";await home.refresh();});
+ const observed=await pane.evaluate(e=>({kept:memberTaskRows.filter(x=>x.isConnected).length,active:memberTaskRows[0]===document.activeElement,changed:!memberTaskRows.at(-1).isConnected,current:e.querySelectorAll("button[data-anchor]").length}));
+ console.log("MEMBER_RECOVERED_HEADING_HELD",JSON.stringify({width,recovery,driver,...observed}));
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ assert.deepEqual(observed,{kept:23,active:true,changed:true,current:24});
+ await side.locator(".ph-title").waitFor({state:"visible",timeout:1000});
+ assert.equal(await side.locator(".ph-title").textContent(),"Check the release notes");
+ assert.equal(await side.locator(".ph-link").getAttribute("data-anchor"),"discussion:1:40");
+ assert.equal(await mountedHeading.evaluate(e=>e.getAttribute("tabindex")),"-1");
+ await noParticipantWrites(p);
+});

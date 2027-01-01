@@ -30,7 +30,7 @@ for(const width of [320,1180])test("Knowledge accepts complete copied citations 
     let timer,composing=false;window.reads=[];window.inputs=[];
     function reset(){clearTimeout(timer);timer=null;}function load(){reads.push(searchText());}
     ${placement}\n${reveal}\n${validation}\n${edit}\nsearch.addEventListener("input",e=>inputs.push(e.isTrusted));`});
-  const field=p.getByRole("searchbox",{name:"Search knowledge",exact:true});
+  const field=p.getByRole("searchbox",{name:"Search by title, topic or author: Knowledge",exact:true});
   const longTitle=String.fromCodePoint(0x20000).repeat(125),citation="knowledge:7 · "+longTitle;
   assert.equal([...citation].length,139);
   const accepted=["knowledge:7 · "+"漢".repeat(125),citation,String.fromCodePoint(0x20000).repeat(240),"\u3000"+"a".repeat(240)+"\u3000"];

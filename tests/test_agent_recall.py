@@ -68,12 +68,12 @@ class Recall(TestCase):
             first,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in first["items"]],[key,*newer[::-1][:5]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),first)
-            self.assertTrue(first["cursor"].startswith("mem6_"))
+            self.assertTrue(first["cursor"].startswith("mem7_"))
             selector["cursor"]=first["cursor"]
             second,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in second["items"]],[newer[0]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),second)
-            for prefix in ("mem3_","mem4_","mem5_"):
+            for prefix in ("mem3_","mem4_","mem5_","mem6_"):
                 with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                     agent_recall.page(db,"IT budget",agent=cold,cursor=prefix+first["cursor"][5:])
 
@@ -166,7 +166,7 @@ class Recall(TestCase):
                     agent_recall.page(db,"Syscoin Core",agent=a,cursor=previous,limit=6)
                 with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                     agent_recall.restore_page(db,a,selector,dict(pin,cursor=previous))
-            self.assertTrue(old["cursor"].startswith("mem6_"))
+            self.assertTrue(old["cursor"].startswith("mem7_"))
             more=agent_recall.page(db,"Syscoin Core",agent=a,cursor=old["cursor"],limit=6)
             self.assertEqual(len(more["items"]),2)
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),old)
@@ -275,7 +275,7 @@ class Recall(TestCase):
                     step,phase,state,reason,result,created) VALUES(?,'Unrelated','Evidence','[]',
                     'private','','{}',1,'done','completed','','',?)""",(key,NOW))
                 db.execute("INSERT INTO originated VALUES(?)",(key,))
-                db.execute("INSERT INTO checkpoints VALUES(?,0,?,?,'{}',?)",(key,phase,agent_store.encode(value),NOW))
+                db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,0,?,?,'{}',?)",(key,phase,agent_store.encode(value),NOW))
             for i in range(6):
                 tool=f"{i+1:032x}"
                 digest=agent_store.digest(["tool",i])
@@ -285,7 +285,7 @@ class Recall(TestCase):
                            (tool,a.actor,f"Compiler fixture {i}"))
                 db.execute("""INSERT INTO agent_tool_versions(tool,version,parent,manifest,digest,origin,
                     created,validation,state) VALUES(?,1,0,'{}',?,'authored',?,'{}','private')""",(tool,digest,NOW))
-                db.execute("INSERT INTO memories VALUES(?,?,'local practice',?)",
+                db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,'local practice',?)",
                            (key,f"Compiler practice note {i}.",NOW))
                 goal(f"practice-learn-{i}","learn",dict(action="author",id=tool,version=1,digest=digest))
             for i in range(6000):
@@ -494,7 +494,7 @@ class Recall(TestCase):
         with self.agent.store(write=True) as db:
             db.execute("CREATE TABLE personal_connections(label,provider,value)")
             db.execute("INSERT INTO personal_connections VALUES('alder','test','Not a memory')")
-            db.executemany("INSERT INTO memories VALUES(?,?,?,?)", (
+            db.executemany("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)", (
                 ("incoming", "Alder peer material", "peer", NOW),
                 ("copied", "Alder claim", "personal-note:3:unverified", NOW),
                 ("reserved", "Alder join1_" + "x"*107, "personal", NOW),
@@ -512,7 +512,8 @@ class Recall(TestCase):
         self.assertEqual(len(page["items"]), 2)
         self.assertFalse({table for table, _ in reads} - {
             "person","memories","goals","originated","selected","checkpoints","agent_tools",
-            "agent_tool_versions","sqlite_master","agent_model_runs","json_each"})
+            "agent_tool_versions","sqlite_master","agent_model_runs","json_each","agent_observation_clock"})
+        self.assertEqual({column for table,column in reads if table=="agent_observation_clock"}, {"generation"})
         # The only virtual-table fields used to expand actual committed local
         # effects from the already permitted own-context JSON.
         self.assertEqual({column.lower() for table,column in reads if table=="json_each"},{"key","value"})
@@ -520,7 +521,7 @@ class Recall(TestCase):
         # Only its identity, ownership/eligibility, text and own-context JSON
         # projection may be read, never grants, cost, diagnostics or receipt data.
         self.assertEqual({column.lower() for table,column in reads if table=="agent_model_runs"}, {
-            "rowid","actor","state","kind","scope","delegate","check_id","plan_digest",
+            "position","actor","state","kind","scope","delegate","check_id","plan_digest",
             "request_id","objective","started","text","proposed"})
         self.assertNotIn(("checkpoints","receipt"), reads)
         self.assertNotIn(("goals","arguments"), reads)
@@ -687,12 +688,12 @@ class Recall(TestCase):
             # original authored lesson may still justify other goals globally.
             sample=dict(db.execute("SELECT * FROM goals WHERE id=?",(reused,)).fetchone())
             fields=list(sample)
-            checkpoints=[tuple(r)[1:] for r in db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step",(reused,))]
+            checkpoints=list(db.execute("SELECT step,phase,value,receipt,recorded FROM checkpoints WHERE goal=? ORDER BY step",(reused,)))
             keys=[f"practice-archive-{i}" for i in range(12000)]
             db.executemany(f"INSERT INTO goals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
                            (tuple(key if field=="id" else sample[field] for field in fields) for key in keys))
             db.executemany("INSERT INTO originated VALUES(?)",((key,) for key in keys))
-            db.executemany("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",((key,*row) for key in keys for row in checkpoints))
+            db.executemany("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",((key,*row) for key in keys for row in checkpoints))
         with a.store() as db:
             actual,large=read(db)
             self.assertEqual(actual,initial)

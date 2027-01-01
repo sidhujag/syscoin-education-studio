@@ -681,7 +681,7 @@ def provide(db, agent, row, evidence, requested, selection):
         raise ValueError("Choose an unanswered local question.")
     if agent_memory.iteration_context(db,row["id"],row["step"],active=row["step"]<config["steps"]) is None:
         raise ValueError("The original question's evidence is no longer current.")
-    db.execute("INSERT INTO memories VALUES(?,?,?,?)",
+    db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)",
                (key,evidence,f"goal-input:{row['id']}:{step}",agent_local.now()))
     if row["step"]>=config["steps"]:
         db.execute("UPDATE goals SET state='held',reason=? WHERE id=?",
@@ -1766,7 +1766,7 @@ class Iterative(agent_local.Personal):
                 value=dict(value,text="")
             reason = value.get("text", "") if state == "help" else ""
             final=value.get("text", "") if state=="completed" and not local_attention else ""
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(usage), agent_local.now()))
             db.execute("UPDATE goals SET phase=?,step=step+1,state=?,reason=?,result=? WHERE id=?",
                        (phase, READY if state == "ready" else state, reason, final, self.goal))

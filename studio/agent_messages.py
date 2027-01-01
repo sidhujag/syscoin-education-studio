@@ -445,7 +445,7 @@ def _answer_correction(schema):
 
 
 def _observation_rows(db,scope,schema,clause,args):
-    sql=f"SELECT event,payload,observed,pending,{_answer_correction(schema)} AS corrected"
+    sql=f"SELECT o.position,event,payload,observed,pending,{_answer_correction(schema)} AS corrected"
     for row in db.execute(sql+clause,args):
         yield row,_observation(db,scope,row["payload"],corrected=row["corrected"])
 
@@ -602,11 +602,18 @@ def _store_observations(db,scope,items,*,replay=False):
         db.execute("""CREATE TABLE arrival_observations(
             workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
             payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,
-            PRIMARY KEY(workspace,reference,member,event))""")
+            position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(workspace,reference,member,event))""")
+        # Signed IDs order equal-time events, even when the inbox does not
+        # yet have their timestamps. An earlier replay sorts just before
+        # its known successor without moving it or any existing cursor.
+        agent_store.install_order(db,"arrival_observations",before="""
+            SELECT position FROM arrival_observations
+            WHERE workspace=NEW.workspace AND reference=NEW.reference AND member=NEW.member
+                AND event>NEW.event ORDER BY event LIMIT 1""")
         db.execute("""CREATE INDEX arrival_observations_pending ON arrival_observations
             (workspace,reference,member,pending,event)""")
         db.execute(f"""CREATE INDEX arrival_observations_recent ON arrival_observations
-            (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),observed,event)
+            (workspace,reference,member,({OBSERVATION_CARD}),({OBSERVATION_TIME}),event)
             WHERE payload IS NOT NULL""")
         # The scheduler reads the oldest bounded body page repeatedly. Index
         # only unprocessed local copies so each approved source can stream it.
@@ -678,7 +685,7 @@ def _store_observations(db,scope,items,*,replay=False):
         known=own or bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_receipts'").fetchone()
             and db.execute("""SELECT 1 FROM arrival_observation_receipts WHERE workspace=? AND reference=?
                 AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
-        db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+        db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                    (*scope,key,agent_store.encode(item),now,int(not known)))
         if item.get("sender")==scope[2] and item.get("reply_to"):
             from . import agent_mail_archive

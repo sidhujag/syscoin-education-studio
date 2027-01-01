@@ -120,7 +120,7 @@ class PersonalStore(TestCase):
             db.execute("SELECT 1")
         with self.assertRaises(sqlite3.IntegrityError), self.slot.transaction(write=True) as db:
             db.execute("UPDATE person SET name='Changed'")
-            db.execute("INSERT INTO checkpoints VALUES('missing',1,'result','{}','',1)")
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES('missing',1,'result','{}','',1)")
         with self.worker().transaction() as db:
             self.assertEqual(db.execute("SELECT name FROM person").fetchone()[0], "Robin")
 

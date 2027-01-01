@@ -130,6 +130,8 @@ class DenseContext(TestCase):
             self.assertEqual(sum(bool(r["body"].get("withheld")) for r in page),12)
             self.assertEqual(sum(bool(r["body"].get("superseded")) for r in page),12)
             meet,=attention.observations(db,self.agent,["meet_calls"])
+            self.assertNotIn("position",attention.pin_item(meet))
+            self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(meet)),meet)
             # A full chat page still leaves older history uncertain. Only
             # the eligible Meet observation can supply evidence or a pin.
             self.assertEqual(agent_context.recent(db,self.agent,sources),([meet],True))

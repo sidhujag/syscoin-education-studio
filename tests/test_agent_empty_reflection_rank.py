@@ -68,7 +68,7 @@ class EmptyReflectionRank(TestCase):
             # producer, nor can a different actor's same request retire ours.
             for key,body in ((active,"Review the current evidence."),(retired,"Review the withdrawn evidence.")):
                 tags=agent_store.encode(sorted(agent_memory._terms("review "+body)))
-                db.execute("""INSERT INTO agent_insights
+                db.execute("""INSERT INTO agent_insights(id,scope,topic,insight,summary,importance,created,last_used,uses,stage,origins,parents,terms,prior,revised)
                     VALUES(?, 'personal','review',?,'',1,100,100,0,0,'{}','[]',?,'',0)""",(key,body,tags))
         with self.agent.store() as db:
             for mode in ("review","profile"):
@@ -90,7 +90,7 @@ class EmptyReflectionRank(TestCase):
                 topic=f"Review materials {i}"
                 body=f"Review equipment records for fictional item {i}."
                 tags=agent_store.encode(sorted(agent_memory._terms(topic+" "+body)))
-                db.execute("""INSERT INTO agent_insights
+                db.execute("""INSERT INTO agent_insights(id,scope,topic,insight,summary,importance,created,last_used,uses,stage,origins,parents,terms,prior,revised)
                     VALUES(?, 'personal',?,?,'',1,100,100,0,0,'{}','[]',?,'',0)""",(key,topic,body,tags))
             db.execute("ANALYZE")
         expected=list(reversed(active))

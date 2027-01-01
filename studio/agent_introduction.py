@@ -101,7 +101,7 @@ def _placed(child, seat, choice, guard):
                 core = []
                 if note:
                     core.append(digest(["introduction", seat]))
-                    db.execute("INSERT INTO memories VALUES(?,?,?,?)",
+                    db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)",
                                (core[0], note, "personal", agent_local.now()))
                 agent_memory.configure(db, enabled=True, profile=profile, core=core)
     return "placed"

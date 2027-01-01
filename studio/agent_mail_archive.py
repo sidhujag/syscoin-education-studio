@@ -51,7 +51,16 @@ def reply_words(db, agent, link):
     return words,not attention.stale(body)
 
 
-def _finish_words(db, scope, reply, text, proposal):
+def _adopt_position(db, scope, reply, position):
+    """An exact alias inherits its original order, bounded by known signed neighbours."""
+    db.execute("""UPDATE arrival_observations SET position=min(position, max(?, coalesce((
+        SELECT position FROM arrival_observations WHERE workspace=? AND reference=? AND member=?
+        AND event<? ORDER BY event DESC LIMIT 1),0)))
+        WHERE workspace=? AND reference=? AND member=? AND event=? AND payload IS NOT NULL AND position>?""",
+        (position,*scope,reply,*scope,reply,position))
+
+
+def _finish_words(db, scope, reply, text, proposal, position):
     """Remove the paid body only when the same actual words already exist locally."""
     from . import agent_recall
     link=proposal.get("own_reply",{})
@@ -65,6 +74,7 @@ def _finish_words(db, scope, reply, text, proposal):
         proposal["own_retired"]=1
         return "",proposal
     if words is not None:
+        _adopt_position(db,scope,reply,position)
         # Stale signed words stay historical through the alias's own
         # source check. Only explicit local forgetting retires the graph;
         # an independently valid reflection need not be stale itself.
@@ -91,7 +101,7 @@ def settle_words(db, scope, item, *, checksum=None):
     keys=(*requests(stamp),*agent_outcomes.mail_children(db,actor,stamp))
     link=attention.qualify("studio_chat",item["id"],scope,{})
     bound=False
-    for row in db.execute("""SELECT request_id,text,proposed FROM agent_model_runs WHERE actor=? AND text!=''
+    for row in db.execute("""SELECT request_id,text,proposed,position FROM agent_model_runs WHERE actor=? AND text!=''
         AND request_id IN (SELECT value FROM json_each(?))
         AND (json_extract(proposed,'$.own_reply.id')=? OR json_extract(proposed,'$.own_reply.checksum')=?)""",
         (actor,encode(keys),link,original_checksum)):
@@ -106,7 +116,9 @@ def settle_words(db, scope, item, *, checksum=None):
         # transport settlement. Keep the exact pending outbound body until
         # its original acknowledgement; normal recall already deduplicates.
         if reply is not None:
-            text,proposal=_finish_words(db,scope,item["id"],text,proposal)
+            text,proposal=_finish_words(db,scope,item["id"],text,proposal,row["position"])
+        else:
+            _adopt_position(db,scope,item["id"],row["position"])
         db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",
                    (text,encode(proposal),actor,row["request_id"]))
     return link if bound else None
@@ -145,7 +157,7 @@ def compact(db, reference, event, reply, source, checksum):
         closed = db.execute("""DELETE FROM arrival_app_runs
             WHERE request IN (SELECT value FROM json_each(?)) RETURNING outcome""", (encode(keys),)).fetchall()
         status_only = any(code not in ("", "on", "off", "ack") for code, in closed)
-    rows = db.execute("""SELECT request_id,text,proposed FROM agent_model_runs
+    rows = db.execute("""SELECT request_id,text,proposed,position FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
           AND state='completed' AND ended IS NOT NULL AND (text!='' OR CASE WHEN json_valid(proposed)
               THEN json_type(proposed,'$.action') IS NOT NULL OR json_type(proposed,'$.lookup') IS NOT NULL
@@ -161,9 +173,9 @@ def compact(db, reference, event, reply, source, checksum):
               AND ((event=0 AND checksum IN ('',?)) OR (event=? AND checksum=''))
               AND request NOT IN (SELECT value FROM agent_pending_insights p, json_each(p.data,'$.related_context')
                   WHERE p.request=? AND p.event=? AND p.checksum=?)""",
-                   (encode([request for request, _, _ in rows]), checksum, event,
+                   (encode([row["request_id"] for row in rows]), checksum, event,
                     "mail-choose:" + stamp, event, checksum))
-    for request, text, proposed in rows:
+    for request, text, proposed, position in rows:
         proposal = json.loads(proposed) if proposed else None
         if proposal and proposal.get("mail_compacted") is True:
             continue  # The exact original archive can be reconciled again.
@@ -186,7 +198,7 @@ def compact(db, reference, event, reply, source, checksum):
             saved["mail_compacted"]=True
             if linked:
                 saved["own_reply"]=dict(id=canonical,stamp=alias["stamp"])
-                text,saved=_finish_words(db,scope,reply,text,saved)
+                text,saved=_finish_words(db,scope,reply,text,saved,position)
             receipt=encode(saved)
         if proposal and ("own_effects" in proposal or "own_requests" in proposal):
             saved=json.loads(receipt or "{}")

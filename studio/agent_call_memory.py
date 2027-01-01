@@ -3,9 +3,10 @@
 Not Studio dialogue, transferable memory, a tool result or a new model
 request. Preserve provider event IDs and distinguish unconfirmed speech drafts.
 """
+from dataclasses import dataclass
 import json
 from . import client_dialogue, client_live
-from .agent_store import digest, encode, text
+from .agent_store import digest, encode, text, install_order
 
 _CHANNELS = ("Studio call", "Meet")
 RECALL_UNAVAILABLE = "Local memory authority changed before delivery."
@@ -28,6 +29,13 @@ _ROLES = {
     OUTPUT_PROVIDER: "draft_provider",
     OUTPUT_INTERRUPTED: "draft_interrupted",
 }
+
+
+@dataclass
+class Capture:
+    """Local admission metadata. Never supplied by the transcript sender."""
+    observed: int
+    position: int = 0
 
 
 def scope(record):
@@ -82,12 +90,19 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
     db.execute("""CREATE TABLE IF NOT EXISTS agent_private_captions(
         ticket TEXT NOT NULL, event TEXT NOT NULL, scope TEXT NOT NULL, role TEXT NOT NULL,
         start INTEGER NOT NULL, end INTEGER NOT NULL, observed INTEGER NOT NULL, body TEXT NOT NULL,
-        PRIMARY KEY(ticket,event))""")
+        position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(ticket,event))""")
+    install_order(db,"agent_private_captions",condition="WHEN NEW.position=0")
+    # Pending intake breaks time ties by native row ID. Recall uses admission order.
     db.execute("CREATE INDEX IF NOT EXISTS agent_caption_scope_time ON agent_private_captions(scope,observed)")
-    if observed_times is not None and (not admitted or len(observed_times)!=len(events)
-            or any(type(t) is not int or t<0 for t in observed_times)):
+    db.execute("CREATE INDEX IF NOT EXISTS agent_caption_recent ON agent_private_captions(scope,observed,position)")
+    if observed_times is not None and (not admitted or len(observed_times)!=len(events)):
         raise ValueError("Check the original local capture times.")
     for event,observed in zip(events,observed_times if observed_times is not None else [now]*len(events)):
+        position=0
+        if isinstance(observed,Capture):
+            position,observed=observed.position,observed.observed
+        if type(observed) is not int or observed<0 or type(position) is not int or position<0:
+            raise ValueError("Check the original local capture times.")
         kind=event.get("type")
         forwarded=kind==MEET_TEXT and channel=="Meet"
         if not (kind in _ROLES or forwarded) or set(event)!={"type","event_id","start_ms","end_ms","delta"}:
@@ -134,8 +149,8 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             if kind not in (INPUT_COMPLETE,INPUT_PARTIAL) and prior["stamp"] not in stamps:
                 raise ValueError("The original local call observation changed.")
             continue  # An exact late caption cannot resurrect discarded text.
-        db.execute("INSERT OR IGNORE INTO agent_private_captions VALUES(?,?,?,?,?,?,?,?)",
-                   (record["ticket"],event_id,*values[:4],observed,body))
+        db.execute("INSERT OR IGNORE INTO agent_private_captions(ticket,event,scope,role,start,end,observed,body,position) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (record["ticket"],event_id,*values[:4],observed,body,position))
         old=db.execute("""SELECT scope,role,start,end,body FROM agent_private_captions
                        WHERE ticket=? AND event=?""",(record["ticket"],event_id)).fetchone()
         if tuple(old)!=values:
@@ -230,15 +245,19 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
     if key is not None:
         conditions+=" AND o.rowid=?"
         args.append(key)
-    where=(" FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"+join+
+    # Drive ordered streams from the captions even after ANALYZE sees very few calls.
+    ordered=recent or pending_only and all_pending and not (count_only or exists_only)
+    link="CROSS JOIN" if ordered else "JOIN"
+    where=(f" FROM agent_private_captions o {link} agent_live_calls c ON c.ticket=o.ticket"+join+
         " WHERE c.channel=? AND o.scope=? AND o.body!='' AND c.session IS NOT NULL AND c.session!=''"+
         conditions+_receipt_filter(db))
     if exists_only:
         return bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
     if count_only:
         return db.execute("SELECT count(*)"+where,args).fetchone()[0]
+    tie="o.rowid" if pending_only else "o.position"
     return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+where+
-            (" ORDER BY o.observed DESC,o.rowid DESC LIMIT ?" if recent else
+            (f" ORDER BY o.observed DESC,{tie} DESC LIMIT ?" if recent else
              " ORDER BY o.observed,o.rowid" if pending_only and all_pending else
              " ORDER BY o.rowid"+(" LIMIT 257" if pending_only and key is None else "")),
             (*args,recent) if recent else args)
@@ -260,7 +279,7 @@ def pending(db,agent,channel):
 def observation(db,agent,channel,key):
     row=next(iter(_select(db,agent,channel,key=key)),None)
     if row:
-        return dict(payload=encode(_original(row)),pending=row["retained"] is None)
+        return dict(payload=encode(_original(row)),pending=row["retained"] is None,position=row["position"])
 
 
 def consider(db,agent,channel,key,retain,*,discard_retained=False):

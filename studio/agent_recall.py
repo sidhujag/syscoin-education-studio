@@ -11,7 +11,7 @@ from . import agent_store, client_terms
 
 _BUDGET = 9000
 _FIELD = 1000
-_RANKING = 6
+_RANKING = 7
 # Authored response types that the decision drivers return without a completed answer.
 _WORK_RESPONSE_TYPES = {
     "clarify": ("clarification", "Own clarification"),
@@ -494,7 +494,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         # An assigned update may take its wording from the original proposal.
         reserved="g.id IN (SELECT goal FROM reserved_goals)" if agent_store._reservations(db) else "0"
         search=f",g.objective,{reserved} AS reserved"
-    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice{search}
+    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.position,p.value AS choice{search}
         FROM {source} CROSS JOIN goals g ON g.id=c.goal
         LEFT JOIN checkpoints p ON c.phase IN ('iterate_tool','tool','failed') AND p.goal=c.goal AND p.step=c.step-1 AND p.phase IN ('iterate','plan','decision')
         WHERE (c.step<g.step OR (c.phase='failed' AND c.step=g.step AND g.phase='tool')) AND typeof(c.recorded)='integer' AND (
@@ -582,7 +582,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                         card=json.loads(work["brief"])
                         source_meta=dict(direction="outgoing" if status=="confirmed" else "local_intent",source_status=status,target=card["id"],
                             **({"source_audience":card["audience"]} if "audience" in card else {}))
-                    yield key,"work",row["recorded"],row["rowid"],(work["objective"],private or "",result),dict(
+                    yield key,"work",row["recorded"],row["position"],(work["objective"],private or "",result),dict(
                         audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step,**source_meta)
                 continue
             if row["phase"]=="iterate_tool" and "studio" in usage:
@@ -604,7 +604,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                 result=agent_store.encode(visible["result"])
                 name="Studio "+record["kind"]
                 if _safe(key,work["objective"],name,result):
-                    yield key,"work",row["recorded"],row["rowid"],(work["objective"],name,result),dict(
+                    yield key,"work",row["recorded"],row["position"],(work["objective"],name,result),dict(
                         audience="agent_private",tool=name,who=name,origin="internal",source_kind="tool_result",
                         goal=goal,step=step,ok=actual["ok"])
                 continue
@@ -630,7 +630,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             result=receipt["value"] if receipt["ok"] else receipt["error"]
             fields=_tool_fields(work["objective"],tool["name"],result)
             if _safe(key,*fields):
-                yield key,"work",row["recorded"],row["rowid"],fields,dict(
+                yield key,"work",row["recorded"],row["position"],fields,dict(
                     audience="agent_private",tool=tool["name"],who=tool["name"],origin="internal",source_kind="tool_result",
                     goal=goal,step=step,ok=receipt["ok"])
         except (ValueError,KeyError,TypeError,IndexError):
@@ -667,11 +667,11 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
         args.append(agent_store.encode(keys))
     # Expose only the committed own text and its original private source
     # references, not the operation's arguments or other inference metadata.
-    sql=("SELECT rowid,request_id,objective,started,text,"
+    sql=("SELECT position,request_id,objective,started,text,"
          "json_extract(proposed,'$.own_context') AS source,json_extract(proposed,'$.own_reply') AS reply "
          "FROM agent_model_runs WHERE "+where)
     if recent is not None:
-        sql+=" ORDER BY started DESC,rowid DESC"
+        sql+=" ORDER BY started DESC,position DESC"
     count=0
     for row in db.execute(sql,args):
         source=json.loads(row["source"])
@@ -685,7 +685,7 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
                 text=words[0]
         if not text or not _safe(row["request_id"],row["objective"],text) or not agent_memory._valid(db,leaves,memo):
             continue
-        yield ("model:"+row["request_id"],"work",row["started"],row["rowid"],
+        yield ("model:"+row["request_id"],"work",row["started"],row["position"],
                (row["objective"],"",text),dict(audience="agent_private",source_kind="authored_text"))
         count+=1
         if recent is not None and count>=recent:
@@ -697,6 +697,14 @@ def effect_observation_key(ident):
         request,sep,index=ident.removeprefix("effect:").rpartition(":")
         if sep and model_observation_key("model:"+request) and re.fullmatch(r"0|[1-9][0-9]{0,9}",index):
             return request,int(index)
+
+
+def _order_key(key):
+    # A single receipt can settle many results in one second. Sort its
+    # decimal ordinal at the full accepted width, keeping public IDs intact.
+    if effect:=effect_observation_key(key):
+        return f"effect:{effect[0]}:{effect[1]:010d}"
+    return key
 
 
 def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
@@ -720,13 +728,13 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
         args.append(agent_store.encode(sorted(keys)))
     # Native requests keep stable ordinals while a staged edit is pending.
     # A live session instead records each committed call, including repeats.
-    sql="""SELECT r.rowid,r.request_id,j.key AS ordinal,j.value AS effect,
+    sql="""SELECT json_extract(j.value,'$.position') AS position,r.request_id,j.key AS ordinal,j.value AS effect,
            CASE WHEN json_type(r.proposed,'$.own_requests')='array' THEN r.proposed END AS receipt
            FROM agent_model_runs r JOIN json_each(r.proposed,
              CASE WHEN json_type(r.proposed,'$.own_requests')='array' THEN '$.own_requests' ELSE '$.own_effects' END) j
            WHERE """+where
     if recent is not None:
-        sql+=" ORDER BY json_extract(j.value,'$.at') DESC,r.rowid DESC,j.key DESC"
+        sql+=" ORDER BY json_extract(j.value,'$.at') DESC,position DESC"
     count=0
     for row in db.execute(sql,args):
         ident=f'effect:{row["request_id"]}:{row["ordinal"]}'
@@ -751,7 +759,7 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
         origins={k:v for k,v in item["origins"].items() if k not in ("parents","recent")}
         if not _safe(row["request_id"],item["name"],result) or not agent_memory._valid(db,origins,memo):
             continue
-        yield ident,"work",item["at"],row["rowid"],(item["source"],item["name"],result),dict(
+        yield ident,"work",item["at"],row["position"],(item["source"],item["name"],result),dict(
             audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",
             ok=ok,source_context=item["source"])
         count+=1
@@ -829,7 +837,7 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
                if native is None else
                f"NOT EXISTS (SELECT 1 FROM selected s WHERE s.kind='memory' AND s.ref=m.id AND {withdrawn})")
     for order, key, text, origin, at in db.execute("""
-            SELECT rowid,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
+            SELECT position,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
         if not _safe(key, text):
             continue
         record=_note_source(key,text,origin,at,order)
@@ -850,7 +858,7 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
     if include_observations:
         ids=[] if only is None else sorted(key for key in only if key.partition(":")[0] in attention.SOURCES)
         items=(attention.iter_observations(db,agent,list(attention.SOURCES),retained=None) if only is None
-               else attention.open_ids(db,agent,ids) if ids else ())
+               else attention.open_ids(db,agent,ids,with_position=True) if ids else ())
         for item in items:
             body=item["body"]
             if not (line:=observation_text(item)):
@@ -861,7 +869,7 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
             meta=dict(pending=item["pending"],audience=body.get("audience","private"),**observation_identity(body))
             meta.update(observation_flow(body))
             meta.update({k:body[k] for k in ("claimed_sender","superseded","superseded_sources") if k in body})
-            yield item["id"],item["source"],at,item["source_id"],(line,),meta
+            yield item["id"],item["source"],at,item["position"],(line,),meta
 
     # A reflection is a fallible interpretation, not a replay of the original.
     # Owner-response-specific memories stay in their own revalidated live
@@ -872,11 +880,11 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
         # Preserve an explicit memo only for an exact nested source lookup.
         ids=[] if only is None else sorted(key.removeprefix("reflection:") for key in only if key.startswith("reflection:"))
         where="" if only is None else " AND id IN (SELECT value FROM json_each(?))"
-        for row in db.execute("SELECT rowid,* FROM agent_insights WHERE scope='personal'"+where,
+        for row in db.execute("SELECT * FROM agent_insights WHERE scope='personal'"+where,
                               () if only is None else (agent_store.encode(ids),)):
             if record:=agent_memory._reflection_record(db,row,views,memo):
                 id,source,at,line=(record.pop(k) for k in ("id","source","at","text"))
-                yield id,source,at,row["rowid"],(line,),record
+                yield id,source,at,row["position"],(line,),record
 
     yield from _work_observations(db,agent,only=only,memo=memo,terms=terms)
     yield from _model_observations(db,agent,only=only,memo=memo)
@@ -902,7 +910,7 @@ def _sources(db, agent=None, *, terms=(), include_observations=True, include_ref
                  CROSS JOIN goals g ON g.rowid=ranked.gid
                  CROSS JOIN checkpoints c ON c.rowid=ranked.cid"""
     for order, key, question, brief, result, inputs, phase, at, assigned, bound in db.execute(f"""
-            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment},{context}
+            SELECT c.position,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment},{context}
             {work}""",
             () if native is None else (agent_store.encode(native),)):
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
@@ -1373,7 +1381,7 @@ def work_text(fields, meta):
     return result
 
 
-def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclude=()):
+def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclude=(),positions=None):
     """Return readable work. Keep only IDs and stamps for any skipped previews."""
     from . import agent_history
     db=_recall_read(db)
@@ -1416,9 +1424,11 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
             if settled:=effect_order.get(request):
                 rank=(*min((at,order),settled),False)
         found.append((rank, record, pin))
-    found.sort(key=lambda item: (*item[0],item[1]["id"]),reverse=True)
+    found.sort(key=lambda item: (*item[0],_order_key(item[1]["id"])),reverse=True)
     if skipped is not None:
         skipped.update((record["id"],pin) for _,record,pin in found[limit:])
+    if positions is not None:
+        positions.update((record["id"],rank[1]) for rank,record,_ in found[:limit])
     return [(record, pin) for _, record, pin in found[:limit]]
 
 
@@ -1779,7 +1789,9 @@ def decode_page_pin(value):
 
 
 def _history_binding(db, query, exclude):
-    identity,actor=db.execute("SELECT identity,actor FROM person").fetchone()
+    # Pausing keeps local positions. A portable restore builds a new ordering clock.
+    identity,actor,generation=db.execute(
+        "SELECT identity,actor,generation FROM person CROSS JOIN agent_observation_clock").fetchone()
     seat=agent_store.placement(db)
     # The cursor is not authority. Refuse a page chain across changed
     # placement or mailbox generation, and recheck every source on each read.
@@ -1790,7 +1802,7 @@ def _history_binding(db, query, exclude):
             mail=agent_mailbox._policy(db).get("permission")
         except ValueError:
             pass
-    return agent_store.digest([identity,actor,list(seat) if seat else None,mail,query.strip(),exclude])
+    return agent_store.digest([identity,actor,generation,list(seat) if seat else None,mail,query.strip(),exclude])
 
 
 def _cursor(binding,rank):
@@ -1807,8 +1819,8 @@ def _before(binding,cursor):
         raw=cursor[5:]
         saved,rank=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
         if (saved!=binding or not isinstance(rank,list) or len(rank)!=6
-                or any(type(rank[i]) is not int or rank[i]<0 for i in (0,3))
-                or type(rank[1]) is not int or type(rank[2]) is not bool
+                or any(type(rank[i]) is not int or rank[i]<0 for i in (0,2,3))
+                or type(rank[1]) is not int
                 or not all(type(rank[i]) is str and 0<len(rank[i])<=128 for i in (4,5))
                 or _cursor(binding,rank)!=cursor):
             raise ValueError
@@ -1849,9 +1861,9 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None,c
             score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
         if not any(parts) or query and not score:
             return ()
-        # Rows from different tables have unrelated row numbers. At equal
-        # relevance and time, prefer a direct note to a prior answer.
-        rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
+        # After relevance and time use the source's committed local slot.
+        event=int(key.split(":",2)[1]) if source in ("studio_chat","studio_callbacks") else 0
+        rank = score-int(bool(query and fallback)), at, order, event, _order_key(key), source
         if before is not None and rank>=before or len(candidates)==capacity and rank<=candidates[0][0]:
             return None
         return rank, key, source, parts, parts != fields, meta

@@ -318,6 +318,36 @@ class Reminders(TestCase):
                     self.assertFalse(self.pending())
         self.assertEqual(self.provider.call_count,5)
 
+    def test_rejected_edit_follows_the_intervening_note_after_restart(self):
+        from studio import agent_iterative, agent_notepad, agent_recall
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        note=dict(id="edit",name="write_notepad",arguments=dict(text="Original draft."))
+        self.provider.return_value=agent_models.NativeTurn("Checking.",note),(30,8)
+        for delay in (0,2):
+            with self.subTest(delay=delay),patch.object(agent_local,"now",return_value=now) as clock:
+                goal=self.a.goal("Review the draft")
+                self.provider.reset_mock()
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                    with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                        self.a.run(goal=goal,steps=1)
+                clock.return_value=now+delay
+                correction=f"Revised draft {delay}."
+                with self.a.store(write=True) as db:
+                    agent_notepad.write(db,self.a.actor,dict(text=correction),now=clock.return_value)
+                cold=Agent(self.path)
+                self.assertEqual(cold.run(goal=goal,steps=1)["state"],"ready")
+                self.provider.assert_called_once()
+                with cold.store() as db:
+                    rows=agent_recall.page(db,"",limit=20,agent=cold,current_work=True)["items"]
+                ident="effect:"+agent_local.decision_key(self.a.identity,goal,0)+":0"
+                current,=[row for row in rows if row["id"]==agent_notepad.ID]
+                rejected,=[row for row in rows if row["id"]==ident]
+                self.assertEqual((current["text"],rejected["ok"]),(correction,False))
+                self.assertEqual((current["at"],rejected["at"]),(now+delay,now+delay))
+                self.assertLess(rows.index(rejected),rows.index(current))  # Newest first.
+
     def test_tool_only_work_answers_from_settled_results_after_restart(self):
         from studio import agent_inference, agent_iterative
         self.approve()
@@ -853,6 +883,112 @@ class Reminders(TestCase):
             self.provider.side_effect=later
             self.assertEqual(cold.run(goal=goal)["state"],"completed")
         self.assertEqual(self.provider.call_count,3)
+
+    def test_live_receipt_opened_before_work_sees_its_later_cancellation_in_order(self):
+        from types import SimpleNamespace
+        from studio import agent_context, agent_recall
+        from studio.agent_live import Grant
+
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        request="live:overlapping-work"
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            tools=agent_reminders.contract(db,self.a.actor,now,include_cancel=True)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(self.a.actor,request,now))
+        grant=SimpleNamespace(_agent=self.a,_reminder_generation=generation,_reminder_tools=tools,
+            ticket="synthetic-session",context="meet",current=lambda db=None:True,
+            observer_current=lambda:True,_cfg=None,_anam=None)
+        receipt=dict(request=request,state="open",session="active")
+        with (patch.object(agent_local,"now",return_value=now),
+              patch("studio.agent_live.time.time",return_value=now),
+              patch("studio.agent_live._row",return_value=receipt),
+              patch("studio.agent_live._private_keys",return_value=())):
+            goal=self.a.goal("Review supplies")
+            self.local_then_answer(self.call(now+60,"Review inventory"),"Done.")
+            self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+            timer,=self.pending()
+            args=json.dumps(dict(id=timer["id"]))
+            canceled=Grant.local_reminder(grant,"cancel_reminder","cancel",args)["result"]
+            self.assertEqual(canceled["canceled"],timer["id"])
+            self.assertIn("error",Grant.local_reminder(grant,"cancel_reminder","again",args)["result"])
+            self.assertFalse(self.pending())
+        expected=[("cancel_reminder",False),("cancel_reminder",True),("schedule_reminder",True)]
+        cold=Agent(self.path)
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,("work",))
+            with self.subTest(kind="recent"):
+                self.assertEqual([(r["body"]["tool"],r["body"]["ok"]) for r in rows if "tool" in r["body"]],expected)
+            for query in ("","inventory"):
+                with self.subTest(kind="paged",query=query):
+                    actual=[]
+                    cursor=""
+                    for _ in range(8):
+                        page=agent_recall.page(db,query,agent=cold,current_work=True,limit=1,cursor=cursor)
+                        actual.extend((r["tool"],r["ok"]) for r in page["items"] if "tool" in r)
+                        cursor=page.get("cursor","")
+                        if not cursor:
+                            break
+                    self.assertFalse(cursor)
+                    self.assertEqual(actual,expected[1:] if query else expected)
+
+    def test_same_second_live_results_keep_receipt_order_across_decimal_boundaries(self):
+        from types import SimpleNamespace
+        from studio import agent_context, agent_recall
+        from studio.agent_live import Grant
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        request="live:ordered-outcomes"
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            tools=agent_reminders.contract(db,self.a.actor,now,include_cancel=True)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(self.a.actor,request,now))
+        grant=SimpleNamespace(_agent=self.a,_reminder_generation=generation,_reminder_tools=tools,
+            ticket="synthetic-session",context="meet",current=lambda db=None:True,
+            observer_current=lambda:True,_cfg=None,_anam=None)
+        receipt=dict(request=request,state="open",session="active")
+        expected=[]
+        def invoke(name,args,ok):
+            index=len(expected)
+            result=Grant.local_reminder(grant,name,f"call-{index}",json.dumps(args))["result"]
+            self.assertEqual("error" not in result,ok)
+            expected.append((f"effect:{request}:{index}",name,ok))
+            return result
+        with (patch("studio.agent_live.time.time",return_value=now),
+              patch("studio.agent_live._row",return_value=receipt),
+              patch("studio.agent_live._private_keys",return_value=())):
+            for boundary in (10,20):
+                while len(expected)<boundary-1:
+                    invoke("schedule_reminder",dict(at=now-1,reason="Expired check"),False)
+                timer=invoke("schedule_reminder",dict(at=now+60,reason="Check inventory"),True)
+                invoke("cancel_reminder",dict(id=timer["id"]),True)
+                invoke("cancel_reminder",dict(id=timer["id"]),False)
+                self.assertFalse(self.pending())
+                cold=Agent(self.path)
+                with cold.store() as db, self.subTest(boundary=boundary):
+                    rows,omitted=agent_context.recent(db,cold,("work",))
+                    self.assertTrue(omitted)
+                    self.assertEqual([(r["id"],r["body"]["tool"],r["body"]["ok"]) for r in rows],
+                                     list(reversed(expected[-4:])))
+                    full=agent_recall.recent_work(db,cold,limit=len(expected),authored=True)
+                    self.assertEqual([r["id"] for r,_ in full],[key for key,_,_ in reversed(expected)])
+                    for query in ("","inventory"):
+                        ids=[key for key,_,ok in reversed(expected) if not query or ok]
+                        actual=[]
+                        selector=dict(query=query,cursor="",open=[])
+                        for _ in ids:
+                            page,pin=agent_recall.capture_page(db,cold,selector)
+                            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),page)
+                            actual.extend(r["id"] for r in page["items"])
+                            if not page.get("cursor"):
+                                break
+                            selector["cursor"]=page["cursor"]
+                        self.assertEqual(actual,ids)
+        self.assertEqual(self.provider.call_count,0)
 
     def test_many_actual_local_effects_share_one_session_without_truncating_or_rearming(self):
         from studio import agent_inference, agent_local_effects, agent_recall

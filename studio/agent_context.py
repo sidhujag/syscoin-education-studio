@@ -204,13 +204,13 @@ def open_ids(db,agent,approved,ids):
     return rows
 
 
-def _personal(db,agent,approved,exclude,origins,skipped):
+def _personal(db,agent,approved,exclude,origins,skipped,positions=None):
     if not any(kind in approved for kind in PRIVATE):
         return
     from . import agent_memory, agent_recall
     db=agent_recall._recall_read(db)
     if "work" in approved:
-        for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped,exclude=exclude):
+        for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped,exclude=exclude,positions=positions):
             key=record["id"]
             if key not in exclude:
                 pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
@@ -231,6 +231,8 @@ def _personal(db,agent,approved,exclude,origins,skipped):
                             provenance=view["provenance"])
                 if "recalled_provenance" in view:
                     record["recalled_provenance"]=view["recalled_provenance"]
+                if positions is not None:
+                    positions[key]=card["position"]
                 yield record,pin
 
 
@@ -423,9 +425,10 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     excluded=set(prompt_ids).union(exclude or ())
     # Private adapters already return newest first within each source.
     # Preserve their order on same-second ties without ordering opaque IDs.
-    for index,(record,pin) in enumerate(_personal(db,agent,approved,excluded,origins,skipped)):
+    positions={}
+    for index,(record,pin) in enumerate(_personal(db,agent,approved,excluded,origins,skipped,positions)):
         rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],local_order=-index,
-                         observed=record["at"],body=record,body_stamp=pin))
+                         position=positions.get(record["id"],0),observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
     # observations even when none of its rows can enter the current prompt.
     counts=Counter(item["source"] for item in rows)

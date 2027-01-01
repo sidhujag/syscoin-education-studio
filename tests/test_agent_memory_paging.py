@@ -93,7 +93,7 @@ class Paging(TestCase):
         # already admitted call, no external data or provider usage.
         with fixture.agent.store(write=True) as db:
             scope,=db.execute("SELECT scope FROM agent_private_captions WHERE ticket=?",(call.ticket,)).fetchone()
-            db.executemany("INSERT INTO agent_private_captions VALUES(?,?,?,?,?,?,?,?)",(
+            db.executemany("INSERT INTO agent_private_captions(ticket,event,scope,role,start,end,observed,body) VALUES(?,?,?,?,?,?,?,?)",(
                 (call.ticket,f"benchmark-{i}",scope,"user",i,i+1,1800000100+i,
                  f"Benchmark local report {i}.") for i in range(10000)))
         selector=dict(query="Benchmark",cursor="",open=[])
@@ -736,6 +736,28 @@ class IterativePageRecoveryCases:
         self.assertFalse(self.cold().reflections("Fiber"))
         self.assertEqual(self.cold().reflections("Aspen")[0]["id"],independent["id"])
 
+    def test_pause_keeps_selected_history_and_finished_answer(self):
+        note = self.a.remember("Cypress private reference.")
+        for selector in (dict(query="", cursor="", open=[note]), dict(query="Cypress", cursor="", open=[])):
+            with self.subTest(selector=selector):
+                self.model.reset_mock(side_effect=True)
+                goal = self.choose_page(selector)
+
+                def pause(*args, **kwargs):
+                    self.assertIn("Cypress private reference.", args[1])
+                    self.cold().pause()
+                    return self.choice("answer", "I found the reference.")
+
+                self.model.side_effect = pause
+                self.assertEqual(self.cold().run(goal=goal, steps=1)["state"], "interrupted")
+                receipt = self.receipt(goal)
+                self.cold().resume()
+                for _ in range(2):
+                    result = self.cold().run(goal=goal, steps=1)
+                    self.assertEqual((result["state"], result["text"]), ("completed", "I found the reference."))
+                self.assertEqual(self.receipt(goal), receipt)
+                self.assertEqual(self.model.call_count, 2)
+
     def test_terminal_lookup_recovery_uses_original_page_after_history_growth(self):
         for i in range(8):
             self.a.remember(f"Cypress private reference {i}.")
@@ -797,7 +819,7 @@ class IterativePageRecoveryCases:
                 self.cold().run(goal=goal)
             receipt=None
         pin=self.offer(goal)["history_page"]
-        self.assertEqual(pin["ranking"],6)
+        self.assertEqual(pin["ranking"],7)
         self.assertIn("view",pin)
         self.assertEqual(pin["linked"],[])
         self.assertEqual(self.receipt(goal),receipt)

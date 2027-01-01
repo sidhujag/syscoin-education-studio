@@ -35,8 +35,10 @@ def _epoch(db):
     return row["epoch"]
 
 
-_OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
-                      "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at'))","id")
+# A bounded read must select the same prefix as its caller's full ordering.
+_MAIL_TIME = "json_extract(payload,'$.at')"
+_PENDING_ORDER = (_MAIL_TIME,f"coalesce(json_extract(payload,'$.observed'),{_MAIL_TIME})","id")
+_RECENT_ORDER = (_MAIL_TIME,"position")
 
 
 def _install(db):
@@ -56,12 +58,13 @@ def _install(db):
     db.execute("""CREATE TABLE personal_mail_observations(
         id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, source TEXT NOT NULL,
         generation TEXT NOT NULL, payload TEXT, stamp TEXT NOT NULL, pending INTEGER NOT NULL,
-        UNIQUE(mailbox,source))""")
+        position INTEGER NOT NULL DEFAULT 0, UNIQUE(mailbox,source))""")
+    store.install_order(db,"personal_mail_observations")
     db.execute(f"""CREATE INDEX personal_mail_observations_recent
-        ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
+        ON personal_mail_observations(mailbox,generation,{",".join(_RECENT_ORDER)})
         WHERE payload IS NOT NULL""")
     db.execute(f"""CREATE INDEX personal_mail_observations_pending
-        ON personal_mail_observations(mailbox,generation,pending,{",".join(_OBSERVATION_ORDER)})
+        ON personal_mail_observations(mailbox,generation,pending,{",".join(_PENDING_ORDER)})
         WHERE payload IS NOT NULL AND pending=1""")
     db.execute("""CREATE TABLE personal_mail_replies(
         operation TEXT PRIMARY KEY, goal TEXT NOT NULL, decision TEXT NOT NULL,
@@ -175,13 +178,13 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
         return db.execute("SELECT count(*) FROM personal_mail_observations WHERE "+where,args).fetchone()[0]
     if recent is not None and all_rows and not pending and event is None:
         # Exact source-local chronological rank, before Python projection.
-        order=" ORDER BY "+" DESC,".join(_OBSERVATION_ORDER)+" DESC LIMIT ?"
+        order=" ORDER BY "+" DESC,".join(_RECENT_ORDER)+" DESC LIMIT ?"
         args.append(recent)
     elif chronological:
-        order=" ORDER BY "+",".join(_OBSERVATION_ORDER)
+        order=" ORDER BY "+",".join(_PENDING_ORDER)
     else:
         order=" ORDER BY id"+("" if all_rows else " LIMIT 257")
-    rows=db.execute("SELECT id,payload,pending FROM personal_mail_observations WHERE "+where+order,args)
+    rows=db.execute("SELECT id,payload,pending,position FROM personal_mail_observations WHERE "+where+order,args)
     return rows if all_rows else rows.fetchall()
 
 
@@ -195,7 +198,7 @@ def observation(db,agent,event,*,local=False):
     """
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_observations'").fetchone():
         return None
-    row=db.execute("""SELECT mailbox,generation,payload,pending FROM personal_mail_observations
+    row=db.execute("""SELECT mailbox,generation,payload,pending,position FROM personal_mail_observations
                       WHERE id=? AND payload IS NOT NULL""",(event,)).fetchone()
     if not row:
         return None
@@ -213,7 +216,7 @@ def observation(db,agent,event,*,local=False):
     except ValueError:
         return None
     preview=card.pop("preview",None)
-    return dict(payload=store.encode(card),pending=row["pending"],preview=preview,
+    return dict(payload=store.encode(card),pending=row["pending"],position=row["position"],preview=preview,
                 mailbox=row["mailbox"],scope=("local-mail",agent.identity,permission))
 
 

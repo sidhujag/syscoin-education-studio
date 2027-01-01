@@ -583,7 +583,7 @@ def _refresh_goals(db, agent, *, observed=()):
                 # No inference, choice or tool call on sync. The normal driver
                 # must still find a unique eligible method and reserve its steps.
                 agent_store.restrict_inference(db, row["id"])
-                db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+                db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",
                            (row["id"], row["step"], "reply", encode(answer["operation"]), "{}", int(time.time())))
                 db.execute("UPDATE goal_reply_policy SET policy='used',answer=? WHERE goal=?",
                            (answer["checksum"], row["id"]))

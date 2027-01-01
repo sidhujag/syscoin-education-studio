@@ -108,9 +108,9 @@ class PendingStudio(TestCase):
                         payload.pop("at", None)
                     prior.append(payload)
                 agent_messages._store_observations(db, scope, prior, replay=True)
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,1)",
                            (*scope, 22001, None, team.now))
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,1)",
                            ("old-workspace", *scope[1:], 22002,
                             agent_store.encode(dict(original, id=22002)), team.now))
 

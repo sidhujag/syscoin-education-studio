@@ -356,7 +356,7 @@ def _save(db, agent, row, choices, receipt, key, objective):
     if (phase=="done" or selected in agent_recall._WORK_RESPONSE_TYPES or proposal.get("assistant_text")
             or proposal.get("reflected") is True):
         usage = agent_memory.work_receipt(db, row["id"], step, "decision", key, usage)
-    db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+    db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",
                (row["id"], step, "decision", encode(outcome), encode(usage), now))
     state = "help" if outcome["state"] == "queued" else outcome["state"]
     db.execute("""UPDATE goals SET phase=?,step=?,state=?,reason=?,result=? WHERE id=?""",

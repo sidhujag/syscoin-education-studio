@@ -101,6 +101,10 @@ def _safe_tool(tool):
             and (not tool.get("protocol",{}).get("operation") or tool.get("source_check") is True))
 
 
+def _board_page(tool):
+    return tool.get("protocol")==dict(channel="board",command="sync",operation=False)
+
+
 def _allowed_args(typed,app,tool):
     # Goal-local inputs are explicitly selected once before running the
     # model and may only be passed to the named tool. They never enter the
@@ -218,7 +222,7 @@ def menu(db,row,config,records,*,local_page=None):
             app,tool,page=previous["app"],previous["tool"],data.get("data")
             if (not isinstance(page,dict) or app.get("native") is not True or not _safe_tool(tool)
                     or tool.get("source_check") is not True
-                    or tool.get("protocol")!=dict(channel="board",command="sync",operation=False)
+                    or not _board_page(tool)
                     or tool.get("inputSchema",{}).get("properties",{}).get("before")!=dict(type="integer",minimum=0)
                     or not any(r["kind"]=="describe" and r["plan"]["app"]==app and r["value"]==tool for r in records)):
                 continue
@@ -285,14 +289,15 @@ def menu(db,row,config,records,*,local_page=None):
             tool=data
             if _safe_tool(tool) and "inputSchema" in tool and tool.get("source_check") is True:
                 args=_allowed_args(typed,app,tool)
-                if args is not None:
+                selectable="studio_inputs" not in typed and not config.get("local_attention")
+                # Optional fields are still choices. Keep the existing signed
+                # Board cursor path and explicit maps (including empty maps) fixed.
+                if args is not None and (not selectable or _board_page(tool)
+                                         or not tool["inputSchema"].get("properties")):
                     plan=dict(studio="call",app=app,tool=tool,arguments=args)
                     if digest(plan) not in used:
                         _offer(methods,"call",app=app,tool=tool,arguments=args)
-                elif "studio_inputs" not in typed and not config.get("local_attention"):
-                    # The standing read grant also admits a model-selected input
-                    # against this exact signed schema. An explicit input map,
-                    # including an empty one, remains a fixed input policy.
+                elif selectable:
                     _offer(methods,"call",app=app,tool=tool)
         elif rec["kind"]=="services" and "services" in caps:
             for service in data["services"]:
@@ -415,13 +420,16 @@ def selection_schema(plan):
 
 
 def select(plan,choice):
-    if selection_schema(plan) is None:
+    schema=selection_schema(plan)
+    if schema is None:
         if choice is not None:
             raise ValueError("Choose a supported signed Studio selection.")
         return plan
     if plan.get("studio") in ("call","meet_attendance"):
         from . import agent_app_tools
-        return dict(plan,arguments=agent_app_tools.arguments(encode(choice),selection_schema(plan)))
+        if choice in (None,"") and not schema.get("required"):
+            choice={}
+        return dict(plan,arguments=agent_app_tools.arguments(encode(choice),schema))
     if plan.get("studio")=="contacts" and plan.get("search") is True:
         if type(choice) is not dict or set(choice)!={"query"}:
             raise ValueError("Choose a current contact search.")

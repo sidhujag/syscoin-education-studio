@@ -23,6 +23,7 @@ class SemanticFiles(TestCase):
         self.on_connect=lambda:None
         self.on_read=lambda:None
         self.bad=""
+        self.dynamic_usage=False
         self.enterContext(patch.object(semantic,"HTTPSConnection",self.connection))
 
     def connection(self, host, timeout):
@@ -42,14 +43,16 @@ class SemanticFiles(TestCase):
                 # not lexical overlap. The query has no matching source terms.
                 data=[]
                 for i,text in enumerate(req["input"]):
-                    vector=[1.0,0.0] if i==0 or "ocean vessel" in text else [0.0,1.0]
+                    vector=([0.0,1.0] if text=="TRANSPORT_QUERY_7812" else [1.0,0.0]) if i==0 else (
+                        [1.0,0.0] if "ocean vessel" in text else [0.0,1.0])
                     data.append(dict(object="embedding",index=i,embedding=vector+[0.0]*(dim-2)))
                 if case.bad=="duplicate":
                     data[-1]["index"]=0
                 if case.bad=="wrong-model":
                     req=dict(req,model="different")
+                usage=73*len(req["input"]) if getattr(case,"dynamic_usage",False) else 73
                 reply=dict(object="list",model=req["model"],data=list(reversed(data)),
-                           usage=dict(prompt_tokens=73,total_tokens=73))
+                           usage=dict(prompt_tokens=usage,total_tokens=usage))
                 if case.bad=="unknown":
                     reply.pop("usage")
                 result=json.dumps(reply,separators=(",",":")).encode()
@@ -394,6 +397,7 @@ class SemanticFiles(TestCase):
             self.assertIn("USD micros/1k input tokens",tool["description"])
             self.assertIn("literal case-insensitive, no provider",tool["description"])
             self.assertIn("meaning-based paid bounded selected-file page",tool["description"])
+            self.assertIn("Reuses exact local chunk vectors; query and missing chunks use approved embedding route.",tool["description"])
         self.assertEqual(self.posts,[])
 
 
@@ -591,6 +595,172 @@ class SemanticFiles(TestCase):
                 self.assertEqual((helper["state"],helper["dispatches"]),("unknown",1))
                 self.assertIsNotNone(helper["ended"])
 
+
+    def test_semantic_cache_reuses_exact_chunks_and_charges_only_actual_query_and_misses(self):
+        self.dynamic_usage=True
+        self.grant(calls=20,budget_micros=30000)
+        item=self.file(("forest tree "*1100)+("ocean vessel "*2000)+"final")
+        with self.a.store() as db:
+            page=semantic.page(db,self.a.actor,item["id"],item["sha256"],0,"transportation")
+        self.assertEqual(len(page["chunks"]),8)
+        first=self.search(item,operation="cold")
+        self.assertEqual(first["state"],"completed",first)
+        self.assertEqual(len(self.posts[0]["input"]),9)
+        self.assertEqual(first["tokens"],dict(input_tokens=657,output_tokens=0))
+        self.assertEqual(first["estimate_micros"],657)
+        self.assertEqual(self.search(item,operation="cold"),first)
+        self.assertEqual(len(self.posts),1)
+        # Same exact content, different query and operation: query only.
+        again=self.search(item,operation="warm",query="TRANSPORT_QUERY_7812")
+        self.assertEqual(again["state"],"completed",again)
+        self.assertEqual(self.posts[1]["input"],["TRANSPORT_QUERY_7812"])
+        self.assertEqual(again["tokens"],dict(input_tokens=73,output_tokens=0))
+        self.assertEqual(again["estimate_micros"],73)
+        self.assertIn("ocean vessel",first["result"]["matches"][0]["text"])
+        self.assertIn("forest tree",again["result"]["matches"][0]["text"])
+        self.assertNotIn("ocean vessel",again["result"]["matches"][0]["text"])
+        self.assertEqual(again["result"]["next_offset"],first["result"]["next_offset"])
+        # Overlapping page on an exact chunk boundary reuses seven vectors
+        # while searching its next missing chunk and the new query.
+        start=page["chunks"][1]["offset"]
+        extended=self.search(item,operation="extended",offset=start,query="travel")
+        self.assertEqual(extended["state"],"completed",extended)
+        self.assertEqual(len(self.posts[2]["input"]),2)
+        self.assertEqual(extended["tokens"],dict(input_tokens=146,output_tokens=0))
+        self.assertEqual(extended["result"]["offset"],start)
+        self.assertGreater(extended["result"]["next_offset"],first["result"]["next_offset"])
+        self.assertFalse(extended["result"]["complete"])
+        with self.a.store() as db:
+            rows=db.execute("SELECT count(*),count(DISTINCT chunk),sum(length(vector)) FROM actor_file_embeddings").fetchone()
+            self.assertEqual((rows[0],rows[2]),(9,9*1536*8))
+            reserve=db.execute("SELECT reserve FROM agent_model_runs WHERE request_id='warm'").fetchone()[0]
+            self.assertLess(reserve,first["estimate_micros"])
+        archive=self.root/"cached-portable"
+        self.a.export(archive)
+        exported=archive.read_text()
+        self.assertNotIn("actor_file_embeddings",exported)
+        self.assertNotIn("ocean vessel",exported)
+        self.assertNotIn("TRANSPORT_QUERY_7812",exported)
+
+    def test_semantic_cache_append_regrant_and_stale_paid_response(self):
+        self.grant(calls=20)
+        item=self.file()
+        self.assertEqual(self.search(item,operation="original")["state"],"completed")
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        current=self.a.file("append",id=item["id"],sha256=item["sha256"],offset=item["bytes"],text=" additional material")
+        revised=self.search(current,operation="revised")
+        self.assertEqual(revised["state"],"completed")
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        with self.a.store() as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT sha256 FROM actor_file_embeddings")},{current["sha256"]})
+        self.grant(calls=20,input_rate=2000)
+        sent=len(self.posts)
+        # The original paid result can be reopened on the same authorized
+        # local file; it cannot repopulate or carry old vectors into new work.
+        self.assertEqual(self.search(current,operation="revised"),revised)
+        self.assertEqual(len(self.posts),sent)
+        self.assertEqual(self.search(current,operation="new-grant")["state"],"completed")
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        with self.a.store() as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT generation FROM actor_file_embeddings")},
+                             {semantic.generation(db,self.a.actor,ROUTE)})
+        stale=self.a.file("append",id=current["id"],sha256=current["sha256"],offset=current["bytes"],text=" before stale")
+        changed=[]
+        def change():
+            if not changed:
+                changed.append(self.a.file("append",id=stale["id"],sha256=stale["sha256"],offset=stale["bytes"],text=" after stale"))
+        self.on_read=change
+        self.assertEqual(self.search(stale,operation="stale")["state"],"held")
+        self.on_read=lambda:None
+        with self.a.store() as db:
+            self.assertNotIn(stale["sha256"],{r[0] for r in db.execute("SELECT sha256 FROM actor_file_embeddings")})
+        self.assertEqual(self.search(changed[0],operation="current")["state"],"completed")
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        with self.a.store() as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT sha256 FROM actor_file_embeddings")},{changed[0]["sha256"]})
+
+    def test_semantic_cache_failed_unknown_and_bounded_retention(self):
+        self.grant(calls=20)
+        item=self.file(("forest and ocean vessel "*1800)+"end")
+        self.bad="unknown"
+        self.assertEqual(self.search(item,operation="unknown-cache")["state"],"unknown")
+        with self.a.store() as db:
+            self.assertFalse(agent_store.has_table(db,"actor_file_embeddings"))
+        self.assertEqual(self.search(item,operation="unknown-cache")["state"],"unknown")
+        self.assertEqual(len(self.posts),1)
+        # Use a separate valid grant/payer after the original unknown.
+        # The original uncertain request remains an immutable receipt.
+        self.grant(calls=20,payer="new-cache-payer")
+        self.bad=""
+        with patch.object(semantic,"_CACHE_CHUNKS",3):
+            self.assertEqual(self.search(item,operation="limited-cache")["state"],"completed")
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM actor_file_embeddings").fetchone()[0],3)
+        first=self.search(item,operation="evicted-cache")
+        self.assertEqual(first["state"],"completed",first)
+        self.assertEqual(len(self.posts[-1]["input"]),6)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM actor_file_embeddings").fetchone()[0],8)
+        self.assertEqual(len(self.posts),3)
+
+    def test_semantic_cache_credential_rotation_and_corrupt_derived_data(self):
+        self.grant(calls=20)
+        item=self.file()
+        self.on_read=lambda:os.environ.__setitem__("OPENAI_API_KEY","fixture-rotated-credential-002")
+        stale=self.search(item,operation="credential-rotation")
+        self.assertEqual(stale["state"],"failed",stale)
+        self.assertEqual(stale["reason"],"Provider grant changed before completion.")
+        self.assertEqual(stale["text"],"")
+        self.assertEqual(stale["tokens"],dict(input_tokens=73,output_tokens=0))
+        self.assertEqual(stale["dispatches"],1)
+        self.assertEqual(len(self.posts),1)
+        self.assertEqual(self.search(item,operation="credential-rotation"),stale)
+        with self.a.store() as db:
+            self.assertFalse(agent_store.has_table(db,"actor_file_embeddings"))
+            self.assertEqual(ai.receipt(db,self.a.actor,"credential-rotation"),stale)
+        os.environ["OPENAI_API_KEY"]=KEY
+        self.on_read=lambda:None
+        self.assertEqual(self.search(item,operation="credential-rotation"),stale)
+        self.assertEqual(len(self.posts),1)
+        # Rotate only after the existing inference transaction has genuinely
+        # settled. The cache handoff has its own current-grant check.
+        original=ai.infer
+        def rotate_after_receipt(*args,**kwargs):
+            result=original(*args,**kwargs)
+            self.assertEqual(result["state"],"completed",result)
+            os.environ["OPENAI_API_KEY"]="fixture-rotated-credential-002"
+            return result
+        with patch.object(ai,"infer",side_effect=rotate_after_receipt):
+            held=self.search(item,operation="after-receipt")
+        self.assertEqual(held["state"],"held",held)
+        self.assertEqual(held["text"],"")
+        self.assertEqual(held["tokens"],dict(input_tokens=73,output_tokens=0))
+        self.assertEqual(len(self.posts),2)
+        self.assertEqual(self.search(item,operation="after-receipt")["state"],"held")
+        with self.a.store() as db:
+            self.assertFalse(agent_store.has_table(db,"actor_file_embeddings"))
+            self.assertEqual(ai.receipt(db,self.a.actor,"after-receipt")["state"],"completed")
+        os.environ["OPENAI_API_KEY"]=KEY
+        self.assertEqual(self.search(item,operation="after-receipt")["state"],"completed")
+        self.assertEqual(len(self.posts),2)
+        with self.a.store() as db:
+            self.assertFalse(agent_store.has_table(db,"actor_file_embeddings"))
+        self.assertEqual(self.search(item,operation="current-credential")["state"],"completed")
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        with self.a.store(write=True) as db:
+            db.execute("UPDATE actor_file_embeddings SET vector=x'00'")
+        self.assertEqual(self.search(item,operation="corrupt-vector")["state"],"completed")
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        # A broken optional derived table must not turn a paid usable
+        # result into an error or silently supply invalid old vectors.
+        with self.a.store(write=True) as db:
+            db.execute("DROP TABLE actor_file_embeddings")
+            db.execute("CREATE TABLE actor_file_embeddings(wrong TEXT)")
+        fresh=self.search(item,operation="corrupt-table")
+        self.assertEqual(fresh["state"],"completed",fresh)
+        self.assertGreater(len(self.posts[-1]["input"]),1)
+        self.assertIn("ocean vessel",fresh["result"]["matches"][0]["text"])
+        self.assertEqual(len(self.posts),5)
 
 class SemanticAssigned(TestCase):
     connection=SemanticFiles.connection

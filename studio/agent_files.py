@@ -47,7 +47,7 @@ def contract(db, actor, *, inspect=False,semantic_routes=()):
         guide+=(" Semantic(id,sha256,offset,text=query,name=approved embedding route): meaning-based paid bounded "
                 "selected-file page. Approved routes (USD micros/1k input tokens): "+", ".join(
                     f"{route}={db.execute('SELECT input_rate FROM agent_model_grants WHERE actor=? AND route=?',(actor,route)).fetchone()[0]}"
-                    for route in semantic_routes)+". Follow next_offset for remaining bytes.")
+                    for route in semantic_routes)+". Reuses exact local chunk vectors; query and missing chunks use approved embedding route. Follow next_offset for remaining bytes.")
     return (native_function(NAME, guide, properties),)
 
 

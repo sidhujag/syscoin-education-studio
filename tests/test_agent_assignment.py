@@ -1163,3 +1163,94 @@ class Assigned(TestCase):
             self.assertEqual(private["audience"],"agent_private")
             self.assertNotIn("direction",private)
         self.assertEqual(self.model.call_count,3)
+
+    def _exercise_call_allowance(self,calls,expect):
+        self.prepare(calls=calls,model_calls=5)
+        self.tools()
+        self.start()
+        trace=[]
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            names={v.get("name"):k for k,v in body["methods"].items()}
+            obs=[o["value"] for o in body["observations"]]
+            trace.append(dict(steps=body["remaining_steps"],available=sorted(str(k) for k in names),values=obs))
+            if obs and obs[-1]==2:
+                return task_update("Verified double is 2."),(93,17)
+            wanted="double" if obs else "prefix"
+            if wanted in names:
+                return work_tool(names[wanted],"Run the requested check."),(93,17)
+            return agent_models.NativeTurn("No executable method was offered."),(93,17)
+        self.model.side_effect=choose
+        polls=[]
+        for _ in range(7):
+            polls.append(self.wake())
+            if polls[-1] in ('waiting','completed','unknown','failed','held'): break
+        actual=self.history()['task']['state']
+        print(json.dumps(dict(calls=calls,spent=self.status()['calls'],requests=self.model.call_count,trace=trace,task=actual,polls=polls)),flush=True)
+        self.assertLessEqual(self.model.call_count,calls)
+        self.assertEqual(self.model.call_count,self.status()['calls'])
+        self.assertEqual(actual,expect)
+        if expect=="submitted":
+            self.assertIn("Verified double is 2.",str(self.history()))
+            self.assertEqual(self.model.call_count,5)
+    def test_four_insufficient(self): self._exercise_call_allowance(4,'working')
+    def test_five_exact(self): self._exercise_call_allowance(5,'submitted')
+    def test_six_spare(self): self._exercise_call_allowance(6,'submitted')
+    def test_seven_control(self): self._exercise_call_allowance(7,'submitted')
+
+    def _assignment_executions(self):
+        with self.agent.store() as db:
+            return db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0]
+    def test_last_decision_can_submit_without_tool(self):
+        self.prepare(calls=3,model_calls=8)
+        self.tools(); self.start()
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertEqual(body["remaining_decisions"],1)
+            self.assertEqual(body["methods"],{})
+            return task_update("Conclude within the original allowance."),(93,17)
+        self.model.side_effect=choose
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(self.status()["calls"],3)
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertEqual(self._assignment_executions(),0)
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_physical_steps_remain_a_separate_ceiling(self):
+        self.prepare(calls=7,model_calls=8)
+        self.agent.continuation(dict(route=base.LOCAL,effort="low",steps=4,budget_micros=0))
+        self.tools();self.start()
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            names={v.get("name"):k for k,v in body["methods"].items()}
+            if not body["observations"]:
+                return work_tool(names["prefix"],"Check exact input."),(93,17)
+            self.assertEqual(body["observations"][-1]["value"],1)
+            self.assertNotIn("double",names)
+            return agent_models.NativeTurn("A second tool would exceed the standing checkpoint limit."),(93,17)
+        self.model.side_effect=choose
+        for _ in range(3): self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.status()["calls"],4)
+        self.assertEqual(self._assignment_executions(),1)
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,4)
+
+    def test_last_allowed_unknown_receipt_never_dispatches_again(self):
+        self.prepare(calls=5,model_calls=8)
+        self.tools();self.start()
+        for _ in range(4): self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self._assignment_executions(),2)
+        self.model.side_effect=TimeoutError("Lost original last allowed decision.")
+        self.assertEqual(self.wake(),"unknown")
+        self.assertEqual(self.wake(),"unknown")
+        self.assertEqual(self.model.call_count,5)
+        self.assertEqual(self.status()["calls"],5)
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self._assignment_executions(),2)
+        self.assertEqual(self.status(stop=True)["work"]["state"],"unknown")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.model.call_count,5)
+

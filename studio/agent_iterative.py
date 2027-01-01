@@ -356,6 +356,12 @@ def admissible(db, actor, goal, decision, reserve):
             or decision["payer"] != config["payer"]
             or not {config["route"], decision["route"]} <= set(_routes(db, actor, config))):
         return False
+    limit=config.get("assignment",{}).get("decisions")
+    if limit is not None:
+        from . import agent_assignment
+        used,unknown=agent_assignment._counts(db,actor,goal)
+        if unknown or used>=limit:
+            return False
     # Reserve conservatively for the whole goal, not one rolling payer window.
     # An unexpectedly larger confirmed charge can never authorize extra work.
     return _spent(db, actor, goal) + reserve <= config["budget_micros"]
@@ -1135,6 +1141,20 @@ class Iterative(agent_local.Personal):
                                              **({"excerpt":True} if own!=fields[-1] else {})))
         studio_records = [] if public else _studio_records(db,row,config,saved["route"])
         remaining = config["steps"] - row["step"]
+        limit=config.get("assignment",{}).get("decisions")
+        if limit is not None:
+            # A model decision can lead to at most one tool checkpoint.
+            # The final model decision must be able to finish. Persist the
+            # current allowance to replay this same offer after reservation.
+            if saved["offer"]:
+                decisions=json.loads(saved["offer"])["decisions"]
+            else:
+                from . import agent_assignment
+                used,unknown=agent_assignment._counts(db,self.agent.actor,self.goal)
+                if unknown or used>=limit:
+                    raise _Wait("held","No remaining assignment decisions.")
+                decisions=limit-used
+            remaining=min(remaining,2*decisions-1)
         standing = "standing" in config
         previous = None
         history=agent_public_scope.history(db,self.goal)
@@ -1282,6 +1302,8 @@ class Iterative(agent_local.Personal):
                 prefs={}
             offer = dict(methods=methods, preferences=prefs, again=remaining >= (3 if public else 2),
                          source=source, step=row["step"])
+            if limit is not None:
+                offer["decisions"]=decisions
             if memory_page_pin is not None:
                 offer["history_page"]=memory_page_pin
             if standing:
@@ -1359,6 +1381,8 @@ class Iterative(agent_local.Personal):
             if "public_scope" in v: return agent_public_scope.describe_entry(v)
             if "public_proposal" in v: return agent_public_scope.describe_proposal(v)
             return dict(name=v["tool"]["name"],source=v["source"],purpose=v["purpose"],contract=v["contract"])
+        if limit is not None:
+            prompt["remaining_decisions"]=decisions
         prompt.update(observations=observations,remaining_steps=remaining,
                       methods={k:describe(v) for k,v in choices.methods.items() if not v.get("authoring")})
         # Describe each tested version once. Order use:N numerically so

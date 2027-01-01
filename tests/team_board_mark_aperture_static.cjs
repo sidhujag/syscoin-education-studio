@@ -167,11 +167,15 @@ test("Board valid giant marks stay inside their card and leave name space "+[wid
         const delta=await rasterChange(p,image,await full(),region);
         assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideChanged===0,"Short co-owner text matches unclipped paint: "+JSON.stringify(delta));
       }finally{await item.evaluate(e=>{e.style.removeProperty("overflow");e.style.removeProperty("-webkit-line-clamp");});}
+      const tail=(await authoredRects(p,"&"))[1];
+      assert.equal(tail.tail," Sam");assert.equal(tail.letters.map(l=>l.char).join(""),"Sam");
+      assert.ok(tail.letters.every(l=>l.rect.width>0&&l.rect.height>0&&l.outerFull&&l.hit),JSON.stringify(tail));
       const shown=await full(),fill=await item.evaluate(e=>[e.style.getPropertyValue("-webkit-text-fill-color"),e.style.getPropertyPriority("-webkit-text-fill-color")]);
       try{
         await item.evaluate(e=>e.style.setProperty("-webkit-text-fill-color","transparent","important"));
-        const delta=await rasterChange(p,shown,await full(),region);
+        const hidden=await full(),delta=await rasterChange(p,shown,hidden,region);
         assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideChanged>3&&delta.insideMaxRGB>=24,"Short co-owner has actual independent ink: "+JSON.stringify(delta));
+        await compareTailInk(p,[tail],shown,hidden);
       }finally{await item.evaluate((e,[value,priority])=>{if(value)e.style.setProperty("-webkit-text-fill-color",value,priority);else e.style.removeProperty("-webkit-text-fill-color");},fill);}
     }
 
@@ -278,6 +282,9 @@ async function tailInk(p,tails,includeColor=false){
   e.style.setProperty(includeColor?"visibility":"-webkit-text-fill-color",includeColor?"hidden":"transparent","important");return old;
  }),includeColor);
  let hidden;try{hidden=await full();}finally{await labels.evaluateAll((es,old)=>es.forEach((e,i)=>e.style.cssText=old[i]),prior);}
+ await compareTailInk(p,tails,before,hidden);
+}
+async function compareTailInk(p,tails,before,hidden){
  const rects=tails.flatMap(t=>t.letters.map(l=>l.rect));
  const counts=await p.evaluate(async([a,b,rects])=>{
   const load=async src=>{const im=new Image();im.src=src;await im.decode();const c=document.createElement("canvas");c.width=im.naturalWidth;c.height=im.naturalHeight;const x=c.getContext("2d");x.drawImage(im,0,0);return {width:c.width,height:c.height,pixels:x.getImageData(0,0,c.width,c.height).data};};
@@ -303,7 +310,7 @@ test("Board dual wide complete tail ink "+[lane,dir,withQuestion?"question":"alo
  // Negative control: the previous Ready/Working/Review/Done rule capped
  // identities at three lines, dropping a genuinely painted/hittable tail.
  // The same rule must remain red for every lane if reintroduced.
- const prior=await p.addStyleTag({content:".team-owner bdi{-webkit-line-clamp:3}"});
+ const prior=await p.addStyleTag({content:".team-owner bdi{-webkit-line-clamp:3;overflow:hidden}"});
  try{
    await p.locator(".team-owner").scrollIntoViewIfNeeded();
    const clipped=await tailRects(p);

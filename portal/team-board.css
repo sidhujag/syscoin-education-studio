@@ -244,7 +244,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 [data-lane]:not([data-lane=attention]) .team-owner{flex-wrap:wrap}
 [data-lane]:not([data-lane=attention]) .team-owner b{flex:1 1 min(1.5em,100%);max-width:max-content}
 /* Keep each authored owner identity complete; only decorative marks are bounded. */
-.team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top;-webkit-line-clamp:none}
+.team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top;-webkit-line-clamp:none;overflow:visible}
 .team-faces{flex:none}
 #team-board .team-owner .team-faces{max-width:100%}
 #team-board .team-owner .team-faces .avatar{max-width:min(8rem,3em);flex:0 1 auto}

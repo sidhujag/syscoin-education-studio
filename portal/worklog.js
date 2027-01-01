@@ -1961,6 +1961,42 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       // facts. Retire only the invalid passage wholly owned by this report.
       selection.removeAllRanges();
     }
+    // A replacement focus can clear an otherwise untouched native
+    // selection. Capture only a wholly retained passive passage or one
+    // wholly outside this report, and only for the current review handoff.
+    let repairSelection;
+    if(reviewRows.length===1&&focus===review&&!sameReview&&range&&selection.toString()&&
+       (!range.intersectsNode(standing)||selected.length&&selected.every(row=>[...keep.values()].includes(row)))){
+      const {startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
+      const {anchorNode:anchor,anchorOffset:a,focusNode:head,focusOffset:b}=selection;
+      const copy=selection.toString(),text=range.toString();
+      const pieces=r=>{
+        const root=r.commonAncestorContainer,parts=[];
+        const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+        for(let n=root.nodeType===Node.TEXT_NODE?root:walker.nextNode();n;n=walker.nextNode())if(r.intersectsNode(n)){
+          const left=n===r.startContainer?r.startOffset:0,right=n===r.endContainer?r.endOffset:n.length;
+          if(right>left)parts.push([n,left,right,n.data.slice(left,right)]);
+        }
+        return parts;
+      };
+      const before=pieces(range);
+      if(before.length)repairSelection=()=>{
+        // A newer nonempty selection, including a new outside passage,
+        // belongs to the reader. Repair only a Range cleared by this focus.
+        if(document.getSelection()!==selection||!document.hasFocus()||selection.toString()||
+           selection.rangeCount&&!selection.isCollapsed||!start.isConnected||!end.isConnected)return;
+        try{
+          const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
+          if(next.collapsed||next.startContainer!==start||next.startOffset!==from||next.endContainer!==end||
+             next.endOffset!==to||next.toString()!==text)return;
+          const after=pieces(next);
+          if(before.length!==after.length||!before.every((part,i)=>part.every((value,j)=>value===after[i][j])))return;
+          selection.setBaseAndExtent(anchor,a,head,b);
+          if(selection.toString()!==copy||selection.isCollapsed||selection.anchorNode!==anchor||
+             selection.anchorOffset!==a||selection.focusNode!==head||selection.focusOffset!==b)selection.removeAllRanges();
+        }catch{}
+      };
+    }
     // Keep the exact reviewed task connected as well as the selected
     // passive passage, including while it owns the current focus.
     if(sameReview&&(!keep.size||active===review)){
@@ -1985,6 +2021,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     targets.profile.scrollTop=top;
     if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    if(restored&&restored!==focus&&restored===document.activeElement)repairSelection?.();
   }
   async function loadStanding(actor,background=false,retrySource=null){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;

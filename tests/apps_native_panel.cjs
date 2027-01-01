@@ -2712,3 +2712,41 @@ for(const width of [320,1180])test("Private native saved receipt still describes
  const visible=await p.innerText(".ap-panel");assert.match(visible,/This receipt contains status only. Open a fresh view for current details./);assert.doesNotMatch(visible,/Saved result/);
  await click(p,"Back");await selected.waitFor();assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[id]);assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,1180])test("Native Knowledge blank board title preserves evidence and exact selection "+width,async t=>{
+ const p=await mount(t,width,760);
+ await p.evaluate(()=>{
+   const {app,read}=fx;app.id="studio.knowledge";app.name="Knowledge";
+   const open={...read,name:"open_reference",title:"Open a reference",version:"3",
+     inputSchema:{type:"object",properties:{query:{type:"string"}},required:["query"]}};
+   read.name="search";read.title="Search Knowledge";fx.tools=[read,open];
+   const item={kind:"method",key:"method:111",title:"\u2800\n\u200b",summary:"Check release notes.",byline:"Sam Ray",
+     scope:"Studio",timestamp:1800000000,source:"Docs",task_key:"peer:1",status:"checked",published:false};
+   fx.page={items:[{...item,kind:"note",key:"note:112",title:"Note"},item],total:2,before:"",disputed:0};
+   fx.detail={...item,body:item.summary,version:"1",revision:1,checked:"",example:"",evidence:[],
+     checks:2,uses:0,local_checks:0,local_uses:0,author:"sam",citation:"method:111 · \u2800 \u200b · Revision 1"};
+   fx.hook=d=>{
+     if(d.action!=="call")return;
+     const record={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,effect:"read",
+       version:d.version,tool:d.tool,updated:1800000000,state:"succeeded",timestamps:["timestamp"]};
+     if(d.tool===open.name)return {item:{...record,summary:item.title+" · "+item.status,data:fx.detail}};
+     const actions=fx.page.items.map(({key,title},row)=>({tool:{name:open.name,title:open.title,version:open.version,effect:"read",fresh:false},
+       label:"Open reference",target:title.replace(/\s+/g," ")+" · "+key,arguments:{query:key},row,group:"items"}));
+     return {item:{...record,summary:"References found · 2",data:fx.page,actions}};
+   };
+   fx.open();
+ });
+ await text(p,"Search Knowledge").click();await click(p,"View privately");
+ const rows=p.locator(".ap-records>li");await rows.first().waitFor();
+ assert.deepEqual(await rows.locator("h4").allTextContents(),["Note","Note"]);
+ for(const [i,key] of ["note:112","method:111"].entries()){
+   assert.match(await rows.nth(i).innerText(),/Checked by another operator/);
+   assert.equal(await rows.nth(i).locator("summary").getAttribute("aria-label"),"Details · Note · "+key);
+ }
+ await text(p,"View JSON").click();assert.deepEqual(JSON.parse(await p.locator(".ap-json pre").innerText()),await p.evaluate(()=>fx.page));
+ await rows.nth(1).getByRole("button",{name:/^Open reference/}).click();await p.locator(".ap-article").waitFor();
+ assert.equal(await p.locator(".ap-answer").textContent(),"Note");
+ assert.match(await p.locator(".ap-article").innerText(),/Checked by another operator/);
+ await text(p,"View JSON").click();assert.deepEqual(JSON.parse(await p.locator(".ap-json pre").innerText()),await p.evaluate(()=>fx.detail));
+ assert.deepEqual((await calls(p,"call")).map(d=>[d.tool,d.arguments]),[["search",{}],["open_reference",{query:"method:111"}]]);
+});

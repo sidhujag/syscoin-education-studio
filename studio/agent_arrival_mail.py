@@ -102,15 +102,19 @@ def unfinished(db, agent, link, messages):
                 WHERE reference=? AND event=? AND source=? AND started=source""",
                 (*key, msg["source"])).fetchone():
             continue
-        if outbox and db.execute("SELECT 1 FROM arrival_outgoing WHERE reference=? AND event=?", key).fetchone():
-            continue  # A staged delivery requires its own receipt check.
+        delivery = outbox and db.execute("SELECT reply FROM arrival_outgoing WHERE reference=? AND event=?", key).fetchone()
+        if delivery and delivery["reply"] is not None:
+            continue
         turn = structured and db.execute(
             "SELECT stamp,blocked FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
+        if turn and (status := agent_mail_context.call_status(turn)):
+            notice = "Check delivery before replying." if delivery else "Review before replying."
+            yield dict(event=event,reason=f"The operation {status}. {notice}")
+            continue
+        if delivery:
+            continue  # A staged delivery requires its own receipt check.
         if turn:
             stamp = turn["stamp"]
-            if status := agent_mail_context.call_status(turn):
-                yield dict(event=event,reason=f"The operation {status}. Private progress changed. Review before replying.")
-                continue
             requests = _turn_requests(db, agent.actor, stamp)
         elif ordinary and (goal := db.execute("""SELECT g.id,g.phase,g.step FROM goal_operations o
                 JOIN goals g ON g.id=o.goal WHERE o.operation=? AND g.phase='answer'

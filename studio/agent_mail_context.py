@@ -524,34 +524,47 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
     return latest,requests,parent,bool(requests and references and not parent)
 
 
+@dataclass(frozen=True)
+class _Claim:
+    operation: str
+    kind: str
+    plan: dict
+    status: str | None
+    until: int = 0
+    job: int | None = None
+
+
 def _claim(db,actor,key,request,proposal):
     """Resolve only already journaled effects. A model selection alone is insufficient."""
     from . import agent_app_turn,agent_resource_turn
     if proposal.get("action") in ("apps","app_updates") and agent_store.has_table(db,"arrival_app_runs"):
         def decision(name):
-            return step(db,actor,key,agent_app_turn._request(key,name)).saved
-        plan=(decision("form") or {}).get("proposal") or {}
+            return step(db,actor,key,agent_app_turn._request(key,name))
+        plan=(decision("form").saved or {}).get("proposal") or {}
         if plan.get("action")!="call":
             return
         effect="read"
-        if read:=decision("read"):
-            follow=read.get("proposal") or {}
-            if follow.get("action")!="next" or decision("next"):
-                return
+        report=decision(effect)
+        follow=(report.saved or {}).get("proposal") or {}
+        if follow.get("action")=="next":
             plan=dict(follow,app=plan["app"],tool=dict(follow["tool"],approval=plan["tool"]["approval"]))
             effect="next"
+            report=decision(effect)
         operation="app-"+digest([key,effect])
         # The cached reply can be failed or unknown. It does not retire the
         # original call or replace a signed disposition for a changed draft.
         row=db.execute("""SELECT until FROM arrival_app_runs
             WHERE request=? AND checksum=?""",(operation,digest(plan))).fetchone()
         if row:
-            return operation,"app",plan,row["until"]
+            # Only a signed, matching success can open a model report. The
+            # report itself may fail or be discarded after a private edit.
+            status="succeeded" if report.saved or report.previous else None
+            return _Claim(operation, "app", plan, status, until=row["until"])
     if agent_store.has_table(db,"agent_shared_calls"):
         action="mail-tool:"+key if proposal.get("lookup")=={"action":"resources"} else request
         selection=step(db,actor,key,action)
         plan=(selection.saved or {}).get("proposal") or {}
-        if plan.get("action")!="use" or agent_resource_turn.report_step(db,actor,selection).saved:
+        if plan.get("action")!="use":
             return
         operation="action-"+digest([selection.request,plan])
         row=db.execute("""SELECT binding,job,receipt FROM agent_shared_calls JOIN arrival_link USING(workspace,reference)
@@ -560,17 +573,27 @@ def _claim(db,actor,key,request,proposal):
             binding=json.loads(row["binding"])
             kind=binding.pop("kind")
             if kind in ("host","service"):
-                return operation,kind,binding,(row["job"],row["receipt"])
+                # A report can fail or be superseded after a verified result.
+                if not row["receipt"] and agent_resource_turn.report_step(db,actor,selection).saved:
+                    return
+                if row["receipt"] is not None and (row["receipt"] not in CALL_BLOCKS
+                        or type(row["job"]) is not int or row["job"] < 1):
+                    return
+                return _Claim(operation, kind, binding, row["receipt"], job=row["job"])
 
 
 def _collect(agent,transport,msg,claim,authorized,*,received=None):
     """Read the original signed disposition only. Never pass a stale draft or result to the model."""
     from . import agent_apps,agent_resources
-    operation,kind,plan,prior=claim
+    operation,kind,plan=claim.operation,claim.kind,claim.plan
+    if received is not None and kind!="app":
+        return
+    if claim.status:
+        return claim.status
     item=received
     if kind=="app":
         if item is None:
-            if prior>agent_local.now():
+            if claim.until>agent_local.now():
                 return "waiting"
             client=agent_apps.Client(agent,transport,owner_dm=msg,before_dispatch=authorized)
             item=client.receipt(plan["app"],operation)
@@ -579,11 +602,7 @@ def _collect(agent,transport,msg,claim,authorized,*,received=None):
             return
     else:
         from . import agent_shared
-        prior,saved=prior
-        if received is not None:
-            return
-        if saved is not None:
-            return saved if type(prior) is int and prior>0 and saved in CALL_BLOCKS else None
+        prior=claim.job
         client=agent_resources.Client(agent,transport,before_dispatch=authorized)
         if kind=="host":
             item=client.resource(dict(action="host_result",operation=operation,grant=plan["grant"],host=plan["host"]))
@@ -600,7 +619,7 @@ def _collect(agent,transport,msg,claim,authorized,*,received=None):
     # A late receipt may settle an unknown service charge. Pin the job
     # returned by the first poll after a lost acknowledgement.
     if state in ("queued","running","claimed","dispatch","pending") or (kind=="service" and state=="unknown"):
-        if kind!="app" and not prior:
+        if kind!="app" and not claim.job:
             with agent.store(write=True) as db:
                 if not authorized(db) or not agent_shared.pin_job(db,operation,item["id"]):
                     return "waiting"
@@ -646,7 +665,12 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             with agent.store(write=True) as db:
                 if disposition and pending(db)!=claim:
                     return dict(state="busy",event=event)
-                code = CALL_BLOCKS[disposition] if disposition else 1
+                # A later edit can retire the draft during reporting or delivery.
+                # Retain an already verified operation, never the stale answer.
+                status = disposition
+                if not status and not current(db) and (verified := pending(db)):
+                    status = verified.status
+                code = CALL_BLOCKS.get(status,1)
                 if db.execute("""UPDATE arrival_reads SET blocked=?
                     WHERE reference=? AND event=? AND stamp=? AND evidence=? AND NOT blocked""",
                     (code, *selector)).rowcount:
@@ -742,8 +766,12 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             first = ai.receipt(db,agent.actor,initial)
 
     def pending(db):
-        if current(db,receipt_only=True):
-            return _claim(db,agent.actor,key,request,receipt["proposal"] or {})
+        # The current reply can already be a report. Resolve the original
+        # selection again under the lock that retires this exact turn.
+        if (msg["kind"]=="message" and msg["sender"]=="owner" and "media" not in msg
+                and current(db,receipt_only=True)):
+            proposal=(ai.receipt(db,agent.actor,request) or {}).get("proposal") or {}
+            return _claim(db,agent.actor,key,request,proposal)
 
     def retired(received=None):
         # A changed private context retires the draft. Reading a journaled
@@ -753,7 +781,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 claim=pending(db)
             if claim:
                 # Keep the exact pending receipt while this poll disallows the read.
-                if not (mail_tools and private_text and (apps if claim[1]=="app" else resources)):
+                if not (mail_tools and private_text and (apps if claim.kind=="app" else resources)):
                     return dict(result("held"),disabled_tools=True)
                 try:
                     state=_collect(agent,transport,msg,claim,lambda db: pending(db)==claim,received=received)

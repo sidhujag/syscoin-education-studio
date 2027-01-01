@@ -477,3 +477,53 @@ class ServiceReceipts(_Fixture):
         self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
         page=agent_messages.poll(Agent(self.f.agent.path),read,operator=True)
         self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])
+
+    def test_first_verified_result_survives_profile_edit_during_selection(self):
+        read=self.service(dict(id=7,state="failed"))
+        def send(packet):
+            reply=read(packet)
+            if packet["action"]=="resource" and packet["data"]["action"]=="request":
+                Agent(self.f.agent.path).memory(profile="Use concise wording.")
+            return reply
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+        notice,=mail.poll(Agent(self.f.agent.path),send,operator=True)["unfinished_replies"]
+        self.assertIn("failed",notice["reason"])
+
+    def _edit_after_result(self,delivery):
+        f=self.f
+        read=self.service(dict(id=7,state="queued"),dict(id=7,state="succeeded",
+            response=dict(body=f.provider_body)),calls=3)
+        self.assertEqual(self.wake(read),"waiting")
+        def report(*args,**kwargs):
+            if not delivery:
+                Agent(f.agent.path).memory(profile="Use concise wording.")
+            return f.private_answer(*args,**kwargs)
+        f.model.side_effect=report
+        def send(packet):
+            if delivery and packet["action"]=="deliver":
+                raise TimeoutError("No delivery receipt.")
+            return read(packet)
+        if delivery:
+            with self.assertRaises(TimeoutError):
+                self.wake(send)
+            Agent(f.agent.path).memory(profile="Use concise wording.")
+            self.assertEqual(self.wake(send),"held")
+        else:
+            self.assertEqual(self.wake(send),"failed")
+        self.assertEqual(self.wake(send),"inactive")
+        self.assertEqual((f.model.call_count,f.delivered),(3,[]))
+        page=mail.poll(Agent(f.agent.path),send,operator=True)
+        warning,=page["unfinished_replies"]
+        self.assertEqual(warning["event"],f.msg["id"])
+        self.assertIn("succeeded",warning["reason"])
+        if delivery:
+            self.assertIn("delivery",warning["reason"])
+        self.assertNotIn(f.provider_body,str(page))
+        self.assertNotIn("unfinished_replies",page["result"])
+
+    def test_edit_during_paid_report_preserves_verified_status(self):
+        self._edit_after_result(False)
+
+    def test_edit_after_delivery_timeout_does_not_hide_verified_status(self):
+        self._edit_after_result(True)

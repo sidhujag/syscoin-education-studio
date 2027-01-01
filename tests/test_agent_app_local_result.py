@@ -315,6 +315,47 @@ class AppLocalResult(TestCase):
         self.assertIn("succeeded", warning["reason"])
         self.assertEqual((len(self.f.app_calls), self.f.model.call_count, self.f.delivered), (1, 3, []))
 
+    def _edit_after_app_success(self, during_model):
+        self.pause("report")
+        agent = self.f.agent
+        def edit():
+            Agent(agent.path).memory(profile="Please keep responses brief.")
+
+        def report(*args, **kwargs):
+            if during_model:
+                edit()
+            return self.model(*args, **kwargs)
+
+        def exchange(packet):
+            if not during_model and packet["action"] == "poll" and self.f.model.call_count == 5:
+                edit()
+            return self.send(packet)
+
+        self.f.model.side_effect = report
+        mail.idle(Agent(agent.path), exchange, mail_tools=True, apps=True)
+        self.wake()
+        warnings = mail.poll(Agent(agent.path), self.send, operator=True).get("unfinished_replies", [])
+        self.assertEqual([w["event"] for w in warnings], [self.f.msg["id"]])
+        self.assertIn("succeeded", warnings[0]["reason"])
+        self.assertNotIn(self.f.provider_body, str(warnings))
+        self.assertEqual((len(self.f.app_calls), self.f.model.call_count, self.f.delivered), (1, 5, []))
+        self.assertEqual(self.actions.count("receipt"), 1)
+
+    def test_profile_edit_during_app_report(self):
+        self._edit_after_app_success(True)
+
+    def test_profile_edit_at_final_app_reply_check(self):
+        self._edit_after_app_success(False)
+
+    def test_profile_edit_after_local_app_review_uses_verified_status(self):
+        self.pause("report")
+        self.f.agent.memory(profile="Please keep responses brief.")
+        self.assertEqual(self.wake(), "held")
+        warning, = mail.poll(Agent(self.f.agent.path), self.send, operator=True)["unfinished_replies"]
+        self.assertIn("succeeded", warning["reason"])
+        self.assertNotIn("receipt", self.actions)
+        self.assertEqual((len(self.f.app_calls), self.f.model.call_count, self.f.delivered), (1, 4, []))
+
     def test_timed_out_receipt_waits_without_resubmitting_the_app(self):
         self.pause("report")
         def offline(packet):

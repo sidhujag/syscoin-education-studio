@@ -369,7 +369,26 @@ def _contact_changes(db, changed, placed, arrivals):
             old_grants[key]="prior placement"
     old_snapshot=(old,readers,old_siblings,old_head)
     current=(roster,readers,siblings,head)
-    for actor in placed.keys() & grants.keys() & old_grants.keys():
+    recipients=placed.keys() & grants.keys() & old_grants.keys()
+    # Independent colleagues all see the same eligible directory except
+    # themselves. When topology and membership are unchanged, relation and
+    # manager projections are identical for each reader. Only descriptors
+    # and seat pins can differ; compare those once instead of rebuilding
+    # two complete directories for every reader.
+    if (old.keys()==roster.keys() and old_head==head and old_siblings==siblings
+            and old_grants.keys()==grants.keys()
+            and all(row["parent_id"]!=key and
+                    all(row[field]==old[key][field] for field in ("parent_id","rank","sector"))
+                    for key,row in roster.items())):
+        different={key for key in grants.keys() & siblings - readers
+                   if (old_grants[key]!=grants[key] or
+                       mail._contact_descriptor(old[key])!=mail._contact_descriptor(roster[key]))}
+        if len(different)>1:
+            yield from recipients
+        elif different:
+            yield from recipients-different
+        return
+    for actor in recipients:
         old_items=mail._eligible_contacts(mail._contact_view(old_snapshot,actor),old_grants,actor)
         new_items=mail._eligible_contacts(mail._contact_view(current,actor),grants,actor)
         if old_items!=new_items:

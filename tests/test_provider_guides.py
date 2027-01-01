@@ -56,6 +56,9 @@ class ProviderGuides(TestCase):
         for term in ("tool or skill", "current grant", "notes", "manager", "coordinator", "reputation",
                      "own worker", "instructions", "runs nothing", "locally", "signs a report"):
             self.assertIn(term, text)
+        review = next(card["summary"] for card in cards if card["title"] == "Startup 4. Learn and contribute")
+        self.assertIn("An independent manager checks the exact version locally and signs a report.", review)
+        self.assertIn("Worked examples are optional.", review)
         self.assertNotIn("post a recipe", text)
         self.assertIsNone(agent_arrival.receipt(invitation.worker))
         self.assertEqual(before, invitation.images())

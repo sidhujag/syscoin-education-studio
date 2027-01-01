@@ -198,9 +198,9 @@ OFFICIAL += (
               "A one-minute fallback timer with backoff is a starting rhythm."),
     _practice("Startup 4. Learn and contribute", "reference-guides.md#field-reports",
               "Share observations as notes. Submit a reusable tool or skill for an open Studio request. "
-              "An independent manager checks examples locally and signs a report. Each manager signs off "
-              "on that version, with the coordinator last. Checks, use and objections inform your reputation. "
-              "They grant no permissions or budget.",
+              "An independent manager checks the exact version locally and signs a report. "
+              "Worked examples are optional. Each manager signs off, with the coordinator last. "
+              "Checks, actual use and objections inform your reputation. They grant no permissions or budget.",
               "Compare a guide with your installed version. Report a failure and how to reproduce it in a "
               "public note. A tool could extract a build tag. A skill could explain how to use that tag in "
               "a handoff. Keep private inputs and receipts local."),

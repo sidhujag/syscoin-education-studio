@@ -62,6 +62,124 @@ function wait(el,event) {
   });
 }
 
+const unsupportedVisual=file=>/^(?:image|audio|video)\//.test(normalize(file.type));
+function documentEntry(file,order,pasted){
+  return {id:crypto.randomUUID(),order,file,document:true,mime:documentMime(file),filename:safeFilename(file.name),pasted,
+    next:0,prepared:digest(file)};
+}
+function attachmentLabels(visible){
+  const authored=entry=>authoredDisplayName(entry.filename||entry.file.name),ordinal=entry=>"Attachment "+entry.order;
+  const display=(entry,mark)=>line(authored(entry),mark),labelOf=(entry,mark)=>"Remove "+display(entry,mark);
+  const initial=new Map(visible.filter(entry=>!authored(entry)).map(entry=>[entry.id,ordinal(entry)]));
+  const marks=identitySuffixes(visible,authored,ordinal,{initial,labels:(entry,mark)=>[labelOf(entry,mark)]});
+  return visible.map(entry=>({name:display(entry,marks.get(entry.id)),mark:marks.get(entry.id)}));
+}
+function documentChip(entry,name,remove,show){
+  const frame=node("span","thumb document-thumb"),info=node("bdi","document-name",name);
+  info.title=name;
+  frame.append(info,node("small","document-size",byteLabel(entry.file.size)+" · "+entry.mime));
+  if(entry.pasted!==undefined){
+    const inline=node("button","document-inline","Show in text field");inline.type="button";inline.onclick=show;frame.append(inline);
+  }
+  frame.append(remove);return frame;
+}
+export async function uploadAttachments(files,valid,write,hint=()=>{}){
+  const total=files.reduce((n,f)=>n+f.file.size,0);
+  let done=0;
+  for(const f of files){
+    if(!valid())return false;
+    const prepared=await f.prepared;
+    if(prepared==null)return false;
+    for(;f.next*chunk<f.file.size;f.next++){
+      const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
+      if(!valid())return false;
+      hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
+      await write({id:f.id,part:f.next,data,...(f.next?{}:{mime:f.mime,size:f.file.size,
+        ...(f.document?{filename:f.filename,sha256:prepared}:{preview:prepared})})});
+    }
+    done+=f.file.size;
+  }
+  return valid();
+}
+// The composer owns the draft and its existing permission/receipt rules.
+// This shared adapter only stages inert documents and reconciles chip DOM.
+export function documentDraft({input,holder,files,update,locked,feedback,pasteOver,inlineFits,showText}){
+  const strip=node("div","document-draft-files"),chooser=node("input"),attach=node("button","icon document-add");
+  strip.hidden=true;chooser.type="file";chooser.multiple=true;chooser.hidden=true;chooser.className="document-picker";
+  attach.type="button";attach.ariaLabel=attach.title="Add files";
+  attach.append(pathIcon("M12 4v16M4 12h16"));
+  const rows=new Map();
+  strip.addEventListener("focusin",({target})=>{
+    if(target.matches(":focus-visible")&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  });
+  function draw(){
+    const list=files(),labels=attachmentLabels(list),disabled=locked(),keep=new Set();
+    for(const [i,f] of list.entries()){
+      let row=rows.get(f);
+      if(!row){
+        const remove=node("button","remove");remove.type="button";remove.append(pathIcon("M6 6l12 12M18 6 6 18"));
+        remove.onclick=()=>{
+          if(locked()||!files().includes(f))return;
+          const focused=document.activeElement===remove;update(files().filter(entry=>entry!==f));
+          if(focused)input.focus({preventScroll:true});
+        };
+        const frame=documentChip(f,labels[i].name,remove,()=>{
+          if(locked()||!files().includes(f))return;
+          if(!inlineFits(f.pasted)){feedback("The pasted text won’t fit in the message. The attachment is still here.");return;}
+          showText(f.pasted);update(files().filter(entry=>entry!==f));input.focus({preventScroll:true});
+        });
+        row={frame,remove};rows.set(f,row);
+      }
+      const name=row.frame.querySelector(".document-name");
+      if(name.textContent!==labels[i].name){name.textContent=labels[i].name;name.title=labels[i].name;}
+      const label="Remove "+labels[i].name,title=labels[i].mark?label:"";
+      if(row.remove.ariaLabel!==label)row.remove.ariaLabel=label;if(row.remove.title!==title)row.remove.title=title;
+      if(row.remove.disabled!==disabled)row.remove.disabled=disabled;
+      const inline=row.frame.querySelector(".document-inline");if(inline&&inline.disabled!==disabled)inline.disabled=disabled;
+      const size=row.frame.querySelector(".document-size");
+      const caption=byteLabel(f.file.size)+" · "+f.mime+(f.failed?" · File failed":"");
+      if(size.textContent!==caption)size.textContent=caption;
+      if(!row.frame.parentNode)strip.append(row.frame);
+      keep.add(f);
+    }
+    for(const [f,row] of rows)if(!keep.has(f)){rows.delete(f);row.frame.remove();}
+    if(strip.hidden!==!list.length)strip.hidden=!list.length;
+    if(attach.disabled!==disabled)attach.disabled=disabled;if(chooser.disabled!==disabled)chooser.disabled=disabled;
+  }
+  function reject(reason){feedback(reason);return false;}
+  function add(list,pasted){
+    if(locked())return false;
+    const chosen=Array.from(list),prior=files();
+    if(!chosen.length)return false;
+    if(chosen.some(f=>!f.size))return reject("Empty file.");
+    if(chosen.some(unsupportedVisual))return reject("Choose a document. Visual attachments aren’t available here.");
+    if(prior.length+chosen.length>4||[...prior.map(f=>f.file),...chosen].reduce((n,f)=>n+f.size,0)>maxBytes)
+      return reject("Use up to four attachments, 24 MiB total.");
+    let order=Math.max(0,...prior.map(f=>f.order));
+    const staged=chosen.map(file=>{
+      const f=documentEntry(file,++order,pasted);
+      f.prepared=f.prepared.catch(error=>{
+        f.failed=true;if(files().includes(f)){feedback(error.message||"File failed.");draw();}
+      });
+      return f;
+    });
+    update([...prior,...staged]);input.focus({preventScroll:true});
+    return true;
+  }
+  attach.onclick=()=>{if(!locked())chooser.click();};
+  chooser.onchange=()=>{add(chooser.files);chooser.value="";};
+  input.addEventListener("paste",e=>{
+    if(e.clipboardData?.files.length){if(add(e.clipboardData.files))e.preventDefault();return;}
+    const value=e.clipboardData?.getData("text/plain");
+    if(value&&pasteOver(value)&&add([new File([value],"Pasted text.txt",{type:"text/plain"})],value))e.preventDefault();
+  });
+  for(const host of [holder,strip]){
+    host.addEventListener("dragover",e=>{if(e.dataTransfer?.types.includes("Files"))e.preventDefault();});
+    host.addEventListener("drop",e=>{if(e.dataTransfer?.files.length){e.preventDefault();e.stopPropagation();add(e.dataTransfer.files);}});
+  }
+  return {strip,chooser,attach,draw};
+}
+
 // Sample locally. Defaults never include original video or audio in a model request.
 async function sample(entry){
   const video=entry.file.type.startsWith("video/");
@@ -151,15 +269,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(entries.length)draw();
     if(!available()&&document.activeElement===attach)focusAttachment();
   }
-  function labels(visible){
-    const authored=entry=>authoredDisplayName(entry.filename||entry.file.name),ordinal=entry=>"Attachment "+entry.order;
-    const display=(entry,mark)=>line(authored(entry),mark),labelOf=(entry,mark)=>"Remove "+display(entry,mark);
-    // Blank authored names still need a visible reference. Compare exactly
-    // the complete rendered label, including any marker-like authored text.
-    const initial=new Map(visible.filter(entry=>!authored(entry)).map(entry=>[entry.id,ordinal(entry)]));
-    const marks=identitySuffixes(visible,authored,ordinal,{initial,labels:(entry,mark)=>[labelOf(entry,mark)]});
-    return visible.map(entry=>({name:display(entry,marks.get(entry.id)),mark:marks.get(entry.id)}));
-  }
+  const labels=attachmentLabels;
   function draw(failure){
     const restore=remember?.();
     // The preview explanation can change which row fits beside the draft.
@@ -190,9 +300,9 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     for(const [i,entry] of visible.entries()){
       const {mark,name}=names[i],label="Remove "+name;
       if(!entry.frame){
-        const frame=node("span",entry.document?"thumb document-thumb":"thumb"),image=entry.document?null:node("img"),remove=node("button","remove");
+        let frame;const image=entry.document?null:node("img"),remove=node("button","remove");
         remove.append(cross.cloneNode(true));
-        entry.frame=frame;entry.remove=remove;
+        entry.remove=remove;
         if(image)image.alt="Preparing…";
         remove.type="button";
         remove.onclick=()=>{
@@ -204,25 +314,17 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
           discard([entry]);
           if(active===remove||active===$("detail"))focusAttachment();
         };
-        if(entry.document){
-          const info=node("bdi","document-name",name),size=node("small","document-size",byteLabel(entry.file.size)+" · "+entry.mime);
-          info.title=name;frame.append(info,size);
-          if(entry.pasted!==undefined){
-            const inline=node("button","document-inline","Show in text field");inline.type="button";
-            inline.onclick=()=>{
-              if(!entries.includes(entry)||locked())return;
-              if(!inlineFits(entry.pasted)){reject("The pasted text won’t fit in the message. The attachment is still here.");return;}
-              if(!canRemoveFile(entry.id,remove.ariaLabel))return;
-              showText(entry.pasted);discard([entry]);
-              $("draft").focus();
-            };
-            frame.append(inline);
-          }
-          frame.append(remove);
-        }else{
-          frame.append(image,remove);
+        if(entry.document)frame=documentChip(entry,name,remove,()=>{
+          if(!entries.includes(entry)||locked())return;
+          if(!inlineFits(entry.pasted)){reject("The pasted text won’t fit in the message. The attachment is still here.");return;}
+          if(!canRemoveFile(entry.id,remove.ariaLabel))return;
+          showText(entry.pasted);discard([entry]);$("draft").focus();
+        });
+        else{
+          frame=node("span","thumb");frame.append(image,remove);
           if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
         }
+        entry.frame=frame;
       }
       // A second file may share the first one's name. Keep the exact local
       // ordinal through sibling changes and update only its presentation.
@@ -327,7 +429,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // Visual uploads retain the existing preview consent and format rules.
     // Other files are inert downloads; a misleading visual MIME cannot
     // bypass the original preview boundary by using a document chip.
-    if(files.some(f=>/^(?:image|audio|video)\//.test(normalize(f.type))&&
+    if(files.some(f=>unsupportedVisual(f)&&
       (!visual()||!previewTypes.has(normalize(f.type)))))
       return reject(!visual()?"Visual previews unavailable. You can still attach files.":mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
         "Choose a photo or video. This agent receives visual previews only.",!visual()?"Visual previews unavailable.":"Use photo or video.");
@@ -339,10 +441,9 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     for(const file of files){
       const order=Math.max(0,...entries.map(entry=>entry.order))+1;
       const documentFile=!previewTypes.has(normalize(file.type));
-      const f={id:crypto.randomUUID(),order,file,document:documentFile,mime:documentFile?documentMime(file):normalize(file.type),
-        ...(documentFile?{filename:safeFilename(file.name),pasted}:{url:URL.createObjectURL(file)}),next:0};
+      const f=documentFile?documentEntry(file,order,pasted):{id:crypto.randomUUID(),order,file,document:false,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
-      f.prepared=(documentFile?digest(file):sample(f)).then(async blob=>{
+      f.prepared=(documentFile?f.prepared:sample(f)).then(async blob=>{
         if(documentFile)return kept(f)?blob:undefined;
         if(!kept(f))return;
         f.poster=URL.createObjectURL(blob);
@@ -450,21 +551,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // Removing any attachment cancels this whole send. A parked draft
     // still owns all its files while the next message is being typed.
     const active=()=>valid()&&available(files)&&(!files.some(f=>!f.document)||revision===current)&&files.every(f=>kept(f)&&!f.failed);
-    const total=files.reduce((n,x)=>n+x.file.size,0);
-    let done=0;
-    for(const f of files){
-      if(!active())return false;
-      const prepared=await f.prepared;
-      if(prepared==null)return false;
-      for(;f.next*chunk<f.file.size;f.next++){
-        const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
-        if(!active())return false;
-        hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
-        await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{mime:f.mime,size:f.file.size,...(f.document?{filename:f.filename,sha256:prepared}:{preview:prepared})})});
-      }
-      done+=f.file.size;
-    }
-    return active();
+    return uploadAttachments(files,active,body=>api("upload",body),hint);
   }
   return {labels,list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available,visual,fitRejection};
 }

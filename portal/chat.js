@@ -502,8 +502,7 @@ export function trackDraft(input,pane,send,review){
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
 // text before the writer can review it and counts some characters twice.
-export function messageSize(value){
-  const limit=Number($("draft").dataset.limit);
+export function messageSize(value,limit=Number($("draft")?.dataset.limit||1200)){
   const trimmed=trimUnicodeWhitespace(value),left=limit-Array.from(trimmed).length;
   const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(value);
   return {empty:!trimmed,invalid,over:left<0,hint:invalid?"Use plain text for the message.":

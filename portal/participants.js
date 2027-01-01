@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
-import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL} from "./media.js";
+import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
+import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments} from "./media.js";
 import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
 
 const paths={
@@ -1829,7 +1829,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function update(){
       const current=channel(id);
-      apps()?.composer(write.box,appTarget);
+      apps()?.composer(write.box,appTarget,write.attach);
       // A former channel member can still author eligible history while
       // globally active. A roster withdrawal can hide their older posts
       // and descendants without changing this room's membership revision.
@@ -1945,6 +1945,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const reviewed=node("div","ph-reviewed");
     reviewed.onmousedown=e=>{if(e.button===0)e.preventDefault();};
     let option=0,key,implicit,discarding,confirmed;
+    const draftFiles=()=>drafts.get(key)?.files||[];
     function clearReview(){confirmed=undefined;reviewed.remove();}
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     // Reserve the last approved labels for this draft. If a person leaves
@@ -2068,15 +2069,31 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       else if(draft.scrollHeight>draft.clientHeight+1)draft.placeholder="Write a message";
       draft.scrollTop=top;
     }
-    function save(){
-      if(!draft.value)forget(key);
+    function save(nextFiles=draftFiles()){
+      if(!draft.value&&!nextFiles.length)forget(key);
       else{
         const saved=drafts.get(key)||{revision:panel.room.revision,audience:recipients()};
-        drafts.set(key,{...saved,body:draft.value,mentions:mentions.snapshot(),error:"",standalone:false});
+        const next={...saved,body:draft.value,mentions:mentions.snapshot(),error:"",standalone:false};
+        if(nextFiles.length)next.files=nextFiles;else delete next.files;
+        drafts.set(key,next);
         window.addEventListener("beforeunload",warning);
       }
       sync();
     }
+    const splice=(value,replace=true)=>draft.value.slice(0,replace?draft.selectionStart:draft.selectionEnd)+value+draft.value.slice(draft.selectionEnd);
+    const fileDraft=documentDraft({input:draft,holder:el,files:draftFiles,update:save,
+      locked:()=>!key||!panel.room||!session()||draft.disabled||!el.isConnected,
+      feedback(message){const item=drafts.get(key);if(item){item.error=message;sync();}else note.textContent=message;},
+      pasteOver:value=>messageSize(splice(value),1200).over,
+      inlineFits:value=>{const size=messageSize(splice(value,false),1200);return !size.over&&!size.invalid;},
+      showText(value){
+        draft.focus({preventScroll:true});const at=draft.selectionEnd;draft.setSelectionRange(at,at);
+        mentions.before({inputType:"insertText"});draft.setRangeText(value,at,at,"end");
+        draft.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
+      }
+    });
+    fileDraft.attach.classList.add("ph-control");
+    box.prepend(fileDraft.chooser,fileDraft.attach);box.before(fileDraft.strip);
     function dismiss(){preview.clear();choices.hidden=true;choices.replaceChildren();option=0;implicit=null;}
     function pause(feed){
       const destination=key,item=drafts.get(key),restore=reader.park();
@@ -2127,7 +2144,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function reset(){
       if(landing?.composer===el)releaseJump();
       clearReview();
-      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();el.hidden=true;
+      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();fileDraft.draw();el.hidden=true;
     }
     const recheck=()=>{if(implicit&&!mentions.ownsCaret(implicit))dismiss();};
     function selectMention(pick,selected){
@@ -2223,7 +2240,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // A task can link to a reply. Share its draft and receipt with the
       // normalized root returned by the server, however it was opened.
       const prior=key;key=panel.id+":"+(panel.root||0);
-      const item=drafts.get(key),group=panel.room,body=item?.body||"";
+      const item=drafts.get(key),group=panel.room,body=item?.body||"",documents=item?.files||[];
       if(item)item.checked=group.revision;
       if(prior!==key||draft.value!==body){dismiss();reader.reset();draft.value=body;mentions.restore(item?.mentions||[]);}
       // Match the server's raw plain-text check before Unicode trimming.
@@ -2247,7 +2264,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         dismiss();
         if(item.sending)note.textContent="Sending…";
         else if(discarding)promptAction("Forget draft? It may already have been sent.",
-          action("Forget",()=>{draft.value="";save();},"Forget this draft"),
+          action("Forget",()=>{draft.value="";forget(key);sync();},"Forget this draft"),
           action("Cancel",()=>confirmDiscard()));
         else promptAction("Delivery unknown. Retry won’t post twice.",
           action("Retry",()=>submit(pending),"Retry same message"),
@@ -2322,7 +2339,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           }
           // The destination changes only after the reader accepts leaving the thread.
           if(!choose(main.id===panel.id?main:chat(panel.id),e))return;
-          drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions,audience:item.audience});
+          drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions,audience:item.audience,...(documents.length?{files:documents}:{})});
           forget(key);
           main.sync();
         }));
@@ -2334,8 +2351,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       draft.disabled=!!pending;
       checkJump(el);
       mention.hidden=!agents().length;mention.disabled=!!pending;
-      send.disabled=!size||!!error||!!pending||!!changed||!!item?.standalone;
-      resize();
+      send.disabled=!size&&!documents.length||!!error||!!pending||!!changed||!!item?.standalone||documents.some(f=>f.failed);
+      fileDraft.draw();resize();
     }
     async function submit(retry){
       // A membership refresh detaches the editor while checking access.
@@ -2346,13 +2363,28 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const visit=epoch;
       const selected=retry?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
       if(selected===null)return;
+      const documents=item.files||[];
+      const body=trimUnicodeWhitespace(item.body)|| (documents.length===1?documents[0].filename:documents.length+" attachments");
       const request=retry??{group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
-        body:trimUnicodeWhitespace(item.body),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
+        body,...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{}),
+        ...(documents.length?{files:documents.map(f=>f.id)}:{})};
       // The submitting control is disabled or replaced while delivery is
       // pending. Keep the keyboard in this composer until the user leaves.
       const keyboard=el.contains(document.activeElement)&&document.activeElement.matches(":focus-visible");
       item.request=request;item.sending=true;sync(keyboard);
+      let dispatched=!!retry;
       try{
+        if(!retry&&documents.length){
+          const valid=()=>isCurrent(visit)&&item===drafts.get(destination)&&item.request===request&&
+            channel(panel.id)?.revision===request.revision&&documents.every(f=>!f.failed);
+          if(!await uploadAttachments(documents,valid,async body=>{
+            try{return await api("channel-upload",{group_id:panel.id,...body});}
+            catch(error){if(error.status===409){const f=documents.find(f=>f.id===body.id);if(f){f.id=crypto.randomUUID();f.next=0;}}throw error;}
+          },
+            message=>{if(valid())note.textContent=message;})||!valid())throw Error("Review your draft before sending.");
+        }
+        dispatched=true;
+        if(!retry&&documents.length)note.textContent="Sending…";
         const receipt=await api("channel-post",request);
         if(!receipt.event_id)throw Error("Missing receipt");
         if(!isCurrent(visit)||item!==drafts.get(destination))return;
@@ -2364,11 +2396,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // can unlock an uncertain send. An untyped conflict proves nothing.
         const unavailable=!!request.reply_to&&error.status===409&&error.code==="thread_unavailable";
         const staleAudience=error.status===409&&error.code==="audience_changed";
-        if(unavailable||staleAudience||!retry&&[400,403,404,409,422].includes(error.status)){
+        if(!dispatched||unavailable||staleAudience||!retry&&[400,403,404,409,422].includes(error.status)){
           item.staleAudience=staleAudience;
           item.request=null;
           item.standalone=unavailable;
           item.review=error.status===409&&!item.standalone;
+
           // The audience review owns this refusal. A second copy would
           // resurface after the sender had already approved the recipients.
           item.error=staleAudience?"":error.message||"Check your message and try again.";
@@ -2380,7 +2413,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(resume&&!draft.disabled)restoreRowFocus(draft,true);
       await refresh();
     }
-    return {el,box,skip:shortcut,sync,reset,watch,pause};
+    return {el,box,attach:fileDraft.attach,skip:shortcut,sync,reset,watch,pause};
   }
 
   let retryPane;

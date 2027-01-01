@@ -290,6 +290,11 @@ def _items(db, now, params, names, terms, *, annotate=True):
         visible = org_task_threads._messages(db, now, actor, ids, history=True, retain_authors=True,
                     wire=params.get("wire",False),committed=params.get("replay",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
+        if ("ids" not in params and params["thread"].startswith("group:")
+                and any(row["id"] in visible and row["member_id"] not in names for row in batch)):
+            # An exact room page only needs active names on its visible source
+            # batch, including former participants who remain active elsewhere.
+            names.update(_names(db,actor=actor,ids=visible))
         # Keep former authors out of the contact and direct conversation directory.
         from . import org_people_view
         group_names = org_people_view.former_names(db, {m["member_id"] for m in visible.values()
@@ -535,21 +540,27 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     terms = dialogue._key(store.clean(query, 200, "search", optional=True)).split()
     person = store.clean(person, 100, "person", optional=True)
     group = store.clean(group, 72, "group", optional=True)
-    # Exact current IDs select one conversation. A missing ID can still
-    # be a display name, so retain the original full ambiguity resolution.
-    if person=="owner" and not group:
+    room = _room(db, actor, group, wire=wire) if group else ""
+    if room:
+        names = _pair_names(db,actor,person) if person else _names(db,actor=actor,ids=[])
+        if person:
+            # Current human participants are selectable only within this room.
+            # A display-name selector still uses the original global ambiguity rule.
+            people = {p["id"]:p["name"] for p in org_people.people(db,int(room))}
+            names.update(people)
+            if person not in names:
+                names = _names(db)
+                names.update(people)
+    elif group:
+        return dict(items=[],before=0)
+    elif person=="owner":
         names = _names(db, actor=actor, ids=[])
-    elif person and not group:
+    elif person:
         names = _pair_names(db,actor,person)
         if person not in names:
             names = _names(db)
     else:
         names = _names(db)
-    room = _room(db, actor, group, wire=wire) if group else ""
-    if person and room:
-        # Participant names are meaningful within this channel, never as
-        # selectable peers for DMs or evidence of membership elsewhere.
-        names.update({p["id"]:p["name"] for p in org_people.people(db,int(room))})
     target = _resolve(person, names) if person else ""
     if (person and not target or group and not room or direct_only and (group or target not in ("", "owner"))):
         return dict(items=[], before=0)

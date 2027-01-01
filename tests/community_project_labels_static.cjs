@@ -128,5 +128,6 @@ test("Visible member project phase captions format their shared boundary once",a
  }
  console.log("COMMUNITY_LAWFUL_PHASE_DATES",JSON.stringify(samples));
  for(const sample of samples){assert.equal(sample.unique,48);assert.equal(sample.calls,48);assert.ok(sample.boundaryCalls.every(n=>n===1));}
- assert.equal(new Set(samples.map(s=>s.first[0])).size,3);
+ // The process default may legitimately match either explicit locale/zone.
+ assert.notEqual(samples[1].first[0],samples[2].first[0]);
 });

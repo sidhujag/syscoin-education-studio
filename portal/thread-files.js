@@ -401,7 +401,7 @@ export function threadFiles({root,api,name,jump}){
             }
             const back=footer.firstElementChild;
             row.mediaName={identity,open,openPrefix,when,download:"Download "+caption,filename,back,
-              day:back.textContent,marked:prior?.marked,setOpenLabel:frame.setOpenLabel};
+              day:back.textContent,audio:kind==="audio",marked:prior?.marked,setOpenLabel:frame.setOpenLabel};
             if(prior?.marked)back.textContent=row.mediaName.day+" · "+filename.slice("attachment-".length);
             frame.setOpenLabel(open+" · "+filename,filename);
             back.title=back.ariaLabel+" · "+filename;back.ariaLabel=back.title;
@@ -427,9 +427,15 @@ export function threadFiles({root,api,name,jump}){
     // In the compact grid, distinguish otherwise matching open/download
     // controls with the same generated name the save handler uses. Once
     // shown, keep that file label during this visit even if a sibling leaves.
-    const media=[...rows.values()].map(row=>row.mediaName).filter(Boolean),counts=new Map();
-    for(const row of media)for(const label of [row.open,row.download])counts.set(label,(counts.get(label)||0)+1);
-    const markers=media.filter(row=>!row.marked&&(counts.get(row.open)>1||counts.get(row.download)>1));
+    const media=[...rows.values()].map(row=>row.mediaName).filter(Boolean),counts=new Map(),audioDays=new Map();
+    for(const row of media){
+      for(const label of [row.open,row.download])counts.set(label,(counts.get(label)||0)+1);
+      // Audio previews all paint the same generic caption and compact day.
+      // Full time and size distinguish accessible names, not visible rows.
+      if(row.audio)audioDays.set(row.day,(audioDays.get(row.day)||0)+1);
+    }
+    const markers=media.filter(row=>!row.marked&&(counts.get(row.open)>1||counts.get(row.download)>1||
+      row.audio&&audioDays.get(row.day)>1));
     // Repeated URLs can come from distinct messages. When their visible
     // author, timestamp and URL coincide, show the existing exact message
     // reference. Keep that distinction for retained rows during this visit.

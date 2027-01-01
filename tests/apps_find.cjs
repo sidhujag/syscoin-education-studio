@@ -3262,7 +3262,7 @@ for(const width of [320,1180])test("Find equal references retain exact identity 
  const {panel,directory,find,state,calls,button}=await mount(t,width,760);
  const sample=state.rows.find(r=>r.kind==="method");
  const refs=[87,88].map((n,i)=>({...sample,id:"method:"+n,reference:"method:"+n,status:"proven",
-   title:"Release verification",description:"Compare release files.",checks:3,uses:i+1}));
+   title:"Release checklist",description:"Compare release files.",source:"Build instructions",version:"1",checks:3,uses:i+1}));
  state.rows.splice(0,state.rows.length,...refs);
  const [first,second]=refs,marker="Reference "+second.id;
  state.knowledgeDetails={[second.id]:{key:first.id,body:"Mismatched response"}};
@@ -3284,10 +3284,10 @@ for(const width of [320,1180])test("Find equal references retain exact identity 
  const retry=button("Try again");await retry.waitFor();
  assert.equal(await panel.locator(".ap-match-reference,.ap-reading").count(),0);
  assert.doesNotMatch(await panel.innerText(),/Mismatched response/);
- state.knowledgeDetails[second.id]={body:"Current verified source."};
+ state.knowledgeDetails[second.id]={body:second.description};
  await retry.press("Enter");
  const reader=panel.getByRole("region",{name:second.title+" · "+marker,exact:true});
- await reader.getByText("Current verified source.",{exact:true}).waitFor();
+ await reader.getByText(second.description,{exact:true}).waitFor();
  assert.equal(await reader.locator(".ap-match-reference").innerText(),marker);
  state.rows.reverse();
  await button("Back").press("Enter");await rows.nth(1).waitFor();

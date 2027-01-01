@@ -633,8 +633,10 @@ def _granted(db, actor, run):
         (actor,run["route"],run.get("generation"))).fetchone() is not None
 
 
-def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None, isolate_work=False):
+def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None, isolate_work=False,
+              pinned_discussion=None):
     rows, people, addressed, reviews = [], {}, [], []
+    replies = {}
     actor = spec["member"]
     with client.agent.store() as db:
         # A guide check belongs to one model approval. Retire it like a
@@ -676,6 +678,16 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             if r["state"] not in ("open","active","claimed"):
                 continue
             task = r.get("task",{})
+            if r["kind"]=="record" and r.get("target") and r["actor"]!=actor:
+                # Signed pages already apply the reader's current audience.
+                # Preserve only direct discussion of the selected task.
+                key = (r["target"],r["audience"])
+                if pinned_discussion is None:
+                    recent_replies = replies.setdefault(key,[])
+                    if len(recent_replies)<2:
+                        recent_replies.append(r)
+                elif any(r["id"]==item["id"] for item in pinned_discussion):
+                    replies.setdefault(key,[]).append(r)
             if r["audience"]!="studio":
                 # Revalidate the selected audience, not a new invitation
                 # that arrived after the current decision was reserved.
@@ -788,6 +800,25 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         else:
             prompt.pop("people",None)
         payload = encode(prompt)
+        if addressed and visible and visible[0]["task"]["state"]!="offered":
+            card = visible[0]
+            linked = replies.get((row["id"],row["audience"]),())
+            if pinned_discussion is not None:
+                # Revalidate the original visible sources. New replies are
+                # context for a later choice, not a change to a reserved one.
+                order = {item["id"]:i for i,item in enumerate(pinned_discussion)}
+                linked = sorted(linked,key=lambda item:order[item["id"]])
+            for reply in linked:
+                detail = {k:reply[k] for k in ("id","actor","name","title","body")}
+                items = card.setdefault("discussion",[])
+                items.append(detail)
+                proposed = encode(prompt)
+                if len(proposed.encode())>64000:
+                    items.pop()
+                    if not items:
+                        card.pop("discussion")
+                    break
+                payload = proposed
         if len(visible)<2 or len(payload.encode())<=64000:
             if not prompt.get("team_only"):
                 # Only settle notices that made it through the card and
@@ -1142,6 +1173,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         target = packet["records"][0]["id"] if packet.get("team_only") else 0
         changes,prompt,stamps = _snapshot(client,cfg,row["previous"],operation,
                                          recheck=target,reminder=run.get("reminder"),
+                                         pinned_discussion=packet["records"][0].get("discussion",[]) if target else None,
                                          **({"isolate_work":True} if run.get("isolate_work") else {}))
         if "services" in packet:
             if not receipt:
@@ -1201,6 +1233,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         def source_state():
             target=run["work_offer"]["target"]
             changes,prompt,stamps=_snapshot(client,cfg,row["previous"],operation,recheck=target,
+                                              pinned_discussion=packet["records"][0].get("discussion",[]) if packet.get("team_only") else None,
                                               **({"isolate_work":True} if run.get("isolate_work") else {}))
             if (changes,prompt)!=(run["changes"],run["prompt"]):
                 return "stale"

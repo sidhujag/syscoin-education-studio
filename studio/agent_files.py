@@ -12,8 +12,8 @@ NAME = "local_file"
 # The existing bounded native local history result envelope.
 from .agent_recall import _BUDGET as READ_BYTES
 ID = re.compile(r"file:[0-9a-f]{64}\Z")
-GUIDE = ("Private file: create(name,text or exact work-result id), append(id,sha256,offset,text), read(id,sha256,offset), "
-         "search(id,sha256,offset,text=query), list(id=cursor). Empty unused fields; UTF-8 byte offsets. Follow next_offset; search context_offset opens a surrounding read. Not shared.")
+GUIDE = ("Private local file: create(name,text or exact work-result id), append(id,sha256,offset,text), read(id,sha256,offset), "
+         "search(id,sha256,offset,text=query): literal case-insensitive, no provider; list(id=cursor). Empty unused fields; UTF-8 byte offsets. Follow next_offset; context_offset opens a surrounding read. Not shared.")
 PROPERTIES = dict(action=dict(type="string",enum=["create","append","read","search","list"]),
                   id=dict(type="string"),name=dict(type="string"),sha256=dict(type="string"),
                   offset=dict(type="integer"),text=dict(type="string"))
@@ -44,8 +44,8 @@ def contract(db, actor, *, inspect=False,semantic_routes=()):
         guide+=" Inspect(id,sha256) explicitly selects a supported file for the next ordinary OpenAI response if current."
     if semantic_routes:
         properties=dict(properties,action=dict(type="string",enum=[*properties["action"]["enum"],"semantic"]))
-        guide+=(" Semantic(id,sha256,offset,text=query,name=approved embedding route) requests a paid bounded "
-                "semantic page. Approved routes (USD micros/1k input tokens): "+", ".join(
+        guide+=(" Semantic(id,sha256,offset,text=query,name=approved embedding route): meaning-based paid bounded "
+                "selected-file page. Approved routes (USD micros/1k input tokens): "+", ".join(
                     f"{route}={db.execute('SELECT input_rate FROM agent_model_grants WHERE actor=? AND route=?',(actor,route)).fetchone()[0]}"
                     for route in semantic_routes)+". Follow next_offset for remaining bytes.")
     return (native_function(NAME, guide, properties),)

@@ -171,7 +171,7 @@ class Worker(TestCase):
         # Natural prose answers the post. Only local memory, reflection
         # and silent acknowledgement can accompany this turn.
         self.assertEqual({tool["name"] for tool in packet["tools"]},
-                         {"local_recall","remember_reflection","listen","write_notepad"})
+                         {"local_recall","remember_reflection","listen","write_notepad","local_file"})
         sent, = w.requests("deliver")
         self.assertEqual(set(sent),{"event","source","body"})
         self.assertEqual(sent["event"],event)

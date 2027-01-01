@@ -17,6 +17,7 @@ from studio import source_ref
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from tests import provider_fixtures as http
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 LLAMA, OPENAI = "llama:local-test", "openai:test-chat"
@@ -76,7 +77,7 @@ class Decisions(TestCase):
         self.a.remember("Unrelated private note.")
         for context, notes in (("minimal", []), ("private", [selected])):
             goal = self.a.goal(OBJECTIVE, text=LOG, context=context, memories=notes)
-            with patch.object(agent_models, "complete", return_value=("stdio", (10, 4))) as model:
+            with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("stdio", (10, 4))) as model:
                 result = Agent(self.a.path).run(decide=True)
                 self.assertEqual((result["state"], result["goal"]), ("completed", goal))
                 self.assertEqual(self.a.run()["state"], "idle")
@@ -144,7 +145,7 @@ class Decisions(TestCase):
                 self.assertNotIn("Unrelated personal profile.", str(model.call_args))
                 self.assertEqual("Selected note." in model.call_args.args[1], "memories" in options)
                 self.assertEqual([f["name"] for f in model.call_args.kwargs.get("functions", ())],
-                                 ["write_notepad"] if "memories" in options else [])
+                                 ["write_notepad","local_file"] if "memories" in options else [])
 
     def test_automatic_fallback_does_not_resume_a_new_hold(self):
         self.a.prefer(LLAMA)

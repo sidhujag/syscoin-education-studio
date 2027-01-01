@@ -1564,23 +1564,87 @@ function listRow(key,p,title,when){
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
 const sharedRowMark=([key,person,title])=>JSON.stringify([
   key,person?.id,person?.name,sharedRowMember(key,person),person?.sector,person?.portrait,title]);
-function sharedAge(row,at){
+function sharedAge(row,at,beforeChange){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);
   if(age.data===label)return false;
-  age.data=label;return true;
+  beforeChange?.();age.data=label;return true;
+}
+// Only the current public Work list owns a native copied passage. Capture
+// before the first actual Text or row change, not on an equal poll.
+function viewerSharedReadingGuard(list){
+  const localFocus=()=>document.activeElement===document.body||
+    $("shared-activity").contains(document.activeElement)||document.activeElement===$("work-back");
+  if(!document.hasFocus()||!localFocus())return;
+  const selection=document.getSelection(),inside=node=>node&&list.contains(node);
+  if(selection?.rangeCount!==1||selection.isCollapsed||!selection.toString()||
+     !inside(selection.anchorNode)||!inside(selection.focusNode))return;
+  const snapshot=range=>{
+    const walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT),parts=[];
+    for(let n=walker.nextNode();n;n=walker.nextNode())if(range.intersectsNode(n)){
+      const start=range.startContainer===n?range.startOffset:0,end=range.endContainer===n?range.endOffset:n.length;
+      if(end>start)parts.push([n,start,end,n.data.slice(start,end)]);
+    }
+    const rows=[...list.children].filter(row=>row.contains(range.startContainer)||
+      row.contains(range.endContainer)||parts.some(([n])=>row.contains(n)));
+    return {parts,rows};
+  };
+  const range=selection.getRangeAt(0),{startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
+  const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection,copy=selection.toString(),before=snapshot(range);
+  if(!before.parts.length)return;
+  const exact=()=>!selection.isCollapsed&&selection.toString()===copy&&selection.anchorNode===anchor&&
+    selection.anchorOffset===a&&selection.focusNode===focus&&selection.focusOffset===f;
+  const local=node=>node===list||before.rows.some(row=>row.contains(node));
+  const owned=()=>document.hasFocus()&&localFocus()&&document.getSelection()===selection;
+  const current=()=>[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset,selection.toString()];
+  const stillLocal=()=>!selection.toString()||inside(selection.anchorNode)&&inside(selection.focusNode)&&
+    (selection.isCollapsed||local(selection.anchorNode)||local(selection.focusNode));
+  const equivalent=()=>{
+    if(!inside(start)||!inside(end))return false;
+    try{
+      const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
+      const after=snapshot(next);
+      return !next.collapsed&&next.startContainer===start&&next.startOffset===from&&next.endContainer===end&&next.endOffset===to&&
+        before.rows.length===after.rows.length&&before.rows.every((row,i)=>row===after.rows[i])&&
+        before.parts.length===after.parts.length&&before.parts.every((part,i)=>part.every((value,j)=>value===after.parts[i][j]));
+    }catch{return false;}
+  };
+  return ()=>{
+    if(!owned()||!stillLocal())return;
+    // Retire changed passages before the focus handoff. A later selection
+    // then belongs to the reader, not to this old mutation.
+    if(!equivalent()){selection.removeAllRanges();return;}
+    const mutated=current();
+    return ()=>{
+      if(!owned()||!stillLocal())return;
+      // Preserve any newer nonempty selection made during focus repair.
+      // A collapsed Range can still expose unrelated copied text.
+      if(!selection.isCollapsed&&selection.toString()&&!exact()&&current().some((value,i)=>value!==mutated[i]))return;
+      if(!equivalent()){selection.removeAllRanges();return;}
+      if(!exact())selection.setBaseAndExtent(anchor,a,focus,f);
+      if(!exact())selection.removeAllRanges();
+    };
+  };
 }
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.
-function viewerSharedRows(id,rows,empty){
+function viewerSharedRows(id,rows,empty,readingRepairs=[]){
   const target=$(id),marks=rows.map(sharedRowMark);
   const signature=JSON.stringify(marks);
+  let sampled=false,finishReading;
+  const beforeChange=()=>{
+    if(!sampled){sampled=true;finishReading=viewerSharedReadingGuard(target);}
+  };
+  const settleReading=()=>{
+    const repair=finishReading?.();
+    if(repair)readingRepairs.push(repair);
+  };
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
-    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});return changed;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3],beforeChange)||changed;});settleReading();return changed;
   }
-  sharedRowsRendered.set(id,signature);
-  if(!rows.length){target.replaceChildren(node("p","empty",empty));return true;}
+  beforeChange();sharedRowsRendered.set(id,signature);
+  if(!rows.length){target.replaceChildren(node("p","empty",empty));settleReading();return true;}
   const unique=new Map(),counts=new Map();
   for(const row of target.children){
     const mark=viewerSharedMarks.get(row);
@@ -1594,10 +1658,10 @@ function viewerSharedRows(id,rows,empty){
   const keep=new Set(next);
   for(const row of [...target.children])if(!keep.has(row))row.remove();
   next.forEach((row,i)=>{if(target.children[i]!==row)target.insertBefore(row,target.children[i]||null);});
-  return true;
+  settleReading();return true;
 }
-function sharedRows(id,rows,empty){
-  if(!owner())return viewerSharedRows(id,rows,empty);
+function sharedRows(id,rows,empty,readingRepairs){
+  if(!owner())return viewerSharedRows(id,rows,empty,readingRepairs);
   const target=$(id);
   const marks=rows.map(sharedRowMark);
   const signature="owner:"+JSON.stringify(marks);
@@ -1992,8 +2056,9 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   }
   if(view==="activity"){
     workSections();
+    const sharedReadingRepairs=[];
     const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
-      roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.");
+      roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.",sharedReadingRepairs);
     let jobsChanged=false;
     if(!$("shared-projects").hidden){
       // Case and project IDs are allocated independently; never confuse them
@@ -2001,7 +2066,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
       const work=[...state.projects.map(j=>["project",j]),...state.cases.map(j=>["case",j])]
         .sort(([,a],[,b])=>b.updated_at-a.updated_at);
       jobsChanged=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
-        j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.");
+        j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.",sharedReadingRepairs);
       if(!sharedFocus&&active?.row&&active.section.id==="jobs"&&jobsChanged)restoreMemberFocus(active);
     }else{
       // Detailed owners already see their projects in the briefing.
@@ -2009,6 +2074,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
     }
     if(sharedFocus&&(timeline||jobsChanged))restoreSharedReaderFocus(sharedFocus);
     else if(!sharedFocus&&active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
+    sharedReadingRepairs.forEach(repair=>repair());
   }
   if(teamChanged){
     if(directoryFocus)restoreTeamDirectoryFocus(directoryFocus);

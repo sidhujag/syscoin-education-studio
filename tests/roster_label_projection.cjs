@@ -157,3 +157,13 @@ test("A pending channel and a namesake DM stay distinct in either order",async()
     for(const item of children)assert.equal(item.lastElementChild.ariaDescription,item.firstChild.textContent);
   }
 });
+
+test("A blank review name retains the assigned reviewer instead of an empty label",async()=>{
+  const {reviewProgress}=await ui;
+  const row={kind:"tool",release:"peer:52:3",state:"checked",reviewer:"member-a",reviews_left:1};
+  for(const reviewer_name of ["","\u2800","\u115f\u1160"])
+    assert.equal(reviewProgress(Object.freeze({...row,reviewer_name})),"Next review by member-a · 1 approval left");
+  assert.equal(reviewProgress({...row,reviewer_name:"\u2800李"}),"Next review by \u2800李 · 1 approval left");
+  assert.equal(reviewProgress({...row,reviewer:""}),"Reviewer not assigned · 1 approval left");
+  assert.equal(reviewProgress({...row,state:"approved"}),"");
+});

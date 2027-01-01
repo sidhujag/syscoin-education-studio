@@ -586,13 +586,39 @@ export function selectedChildRange(parent,accepts){
 // read. Keep its initial ownership and actual reader motion until rendering.
 export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false}={}){
   const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
-  let owned=true;
+  let owned=true,press=null;
+  // A focused scrollport can keep focus through a native thumb drag, even
+  // when the reader returns exactly to the initial offset before a reply.
+  if(!page&&focused===port){
+    const options={passive:true,signal:guard.signal};
+    port.addEventListener("pointerdown",e=>{
+      if(!e.isTrusted||!e.isPrimary||e.button!==0||e.target!==port)return;
+      press=null;
+      const rect=port.getBoundingClientRect(),style=getComputedStyle(port);
+      const left=rect.left+readerClientLeft(port,style),top=rect.top+port.clientTop;
+      if(e.clientY<top||e.clientY>=top+port.clientHeight||
+         e.clientX<rect.left+parseFloat(style.borderLeftWidth)||e.clientX>=rect.right-parseFloat(style.borderRightWidth)||
+         e.clientX>=left&&e.clientX<left+port.clientWidth)return;
+      press={id:e.pointerId,y:port.scrollTop,height:port.scrollHeight};
+    },options);
+    const end=e=>{if(e.isTrusted&&e.pointerId===press?.id)press=null;};
+    document.addEventListener("pointerup",end,{...options,capture:true});
+    document.addEventListener("pointercancel",end,{...options,capture:true});
+  }
   // A dock can synchronously reparent and refocus the same control.
   // Its next real blur must still release this reader.
   focused.addEventListener("blur",()=>{if(!relocating(focused))owned=false;},{signal:guard.signal});
   const reader=watchReaderScroll({events:page?document:port,scrollEvents:page?window:port,
     focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
-    position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});
+    position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight),
+    sampled:sample=>{
+      if(!press||!sample)return;
+      const height=port.scrollHeight;
+      // A paused thumb can fire scrollend before release. A script can
+      // produce the same events, so keep the reader's position in both cases.
+      if(height===press.height&&sample.to!==press.y)owned=false;
+      press.y=sample.to;press.height=height;
+    }});
   return {reveal:()=>owned&&current()&&document.activeElement===focused&&port.scrollTop===start&&!reader.focused(),
     close(){guard.abort();reader.close();}};
 }

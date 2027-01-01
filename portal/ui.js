@@ -229,6 +229,26 @@ function focusedPostControl(box){
   const menu=active.closest(":popover-open");
   return menu?Array.from(post.querySelectorAll("button")).find(b=>b.popoverTargetElement===menu):active;
 }
+// A post is readable while its content intersects the visible part of
+// the reader. Padding or a border alone must not hold the following post.
+export function* readablePosts(box,bounds){
+  const clip=elementPlacement(box)?.clip,edge=bounds.top+box.clientTop;
+  const top=Math.max(edge,clip?.top??edge),bottom=Math.min(edge+box.clientHeight,clip?.bottom??bounds.bottom);
+  if(bottom<=top)return;
+  for(const row of box.children){
+    const id=row.dataset.message||row.dataset.threadRoot;
+    if(!id)continue;
+    const rect=row.getBoundingClientRect();
+    if(rect.bottom<=top)continue;
+    if(rect.top>=bottom)break;
+    if(rect.top<top||rect.bottom>bottom){
+      const style=getComputedStyle(row);
+      if(rect.bottom-parseFloat(style.borderBottomWidth)-parseFloat(style.paddingBottom)<=top||
+         rect.top+parseFloat(style.borderTopWidth)+parseFloat(style.paddingTop)>=bottom)continue;
+    }
+    yield {id,rect};
+  }
+}
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
 export function rememberPosition(box,{requireAnchor=false}={}){
@@ -239,23 +259,19 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
   if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
-  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map(),clip=elementPlacement(box)?.clip;
-  const visibleTop=Math.max(bounds.top,clip?.top??bounds.top),visibleBottom=Math.min(bounds.bottom,clip?.bottom??bounds.bottom);
+  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.
-  for(const row of box.children){
-    const id=row.dataset.message||row.dataset.threadRoot;
-    if(!id)continue;
-    const rect=row.getBoundingClientRect();
-    if(rect.bottom<=visibleTop)continue;
-    if(visibleBottom<=visibleTop||rect.top>=visibleBottom)break;
+  for(const {id,rect} of readablePosts(box,bounds)){
     // Compare the two row positions on the same pixel grid. Rounding each
     // incremental scroll instead can move the reader on every round trip.
     anchors.set(id,Math.round(rect.top-bounds.top));
   }
-  return ()=>{
-    if(focus?.full&&focusedPostControl(box)===active){
-      const next=elementPlacement(active);
+  // During a synchronous redraw the caller can identify the same control
+  // in the new row before handing keyboard focus back to it.
+  return replacement=>{
+    if(focus?.full&&(replacement||focusedPostControl(box)===active)){
+      const next=elementPlacement(replacement||active);
       if(next&&next.clip.bottom>next.clip.top){
         const y=focus.rect.top-bounds.top+box.getBoundingClientRect().top;
         const top=Math.max(next.clip.top,Math.min(y,next.clip.bottom-next.rect.height));

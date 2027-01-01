@@ -1270,6 +1270,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   };
 }
 
+// A task follows its linked event. A message menu belongs to its row.
+const workTarget=button=>button.dataset.workLink||button.dataset.workTrigger;
+
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
 function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,edits,focusMessage,seen,validate,decorate,removed,apps,channelActionState,channelRestricted,acceptThreadStatus}){
@@ -1483,14 +1486,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(!log.contains(active)||active===log)return restore;
     // Remember only stable identifiers. Restore a replacement action only
     // if focus is still parked on the log after the authorized read.
-    const {message,threadPage,workTrigger}=active.dataset;
+    const {message,threadPage}=active.dataset,workTrigger=workTarget(active);
     const wasVisible=elementPlacement(active)?.full;
     return ()=>{
       restore();
       if(document.activeElement!==log)return;
       const target=message?[...log.children].find(row=>row.dataset.message===message):
         [...log.querySelectorAll("button")].find(b=>threadPage&&b.dataset.threadPage===threadPage||
-          workTrigger&&b.dataset.workTrigger===workTrigger);
+          workTrigger&&workTarget(b)===workTrigger);
       if(!target)return;
       if(message)target.tabIndex=-1;
       target.focus({preventScroll:true});
@@ -1997,7 +2000,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     const prior=panel,log=$("messages");
     let trigger=prior==="discussion"?discussion.trigger():tabs[prior];
     if(!next&&prior==="work"&&workOrigin){
-      trigger=Array.from(log.querySelectorAll("[data-work-trigger]")).find(b=>b.dataset.workTrigger===workOrigin)||trigger;
+      trigger=Array.from(log.querySelectorAll("[data-work-trigger]")).find(b=>workTarget(b)===workOrigin)||trigger;
     }
     if(next!==panel){
       if(panel==="knowledge")undock();
@@ -2017,7 +2020,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(panel==="profile"){clearInspection();clearStanding();}
     }
     const opener=document.activeElement;
-    workOrigin=next==="work"&&log.contains(opener)?opener.dataset.workTrigger:null;
+    workOrigin=next==="work"&&log.contains(opener)?workTarget(opener):null;
     panel=next;
     reposition(()=>{
       if(panel==="profile")anchorProfile(document.activeElement);
@@ -2151,6 +2154,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const copy=body.parentElement;
       markQuote(copy,copy.parentElement.dataset.quote);
     }
+    return clipped.length>0;
   }
   function decoratePosts(container,items){
     distinguishQuotes(container,readers.get(container));
@@ -2167,7 +2171,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       }
       // Links change independently of the source. Keep the open menu, media
       // and any focused task in place while refreshing the links alone.
-      const links=new Map([...article.querySelectorAll(":scope > .linked-task")].map(chip=>[chip.dataset.workTrigger,chip]));
+      const links=new Map([...article.querySelectorAll(":scope > .linked-task")].map(chip=>[chip.dataset.workLink,chip]));
       if(!links.size&&!row.tasks?.length)continue;
       const active=document.activeElement;
       let next=null;
@@ -2177,11 +2181,12 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const initial=refs.length>1?new Map(refs.map(ref=>[ref.key,ref.key])):new Map();
       const marks=identitySuffixes(refs,ref=>ref.title,ref=>ref.key,{initial});
       for(const ref of refs.reverse()){
-        const key=row.id+":"+ref.key;
+        const key=(ref.sourceId||row.id)+":"+ref.key;
         const mark=marks.get(ref.key),title=authoredDisplayName(ref.title),label=line(title,mark);
         const chip=links.get(key)||button(label,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
-        chip.dataset.workTrigger=key;
+        chip.dataset.workTrigger=row.id+":"+ref.key;
+        chip.dataset.workLink=key;
         // Only the authored title owns its reading direction. When a key
         // is shown separately the button follows the surrounding layout.
         if(mark){

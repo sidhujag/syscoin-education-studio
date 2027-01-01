@@ -319,7 +319,7 @@ function openTaskChat(row){
     tools.collapse();
     if($("detail").dataset.side)return; // Kept a thread draft at the discard prompt.
   }
-  const target=$("messages").querySelector('article[data-message="'+row.id+'"]');
+  const target=messageAt($("messages"),row.id);
   if(target){focusMessage(target);inboxTarget=null;}
   else openPage(row.id+1,[],null,false,{thread:row.thread,id:row.id});
 }
@@ -2057,7 +2057,7 @@ function parkHistoryPage(preferred,origin,loading,current,mount,finish){
   clearHistoryPager();
   const reader=origin&&ownedReader(origin,{port:$("chat"),current});
   mount();
-  const lock=()=>{finish?.();$("pages").inert=true;};
+  const lock=()=>{finish?.();if(!reader&&document.activeElement===preferred)preferred.blur();$("pages").inert=true;};
   if(reader)reader.park(loading.firstChild,lock);else lock();
   if(preferred)historyPager={preferred,reader,current,loading};
 }
@@ -2105,7 +2105,7 @@ function threadTitle(row){
   return row.title||row.thread.split(":").slice(1).map(memberName).join(" & ");
 }
 function loadingMessages(){
-  return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…");
+  return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…",{announce:false});
 }
 function focusMessages(){
   const log=$("messages");
@@ -4009,8 +4009,7 @@ function drawMessages(list,auth=session){
     else if(!tools.focusReply(list,id))text("receipt","This message is no longer available.");
     inboxTarget=null;
   }else{
-    chat.draw(list,tools.decoratePosts,visible);
-    restore?.();
+    chat.draw(list,tools.decoratePosts,visible,restore);
   }
   if(pager?.reader&&pager.current()){
     // A disappearing action must not turn into its opposite on repeated Enter.

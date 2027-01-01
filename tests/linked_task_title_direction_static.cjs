@@ -8,7 +8,8 @@ const defs=[slice(ui,"export const visibleName=","// Reserved angle brackets"),s
 // removing a sibling can temporarily give focus to the document body.
 const actual=slice(src,"      const active=document.activeElement;\n      let next=null;\n      const refs=(row.tasks||[])","\n    }\n  }\n  function updateSide(");
 const handler="()=>postTask(chip,ref.key)";a.equal(actual.split(handler).length,2);
-const create=defs+`\nreturn (row,article)=>{const container=article.parentElement,links=new Map([...article.querySelectorAll(":scope > .linked-task")].map(chip=>[chip.dataset.workTrigger,chip]));${actual.replace(handler,"null")} };`;
+const links=slice(src,'      const links=new Map([...article.querySelectorAll(":scope > .linked-task")]','\n      if(!links.size');
+const create=defs+`\nreturn (row,article)=>{const container=article.parentElement;${links}${actual.replace(handler,"null")} };`;
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 const hash=b=>createHash("sha256").update(b).digest("hex");
@@ -92,4 +93,23 @@ for(const dir of ["ltr","rtl"])test("Linked task direction on a focused two-to-o
   });
  },{refs,authored});
  a.deepEqual(readings,[true,true,true]);
+});
+
+test("Linked task focus belongs to the linked event within an edited message",async t=>{
+ const refs=refsOf(short.rtl).slice(0,2);
+ refs[0].sourceId=411;
+ const p=await pageFor(t,320,640,2,"ltr","chat",refs);
+ const first=p.locator("button.linked-task").first();
+ await first.focus();
+ const state=await first.evaluate((button,refs)=>{
+  const article=button.parentElement;
+  drawTitles({id:410,tasks:refs},article);
+  const retained=button===document.activeElement;
+  // Same row, title and task, now linked from the original event.
+  refs[0].sourceId=410;
+  drawTitles({id:410,tasks:refs},article);
+  return {retained,retired:!button.isConnected,parked:document.activeElement===article.parentElement};
+ },refs);
+ a.deepEqual(state,{retained:true,retired:true,parked:true});
+ a.equal(await first.getAttribute("aria-label"),refs[0].title+" · "+refs[0].key);
 });

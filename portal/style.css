@@ -418,6 +418,8 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #google{margin:30px auto 8px;min-height:44px}
 #feedback{font-size:14px;color:var(--muted)}
 #retry{margin-top:12px}
+@media(max-width:280px){#retry{max-width:calc(100% + 44px);margin-inline:-22px;padding-inline:10px}}
+@media(any-pointer:coarse){#retry{min-width:44px;min-height:44px}}
 @media(max-width:1040px){.map{padding:22px}.mast{flex-wrap:wrap}#profile:not([hidden]){display:contents}#account{order:4;flex-basis:100%;max-width:100%;font-size:12px;text-align:right;padding-bottom:6px}}
 @media(max-width:750px){
 .shell{width:91vw}.mast{flex-wrap:wrap;gap:4px;padding:12px 0}.brand{font-size:18px}nav{order:3;flex-basis:100%;justify-content:space-between;gap:0}nav button{flex:1}
@@ -614,7 +616,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  scrollbar-color:#385c4d transparent;padding:6px 5px 10px;min-height:0}
 #messages>.empty,#messages>.chat-loading{display:grid;place-items:center;height:100%;padding-inline:12%;font-size:14px;text-align:center}
 /* Delay only the passive loading hint. Errors and keyboard focus appear immediately. */
-#messages>.chat-loading>[role=status]:not([tabindex]){animation:chatLoading .15s step-end}
+#messages>.chat-loading>span:not([tabindex]){animation:chatLoading .15s step-end}
 @keyframes chatLoading{from{opacity:0}}
 .still-loading{color:var(--mint)}
 .still-loading::before{

@@ -2274,7 +2274,7 @@ function showConversation(row,fresh=false,cursor=null,pairIdentity=""){
   messageCursor=cursor;pendingPost=null;
   chat.begin({title:kind==="group"?row.title||"":threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",groupId:kind==="group"?id:null,person:kind==="group",
     channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:"",
-    pairMarker:kind==="pair"&&pairIdentity?{thread:row.thread,identity:pairIdentity}:null});
+    pairMarker:kind==="pair"?{thread:row.thread,identity:pairIdentity}:null});
   tools.begin();
   text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Channel":"Read only");
@@ -3336,7 +3336,10 @@ function drawBriefing(next){
     btn.append(copy,stamp);
     selectableButton(btn,e=>{
       if(!historyOpen())return;
-      if(conversation()===row.thread){closeHistory();return;}
+      if(conversation()===row.thread){
+        if(row.thread.startsWith("pair:"))chat.markPair(row.thread,identity);
+        closeHistory();return;
+      }
       const reason=switchReason();
       if(reason){historyNotice(reason);$("history-notice").scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});return;}
       if(!canLeaveChat())return;

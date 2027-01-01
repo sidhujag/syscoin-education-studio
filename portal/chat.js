@@ -1358,6 +1358,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(identity)active.marker={title,identity};
     identifyContact(title&&active.marker?.identity||"");
   }
+  function markPair(thread,identity=""){
+    // History can revise its visible collision mark without reopening the
+    // exact current paired reader. Never transfer it to another visit.
+    if(active?.pairMarker?.thread!==thread||active.pairMarker.identity===identity)return;
+    active.pairMarker={thread,identity};
+    identifyContact(identity);
+  }
   function channelIdentity(title,identity){
     if(!active?.group)return;
     active.title=title;
@@ -1990,7 +1997,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(top&&pane.scrollTop!==top)pane.scrollTop=top;
     if(row&&tray.scrollTop!==row)tray.scrollTop=row;
   }
-  return {reset,begin,channelIdentity,markChannel,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
+  return {reset,begin,channelIdentity,markChannel,markPair,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
           revealComposer:()=>editor.reveal(input),
           speaker:id=>{speaking=id;}};
 }

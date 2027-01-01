@@ -56508,6 +56508,36 @@ test("Channel delivery · late notice keeps exact original channel "+outcome+" "
  assert.ok(!text.includes("previous conversation"));
 });
 
+for(const first of ["channel","member"])
+test("Detached delivery · a member name matches the full channel label · "+first+" first",async t=>{
+  const {p,start,channel,aster,rail,handlers,posts}=await chatDesk(t,1180);
+  const label="#Wallet beta · Channel #7",dm="#rail-dms [data-thread='dm:eng']";
+  handlers.snapshot().members.find(m=>m.id==="eng").name=label;
+  const order=first==="channel"?[channel,dm]:[dm,channel];
+  const enter=async selector=>{
+    await rail();await p.locator(selector).press("Enter");
+    const body=selector===channel?"Test on Android":"Hello from "+(selector===dm?"eng":"coordinator");
+    await p.locator("#messages article").filter({hasText:body}).first().waitFor();
+  };
+  await start();await enter(order[0]);
+  for(const [i,selector] of order.entries()){
+    const sent=Promise.withResolvers(),gate=Promise.withResolvers();
+    t.after(()=>gate.resolve({status:409,error:"Refused."}));
+    handlers[selector===channel?"group-message":"message"]=wire=>{sent.resolve(wire);return gate.promise;};
+    await p.waitForSelector("#post:enabled");await p.fill("#draft","Question "+i);await p.click("#post");
+    const wire=await within(sent.promise,"Expected explicit send");
+    if(selector===channel)assert.equal(wire.group_id,7);else assert.equal(wire.member_id,"eng");
+    await p.fill("#draft","");await enter(order[i+1]||aster);
+    gate.resolve({status:409,error:"Refused."});await p.waitForSelector("#post:enabled");
+  }
+  await p.click("#close");
+  const rows=p.locator("#alert .delivery-notice");await rows.nth(1).waitFor();
+  const expected=order.map(s=>"The message to "+label+(s===dm?" · eng":"")+" was not sent.");
+  assert.deepEqual(await rows.locator("span").allTextContents(),expected);
+  assert.deepEqual(await rows.locator("button").evaluateAll(a=>a.map(b=>b.ariaDescription)),expected);
+  assert.equal(posts.filter(r=>["message","group-message"].includes(r.op)).length,2);
+});
+
 for(const width of [320,1180])for(const team of [false,true])
 test("Task reader · retain the exact visible key of a matching task "+width+" "+(team?"Team":"Tasks"),async t=>{
  const f=team?await boardDesk(t,width):await chatDesk(t,width),{p,handlers,posts}=f;

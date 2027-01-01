@@ -691,6 +691,8 @@ function refreshDeliveryNames(){
   const rows=Array.from($("alert").children).filter(row=>row.dataset?.recipient);
   if(!rows.length)return;
   const reserved=Array.from(roster.values(),p=>[p.id,rosterContact(p,true)]);
+  // A member's full display name can match a channel title and its key.
+  for(const row of $("alert").children)if(row.dataset?.channelLabel)reserved.push([null,row.dataset.channelLabel]);
   for(const row of rows){
     const {recipient:id,destination,refused}=row.dataset;
     const mark=identitySuffixes([{id}],()=>destination,p=>p.id,{reserved}).get(id);
@@ -4789,8 +4791,8 @@ $("send").onsubmit=e=>{
         const row=deliveryNotice(deliveryWarning(request.destination,refused));
         if(op==="message"){
           Object.assign(row.dataset,{recipient:member,destination:request.destination,refused:String(refused)});
-          refreshDeliveryNames();
-        }
+        }else row.dataset.channelLabel=request.destination;
+        refreshDeliveryNames();
         return;
       }
       // A rejected draft is still editable. An earlier lost receipt, however,

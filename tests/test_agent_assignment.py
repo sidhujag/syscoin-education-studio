@@ -838,19 +838,40 @@ class Assigned(TestCase):
             self.assertTrue(lease)
         return lease,deadline
 
+    def retirement_receipts(self,goal):
+        with self.w.reopen(0).store() as db:
+            runs=[tuple(r) for r in db.execute("SELECT * FROM agent_model_runs ORDER BY actor,request_id")]
+            steps=[tuple(r) for r in db.execute("SELECT * FROM agent_model_steps WHERE goal=? ORDER BY rowid",(goal,))]
+            checkpoints=[tuple(r) for r in db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step,phase",(goal,))]
+            self.assertTrue(runs and steps and checkpoints)
+        return runs,steps,checkpoints
+
     def recover_expired_assignment(self,goal,retire,reason,expected):
         lease,deadline=self.lose_lease_release_transaction(goal,retire)
         cold=self.w.reopen(0)
+        receipts=self.retirement_receipts(goal)
         with patch.object(agent_local,"now",return_value=deadline-1):
             self.assertEqual(cold.run()["state"],"idle")
+            self.assertEqual(self.w.reopen(0).run(decide=True)["state"],"idle")
             with cold.store() as db:
-                self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
-                                 (agent_iterative.READY,lease))
+                self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 (agent_iterative.READY,lease,deadline))
         with patch.object(agent_local,"now",return_value=deadline+1):
+            # A decision-enabled cold wake is the same local retirement
+            # boundary, even without an ordinary runnable goal or Studio poll.
+            for _ in range(2):
+                self.assertEqual(self.w.reopen(0).run(decide=True)["state"],"idle")
+                with cold.store() as db:
+                    self.assertEqual(tuple(db.execute("SELECT state,reason,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                                     ("held",reason,"",0))
+            self.assertEqual(cold.run()["state"],"idle")
+            self.assertEqual(self.retirement_receipts(goal),receipts)
+            self.assertEqual(self.model.call_count,3)
             self.assertEqual(self.wake(),expected)
             self.held_assignment(goal,reason)
             with cold.store() as db:
                 self.assertEqual(tuple(db.execute("SELECT lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),("",0))
+            self.assertFalse(any(e["step"]=="submit" for e in self.history()["events"]))
 
     def test_cold_wake_recovers_stopped_assignment_after_lease_release_rolls_back(self):
         self.prepare();self.tools();goal=self.start()
@@ -869,11 +890,20 @@ class Assigned(TestCase):
         self.prepare();self.tools();goal=self.start()
         lease,deadline=self.lose_lease_release_transaction(goal,lambda: None)
         cold=self.w.reopen(0)
+        receipts=self.retirement_receipts(goal)
+        with patch.object(agent_local,"now",return_value=deadline-1):
+            self.assertEqual(self.w.reopen(0).run(decide=True)["state"],"idle")
+            with cold.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 (agent_iterative.READY,lease,deadline))
         with patch.object(agent_local,"now",return_value=deadline+1):
+            self.assertEqual(self.w.reopen(0).run(decide=True)["state"],"idle")
             self.assertEqual(cold.run()["state"],"idle")
             with cold.store() as db:
-                self.assertEqual(tuple(db.execute("SELECT state,lease FROM goals WHERE id=?",(goal,)).fetchone()),
-                                 (agent_iterative.READY,lease))
+                self.assertEqual(tuple(db.execute("SELECT state,lease,deadline FROM goals WHERE id=?",(goal,)).fetchone()),
+                                 (agent_iterative.READY,lease,deadline))
+            self.assertEqual(self.retirement_receipts(goal),receipts)
+            self.assertEqual(self.model.call_count,3)
             self.assertEqual(self.wake(),"ready")  # the active initiative reclaims its exact tool step
         self.assertEqual(self.model.call_count,3)
         with cold.store() as db:

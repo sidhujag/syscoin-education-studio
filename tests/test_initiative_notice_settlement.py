@@ -603,3 +603,50 @@ class NativeBoardNotices(TestCase):
             self.assertEqual(self.wake(), "waiting")
         self.assertEqual(self.model.call_count, 4)
         self.assertFalse(self.writes)
+
+    def test_undispatched_check_survives_a_changed_card(self):
+        import json
+        from studio import agent_local
+
+        task,due = self.start_check(calls=6)
+        self.assertEqual(self.wake(self.timer()), "ready")
+        with patch.object(agent_local, "now", return_value=due):
+            with patch.object(initiative.ai, "infer", side_effect=OSError), self.assertRaises(OSError):
+                self.wake()
+        task.update(stamp="changed", commitments=[
+            dict(member="Bo",state="working",at=3,output=0)])
+        with patch.object(agent_local, "now", return_value=due+60):
+            self.assertEqual(self.wake(), "ready")
+            status = initiative.status(self.agent, "check")
+            self.assertEqual((status["last"],status["calls"],status["revisit_at"]), ("stale",2,due))
+            self.assertEqual(self.wake(), "ready")
+            page = json.loads(self.model.call_args.args[1])
+            self.assertEqual(page["personal_reminder"], "Check the log again")
+            self.assertEqual(page["records"][0]["task"]["commitments"][0]["member"], "Bo")
+            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.writes)
+
+    def test_dispatched_check_does_not_reopen_after_a_stale_receipt(self):
+        from studio import agent_local
+
+        task,due = self.start_check(calls=6)
+        self.assertEqual(self.wake(self.timer()), "ready")
+        infer = initiative.ai.infer
+        def interrupted(*args, **kwargs):
+            self.assertEqual(infer(*args, **kwargs)["state"], "completed")
+            raise OSError
+        with patch.object(agent_local, "now", return_value=due):
+            choice = dict(choice="useful_1", title="", text="Checked.", revisit=None)
+            with patch.object(initiative.ai, "infer", side_effect=interrupted), self.assertRaises(OSError):
+                self.wake(("board_action", choice))
+            status = initiative.status(self.agent, "check")
+            self.assertEqual((status["receipt"],status["revisit_at"]), ("completed",0))
+            task.update(stamp="changed", commitments=[
+                dict(member="Bo",state="working",at=3,output=0)])
+            self.assertEqual(self.wake(), "ready")
+            status = initiative.status(self.agent, "check")
+            self.assertEqual((status["last"],status["calls"],status["revisit_at"]), ("stale",3,0))
+            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.writes)

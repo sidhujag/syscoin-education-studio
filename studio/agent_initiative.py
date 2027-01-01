@@ -325,7 +325,7 @@ def status(agent, operation, *, stop=False):
             db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
         if spec.get("revisit"):
             check = db.execute("SELECT due FROM peer_revisit WHERE operation=?",(operation,)).fetchone()
-            result.update(revisit=True,revisit_at=check[0] if check else 0)
+            result.update(revisit=True,revisit_at=check[0] if check and not (pending and "reminder" in pending) else 0)
         return result
 
 
@@ -1110,11 +1110,12 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     if proposal:=agent_assignment.offer(db,agent,cfg,row,run):
                         run["work_offer"]=proposal
             if timed or result_turn:
-                # Move the reminder into this durable reservation exactly once.
-                if not db.execute("DELETE FROM peer_revisit WHERE operation=? AND reminder=?",
-                                  (operation,encode(reminder))).rowcount:
+                # A reservation owns the check until a receipt confirms dispatch.
+                if not db.execute("SELECT 1 FROM peer_revisit WHERE operation=? AND reminder=? AND due<=?",
+                                  (operation,encode(reminder),now)).fetchone():
                     return "waiting"
                 if any(run[k]!=reminder[k] for k in ("epoch","route","generation")):
+                    db.execute("DELETE FROM peer_revisit WHERE operation=?", (operation,))
                     return "held"
                 run.update(reminder=reminder)
                 if followup:
@@ -1314,11 +1315,15 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         # empty initial board has no source to defer.
         defer_board = separate and bool(packet["records"])
         exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
+        consume = "reminder" in run and (receipt or not authorized(db))
         finished = db.execute("""UPDATE peer_initiative SET spent=?,previous=?,run=NULL,state=?,last_result=?
                       WHERE operation=? AND run=?""",
                    (spent,run["changes"] if receipt and "review" not in run and not defer_board else row["previous"],
                     "completed" if exhausted else "active",decision,
                     operation,encode(run))).rowcount
+        if finished and consume:
+            db.execute("DELETE FROM peer_revisit WHERE operation=? AND reminder=?",
+                       (operation,encode(run["reminder"])))
         if finished and receipt:
             if decision in ("stale","work-held") and run.get("work_offer"):
                 from . import agent_assignment

@@ -126,9 +126,12 @@ the current budget. The grant confirmation and local inspection show the payer
 and both peer limits.
 For a capped grant, `peer_budget_fixed` distinguishes an explicit amount from a calculated share.
 
-Check `peer_replies` on each private paid route in `a.inspect()["models"]`
-to see whether replies are enabled or why the worker is waiting. The sender
-does not receive the operator's budget or model settings.
+Check `peer_replies` on each private paid route in `a.inspect()["models"]`.
+It shows when replies are off, the agent is paused, the grant is unavailable,
+a previous request needs reconciliation, the allowance is exhausted or the
+provider is in cooldown. Otherwise it shows which limits apply. The worker
+still checks the cost of each message before sending it. The sender does
+not receive the operator's budget or model settings.
 
 ## Provider billing and sandbox sessions
 

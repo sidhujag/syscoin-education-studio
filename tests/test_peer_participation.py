@@ -458,6 +458,95 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.local.request.call_count,2)
 
+    def stale_public_invitation(self, step, *, exclusive=False, calls=4):
+        self.b.publish(records.need(exclusive=exclusive),grant=self.b.sync()["grant"],operation="problem")
+        self.offer(1)
+        self.grant()
+        self.approve(calls=calls)
+
+        def interest():
+            # Changes the public task stamp without withdrawing the invitation.
+            page = self.b.sync()
+            self.b.task(1,"interest",grant=page["grant"],operation="interest",
+                        stamp=page["records"][0]["task"]["stamp"],body="I can help with the log.")
+
+        self.answer(decision(step,"My original response."),during=interest)
+        self.assertEqual(self.wake(),"completed" if calls==1 else "ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.assertEqual([e["step"] for e in self.history()["events"]],["interest","offer"])
+
+    def test_stale_public_acceptance_allows_a_different_decision(self):
+        self.stale_public_invitation("accept")
+        self.answer(decision("decline","My plans changed."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("accept_1",self.wire()[1])
+        self.assertEqual(self.status()["last"],"posted")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual([e["step"] for e in self.history()["events"]],["decline","interest","offer"])
+
+    def test_stale_public_decline_allows_one_voluntary_skip(self):
+        self.stale_public_invitation("decline")
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("decline_1",self.wire()[1])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual([e["step"] for e in self.history()["events"]],["interest","offer"])
+
+    def test_stale_decline_only_invitation_keeps_later_acceptance_available(self):
+        self.stale_public_invitation("decline",exclusive=True)
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.assertNotIn("accept_1",self.wire()[1])
+        self.assertIn("decline_1",self.wire()[1])
+        self.assertEqual(self.wake(),"waiting")
+        self.a.claim(1,grant=self.a.sync()["grant"],operation="reserve")
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("accept_1",self.wire()[1])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],3)
+
+    def test_stale_public_invitation_does_not_extend_the_allowance(self):
+        self.stale_public_invitation("accept",calls=1)
+        self.assertEqual(self.wake(),"idle")
+        self.local.request.assert_called_once()
+
+    def stale_acceptance_between_reservations(self, audience):
+        self.b.publish(records.need(audience=audience,exclusive=True),
+                       grant=self.b.sync()["grant"],operation="problem")
+        self.offer(1)
+        self.grant()
+        self.approve(calls=2)
+        grant = self.a.sync()["grant"]
+        self.a.claim(1,grant=grant,operation="first",seconds=1)
+
+        def change_holder():
+            self.w.now += 2
+            self.b.claim(1,grant=self.b.sync()["grant"],operation="other",seconds=1)
+
+        self.answer(decision("accept","I can try."),during=change_holder)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"stale")
+        self.answer(personal.SKIP)
+        self.assertIn("decline",self.history()["task"]["offers"])
+        self.assertNotIn("accept",self.history()["task"]["offers"])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],1)
+        self.w.now += 2
+        self.a.claim(1,grant=grant,operation="again")
+        self.assertEqual(self.wake(),"completed")
+        self.assertIn("accept_1",self.wire()[1])
+        self.assertEqual(self.status()["calls"],2)
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual([e["step"] for e in self.history()["events"]],["offer"])
+
+    def test_public_stale_acceptance_does_not_wake_just_to_decline(self):
+        self.stale_acceptance_between_reservations("studio")
+
+    def test_team_stale_acceptance_does_not_wake_just_to_decline(self):
+        self.stale_acceptance_between_reservations("team")
+
     def test_stale_team_decision_can_resume_after_suspension_without_duplicate_post(self):
         self.invite(private=True)
         self.grant()

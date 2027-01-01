@@ -1,0 +1,31 @@
+const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const {chromium,webkit}=require("playwright-core"),{rasterChange}=require("./support/static_raster.cjs");
+const src=fs.readFileSync(path.join(__dirname,"../ops/apps/parcel-planner/view.html"),"utf8"),css=src.match(/<style>([\s\S]*?)<\/style>/)[1];
+const results=src.match(/<section id="results" hidden>[\s\S]*?<\/section>/)[0].replace('id="results" hidden','id="results"');
+let browser;before(async()=>browser=process.env.STUDIO_STATIC_WEBKIT==="1"?await webkit.launch():await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
+for(const [width,scale] of [[320,1],[320,3],[1180,1]])for(const dark of [false,true])for(const forcedColors of ["active","none"])
+test("Parcel selected weight remains visible "+[width,scale,dark,forcedColors].join(" "),async t=>{
+ const p=await browser.newPage({viewport:{width,height:1200},offline:true,serviceWorkers:"block",reducedMotion:"reduce",forcedColors,colorScheme:dark?"dark":"light"}),requests=[];
+ await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});t.after(async()=>{await p.close();assert.deepEqual(requests,[])});
+ await p.setContent('<!doctype html><html class="'+(dark?'dark':'')+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main>'+results+'</main></html>');
+ await p.evaluate(scale=>{const bars=document.getElementById("bars");[4000,5000,6000].forEach(d=>{const b=document.createElement("button");b.type="button";b.setAttribute("aria-label",d+" cm³/kg, 1000.5 kg");b.setAttribute("aria-pressed","false");const bar=document.createElement("progress");bar.max=1300;bar.value=1000.5;bar.setAttribute("aria-hidden","true");b.append(d.toLocaleString("en"),bar,"1000.5 kg");bars.append(b);});const es=[...document.querySelectorAll("main,main *")],sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const btn=p.locator("#bars button").first();
+ if(forcedColors==="active"&&!await p.evaluate(()=>matchMedia("(forced-colors:active)").matches))return t.skip("Engine cannot emulate forced colors");
+ const box=await btn.boundingBox(),clip={x:Math.floor(box.x)-6,y:Math.floor(box.y)-6,width:Math.ceil(box.width)+12,height:Math.ceil(box.height)+12};
+ const shot=()=>p.screenshot({clip}),unselected=await shot(),mark=async(selected)=>btn.evaluate((b,v)=>b.setAttribute("aria-pressed",String(v)),selected);
+ await mark(true);
+ assert.deepEqual(await btn.boundingBox(),box);
+ const selected=await shot(),change=await rasterChange(p,unselected,selected);
+ assert.ok(change.sameSize&&!change.alphaChanged&&change.changed>40&&change.maxRGB>=32,JSON.stringify(change));
+ if(forcedColors==="active")assert.equal(await btn.evaluate(e=>getComputedStyle(e).borderTopStyle),"dashed");
+ else assert.equal(await btn.evaluate(e=>getComputedStyle(e).borderTopStyle),"solid");
+ assert.match(await btn.ariaSnapshot(),/\[pressed\]/);
+ await p.keyboard.press("Tab");
+ assert.ok(await btn.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await mark(false);const focusPlain=await shot();await mark(true);const focusSelected=await shot();
+ const focus=await rasterChange(p,selected,focusSelected),focusChange=await rasterChange(p,focusPlain,focusSelected);
+ assert.deepEqual(await btn.boundingBox(),box);
+ assert.ok(focus.sameSize&&!focus.alphaChanged&&focus.changed>40&&focus.maxRGB>=32,JSON.stringify(focus));
+ assert.ok(focusChange.sameSize&&!focusChange.alphaChanged&&focusChange.changed>40&&focusChange.maxRGB>=32,JSON.stringify(focusChange));
+ console.log("PARCEL_SELECTION",JSON.stringify({width,scale,dark,forcedColors,change,focus,focusChange}));
+});

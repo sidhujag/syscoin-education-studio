@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, watchFreshTabLanding, ownedReader, statusText, authoredDisplayName } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, watchFreshTabLanding, ownedReader, statusText, authoredDisplayName, selectedChildRange } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -285,6 +285,12 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const ordered=[...decisions,...current.filter(row=>row.kind!=="decision")];
     // A receipt can remove earlier rows and expose older ones at the end.
     // Drop only the vanished rows when the survivors still lead the list.
+    const selectedRows=dialog.open?selectedChildRange(list,row=>!!row.dataset.thread):[];
+    const selection=selectedRows.length&&document.getSelection();
+    const selectedReading=selection&&{
+      anchor:selection.anchorNode,anchorOffset:selection.anchorOffset,
+      focus:selection.focusNode,focusOffset:selection.focusOffset,text:selection.toString()
+    };
     const live=new Set(ordered.map(row=>row.thread)),before=[...list.children];
     const kept=before.filter(el=>live.has(el.dataset.thread));
     if(kept.length<before.length&&kept.every((el,i)=>ordered[i]?.thread===el.dataset.thread))
@@ -384,6 +390,20 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         else if(old)old.replaceWith(row);else list.append(row);
       }
       while(list.children.length>next.length)list.lastElementChild.remove();
+    }
+    // A removal may retarget a live Range to the list boundary. Do not
+    // silently extend its copied text over another newly arrived head.
+    if(selectedReading&&document.hasFocus()&&document.getSelection()===selection&&selection.rangeCount===1&&!selection.isCollapsed&&
+       list.contains(selection.anchorNode)&&list.contains(selection.focusNode)){
+      const localEndpoint=node=>node===list||selectedRows.some(row=>row.contains(node));
+      if(localEndpoint(selection.anchorNode)&&localEndpoint(selection.focusNode)){
+        const after=selectedChildRange(list,row=>!!row.dataset.thread);
+        if(selection.anchorNode!==selectedReading.anchor||selection.anchorOffset!==selectedReading.anchorOffset||
+           selection.focusNode!==selectedReading.focus||selection.focusOffset!==selectedReading.focusOffset||
+           selection.toString()!==selectedReading.text||
+           after.length!==selectedRows.length||after.some((row,i)=>row!==selectedRows[i]))
+          selection.removeAllRanges();
+      }
     }
     if(dialog.open){
       list.scrollTop=scroll;dialog.scrollTop=outer;

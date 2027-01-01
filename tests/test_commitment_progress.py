@@ -318,6 +318,51 @@ class Progress(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(len([r for r in self.bob.sync()["records"] if r.get("target")==self.key]),1)
 
+    def _help_during_review(self, audience, step, *, stale=False):
+        self.close_public()
+        self.key=self.post(self.aster,fixture.need(audience=audience))
+        self.act(self.ada,"volunteer")
+        self.act(self.ada,"submit")
+        self.act(self.bob,"volunteer")
+        request=self.update(self.bob,report(requested=True))
+        self.manager()
+        review=help_reply(f"{step}_{self.key}",self.ada.sync()["actor"],"Checked the log."),(20,10)
+        if stale:
+            def progress(*args,**kwargs):
+                self.update(self.bob,report(requested=True,next_action="Compare profiles."))
+                return review
+            self.model.side_effect=progress
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(agent_initiative.status(self.p.agent,"reviews")["last"],"stale")
+            self.model.side_effect=None
+        self.model.return_value=review
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.worker(self.ada)["state"],"approved" if step=="approve" else "changes")
+        reply=f"reply_{self.key}"
+        body="I will ask the owner for access."
+        self.model.return_value=help_reply(reply,"Access request",body),(20,10)
+        self.assertEqual(self.wake(),"ready")
+        prompt=self.model.call_args.args[1]
+        self.assertIn(reply,agent_initiative._actions(prompt))
+        task=next(r["task"] for r in json.loads(prompt)["records"] if r["id"]==self.key)
+        self.assertIn(request["id"],[c.get("help_id") for c in task["commitments"]])
+        replies=[r for r in self.bob.sync()["records"] if r.get("target")==self.key]
+        self.assertEqual([(r["audience"],r["body"]) for r in replies],[(audience,body)])
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,3 if stale else 2)
+
+    def test_stale_review_preserves_unchanged_help(self):
+        self._help_during_review("team","approve",stale=True)
+
+    def test_public_approval_preserves_concurrent_help(self):
+        self._help_during_review("studio","approve")
+
+    def test_team_approval_preserves_concurrent_help(self):
+        self._help_during_review("team","approve")
+
+    def test_revision_preserves_concurrent_help(self):
+        self._help_during_review("team","changes")
+
     def _stale_help_reply(self, *, calls, withdraw=False):
         self.close_public()
         self.key=self.post(self.aster,fixture.need(audience="team"))

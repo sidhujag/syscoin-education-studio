@@ -735,7 +735,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 :is(#draft,#discussion-draft)::placeholder{color:#95a99f;opacity:1}
 #failed-file:not([hidden])+#attach{display:none}
 #failed-file{display:flex;align-items:center;align-self:center;color:#ffccac;background:#462c20;border-radius:10px;
- padding-left:7px;font-size:12px;line-height:1;flex:none}
+ padding-inline-start:7px;font-size:12px;line-height:1;flex:none}
 /* Keep damaged attachments alongside the others, away from the send action.
    Reserve the same end of the row on removal until the selection changes. */
 #detail #chat-main{

@@ -173,6 +173,8 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   function done(){
     note.remove();
     slot.classList.add("ap-view-ready");
+    // Give Tab a Studio destination after the frame, even while it resumes.
+    slot.append(button("Leave interactive view",exit,"ap-view-back"));
   }
   function failed(reason){
     summary.remove();slot.remove();

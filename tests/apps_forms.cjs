@@ -722,6 +722,21 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
   });
 }
 for(const role of ["owner","participant"]){
+  test(role+" can tab past the last provider control and return to Studio",async t=>{
+    const {p,state,frame,log,start,open}=await interactive(t,role,role==="owner"?1320:320);
+    await start();
+    const end=frame.locator("#ask");
+    await end.focus();
+    await p.keyboard.press("Tab");
+    const exit=button(p,"Leave interactive view");
+    const box=await recheckGeometry(exit);
+    assert.ok(box.focus&&box.focusVisible&&box.full&&box.hit,JSON.stringify(box));
+    await p.keyboard.press("Enter");
+    await open.waitFor();
+    assert.equal(await p.locator(".ap-view-frame").count(),0);
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
   test(role+" returns to an editable provider window before restoring a keyboard selection",async t=>{
     const {p,state,frame,log,start}=await interactive(t,role,1320);
     await start();

@@ -61376,6 +61376,49 @@ test("Chat keyboard · "+(dm?"Emoji disappears after a member leaves":"Send beco
  assert.ok(await p.isVisible("#"+focus+":focus"));
 });
 
+for(const width of [320,1180])for(const moved of [false,true])
+test("Chat keyboard · focus through passive refresh · Shared Links to member review at "+width+(moved?" after moving focus":""),async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const note="Check the recipients.",url="https://example.invalid/update",item=state.roots.at(-1);
+ item.body="Read "+url;
+ handlers.thread_files=(thread,_before,_job,q)=>{
+   const category=q.get("category");
+   return {thread,category,items:category==="links"?[{id:item.id,created_at:item.created_at,member_id:item.member_id,links:[url]}]:[],before:0};
+ };
+ await enter();await p.fill("#draft",note);
+ if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+ await p.locator("#open-shared").press("Enter");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.locator('.shelf-tab[data-category="links"]').press("Enter");
+ await p.locator(".shelf-link").focus();await p.keyboard.press("Tab");
+ const jump=await p.locator(".shelf-jump:focus-visible").elementHandle();
+ if(moved)await p.focus("#side-close");
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.ok(await jump.evaluate(el=>!el.isConnected));
+ // Sample before another Tab can recover from a lost focus.
+ const target=moved?"#side-close":"#chat-side";
+ assert.ok(await p.locator(target).evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return el.matches(":focus-visible")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),note);
+ assert.deepEqual(posts,[]);
+});
+
+test("Chat keyboard · focus through passive refresh · docked Knowledge to member review",async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,1180);
+ handlers.knowledge=()=>({items:[],total:0,disputed:0,before:""});
+ await enter();await p.fill("#draft","Check the recipients.");
+ await p.press("#draft","Control+k");
+ await p.waitForSelector("#side-knowledge #knowledge-search:focus");
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.ok(await p.isHidden("#knowledge"));
+ assert.ok(await p.isVisible("#chat-side:focus-visible"));
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),"Check the recipients.");
+ assert.deepEqual(posts,[]);
+});
+
 test("Chat keyboard · focus through passive refresh · Review members waits for the roster",async t=>{
  const {p,state,enter,handlers,posts}=await channelFixture(t,1180);
  const text="Who will run that check?";

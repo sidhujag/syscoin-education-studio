@@ -2028,6 +2028,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     anchor();
     anchor=null;
   }
+  function focusSide(){
+    side.tabIndex=-1;
+    side.focus({preventScroll:true});
+  }
   function setPanel(next,item="",message=null,member=person,back=null,source=null){
     const prior=panel,log=$("messages");
     let trigger=prior==="discussion"?discussion.trigger():tabs[prior];
@@ -2035,7 +2039,6 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       trigger=Array.from(log.querySelectorAll("[data-work-trigger]")).find(b=>workTarget(b)===workOrigin)||trigger;
     }
     if(next!==panel){
-      if(panel==="knowledge")undock();
       if(panel==="discussion"&&discussion.log.contains(source)){
         // A task opened on a reply is a detour within the thread. Keep
         // its draft and page coordinates, then re-read on the way back.
@@ -2048,6 +2051,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         }
         threadTask=false;
       }
+      // A membership change can replace the focused reader with Details.
+      // Park on the surviving pane before its old controls are removed.
+      if(next==="profile"&&targets[panel]?.contains(document.activeElement))focusSide();
+      if(panel==="knowledge")undock();
       work.reset();gallery.reset();
       if(panel==="profile"){clearInspection();clearStanding();}
     }
@@ -2073,10 +2080,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     });
     // Move into the reader before the request starts. Its launcher may
     // disappear now or on resize. A later user focus change still wins.
-    if(workOrigin&&(document.activeElement===opener||document.activeElement===document.body)){
-      side.tabIndex=-1;
-      side.focus({preventScroll:true});
-    }
+    if(workOrigin&&(document.activeElement===opener||document.activeElement===document.body))focusSide();
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}

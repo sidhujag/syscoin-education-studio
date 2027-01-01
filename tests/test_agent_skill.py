@@ -76,11 +76,13 @@ class Skills(TestCase):
         records = [dict(self.items[7]["record"], actor="other", title="Proofreading", body="Test", source="Example",
                         checks=0, uses=0, recommended=False)]
         for key, card in enumerate([compose(), self.skill], 8):
-            records.append(dict(records[0], id=key, skill=True, fingerprint=peer.fingerprint(card)))
+            records.append(dict(records[0], id=key, skill=True, abi=card["abi"], fingerprint=peer.fingerprint(card)))
         records.append(dict(records[0], id=10, abi=peer.TOOL_ABI))
+        records.append(dict(records[0], id=11))
+        records[0]["abi"] = wasm.ABI
         study.client = Mock()
         study.client.pages.return_value = [dict(actor="sam", goal=GOAL, records=records)]
-        with patch.object(study, "checked", return_value={8, 9, 10}):
+        with patch.object(study, "checked", return_value={8, 9, 10, 11}):
             _, prompt, _, _ = agent_peer_choice._menu(study, [0], 1)
         self.assertEqual(list(json.loads(prompt)["candidates"]), ["try_7"])
         self.assertEqual(study.match()[1], [records[0]])

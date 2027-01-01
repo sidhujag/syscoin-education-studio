@@ -1,6 +1,6 @@
 """Actor-local approved renderer connection, never a host-global credential.
 
-The encrypted personal slot owns the account binding and its exact media
+The operator-managed slot owns the account binding and its exact media
 inventory. Only trusted host setup or an authenticated creation receipt can
 install a media identity. Neither the Studio wire nor prompts carry the key.
 """

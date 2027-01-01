@@ -120,7 +120,7 @@ def assign(members, inventory, *, saved=None, allowed=None, preferred_model=DEFA
 
 def main():
     parser = argparse.ArgumentParser(description="Prepare call identities without starting a session.")
-    parser.add_argument("--cloud", required=True, help="Encrypted personal slot owning the renderer")
+    parser.add_argument("--cloud", required=True, help="Operator-managed slot owning the renderer")
     parser.add_argument("--prefer-voice-model", default=DEFAULT_VOICE_MODEL, metavar="MODEL",
                         help="Prefer this Anam voice model for new pairs (default: %(default)s).")
     parser.add_argument("members", nargs="*", help="This slot’s Studio member ID")

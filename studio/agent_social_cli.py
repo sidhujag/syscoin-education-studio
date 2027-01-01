@@ -63,7 +63,7 @@ def main(personal):
                 args["expires"] = int(time.time()) + args.pop("hours")*3600
             if action == "complete":
                 if not cloud or not sys.stdin.isatty():
-                    raise ValueError("Use an encrypted personal slot at a private terminal.")
+                    raise ValueError("Use an operator-managed slot at a private terminal.")
                 args.update(callback=getpass("Returned callback URL (hidden): "),
                             client_secret=getpass("App secret (hidden): "))
             if args.get("video"):

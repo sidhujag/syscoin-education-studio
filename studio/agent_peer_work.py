@@ -431,7 +431,7 @@ class Study:
     def can_try(self, row):
         # This particular local study only knows how to test WebAssembly tools.
         return (row["kind"]=="contribution" and row["format"]=="tool" and not row.get("skill")
-                and row.get("abi", methods.wasm.ABI)==methods.wasm.ABI
+                and row.get("abi")==methods.wasm.ABI
                 and row["state"]=="active" and not row.get("contested")
                 and row["actor"]!=self.binding["member"] and row["id"] not in self.progress["seen"])
 

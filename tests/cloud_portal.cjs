@@ -19350,12 +19350,14 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
       await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
       const {readablePosts}=await import("/ui.js"),bounds=el.getBoundingClientRect();
       const [{id,rect}]=readablePosts(el,bounds);
+      const chat=getComputedStyle(el.parentElement);
+      const spacing=parseFloat(chat.paddingBlockStart)+parseFloat(chat.paddingBlockEnd)+(parseFloat(chat.rowGap)||0);
       const body=document.querySelector("#chat-body"),dialog=document.querySelector("#detail");
       const header=dialog.querySelector(".chat-head").getBoundingClientRect(),composer=document.querySelector("#send").getBoundingClientRect();
       return {id,offset:rect.top-bounds.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,
         height:bounds.height,reader:el.clientHeight,first:el.observedRow,body:body.clientHeight,
         available:dialog.clientHeight-header.height,main:document.querySelector("#chat-main").clientHeight,
-        composer:composer.height,focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
+        spacing,composer:composer.height,focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
     });
   }
   await end();await position(560);await wheelReader(p,log,mode==="short read"?-33:-184);
@@ -19368,13 +19370,13 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
   if(mode==="incoming"){
     // Let a normal refresh append a post while the pane forces us to the end.
     count++;
-    await log.locator('[data-message="41"]').waitFor();
+    await log.locator('[data-message="41"]').waitFor({timeout:11000});
     await position();
   }
   const back=await position(560),trace=JSON.stringify({initial,chosen,tall,back});
   // A stale cap can leave the same post visible in a much smaller reader.
   // Compare available space after fixed layout frames, including a full return trip.
-  const room=frame=>frame.available-frame.composer;
+  const room=frame=>frame.available-frame.composer-frame.spacing;
   for(const frame of [initial,tall,back]){
     assert.ok(Math.abs(frame.body-frame.available)<=2&&Math.abs(frame.main-frame.body)<=1,trace);
     assert.ok(Math.abs(frame.height-initial.height-(room(frame)-room(initial)))<=2,trace);

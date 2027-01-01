@@ -269,7 +269,11 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   const reader=readerPositions.get(box);
   const held=atEnd&&!focus?.full&&reader?.clamped();
   const end=atEnd&&!held;
-  if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
+  // A redraw can change the scroll range without moving the reader or firing
+  // a scroll event. Publish the final position on every successful restore.
+  const record=(restoring=false)=>{if(reader&&box.clientHeight)reader.save(restoring);};
+  const latest=()=>{box.scrollTop=box.scrollHeight;record();};
+  if(end&&!focus?.full)return latest;
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.
@@ -286,11 +290,12 @@ export function rememberPosition(box,{requireAnchor=false}={}){
       if(next&&next.clip.bottom>next.clip.top){
         const y=focus.rect.top-bounds.top+box.getBoundingClientRect().top;
         const top=Math.max(next.clip.top,Math.min(y,next.clip.bottom-next.rect.height));
-        box.scrollTop+=next.rect.top-top;
-        return;
+        const delta=next.rect.top-top;
+        if(delta)box.scrollTop+=delta;
+        return record();
       }
     }
-    if(end){box.scrollTop=box.scrollHeight;return;}
+    if(end)return latest();
     const rows=Array.from(box.children),id=el=>el.dataset.message||el.dataset.threadRoot;
     const requested=held&&rows.find(el=>id(el)===held.anchor);
     const live=requested||rows.find(el=>anchors.has(id(el)));
@@ -299,13 +304,12 @@ export function rememberPosition(box,{requireAnchor=false}={}){
       const delta=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
         (requested?Math.round(held.offset):anchors.get(id(live)));
       if(delta)box.scrollTop+=delta;
-      // A redraw may see a new scroll position before the scroll event.
-      if(box.clientHeight)reader?.save(!!requested);
     }
     // A freshly authorized page may cover a different part of history.
     // Let its caller offer paging instead of landing on an unrelated post.
     else if(requireAnchor&&anchors.size)return false;
     else box.scrollTop=scroll;
+    record(!!requested);
   };
 }
 

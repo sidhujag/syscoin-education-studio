@@ -169,14 +169,17 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // Travel can continue across a redraw without another input event.
     // If the post stayed at the same point in the log, a changed scroll
     // position away from the clamp belongs to the reader even after reflow.
-    const stable=row&&Math.abs(rect.top-edge+box.scrollTop-origin)<=.5;
-    if(Math.abs(box.scrollTop-top)>.5&&!atEnd()&&
-       (active?stable&&width===box.clientWidth:stable||motion.snapshot()===box)){
-      // The reader may have reached the previous end before the pane shrank.
-      if(!active&&box.scrollTop>top&&Math.abs(lastLimit-box.scrollTop)<1)
-        box.scrollTop=box.scrollHeight;
+    // The half-pixel tolerance is for layout rounding. A confirmed wheel or
+    // key movement can be smaller and still cross the last-pixel boundary.
+    const measured=row&&Math.abs(box.scrollTop-top)>.5&&Math.abs(rect.top-edge+box.scrollTop-origin)<=.5;
+    const away=!atEnd(),travel=away&&box.scrollTop!==top&&
+      (active?measured&&width===box.clientWidth:measured||motion.snapshot()===box);
+    // Travel can reach or stay within the last pixel before the pane shrinks.
+    if(away&&!active&&(end||travel&&box.scrollTop>top)&&Math.abs(lastLimit-box.scrollTop)<1){
+      box.scrollTop=box.scrollHeight;
       return save();
     }
+    if(travel)return save();
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.

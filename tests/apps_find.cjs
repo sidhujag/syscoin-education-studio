@@ -3188,7 +3188,7 @@ for(const width of [320,1180])test("Find public references keep full exact title
 
 test("Find same-title reference identity remains stable through resize and enlarged type",async t=>{
  const {p,panel,directory,find,state,calls}=await mount(t,1180,760);
- const sample=state.rows.find(r=>r.kind==="method"),summary="Shared local review notes and verified observations. ".repeat(3);
+ const sample=state.rows.find(r=>r.kind==="method"),line="Shared local review notes and verified observations. ",summary=line.repeat(3);
  const refs=[["Same title",summary+"Alpha"],["Same title",summary+"Beta"],
    ["Distinct East","Unique East"],["Distinct West","Unique West"]].map(([title,description],i)=>({...sample,
      id:"method:"+(91+i),reference:"method:"+(91+i),title,description,status:"reference",byline:"Sam Ray"}));
@@ -3197,6 +3197,22 @@ test("Find same-title reference identity remains stable through resize and enlar
  const rows=panel.locator(".ap-row"),markers=panel.locator(".ap-find-reference");await rows.nth(3).waitFor();
  const clipped=()=>rows.evaluateAll(els=>els.map(row=>{const el=row.querySelector(".ap-copy small");return el.scrollHeight>el.clientHeight+1;}));
  const expectMarks=async()=>assert.deepEqual(await markers.allTextContents(),["Reference method:91","Reference method:92"]);
+ // Choose a real summary that changes clipping when this browser's
+ // actual responsive layout changes; font metrics vary across hosts.
+ const measure=()=>rows.nth(0).locator(".ap-copy small").evaluate((el,line)=>{
+   const before=el.textContent,flags=[];
+   for(let n=1;n<=12;n++){el.textContent=line.repeat(n)+"Alpha";flags.push(el.scrollHeight>el.clientHeight+1);}
+   el.textContent=before;return flags;
+ },line);
+ const wide=await measure();
+ await p.setViewportSize({width:320,height:760});
+ const narrow=await measure();
+ const size=wide.findIndex((flag,i)=>!flag&&narrow[i])+1;
+ assert.ok(size>0,"actual desktop/mobile clipping boundary "+JSON.stringify({wide,narrow}));
+ await p.setViewportSize({width:1180,height:760});
+ for(let i=0;i<2;i++)refs[i].description=line.repeat(size)+(i?"Beta":"Alpha");
+ await find("method:91");await rows.nth(0).waitFor();
+ await find("release");await rows.nth(3).waitFor();
  const search=panel.getByRole("searchbox");await search.focus();
  const original=await rows.nth(0).elementHandle();
  assert.deepEqual(await clipped(),[false,false,false,false]);await expectMarks();
@@ -3207,7 +3223,7 @@ test("Find same-title reference identity remains stable through resize and enlar
  await p.setViewportSize({width:1180,height:760});
  await p.waitForFunction(()=>[...document.querySelectorAll(".ap-row .ap-copy small")].slice(0,2).every(el=>el.scrollHeight<=el.clientHeight+1));
  assert.deepEqual(await clipped(),[false,false,false,false]);await expectMarks();
- await rows.evaluateAll(els=>els.forEach(row=>{const el=row.querySelector(".ap-copy small");el.style.fontSize="32px";}));
+ await rows.evaluateAll(els=>els.forEach(row=>{const el=row.querySelector(".ap-copy small");el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*3+"px";}));
  await p.waitForFunction(()=>[...document.querySelectorAll(".ap-row .ap-copy small")].slice(0,2).every(el=>el.scrollHeight>el.clientHeight+1));
  await expectMarks();
  assert.deepEqual(await clipped(),[true,true,false,false]);
@@ -3217,15 +3233,49 @@ test("Find same-title reference identity remains stable through resize and enlar
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
 });
 
-for(const [width,n,m] of [[320,6,2],[1180,9,1]])test("Find references whose differing glyph is beneath horizontal line ellipsis "+width,async t=>{
+for(const width of [320,1180])test("Find references whose differing glyph is beneath horizontal line ellipsis "+width,async t=>{
  const {p,panel,directory,find,state,calls}=await mount(t,width,760);
- const sample=state.rows.find(r=>r.kind==="method"),prefix="Shared local notes ".repeat(n)+"x".repeat(m),tail=" following unchanged words ".repeat(12);
- const refs=[["Same reference",prefix+"A"+tail],["Same reference",prefix+"B"+tail],
+ const sample=state.rows.find(r=>r.kind==="method"),initial="Shared local notes ".repeat(40);
+ const refs=[["Same reference",initial],["Same reference",initial],
    ["Distinct short reference","Visible different summary"]].map(([title,description],i)=>({...sample,id:"method:"+(121+i),
      reference:"method:"+(121+i),title,description,status:"reference",byline:"Sam Ray"}));
  state.rows.splice(0,state.rows.length,...refs);
  await directory();await panel.getByLabel("Filter results").selectOption("knowledge");await find("release");
  const rows=panel.locator(".ap-row");await rows.nth(2).waitFor();const observed=[];
+ // Calibrate on the same mounted summary box, not hardcoded font widths.
+ // Exact A/B raster equality at an actual final-line Range rect is the
+ // witness; then reload those exact captions through the synthetic source.
+ const probe=rows.nth(0).locator(".ap-copy small").first();
+ await probe.scrollIntoViewIfNeeded();
+ const tail=" following unchanged words ".repeat(12);
+ const candidates=await probe.evaluate((el,{tail,width})=>{
+   const found=[];
+   for(let n=1;n<=16;n++)for(let m=0;m<=26;m++){
+     const prefix="Shared local notes ".repeat(n)+"x".repeat(m),offset=prefix.length;
+     const variants=["A","B"].map(c=>prefix+c+tail),gaps=[];
+     for(const variant of variants){
+       el.textContent=variant;const q=new Range(),box=el.getBoundingClientRect();
+       q.setStart(el.firstChild,offset);q.setEnd(el.firstChild,offset+1);const r=q.getBoundingClientRect();
+       if(!r.height||r.bottom>box.bottom+.5||el.scrollHeight<=el.clientHeight+1)break;
+       gaps.push(box.right-r.right);
+     }
+     if(gaps.length===2)found.push({offset,variants,gap:Math.max(...gaps),known:n===(width===320?6:9)&&m===(width===320?2:1)});
+   }
+   return found.sort((a,b)=>Number(b.known)-Number(a.known)||a.gap-b.gap).slice(0,32);
+ },{tail,width});
+ let witness;
+ for(const candidate of candidates){
+   const paints=[];
+   for(const variant of candidate.variants){
+     await probe.evaluate((el,text)=>el.textContent=text,variant);
+     paints.push(await probe.screenshot({animations:"disabled"}));
+   }
+   if(paints[0].equals(paints[1])){witness=candidate;break;}
+ }
+ assert.ok(witness,"actual horizontal ellipsis must conceal an A/B difference within the vertical Range");
+ for(let i=0;i<2;i++)refs[i].description=witness.variants[i];
+ await find("method:121");await rows.nth(0).waitFor();
+ await find("release");await rows.nth(2).waitFor();
  for(const [i,ref] of refs.entries()){
    const row=rows.nth(i),field=row.locator(".ap-copy small").first();
    await row.scrollIntoViewIfNeeded();await field.scrollIntoViewIfNeeded();
@@ -3236,7 +3286,7 @@ for(const [width,n,m] of [[320,6,2],[1180,9,1]])test("Find references whose diff
      return {clipped:el.scrollHeight>el.clientHeight+1,differingGlyph:n.data[offset],
        rect:[q.left,q.right,q.top,q.bottom],box:[box.left,box.right,box.top,box.bottom],
        insideVertically:q.height>0&&q.bottom<=box.bottom+.5};
-   },prefix.length);
+   },witness.offset);
    const pixels=await field.screenshot({animations:"disabled"});
    const mark=await row.locator(".ap-find-reference").allTextContents();
    const glyph=mark.length&&await row.locator(".ap-find-reference").evaluate(e=>{
@@ -3251,9 +3301,92 @@ for(const [width,n,m] of [[320,6,2],[1180,9,1]])test("Find references whose diff
  const [a,b,c]=observed;
  assert.ok([a,b].every(x=>x.metric.clipped&&x.metric.insideVertically),"different glyph remains in old vertical Range");
  assert.deepEqual([a.metric.differingGlyph,b.metric.differingGlyph],["A","B"]);
- if(!a.mark.length&&!b.mark.length)assert.deepEqual(a.pixels,b.pixels,"identical painted horizontal ellipsis");
+ // The strict same-box raster comparison above avoids unrelated row-position subpixel differences.
  assert.deepEqual(observed.map(x=>x.mark),[["Reference method:121"],["Reference method:122"],[]]);
  assert.ok([a,b].every(x=>x.glyph&&x.ax.includes(x.mark[0])));assert.equal(c.mark.length,0);
  assert.deepEqual(observed.map(x=>JSON.parse(x.exact)),refs.map(r=>[r.kind,r.id]));
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
+});
+
+for(const [width,scale] of [[320,3],[1180,1]])for(const kind of ["tool","method"])test("Find public reference stable identity despite optional count preview "+[width,scale,kind].join(" "),async t=>{
+ const {p,panel,directory,find,state,calls}=await mount(t,width,760);
+ const sample=state.rows.find(r=>r.kind===kind);
+ const refs=[71,72,73,74].map((id,i)=>({...sample,id:(kind==="tool"?"peer:":"method:")+id,reference:(kind==="tool"?"peer:":"method:")+id,
+   title:i===2?"Distinct reference":"Same reference",description:"Same local reference summary.",status:"proven",byline:i===3?"Pat Example":"Sam Ray",version:"1",checks:4,uses:1+i,
+   ...(kind==="tool"?{release:"peer:"+id,state:"approved"}:{})}));
+ state.rows.splice(0,state.rows.length,...refs);
+ await directory();await panel.getByLabel("Filter results").selectOption({label:kind==="tool"?"Tools & skills":"Knowledge"});await find("release");
+ const rows=panel.locator(".ap-row");await rows.nth(3).waitFor();
+ if(scale!==1) await rows.evaluateAll((es,scale)=>{for(const row of es){const all=[row,...row.querySelectorAll("*")],fonts=all.map(e=>parseFloat(getComputedStyle(e).fontSize));all.forEach((e,i)=>e.style.setProperty("font-size",fonts[i]*scale+"px","important"));}},scale);
+ const observed=[];
+ for(let i=0;i<2;i++){
+   const row=rows.nth(i),field=row.locator(".ap-copy small").last();
+   await row.scrollIntoViewIfNeeded();await field.scrollIntoViewIfNeeded();
+   const metric=await field.evaluate(el=>{
+     const text=el.textContent,n=el.firstChild,offset=text.indexOf(" used")-1,r=new Range(),b=el.getBoundingClientRect();
+     r.setStart(n,offset);r.setEnd(n,offset+1);const q=r.getBoundingClientRect(),x=q.x+q.width/2,y=q.y+q.height/2;
+     return {text,digit:n.data[offset],range:q.toJSON(),box:b.toJSON(),scroll:el.scrollHeight,client:el.clientHeight,clamp:getComputedStyle(el).webkitLineClamp,hit:q.width>0&&q.height>0&&el.contains(document.elementFromPoint(x,y)),inside:q.top>=b.top-.5&&q.bottom<=b.bottom+.5};
+   });
+   const pixels=await field.screenshot({animations:"disabled"});
+   const marker=row.locator(".ap-find-reference"),mark=await marker.allTextContents();
+   if(mark.length)await marker.scrollIntoViewIfNeeded();
+   const glyph=mark.length&&await marker.evaluate(el=>{
+     const n=el.firstChild,r=new Range(),hits=[];
+     for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+       for(const q of r.getClientRects())if(q.width&&q.height)hits.push(el.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)));}
+     return hits.length>=15&&hits.every(Boolean);
+   });
+   observed.push({metric,pixels,mark,glyph,ax:(await row.ariaSnapshot()).split("\n")[0]});
+ }
+ const [a,b]=observed,identical=a.pixels.equals(b.pixels);
+ console.log("COUNT_VISIBILITY",JSON.stringify({width,scale,kind,identical,observed:observed.map(({pixels,...x})=>x)}));
+ assert.deepEqual(observed.map(x=>x.metric.digit),["1","2"]);
+ if(width===320){
+   assert.ok(identical,"distinct used counts render identical preview pixels");
+   assert.ok([a,b].every(x=>!x.metric.inside&&!x.metric.hit),"differing digit hidden below preview clamp");
+ }
+ assert.deepEqual([a,b].map(x=>x.mark),refs.slice(0,2).map(x=>["Reference "+x.id]));
+ assert.ok([a,b].every(x=>x.glyph&&x.ax.includes(x.mark[0])));
+ assert.deepEqual(await rows.nth(2).locator(".ap-find-reference").allTextContents(),[]);
+ assert.deepEqual(await rows.nth(3).locator(".ap-find-reference").allTextContents(),[]);
+ assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
+});
+
+for(const width of [320,1180])test("Find equal references retain exact identity through a mismatched read and reordered return "+width,async t=>{
+ const {panel,directory,find,state,calls,button}=await mount(t,width,760);
+ const sample=state.rows.find(r=>r.kind==="method");
+ const refs=[87,88].map((n,i)=>({...sample,id:"method:"+n,reference:"method:"+n,status:"proven",
+   title:"Release checklist",description:"Compare release files.",source:"Build instructions",version:"1",checks:3,uses:i+1}));
+ state.rows.splice(0,state.rows.length,...refs);
+ const [first,second]=refs,marker="Reference "+second.id;
+ state.knowledgeDetails={[second.id]:{key:first.id,body:"Mismatched response"}};
+ await directory();await panel.getByLabel("Filter results").selectOption("knowledge");await find();
+ const rows=panel.locator(".ap-row");await rows.nth(1).waitFor();
+ const counts=rows.locator(".ap-copy small:last-of-type");
+ const clipped=await counts.evaluateAll(els=>els.map(e=>{
+   // Constrain just the usage preview to exercise its real line clamp.
+   Object.assign(e.style,{fontSize:"24px",maxInlineSize:"5em"});
+   const digit=e.textContent.lastIndexOf(" used")-1,r=new Range();
+   r.setStart(e.firstChild,digit);r.setEnd(e.firstChild,digit+1);
+   return e.scrollHeight>e.clientHeight+1&&r.getBoundingClientRect().top>=e.getBoundingClientRect().bottom;
+ }));
+ assert.deepEqual(clipped,[true,true]);
+ assert.deepEqual(await rows.locator(".ap-find-reference").allTextContents(),refs.map(r=>"Reference "+r.id));
+ const selection=rows.nth(1);
+ assert.ok((await selection.ariaSnapshot()).split("\n")[0].includes(marker));
+ await selection.press("Enter");
+ const retry=button("Try again");await retry.waitFor();
+ assert.equal(await panel.locator(".ap-match-reference,.ap-reading").count(),0);
+ assert.doesNotMatch(await panel.innerText(),/Mismatched response/);
+ state.knowledgeDetails[second.id]={body:second.description};
+ await retry.press("Enter");
+ const reader=panel.getByRole("region",{name:second.title+" · "+marker,exact:true});
+ await reader.getByText(second.description,{exact:true}).waitFor();
+ assert.equal(await reader.locator(".ap-match-reference").innerText(),marker);
+ state.rows.reverse();
+ await button("Back").press("Enter");await rows.nth(1).waitFor();
+ assert.equal(await rows.first().getAttribute("data-return-key"),JSON.stringify([second.kind,second.id]));
+ assert.ok(await rows.first().evaluate(e=>e===document.activeElement));
+ assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),[second.id,second.id]);
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });

@@ -95,7 +95,8 @@
   #detail #call-tools button{width:44px;height:44px}
   #detail #call-tools #hangup{width:62px;flex-shrink:1}
   #call-visual:has(#call-presentation:not([hidden])):has(:is(.call-room,.call-preview):not([hidden])){
-    --visual-limit:min(57cqh,470px);
+    /* Let the stacked grid scroll before it shrinks a camera to a sliver. */
+    --visual-limit:clamp(108px,57cqh,470px);
     display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);grid-template-rows:min-content minmax(0,1fr);
     justify-items:center
   }
@@ -103,10 +104,11 @@
     width:fit-content;max-width:100%;grid-row:1
   }
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room :is(canvas,video),.call-preview video){
-    height:min(10cqh,106px);width:auto;max-width:100%;margin:auto
+    height:min(10cqh,106px);width:auto;max-width:100%;margin:auto;
+    #detail:not(.keyboard) &{min-height:44px}
   }
   #call-visual:has(#call-presentation:not([hidden])):has(.call-preview:not([hidden])>canvas){
-    grid-template-columns:minmax(0,1fr) minmax(0,2fr);--visual-limit:clamp(108px,57cqh,470px)
+    grid-template-columns:minmax(0,1fr) minmax(0,2fr)
   }
   #call-visual:has(#call-presentation:not([hidden])) .call-preview:has(>canvas){width:100%}
   #call-visual:has(#call-presentation:not([hidden])) .call-preview canvas{max-height:clamp(44px,18cqh,138px)}
@@ -116,7 +118,7 @@
   #call-presentation{grid-column:1/-1;grid-row:2;width:100%;padding:3px 1px}
 }
 /* In the short presentation grid use the interior gutter for the label.
-   A tiny camera tile remains visible instead of sitting under its caption. */
+   Keep the caption off the visible picture. */
 @container chat (max-width:540px) and (max-height:280px){
   #detail:not(.keyboard) #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
     inset-inline-end:calc(100% + 3px);inset-inline-start:auto;bottom:50%;transform:translateY(50%);padding:0;line-height:1;background:none;white-space:nowrap

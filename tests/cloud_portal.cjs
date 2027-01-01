@@ -28772,6 +28772,8 @@ test("Private video · show a replacement camera after scrolling the compact cal
       const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;
       return r<60&&g>145&&b<110&&a===255;
     });
+    const preview=await tile.locator("video").boundingBox();
+    assert.ok(preview.height>=44&&preview.width>=32,JSON.stringify(preview));
     await camera.click();
     await p.waitForFunction(()=>previewProbe.track===null&&previewProbe.tracks[2].readyState==="ended");
     assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);

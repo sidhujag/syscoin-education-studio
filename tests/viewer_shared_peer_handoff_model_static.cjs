@@ -69,7 +69,7 @@ function fixture(backward){
  }
  draw();queries.length=0;settled.length=0;restored.length=0;
  const held=jobs.children[1],original=timeline.children[0];
- document.activeElement=held;selected=original;copy="Reported"; 
+ document.activeElement=held;selected=original;copy="Reported";
  return {timeline,jobs,held,original,events,jobsData,queries,settled,restored,draw,values:()=>[copy,direction,selected],body,
   external(){selected=outside;copy="External";},hide(){timeline.visible=false;},otherView(){viewValue="team";impl.refocus();}};
 }

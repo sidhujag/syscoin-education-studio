@@ -341,3 +341,47 @@ class ServiceReceipts(_Fixture):
         poll=self.other_mail(read)
         self.assertEqual(self.wake(poll),"inactive")
         self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))
+
+    def test_profile_edit_retires_only_the_draft_while_the_charge_settles(self):
+        from studio import agent_messages
+        read=self.service(None,None,None,dict(id=7,state="unknown"),
+                          dict(id=7,state="succeeded",response=dict(body=self.f.provider_body)),calls=3)
+        self.assertEqual([self.wake(read) for _ in range(3)],["waiting","waiting","unknown"])
+        Agent(self.f.agent.path).memory(profile="Review private work in shorter sentences.")
+        poll=self.other_mail(read)
+        self.assertEqual([self.wake(poll),self.wake(poll)],["held","inactive"])
+        self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))
+        page=agent_messages.poll(Agent(self.f.agent.path),poll,operator=True)
+        self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])
+        self.assertNotIn(self.f.provider_body,str(page))
+
+    def test_profile_edit_does_not_allow_a_replacement_grant_to_read_the_receipt(self):
+        read=self.service(None)
+        self.assertEqual(self.wake(read),"waiting")
+        agent=Agent(self.f.agent.path)
+        agent.memory(profile="Another private profile.")
+        with agent.store(write=True) as db:
+            ai.revoke(db,agent.actor,owner.ROUTE)
+            ai.grant(db,agent.actor,route=owner.ROUTE,private=True,calls=2,payer="own")
+        self.assertEqual(self.wake(read),"held")
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+
+    def test_profile_edit_preserves_receipt_while_private_text_is_unavailable(self):
+        from studio import agent_messages
+        read=self.service(None,dict(id=7,state="withheld"))
+        self.assertEqual(self.wake(read),"waiting")
+        Agent(self.f.agent.path).memory(profile="Keep answers concise.")
+        def shared(packet):
+            self.assertNotEqual(packet["action"],"resource")
+            reply=read(packet)
+            if packet["action"]=="poll":
+                payload=wire._verify(wire._public(self.f.signer),b"reply",reply)
+                payload["result"]["private_text"]=[]
+                return wire._signed(self.f.signer,b"reply",payload)
+            return reply
+        self.assertEqual(self.wake(shared),"held")
+        self.wake(read)
+        self.assertEqual(self.wake(read),"inactive")
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+        page=agent_messages.poll(Agent(self.f.agent.path),read,operator=True)
+        self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])

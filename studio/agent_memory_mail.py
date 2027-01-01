@@ -185,12 +185,12 @@ def answering(agent, transport, msg, request, prompt):
     return dict(prompt, your_memory=projection)
 
 
-def current(db, request, *, private_text=True, receipt_only=False):
-    valid,_ = _checked_context(db,memory.pending(db,request),private_text=private_text,receipt_only=receipt_only)
+def current(db, request, *, private_text=True):
+    valid,_ = _checked_context(db,memory.pending(db,request),private_text=private_text)
     return valid
 
 
-def _checked_context(db, saved, *, private_text=True, receipt_only=False):
+def _checked_context(db, saved, *, private_text=True):
     """Return validity and only the private progress pinned by the original turn."""
     if not saved:
         return True,None
@@ -204,10 +204,9 @@ def _checked_context(db, saved, *, private_text=True, receipt_only=False):
     if "progress_check" in saved:
         if not private_text:
             return False,None
-        if not receipt_only:
-            progress = memory.progress(db, saved["scope"])
-            if digest(progress) != saved["progress_check"]:
-                return False,None
+        progress = memory.progress(db, saved["scope"])
+        if digest(progress) != saved["progress_check"]:
+            return False,None
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
                 and ("exposure" in saved or memory.perspectives_current(db, saved["scope"], saved.get("perspectives")))
                 and memory.operational_origins_current(db,dict(local_records=saved.get("local_records",{})),saved.get("direct_observations"))

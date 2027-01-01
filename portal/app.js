@@ -3612,17 +3612,31 @@ function fitProfileWork(){
   followChannelAction();
 }
 function profileAssignment(task){
-  // The age can tick while the reader is copying an unchanged title.
+  // Age, exact current key and authored title are independent display fields.
+  // A title can contain any apparent suffix; never infer identity from it.
   const line=$("profile-assignment");
-  const parts=task?[(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n",task.title]:[];
-  if(task&&!line.firstChild)line.append(...parts);
-  else if(line.firstChild){
-    for(const [i,text] of line.childNodes.entries()){
-      if(text.data===parts[i])continue;
-      prepareProfileFieldChange(text);
-      if(task)text.data=parts[i];
+  const marker=line.querySelector(":scope > [data-assignment-marker]");
+  const key=task?.key||"";
+  const age=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+(key?" · ":""):"";
+  const update=(field,value)=>{
+    if(field.data===value)return;
+    const restore=prepareProfileFieldChange(field);
+    field.data=value;restore?.();
+  };
+  if(task){
+    if(!line.firstChild){
+      const identity=node("span");
+      identity.dataset.assignmentMarker="";
+      const exact=node("bdi");exact.append(key);identity.append(exact);
+      line.append(age,identity," ",task.title);
+    }else{
+      update(line.firstChild,age);
+      update(marker.lastChild.firstChild,key);
+      update(line.lastChild,task.title);
     }
-    if(!task)line.replaceChildren();
+  }else if(line.firstChild){
+    for(const child of line.childNodes)prepareProfileFieldChange(child);
+    line.replaceChildren();
   }
   profileLabels=!task?["View tasks","Tasks"]:task.active?
     ["View assigned task","Assigned task","Task"]:["View last task","Last task","Task"];

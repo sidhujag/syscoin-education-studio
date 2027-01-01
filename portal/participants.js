@@ -1155,11 +1155,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return;
     }
     const rows=[...content.children];
-    const currentRows=previousContent&&(type==="people"||type==="task")?retainActions(previousContent,rows):rows;
+    const samePerson=type==="person"&&person&&el.firstElementChild?.isEqualNode(head)&&(nextPager?nextPager.isEqualNode(pager):!pager);
+    const currentRows=previousContent&&(type==="people"||type==="task"||samePerson)?retainActions(previousContent,rows):rows;
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
     if(currentRows.some(row=>row.parentElement===previousContent)){
-      el.firstElementChild.replaceWith(head);
+      if(!samePerson)el.firstElementChild.replaceWith(head);
       updateRows(previousContent,currentRows);
       content=previousContent;
     }else if(nextPager)updateRows(el,[head,content,retainPager(pager,nextPager)]);

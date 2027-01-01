@@ -1076,3 +1076,45 @@ for(const width of [320,390])test("Stage compact repeated slides expose current 
  assert.equal(await caption.locator(".stage-position").count(),0);
  assert.equal(await p.getByLabel("Draft").inputValue(),"Keep independent focus");
 });
+
+for(const width of [768,1180])test("Stage wide repeated slides expose exact painted position in image name "+width,async t=>{
+ const p=await mount(t,width),time=Date.UTC(2026,0,1);
+ await p.clock.install({time});await p.clock.pauseAt(time+1000);
+ const list={title:"Repeated fictional slide",text:"Review these samples.",visual:"flow",items:["First sample","Second sample"]},
+   empty={title:"Repeated fictional summary",text:"Keep this explanation.",items:[]};
+ const data={title:"Fictional presentation",steps:[list,list,empty,empty]};
+ const draft=p.getByLabel("Draft");await draft.fill("Keep independent focus");
+ await p.evaluate(data=>player.offer(data),data);
+ const canvas=p.locator(".stage-player canvas"),caption=p.locator(".stage-text"),observed=[];
+ async function inspect(){
+   const dom=await canvas.evaluate(el=>{
+     const raw=el.getContext("2d").getImageData(1030,48,200,40).data;
+     return {visible:!!el.getClientRects().length,captionVisible:!!el.nextElementSibling.getClientRects().length,
+       name:el.getAttribute("aria-label"),raster:Array.from(raw).join(","),
+       live:el.closest("#stage").querySelectorAll("[aria-live],[role=status]").length,
+       focused:document.activeElement.getAttribute("aria-label")};
+   });
+   observed.push({...dom,ax:await canvas.ariaSnapshot()});
+ }
+ await inspect();
+ for(let i=1;i<4;i++){await p.clock.runFor(8000);await inspect();}
+ console.log("STAGE_WIDE_AX_POSITION",JSON.stringify({width,observed:observed.map(({raster,...x})=>x)}));
+ assert.equal(new Set(observed.map(x=>x.raster)).size,4,"actual mounted canvas paints four distinct positions");
+ assert.ok(observed.every(x=>x.visible&&!x.captionVisible&&x.focused==="Draft"&&x.live===0));
+ for(const [i,x] of observed.entries()){
+   const step=data.steps[i],position="Step "+(i+1)+" of 4";
+   assert.equal(x.name,[data.title,position,step.title,step.text,...step.items].join(". "));
+   assert.ok(x.ax.includes(position)&&x.ax.includes(step.title)&&x.ax.includes(step.text));
+ }
+ await p.setViewportSize({width:320,height:740});
+ await caption.waitFor();assert.equal(await caption.locator(".stage-position").textContent(),"Step 4 of 4");
+ assert.ok((await caption.ariaSnapshot()).includes("Step 4 of 4"));
+ assert.ok(await draft.evaluate(e=>e===document.activeElement));
+ await p.setViewportSize({width,height:740});await canvas.waitFor();
+ assert.ok((await canvas.ariaSnapshot()).includes("Step 4 of 4"));
+ await p.evaluate(()=>player.offer({title:"Single slide",steps:[{title:"One",text:"Only this slide."}]}));
+ assert.equal(await canvas.getAttribute("aria-label"),"Single slide. One. Only this slide.");
+ assert.equal(await caption.locator(".stage-position").count(),0);
+ assert.equal(await draft.inputValue(),"Keep independent focus");
+ assert.ok(await draft.evaluate(e=>e===document.activeElement));
+});

@@ -1580,6 +1580,11 @@ class Mailbox(TestCase):
                 self.assertEqual(tick(),"idle")  # The existing claim still owns the action.
                 self.assertEqual(states[-1],("waiting",True))
                 self.f.now+=local._CLAIM_AGE+1
+                # Advance both synthetic presence clocks with the original claim timeout.
+                from tests import test_agent_hiring
+                later=NOW+local._CLAIM_AGE+1
+                self.enterContext(patch.object(test_agent_hiring,"NOW",later))
+                clock=count(later*1000)
             self.assertEqual(tick(),"completed")
             self.assertEqual(states[-1],("idle",True))
             model.assert_called_once()

@@ -106,3 +106,267 @@ class SignedHelp(unittest.TestCase):
 
     def test_team_exact_pinned_sources(self): self.check(True,False,True)
     def test_public_exact_pinned_sources(self): self.check(False,True,True)
+
+
+class MultipleSignedHelp(unittest.TestCase):
+    """Existing board initiative and signed peers; only the model is scripted."""
+    def setup(self, team, count=3):
+        from tests.independent_fixtures import place
+        from studio.agent_peers import Client
+        t=setup_fixture(self,board.Tasks())
+        names=("Eli","Fay","Gus")[:count-1]
+        others=[t.p.submit(name) for name in names]
+        def expanded(packet):
+            ids={r["name"]:r["application"] for r in packet["applications"]}
+            plan=board.chart(packet)
+            plan["placements"].extend(place(ids[name],ids["Ada"],"engineering",role="QA")
+                                      for name in names)
+            return plan
+        t.p.call(t.p.decision("expand",expanded))
+        clients=[t.bob,*[Client(a,t.p.exchange) for a in others]]
+        self.assertEqual(len({c.sync()["actor"] for c in clients}),count)
+        if team:
+            t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-public")
+            t.key=t.post(t.bob,board.need(audience="team"))
+        self.t=t;self.clients=clients;self.captures=[]
+        return t,clients
+
+    def approve(self,client,*,standing=False,manager=False):
+        agent=client.agent
+        with agent.store(write=True) as db:
+            ai.grant(db,agent.actor,route="llama:test",private=True)
+        agent.prefer("llama:test")
+        if standing:
+            agent.continuation(dict(route="llama:test",effort="low",steps=5,budget_micros=0))
+        initiative.volunteer(agent,operation="participate",objective=board.placement.GOAL,
+                             focus="Diagnose build runners",calls=12,transport=self.t.p.exchange,
+                             oversee=manager)
+
+    def wake(self,client,choice="skip",title="",text=""):
+        def choose(route,prompt,**kwargs):
+            actions=actual_functions(kwargs)["board_action"]["properties"]["choice"]["enum"]
+            self.captures.append((json.loads(prompt),actions))
+            if choice!="skip":
+                self.assertIn(choice,actions)
+            return json.dumps(dict(action=choice,title=title,text=text)),(22,31)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
+            return initiative.idle(Agent(client.agent.path),self.t.p.exchange)
+
+    @staticmethod
+    def progress(name,*,requested=True):
+        return dict(next_action="Run tests",wake_reason="When ready",evidence_outstanding="Log",
+                    blockers=f"Runner quota for {name}",intervention=dict(when="Now",requested=requested))
+
+    def check(self,team,reverse,count=3):
+        t,peers=self.setup(team,count)
+        names=("Bob","Eli","Fay","Gus")[:count]
+        for peer,name in zip(peers,names):
+            self.approve(peer,standing=not team)
+            t.act(t.ada,"offer",peer)
+            self.assertEqual(self.wake(peer,f"accept_{t.key}",text="I will check my build."),"ready")
+            self.assertEqual(self.wake(peer,f"update_continue_{t.key}",text=dict(
+                body=f"Which runner should {name} use?",progress=self.progress(name))),"ready")
+        manager=t.view(t.ada)
+        ids={c["member"]:c["help_id"] for c in manager["commitments"] if c.get("help_id")}
+        self.assertEqual(len(ids),count)
+        self.approve(t.ada,manager=True)
+        order=list(zip(peers,names))
+        if reverse: order.reverse()
+        body={name:f"Use the {name} exact runner." for name in names}
+        for peer,name in order:
+            event=ids[peer.sync()["actor"]]
+            self.assertEqual(self.wake(t.ada,f"reply_{t.key}_help_{event}",title="Runner",
+                                      text=body[name]),"ready")
+        replies=[r for r in t.bob.sync()["records"] if r["kind"]=="record" and r["target"]==t.key]
+        self.assertEqual(len(replies),count)
+        self.assertEqual({r["body"] for r in replies},set(body.values()))
+        self.assertEqual({r["audience"] for r in replies},{"team" if team else "studio"})
+        # No fourth related reply to force a different policy. All current
+        # assignees must see their own answer in their next isolated decision.
+        seen={}
+        for peer,name in zip(peers,names):
+            self.assertEqual(self.wake(peer),"ready")
+            card=next(r for r in self.captures[-1][0]["records"] if r["id"]==t.key)
+            seen[name]=[i["body"] for i in card.get("discussion",())]
+        print("DIRECTED_HELP",team,reverse,"events",ids,"records",[(r["id"],r.get("reply_to_help")) for r in replies],
+              "first-turn",seen,flush=True)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(body[name],seen[name])
+                self.assertLessEqual(len(seen[name]),2)
+        if team:
+            self.assertFalse(any(r["id"]==t.key or r.get("target")==t.key for r in t.dan.sync()["records"]))
+
+    def test_team_forward(self): self.check(True,False)
+    def test_team_reverse(self): self.check(True,True)
+    def test_public_forward(self): self.check(False,False)
+    def test_public_reverse(self): self.check(False,True)
+    def test_four_team(self): self.check(True,False,4)
+    def test_four_public(self): self.check(False,True,4)
+
+    def test_current_signed_help_edge_and_visibility(self):
+        t,peers=self.setup(True)
+        for peer in peers:
+            t.act(t.ada,"offer",peer);t.act(peer,"accept")
+        req=t.bob.task(**t.request(t.bob,"update"),progress=self.progress("Bob"))
+        initial=req["id"]
+        # Updating unrelated status fields retains the exact request.
+        t.bob.task(**t.request(t.bob,"update"),progress=dict(self.progress("Bob"),next_action="Compare logs"))
+        self.assertEqual(t.worker(t.bob)["own_help_id"],initial)
+        own=t.worker(t.bob)
+        self.assertNotIn("help_id",own)
+        others=[i for i in t.view(peers[1])["commitments"] if i["member"]==t.bob.sync()["actor"]]
+        self.assertFalse(any("own_help_id" in i or "help_id" in i for i in others))
+        value=dict(kind="record",target=t.key,title="Answer",body="Use cobalt.",reply_to_help=initial)
+        with self.assertRaises(ValueError): t.post(peers[1],value)
+        with self.assertRaises(ValueError): t.post(t.dan,value)
+        with self.assertRaises(ValueError): t.post(t.aster,value) # oversight, not member of original circle
+        other=t.post(t.ada,board.need())
+        with self.assertRaises(ValueError): t.post(t.ada,dict(value,target=other))
+        general=t.post(t.ada,{k:v for k,v in value.items() if k!="reply_to_help"})
+        first=t.post(t.ada,value)
+        current={r["id"]:r for r in t.bob.sync()["records"]}
+        self.assertNotIn("reply_to_help",current[general])
+        self.assertEqual(current[first]["reply_to_help"],initial)
+        changed=t.bob.task(**t.request(t.bob,"update"),progress=self.progress("different"))
+        self.assertNotEqual(changed["id"],initial)
+        self.assertEqual(t.worker(t.bob)["own_help_id"],changed["id"])
+        with self.assertRaises(ValueError): t.post(t.ada,value)
+        updated=t.post(t.ada,dict(value,reply_to_help=changed["id"]))
+        self.assertEqual({r["id"]:r for r in t.bob.sync()["records"]}[updated]["reply_to_help"],changed["id"])
+        t.bob.task(**t.request(t.bob,"update"),progress=self.progress("different",requested=False))
+        self.assertNotIn("own_help_id",t.worker(t.bob))
+        with self.assertRaises(ValueError): t.post(t.ada,dict(value,reply_to_help=changed["id"]))
+        self.assertFalse(any(r.get("target")==t.key for r in t.dan.sync()["records"]))
+
+    def test_same_wording_different_signed_request_is_not_duplicate(self):
+        t,peers=self.setup(False)
+        events=[]
+        for n,peer in enumerate(peers):
+            t.act(t.ada,"offer",peer);t.act(peer,"accept")
+            events.append(peer.task(**t.request(peer,"update"),progress=self.progress(str(n)))["id"])
+        self.approve(t.ada,manager=True)
+        for event in events[:2]:
+            self.assertEqual(self.wake(t.ada,f"reply_{t.key}_help_{event}",title="Runner",
+                                      text="Use the same runner."),"ready")
+        related=[r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"]
+        self.assertEqual({r["reply_to_help"] for r in related},set(events[:2]))
+        self.assertEqual(len(related),2)
+        self.assertEqual(self.wake(t.ada,f"reply_{t.key}",title="Runner",text="Use the same runner."),"ready")
+        general=[r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"
+                 and "reply_to_help" not in r]
+        self.assertEqual(len(general),1)
+        self.assertEqual(self.wake(t.ada,f"reply_{t.key}",title="Runner",text="Use the same runner."),"ready")
+        self.assertEqual(len([r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"]),3)
+        self.assertEqual(self.wake(t.ada,f"reply_{t.key}_help_{events[2]}",title="Runner",
+                                  text="Use the same runner."),"ready")
+        related=[r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"]
+        self.assertEqual(len(related),4)
+        self.assertEqual({r["reply_to_help"] for r in related if "reply_to_help" in r},set(events))
+        self.assertEqual(self.wake(t.ada),"waiting")
+
+    def ready_request(self):
+        t,peers=self.setup(True)
+        peer=peers[0]
+        self.approve(peer)
+        t.act(t.ada,"offer",peer)
+        self.assertEqual(self.wake(peer,f"accept_{t.key}",text="I will inspect it."),"ready")
+        self.assertEqual(self.wake(peer,f"update_continue_{t.key}",text=dict(
+            body="Which runner?",progress=self.progress("Bob"))),"ready")
+        return t,peer,t.worker(peer)["own_help_id"]
+
+    def replies(self,t,event,count,*,large=False):
+        values=[dict(kind="record",target=t.key,title="Runner",body=f"Answer {i:03d}. "+
+                     ("x"*760 if large else ""),reply_to_help=event) for i in range(count)]
+        return [t.post(t.ada,value) for value in values]
+
+    def view_answers(self,t,peer,choice="skip",text=""):
+        state=self.wake(peer,choice,text=text)
+        self.assertEqual(state,"ready")
+        packet=self.captures[-1][0]
+        self.assertLessEqual(len(initiative.encode(packet).encode()),64000)
+        card=next(r for r in packet["records"] if r["id"]==t.key)
+        return [r["id"] for r in card.get("discussion",())]
+
+    def test_multiple_small_current_answers_fit_one_turn(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,4)
+        general=[t.post(t.ada,dict(kind="record",target=t.key,title="General",body=f"General discussion {i}."))
+                 for i in range(3)]
+        chosen=self.view_answers(t,peer)
+        print("DIRECTED_HELP_SMALL",ids,chosen,flush=True)
+        self.assertTrue(set(ids).issubset(chosen))
+        self.assertEqual(self.wake(peer),"waiting")
+        later=self.replies(t,event,1)
+        self.assertTrue(set(later).issubset(self.view_answers(t,peer)))
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_actual_context_bound_leaves_oldest_unseen_replies_eligible(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,90,large=True)
+        self.assertGreater(sum(len(r["body"].encode()) for page in t.bob.pages(grant=t.bob.sync()["grant"])
+                               for r in page["records"] if r.get("reply_to_help")==event),64000)
+        first=self.view_answers(t,peer)
+        first_own=set(first)&set(ids)
+        self.assertGreater(len(first_own),4)
+        self.assertLess(len(first_own),len(ids))
+        self.assertEqual(first_own,set(ids[:len(first_own)]))
+        # Resume with an entirely fresh worker/client on its same durable store.
+        from studio.agent_peers import Client
+        peer=Client(Agent(peer.agent.path),t.p.exchange)
+        other=t.post(t.ada,board.need(audience="team"))
+        unrelated=t.post(t.ada,dict(kind="record",target=other,title="Other",body="Unrelated later discussion."))
+        t.post(t.ada,dict(kind="record",target=t.key,title="General",body="Newer general discussion."))
+        second=self.view_answers(t,peer)
+        remaining=set(ids)-first_own
+        print("DIRECTED_HELP_CONTEXT_BOUND",len(ids),len(first_own),len(remaining),len(set(second)&remaining),flush=True)
+        self.assertTrue(remaining.issubset(second))
+        self.assertNotIn(unrelated,second)
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_explicit_decline_retires_remaining_current_answers(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,90,large=True)
+        chosen=self.view_answers(t,peer,f"decline_{t.key}",text="I cannot continue this task.")
+        self.assertGreater(len(chosen),4)
+        self.assertLess(len(chosen),len(ids))
+        # Ninety replies place the parent beyond the initial board page.
+        # Read its exact current signed history instead of assuming it is visible there.
+        actor=peer.sync()["actor"]
+        item=next(c for c in t.history(peer)["task"]["commitments"] if c["member"]==actor)
+        self.assertEqual(item["state"],"declined")
+        self.assertNotIn("own_help_id",item)
+        self.assertEqual(self.wake(peer),"waiting")
+        with self.assertRaises(ValueError):
+            t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body="Cannot rearm retired work.",
+                              reply_to_help=event))
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_changed_and_denied_help_cannot_rearm(self):
+        t,peer,event=self.ready_request()
+        self.replies(t,event,3)
+        self.assertEqual(self.wake(peer,f"update_{t.key}",text=dict(
+            body="I no longer need runner help.",progress=self.progress("Bob",requested=False))),"ready")
+        self.assertNotIn("own_help_id",t.worker(peer))
+        self.assertEqual(self.wake(peer),"waiting")
+        with self.assertRaises(ValueError):
+            t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body="Old answer.",reply_to_help=event))
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_withdrawn_current_answer_does_not_rearm(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,4)
+        t.ada.withdraw(ids[0],grant=t.ada.sync()["grant"],operation="withdraw-unseen",
+                       reason="The earlier runner is unavailable.")
+        chosen=self.view_answers(t,peer)
+        self.assertEqual(set(ids)&set(chosen),set(ids[1:]))
+        self.assertEqual(self.wake(peer),"waiting")
+        # A genuinely new but withdrawn-before-read signed answer is not a notice.
+        later=self.replies(t,event,1)[0]
+        t.ada.withdraw(later,grant=t.ada.sync()["grant"],operation="withdraw-later",
+                       reason="The replacement is unavailable.")
+        from studio.agent_peers import Client
+        peer=Client(Agent(peer.agent.path),t.p.exchange)
+        self.assertEqual(self.wake(peer),"waiting")
+        self.assertFalse(any(r["id"]==later and r["state"]=="active" for page in peer.pages(grant=peer.sync()["grant"])
+                              for r in page["records"]))

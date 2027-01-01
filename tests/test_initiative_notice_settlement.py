@@ -205,10 +205,13 @@ class BoardNotices(TestCase):
             commitments=[dict(member="worker", state="working", at=1, help_id=5, output=0)])
         self.assertEqual(self.wake("reply_1", "Quota"), "ready")
         prior = dict(self.rows[0], actor="me", kind="record", id=2, target=1, title="Quota",
-                     body="Checked.", state="active")
+                     body="Checked.", state="active", reply_to_help=5)
         del prior["task"]
         self.rows.append(prior)
         task["commitments"].append(dict(member="other", state="working", at=2, help_id=6, output=0))
+        # A separately published current exact answer is visible before our
+        # local notice is considered. Same words for request 5 are not that answer.
+        self.rows.append(dict(prior,id=3,reply_to_help=6))
         self.assertEqual(self.wake("reply_1_help_6", "Quota"), "ready")
         self.assertEqual(self.writes, [(1,"Quota")])
         self.assertEqual(self.wake("reply_1_help_6", "More"), "ready")

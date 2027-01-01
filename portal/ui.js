@@ -251,6 +251,7 @@ export function* readablePosts(box,bounds){
 }
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
+export const retainedReaderPosition=new WeakMap();
 export function rememberPosition(box,{requireAnchor=false}={}){
   const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
   // A focused action is a more precise reading position than either
@@ -258,7 +259,7 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   // new ones can arrive together. Never pull a scrolled-away action back.
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
-  if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
+  if(end&&!focus?.full)return retainedReaderPosition.get(box)?.()||(()=>{box.scrollTop=box.scrollHeight;});
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.

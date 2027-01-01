@@ -397,7 +397,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   base.tabIndex=-1;base.setAttribute("role","region");base.setAttribute("aria-labelledby","ph-current");
   input.type="search";input.placeholder="Search workspace";
-  input.setAttribute("aria-label","Search channels, members and tasks");
+  input.setAttribute("aria-label","Search workspace: channels, members and tasks");
   filter.append(icon("search"),input);
   sidebar.setAttribute("aria-label","Workspace");sidebar.append(identity,filter,directoryStatus,list);
   space.append(sidebar,base,side);

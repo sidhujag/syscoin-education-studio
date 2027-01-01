@@ -700,8 +700,9 @@ export function communityPanel(api){
       const choice=same;
       box.open=choice?choice.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
-      box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+date(p.initial_end)),
-        node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));
+      const initialEnd=date(p.initial_end);
+      box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+initialEnd),
+        node("small","","Follow-up · "+initialEnd+" – "+date(p.end)));
       if(owner){
         if(can_invite&&now<p.initial_end){
           const invite=invitation(p,projects,now,projectNames),old=forms.get(invite.dataset.key);

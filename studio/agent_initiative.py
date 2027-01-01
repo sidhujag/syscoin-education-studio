@@ -371,6 +371,12 @@ def _assignment(row, spec, invited, seen, recheck):
         signal = digest(["invitation",ticket])
         if ticket>invited and signal not in seen:
             options = {k:v for k,v in task["offers"].items() if k in ("accept","decline")}
+            # Skipping a decline-only offer leaves one decision if acceptance
+            # becomes possible. A full decision stays final across lease changes.
+            if "accept" not in options:
+                signal = digest(["invitation",ticket,"decline-only"])
+                if signal in seen:
+                    return
             return ticket,row,signal,dict(id=row["id"],task=dict(state="offered",offers=options))
         return
     if "submit" not in task["offers"]:
@@ -401,12 +407,22 @@ def _assignment(row, spec, invited, seen, recheck):
     return event,row,signal,brief
 
 
+def _activity(key, team):
+    return digest(["team",("activity",key)] if team else ["public",key])
+
+
+def _delivery(item, team):
+    # A contribution is a board entry. Its ID is independent of task activity
+    # IDs, including any legacy public activity cursor.
+    if item.get("output") and (team or not item.get("submission")):
+        return digest(["team" if team else "public",("delivery",item["output"])])
+
+
 def _pending_help(row, seen, *, team, oversee):
     if not oversee:
         return set()
     return {key for item in row.get("task",{}).get("commitments",())
-            if (key:=item.get("help_id")) and
-            digest(["team",("activity",key)] if team else ["public",key]) not in seen}
+            if (key:=item.get("help_id")) and _activity(key,team) not in seen}
 
 
 def _pending_reviews(row, seen, *, team, after=0):
@@ -417,9 +433,8 @@ def _pending_reviews(row, seen, *, team, after=0):
         return set()
     reviewers=_reviewable(task["offers"])
     return {i["member"] for i in commitments if i["member"] in reviewers
-            and ((i.get("submission",0)>after and digest(
-                ["team",("activity",i["submission"])] if team else ["public",i["submission"]]) not in seen)
-                or (team and i["output"] and digest(["team",("delivery",i["output"])]) not in seen))}
+            and ((i.get("submission",0)>after and _activity(i["submission"],team) not in seen)
+                or ((delivery:=_delivery(i,team)) and delivery not in seen))}
 
 
 def _review(row, actor, seen, *, oversee):
@@ -537,7 +552,13 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
     def unseen(card):
-        return {digest(["public",i]) for i in _notices(card,actor,reviewed,oversee=spec.get("oversee",False)) if i>seen} - reviewed
+        pending = {_activity(i,False) for i in _notices(card,actor,reviewed,oversee=spec.get("oversee",False)) if i>seen}
+        task = card.get("task",{})
+        reviewers = _reviewable(task.get("offers",{}))
+        if reviewers:
+            pending.update(key for i in task["commitments"] if i["member"]!=actor
+                           and i["member"] in reviewers and (key:=_delivery(i,False)))
+        return pending - reviewed
 
     context = None
     for page in client.pages(grant=spec["grant"]):
@@ -1209,16 +1230,19 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 elif revisit and decision in ("posted","skip"):
                     _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
             stamps = [] if separate else [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
-            # A task may have several independently submitted results. A
-            # decision about one is not a dismissal of the others, even
-            # when the same task card supplied their notices.
+            # Reviewing one result leaves other results and concurrent
+            # requests for help available for an independent decision.
             proposal=receipt.get("proposal") or {}
             action=proposal.get("action","")
             if stamps and "review" not in run and not (decision=="skip" and action=="skip"):
                 remaining=set()
+                team=bool(packet.get("team_only"))
+                reviewing=decision in ("posted","stale") and action.startswith(("approve_","changes_"))
                 for card in packet["records"]:
                     task=card.get("task",{})
                     for member in task.get("commitments",()):
+                        if reviewing and member.get("help_id"):
+                            remaining.add(_activity(member["help_id"],team))
                         who=member["member"]
                         if who not in task.get("offers",{}).get("changes",()):
                             continue
@@ -1227,10 +1251,9 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                             continue
                         submission=member.get("submission")
                         if submission:
-                            signal=["team",("activity",submission)] if packet.get("team_only") else ["public",submission]
-                            remaining.add(digest(signal))
-                        if packet.get("team_only") and member.get("output"):
-                            remaining.add(digest(["team",("delivery",member["output"])]))
+                            remaining.add(_activity(submission,team))
+                        if delivery:=_delivery(member,team):
+                            remaining.add(delivery)
                 stamps=[s for s in stamps if s not in remaining]
             # A charged but stale isolated choice did not settle the event.
             # If it becomes actionable again, offer a fresh bounded choice.

@@ -244,12 +244,12 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     strip.hidden=!keep.size;
     if(strip.hidden&&!cleared)strip.classList.remove("keep-space");
     const hasDocuments=visible.some(f=>f.document),hasVisual=visible.some(f=>!f.document);
-    const previews=mode==="channel"?
+    const previewNotice=mode==="channel"?
       "People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio.":
       visual()?"This agent can receive image previews and silent video stills only. Originals stay in Studio.":
       "Previews unavailable. Remove the attachments to send text.";
     notice.textContent=[hasDocuments?"Files are shared with the message’s recipients and can be downloaded.":null,
-      hasVisual||!hasDocuments?previews:null].filter(Boolean).join(" ");
+      hasVisual||!hasDocuments?previewNotice:null].filter(Boolean).join(" ");
     const scope=!available(visible)?"No access":hasDocuments?(hasVisual?"Files & previews":"Files"):"Previews only";
     access.querySelector("span").textContent=scope;
     $("file-count").textContent=keep.size>1?String(keep.size):"";
@@ -338,12 +338,12 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     rejection=null;feedback();
     for(const file of files){
       const order=Math.max(0,...entries.map(entry=>entry.order))+1;
-      const document=!previewTypes.has(normalize(file.type));
-      const f={id:crypto.randomUUID(),order,file,document,mime:document?documentMime(file):normalize(file.type),
-        ...(document?{filename:safeFilename(file.name),pasted}:{url:URL.createObjectURL(file)}),next:0};
+      const documentFile=!previewTypes.has(normalize(file.type));
+      const f={id:crypto.randomUUID(),order,file,document:documentFile,mime:documentFile?documentMime(file):normalize(file.type),
+        ...(documentFile?{filename:safeFilename(file.name),pasted}:{url:URL.createObjectURL(file)}),next:0};
       entries.push(f);
-      f.prepared=(document?digest(file):sample(f)).then(async blob=>{
-        if(document)return kept(f)?blob:undefined;
+      f.prepared=(documentFile?digest(file):sample(f)).then(async blob=>{
+        if(documentFile)return kept(f)?blob:undefined;
         if(!kept(f))return;
         f.poster=URL.createObjectURL(blob);
         draw();

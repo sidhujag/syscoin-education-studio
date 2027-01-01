@@ -28,20 +28,35 @@ def lease_event(board,entry,lease,until):
                               dict(until=until),audience)
 
 
-def lease_visible(db,now,applicant,payload,pin,*,scope=None):
+def _lease_source(db,payload):
+    if access.installed(db,"org_peer_claims"):
+        entry=int(payload["object"].removeprefix("work:"))
+        return db.execute("""SELECT e.actor author,e.seat,e.goal,e.circle,e.state,c.actor,c."grant",c.lease,c.until
+            FROM org_peer_entries e JOIN org_peer_claims c ON c.entry=e.id
+            WHERE e.kind='opportunity' AND e.id=%s""",(entry,)).fetchone()
+
+
+def lease_visible(db,now,applicant,payload,pin,*,scope=None,_memo=None):
     from . import org_coord_events
-    if not access.installed(db,"org_peer_claims"):
-        return False
     actor=applicant["member"]
-    scope=scope or access.Scope(db,now,actor)
-    placed=org_coord_events.placement(db,actor,scope)
-    if not placed or placed["id"]!=applicant["id"]:
+    row=_lease_source(db,payload)
+    if not row or row["state"]!="open":
         return False
-    entry=int(payload["object"].removeprefix("work:"))
-    row=db.execute("""SELECT e.actor author,e.seat,e.goal,e.circle,e.state,c.actor,c."grant",c.lease,c.until
-        FROM org_peer_entries e JOIN org_peer_claims c ON c.entry=e.id
-        WHERE e.kind='opportunity' AND e.id=%s""",(entry,)).fetchone()
-    if not row or row["state"]!="open" or row["goal"]!=scope.goal or not scope.current(row["author"],row["seat"]):
+    if scope is None or scope.narrow and not scope.owner:
+        actors=frozenset((row["author"],row["actor"]))
+        key=actor,actors
+        if _memo and _memo[0]==key:
+            scope=_memo[1]
+        else:
+            try:
+                scope=access.Scope.current_actors(db,now,actor,actors,read_only=True)
+            except store.Conflict:
+                return False
+            if _memo is not None:
+                _memo[:]=[key,scope]
+    placed=org_coord_events.placement(db,actor,scope)
+    if (not placed or placed["id"]!=applicant["id"] or row["goal"]!=scope.goal
+            or not scope.current(row["author"],row["seat"])):
         return False
     circle=json.loads(row["circle"])
     seat=scope.seat(actor)

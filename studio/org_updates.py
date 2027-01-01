@@ -499,7 +499,7 @@ def collect(db, watched):
                 members[person] = "chat"
     sharing = org_shared_work.access(db)
     chat = _chat_targets(db,now,changes["chat_log"],sharing) if chat_only else None
-    audience = _coord_targets(db) if chat is not None and changes["coord_audience"] else ()
+    audience = _coord_targets(db) if changes["coord_audience"] else ()
     # Callback candidates only bound the placement seek. The original
     # receiver's current source/pin check below still decides each hint.
     candidates = tuple(dict.fromkeys((*chat,*audience))) if chat is not None and audience is not None else None
@@ -525,8 +525,11 @@ def collect(db, watched):
                 add(actor,"chat")
         if changes["coord_audience"]:
             from . import org_coord_events
+            # The final audience journal narrows only coordination hints, not
+            # the other current recipients of a mixed Work transaction.
+            current = placed if audience is None else {actor:placed[actor] for actor in audience if actor in placed}
             for event in changes["coord_audience"]:
-                for actor in org_coord_events.recipients(db,now,event,placed):
+                for actor in org_coord_events.recipients(db,now,event,current):
                     add(actor,"chat")
     if chat_only:
         return owner, members

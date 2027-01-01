@@ -622,6 +622,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const keep=root.contains(document.activeElement)||!modal&&event?.type==="close";
     const focus=keep?document.activeElement:null;
     panel.relocateFocus(focus,()=>preserve(()=>{
+      // Mark the dock change before closing the dialog blurs the frame.
+      const since=focus?.contentWindow&&performance.timeOrigin+performance.now();
       closeLayer(root);
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.
@@ -634,7 +636,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(above){above.addEventListener("close",layout,{once:true});return;}
       if(modal)showLayer(root,launcher);else root.show();
       focus?.focus({preventScroll:true});
-      if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
+      if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus",params:{since}},"*");
       position();
     }));
   }

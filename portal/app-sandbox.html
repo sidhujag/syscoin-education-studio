@@ -19,7 +19,14 @@ if(window.origin==="null"&&parent!==window){
   // iframe alone does not prevent its descendants taking keyboard focus.
   function followVisibility(paused){
     const root=document.documentElement;
-    let held=false;
+    let held=false,leaving,resume;
+    // Only this document knows the control. Compare the two synchronous
+    // observations on a common time origin and ignore an earlier blur.
+    document.addEventListener("focusout",e=>{
+      leaving=e.relatedTarget?null:{control:e.target,at:performance.timeOrigin+performance.now()};
+    },true);
+    document.addEventListener("focusin",()=>{leaving=resume=null;},true);
+    addEventListener("blur",()=>{resume=leaving;leaving=null;});
     function apply(hidden){
       if(hidden===held||hidden&&(root.inert||root.hidden))return;
       // The relay and its child resume on different event loops. Expose
@@ -30,9 +37,16 @@ if(window.origin==="null"&&parent!==window){
     }
     apply(paused);
     addEventListener("message",e=>{
-      if(e.source===parent&&e.origin==="null"&&!e.ports.length&&
-         e.data?.jsonrpc==="2.0"&&e.data.method==="ui/notifications/sandbox-visibility")
-        apply(e.data.params?.paused===true);
+      if(e.source!==parent||e.origin!=="null"||e.ports.length||e.data?.jsonrpc!=="2.0")return;
+      const {method,params}=e.data;
+      if(method==="ui/notifications/sandbox-visibility")apply(params?.paused===true);
+      if(method==="ui/notifications/sandbox-focus"){
+        const prior=resume;
+        resume=null;
+        if(!held&&prior&&Number.isFinite(params?.since)&&prior.at>=params.since&&
+           document.hasFocus()&&document.activeElement===document.body&&prior.control.isConnected)
+          prior.control.focus({preventScroll:true});
+      }
     });
   }
   let view;
@@ -49,7 +63,10 @@ if(window.origin==="null"&&parent!==window){
         pause(packet.params?.paused===true);
         view.contentWindow.postMessage(packet,"*");
       }
-      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus())view.contentWindow.focus();
+      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus()){
+        view.contentWindow.focus();
+        view.contentWindow.postMessage(packet,"*");
+      }
       if(!view&&packet.method===load&&typeof packet.params?.html==="string"){
         view=document.createElement("iframe");
         view.title="Interactive app";

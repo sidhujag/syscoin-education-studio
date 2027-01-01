@@ -641,7 +641,7 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(p.frames().length,1);
     assert.equal(log("call").length,1);assert.deepEqual(log("share"),[]);
   });
-  for(const action of ["selection","Tab","blur"])test(role+" Parcel planner across docks after "+action,async t=>{
+  for(const action of ["selection","Tab","blur","immediate blur"])test(role+" Parcel planner across docks after "+action,async t=>{
     const {p,tool,state,log}=await mount(t,role,width,"on",false);
     state.html=require("node:fs").readFileSync(path.join(__dirname,"../ops/apps/parcel-planner/view.html"),"utf8");
     const names=["length_cm","width_cm","height_cm","weight_g"];
@@ -664,11 +664,19 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
         const active=document.activeElement;
         return [document.hasFocus(),active.name||active.id||active.tagName,i.value,i.selectionStart,i.selectionEnd,i.selectionDirection];
       });
-      assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action==="blur"?"BODY":"weight_g","2500"]);
+      assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action.endsWith("blur")?"BODY":"weight_g","2500"]);
       if(action==="selection")assert.deepEqual(state.slice(3),[0,2,"backward"]);
     };
-    await check();
+    if(action!=="immediate blur")await check();
     for(const w of [width===320?1320:390,width]){
+      // No wait for paint between leaving the field and changing docks.
+      if(action==="immediate blur"){
+        const cleared=await weight.evaluate(i=>{
+          i.focus();i.blur();
+          return document.hasFocus()&&document.activeElement===document.body;
+        });
+        assert.equal(cleared,true);
+      }
       await p.setViewportSize({width:w,height:w===width?840:710});
       await p.locator(w<600?".apps-host:modal":".apps-host[open]:not(:modal)").waitFor();
       await check();

@@ -382,7 +382,9 @@ def _notice_actions(row, actor, settled=(), *, oversee=False):
             if reviewers is None:
                 reviewers = _reviewable(options)
             if item["member"] in reviewers:
-                yield item.get("submission",0),_REVIEW,item
+                # A revoked approval is a distinct task event per result.
+                # Neither incidental board edits nor polls advance this key.
+                yield item.get("invalidated_review_id") or item.get("submission",0),_REVIEW,item
     note = task.get("curation")
     if note and note["actor"]!=actor and (row["actor"]==actor or
             note["step"]=="answer" and "question" in options):

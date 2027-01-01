@@ -6,7 +6,7 @@ async function fixture(){
  const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,memberDisplayName,setMemberName,line,statusText}=await helpers;
  const label=source.match(/^function decisionLabel\(title\)\{[\s\S]*?^\}/m)?.[0];assert.ok(label);
  const decisionLabel=Function(label+";return decisionLabel")();
- let made=0,buttons=0,moves=0;const visits=[];
+ let made=0,buttons=0,moves=0,selection=null,selectionQueries=0,removedHook=null;const visits=[];
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=value;this.children=[];this.dataset={};this.parent=null;this.style={};this.scrollTop=0;}
   append(...nodes){
@@ -16,7 +16,7 @@ async function fixture(){
    }
   }
   replaceChildren(...nodes){this.textContent="";this.append(...nodes);}
-  remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
+  remove(){if(this.parent){removedHook?.(this,this.parent,this.parent.children.indexOf(this));this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
   replaceWith(n){const p=this.parent;if(n===this)return;if(n.parent)n.remove();const i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
   get parentElement(){return this.parent;}
   get firstElementChild(){return this.children.find(n=>n.tagName!=="#text")||null;}
@@ -54,26 +54,27 @@ async function fixture(){
  // Represent both an element's own text and appended text as the actual
  // Text type used by the imported renderer, not a stubbed status helper.
  class MockText extends El{
-  constructor(value,owner=null){super("#text","",value);this.owner=owner;}
+  constructor(value,owner=null){super("#text","",value);this.owner=owner;this.parent=owner;}
   get data(){return this.owner?this.owner.own:this.own;}
   set data(v){if(this.owner)this.owner.own=String(v);else this.own=String(v);}
   get textContent(){return this.data;}
   get nextSibling(){return this.owner?.children[0]||this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
  }
  globalThis.Text=MockText;
- const list=new El("div"),body=new El("body"),dialog={open:true,scrollTop:0},document={activeElement:body,body};
+ const list=new El("div"),body=new El("body"),dialog={open:true,scrollTop:0},document={activeElement:body,body,hasFocus:()=>true,getSelection:()=>{selectionQueries++;return selection;}};
+ const selectedChildRange=Function("document",ui.slice(ui.indexOf("export function selectedChildRange("),ui.indexOf("// A surviving focused control")).replace("export ","")+"return selectedChildRange;")(document);
  const fields={"inbox-window":new El("small"),"inbox-close":new El("button")},$=id=>fields[id];
  const node=(tag,cls,value)=>{made++;if(tag==="button"&&cls==="lineitem")buttons++;return new El(tag,cls,value);};
  const names=new Map(),name=id=>names.get(id)||id;
- const build=Function("list","dialog","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","decisionLabel","memberDisplayName","setMemberName","line","statusText","name","jump",`
+ const build=Function("list","dialog","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","decisionLabel","memberDisplayName","setMemberName","line","statusText","selectedChildRange","name","jump",`
  let current=[],rendered,offpage=0;
  const readingMarks=new WeakMap(),rowMotion=new WeakSet(),listReader={focused:()=>null};
  const fullyVisible=()=>false,elementPlacement=()=>null,reveal=()=>{},readingMarkers=()=>[],restoreReadingMarker=()=>{};
  const updateCounts=()=>current.filter(row=>row.kind==="decision");
  ${source.slice(a,b)}
  return rows=>{current=rows;render(rows.length);};`);
- const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,statusText,name,row=>visits.push(row));
- return {list,draw,names,document,visits,counts:()=>({made,buttons}),moves:()=>moves};
+ const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,statusText,selectedChildRange,name,row=>visits.push(row));
+ return {list,draw,names,document,visits,counts:()=>({made,buttons}),moves:()=>moves,setSelection:s=>selection=s,selectionQueries:()=>selectionQueries,onRemove:hook=>removedHook=hook};
 }
 const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:10000-10*i,kind:"dm",sender:"agent-"+i,count:1}));
 test("One changed unread head does not recreate 63 attached equivalent Inbox rows",async()=>{
@@ -190,4 +191,43 @@ test("Retained same-title ordinary group marker and exact focused row survive a 
  assert.equal(f.list.children[1].querySelector(".copy small").textContent,"Mentioned you in Review · Channel #7");
  assert.equal(f.list.children[0].querySelector(".copy small").textContent,"Mentioned you in Review · Channel #25");
  assert.equal(f.counts().buttons-before.buttons,1);assert.equal(f.moves()-moved,0);assert.deepEqual(f.visits,[]);
+});
+
+// Same lawful ordinary head sequence reported by the exact-head native reviewer.
+// Model only DOM Range retargeting at the list boundary, not a native browser.
+function projectedGroups(){return [100,99,98,97].map((id,i)=>({thread:"group:"+(i+1),id,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"}));}
+function projectedTitle(row){return row.querySelector(".copy small").querySelector("bdi").firstChild;}
+function modeledSelection(anchor,focus,backward,text){
+ const s={anchorNode:backward?focus:anchor,anchorOffset:0,focusNode:backward?anchor:focus,focusOffset:3,rangeCount:1,isCollapsed:false,
+   clears:0,text,getRangeAt(){return {startContainer:backward?s.focusNode:s.anchorNode,endContainer:backward?s.anchorNode:s.focusNode};},
+   toString(){return s.text;},removeAllRanges(){s.clears++;s.rangeCount=0;s.isCollapsed=true;}};
+ return s;
+}
+for(const backward of [false,true])for(const mode of ["changed endpoint","crossed retained endpoints","unchanged exact range","external range","collapsed","newer external selection"])
+test("Passive Inbox selected range "+mode+" backward="+backward,async()=>{
+ const f=await fixture(),rows=projectedGroups();f.draw(rows);const old=[...f.list.children],title=old.map(projectedTitle);
+ const unchanged=mode==="unchanged exact range",crossed=mode==="crossed retained endpoints";
+ const external=mode==="external range",collapsed=mode==="collapsed",newer=mode==="newer external selection";
+ const s=modeledSelection(external?f.document.body:title[0],external?f.document.body:title[crossed?3:1],backward,"Original selected text");
+ if(collapsed)s.isCollapsed=true;
+ f.setSelection(s);const queries=f.selectionQueries();f.draw(structuredClone(rows));assert.equal(f.selectionQueries(),queries,"Equal projection does not query selection");
+ const replacement=modeledSelection(f.document.body,f.document.body,false,"Later outside reader");
+ f.onRemove((row,parent,i)=>{
+   if(newer){f.setSelection(replacement);return;}
+   if(external||collapsed||unchanged||crossed)return;
+   for(const side of ["anchor","focus"])if(row.contains(s[side+"Node"])){s[side+"Node"]=parent;s[side+"Offset"]=i;s.text="Drifted Group 3 and Group 2";}
+ });
+ const next=unchanged?[{...rows[3],id:101,count:2},rows[0],rows[1],rows[2]]:
+    crossed?[{...rows[1],id:101,count:2},rows[0],rows[2],rows[3]]:
+    [{...rows[0],id:102,count:2},{...rows[2],id:101,count:2},rows[1],rows[3]];
+ assert.ok(next.every((row,i)=>!i||row.id<next[i-1].id));
+ f.draw(next);
+ assert.deepEqual(f.list.children.map(row=>row.dataset.thread),next.map(row=>row.thread));
+ if(mode==="changed endpoint")assert.equal(s.text,"Drifted Group 3 and Group 2");
+ // Crossed retained endpoints intentionally model the same copied literal;
+ // changed ordered contributing rows alone must retire the old Range.
+ if(crossed){assert.equal(s.text,"Original selected text");assert.ok(title[0].owner&&title[3].owner);assert.ok(f.list.contains(s.anchorNode)&&f.list.contains(s.focusNode));}
+ console.log("INBOX_SELECTION_GUARD",JSON.stringify({mode,backward,clears:s.clears,newerClears:replacement.clears}));
+ assert.equal(s.clears,mode==="changed endpoint"||crossed?1:0);
+ assert.equal(replacement.clears,0);assert.deepEqual(f.visits,[]);
 });

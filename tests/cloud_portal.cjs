@@ -74574,3 +74574,63 @@ test("Pass586 ordinary Inbox actual new head allocation and retained reader "+wi
  assert.equal(newHead.buttons,1);assert.equal(newHead.rowElements,6);assert.equal(newHead.unchanged,63);assert.deepEqual(newHead.changed,["group:64"]);assert.deepEqual(newHead.ordered,["group:64",...Array.from({length:63},(_,i)=>"group:"+(i+1))]);assert.equal(newHead.count,"2");
  assert.ok(await originalFocus.evaluate(e=>e.isConnected&&e===document.activeElement));assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
 });
+
+
+// Native Range continuity on the exact lawful ordinary Inbox projection.
+// All accepted rows are local fictional metadata. No row/message activation,
+// notification settings, external communications or writes.
+for(const width of [390,1180])for(const backward of [false,true])for(const mode of ["changed endpoint","crossed retained endpoints","unchanged exact sequence","unrelated heading"])
+test("Inbox passive native multirow selection "+width+" "+(backward?"backward":"forward")+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});
+ await p.setViewportSize({width,height:760});await p.emulateMedia({reducedMotion:"reduce"});
+ let latest=[100,99,98,97].map((id,i)=>({thread:"group:"+(i+1),id,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"})),calls=0;
+ handlers.inbox=()=>{calls++;return {unread:latest.reduce((sum,row)=>sum+row.count,0),latest};};
+ for(const op of ["messages","conversation","seen"])handlers[op]=()=>{throw Error("No Inbox row activation "+op);};
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),rows=list.locator(":scope > button[data-thread]");
+ await rows.nth(3).waitFor();assert.equal(await rows.count(),4);
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>[e.dataset.thread,e.querySelector(".copy small bdi").textContent])),latest.map(row=>[row.thread,row.title]));
+ const crossed=mode==="crossed retained endpoints",unrelated=mode==="unrelated heading",changed=mode==="changed endpoint";
+ const held=list.locator('[data-thread="group:'+(crossed?4:2)+'"]');await held.focus();
+ const heldHandle=await held.elementHandle();assert.ok(await heldHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ const before=await list.evaluate((el,{crossed,unrelated,backward})=>{
+   const rows=[...el.children],title=rows.map(row=>row.querySelector(".copy small bdi").firstChild),heading=document.getElementById("inbox-title").firstChild;
+   const start=unrelated?heading:title[0],end=unrelated?heading:title[crossed?3:1],s=document.getSelection(),focus=document.activeElement;
+   if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+   window.inboxNativeRange={rows,title,focus,selection:s,anchor:s.anchorNode,anchorOffset:s.anchorOffset,focusNode:s.focusNode,focusOffset:s.focusOffset,copied:s.toString()};
+   return {text:s.toString(),collapsed:s.isCollapsed,direction:s.anchorNode===end&&s.anchorOffset===end.length?"backward":"forward",active:focus===document.activeElement,hasFocus:document.hasFocus(),rangeCount:s.rangeCount};
+ },{crossed,unrelated,backward});
+ assert.ok(before.active&&before.hasFocus&&!before.collapsed&&before.rangeCount===1);assert.equal(before.direction,backward?"backward":"forward");
+ if(unrelated)assert.equal(before.text,"Inbox");else {assert.ok(before.text.startsWith("Group 1"));assert.ok(before.text.endsWith(crossed?"Group 4":"Group 2"));}
+ const sample=()=>list.evaluate(el=>{
+   const saved=window.inboxNativeRange,s=document.getSelection(),rows=[...el.children];
+   const owner=n=>n===el?"list":n?.parentElement?.closest("button[data-thread]")?.dataset.thread||n?.parentElement?.id||"other";
+   return {text:s.toString(),collapsed:s.isCollapsed,rangeCount:s.rangeCount,sameSelection:s===saved.selection,
+    anchor:owner(s.anchorNode),focusNode:owner(s.focusNode),sameAnchor:s.anchorNode===saved.anchor&&s.anchorOffset===saved.anchorOffset,
+    sameFocusNode:s.focusNode===saved.focusNode&&s.focusOffset===saved.focusOffset,
+    active:document.activeElement===saved.focus&&saved.focus.isConnected,keys:rows.map(row=>row.dataset.thread),
+    originalRows:saved.rows.map(row=>row.isConnected&&rows.includes(row)),originalTitles:saved.title.map(n=>n.isConnected),
+    titles:rows.map(row=>row.querySelector(".copy small bdi").textContent)};
+ });
+ const baseline=await sample();assert.ok(baseline.sameAnchor&&baseline.sameFocusNode&&baseline.active&&baseline.sameSelection&&baseline.originalRows.every(Boolean));
+ const pulse=async()=>{
+   const prior=calls;await p.clock.fastForward(5500);await p.waitForFunction(expected=>{
+     const rows=[...document.querySelectorAll("#inbox-items > button[data-thread]")];
+     return rows.length===expected.length&&rows.every((row,i)=>row.dataset.thread===expected[i].thread&&row.querySelector(":scope > .count")?.textContent===String(expected[i].count));
+   },latest);await p.waitForTimeout(180);assert.ok(calls>prior,"Accepted fictional Inbox pulse");
+ };
+ if(changed||unrelated)latest=[{...latest[0],id:102,count:2},{...latest[2],id:101,count:2},latest[1],latest[3]];
+ else if(crossed)latest=[{...latest[1],id:101,count:2},latest[0],latest[2],latest[3]];
+ else latest=[{...latest[3],id:101,count:2},latest[0],latest[1],latest[2]];
+ assert.ok(latest.every((r,i)=>!i||r.id<latest[i-1].id));await pulse();
+ const after=await sample(),expected=changed||unrelated?[false,true,false,true]:crossed?[true,false,true,true]:[true,true,true,false];
+ console.log("INBOX_NATIVE_MULTIROW",JSON.stringify({width,backward,mode,before,after}));
+ assert.ok(after.active&&after.sameSelection);assert.deepEqual(after.keys,latest.map(row=>row.thread));assert.deepEqual(after.titles,latest.map(row=>row.title));assert.deepEqual(after.originalRows,expected);assert.deepEqual(after.originalTitles,expected);
+ assert.ok(await heldHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ if(changed||crossed){assert.ok(after.collapsed&&after.text==="","Changed/crossed exact range must retire, rather than copy drifted text");}
+ else {assert.ok(!after.collapsed&&after.rangeCount===1&&after.sameAnchor&&after.sameFocusNode);assert.equal(after.text,before.text);}
+ await pulse();const again=await sample();
+ if(changed||crossed)assert.ok(again.collapsed&&again.text==="","No resurrection on unchanged accepted read");
+ else {assert.ok(again.sameAnchor&&again.sameFocusNode&&!again.collapsed);assert.equal(again.text,before.text);}
+ assert.ok(again.active);assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
+});

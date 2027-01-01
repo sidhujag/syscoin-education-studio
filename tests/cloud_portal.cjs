@@ -75127,6 +75127,42 @@ test("Inbox passive Close focus native selected reading "+width+" "+(backward?"b
  assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
 });
 
+// Match the owner's read-only org_library_view contribution-note projection:
+// version is the string form of revision, summary derives from body, and
+// examples are absent. An accepted independent report changes only the
+// same revision's evidence; edited authored text belongs to revision two.
+function pass597Note(revision=1,title="Fictional reference heading",body="Distinct body passage"){
+ assert.ok(body.length<=180);
+ const summary=body.trim().split(/\s+/u).join(" "),key="note:17";
+ return {key,kind:"note",scope:"Studio",title,status:"untested",summary,body,source:"",task_key:"peer:31",
+   version:String(revision),revision,example:"",checked:"",published:false,author:"eng",byline:"Sam",timestamp:now-30,
+   checks:0,uses:0,local_checks:0,local_uses:0,evidence:[],citation:`${key} · ${title} · Revision ${revision}`};
+}
+function pass597NoteCard(item){
+ return Object.fromEntries(["key","kind","title","summary","byline","scope","timestamp","source","task_key","status","published"].map(k=>[k,item[k]]));
+}
+function pass597CurrentNote(note,mode){
+ if(mode==="changed-title")return pass597Note(2,"Different current heading","Different current body passage");
+ if(mode==="revision"||mode==="cross-range")return pass597Note(2,note.title,"Different current body passage");
+ return {...note,status:"checked",checks:1,evidence:[{result:"pass",independent:true,title:"Fictional public check",
+   timestamp:now-10,byline:"Aster",body:"The reference wording was checked."}]};
+}
+async function pass597ObserveNote(row,detail,item){
+ const badge=item.status==="checked"?"Checked by another operator":"No reported checks";
+ await row.locator(".kb-card .kb-status").filter({hasText:badge}).waitFor({state:"attached"});
+ await detail.locator(".kb-intro .kb-status").filter({hasText:badge}).waitFor();
+ await detail.locator(".kb-intro > small.kb-meta").filter({hasText:`Revision ${item.revision}`}).waitFor();
+ assert.equal(await row.locator(".kb-summary").textContent(),item.summary);
+ assert.equal(await detail.locator(":scope > .kb-text").textContent(),item.body);
+ assert.equal(await detail.locator(".kb-example").count(),0);
+ if(item.status==="checked"){
+   assert.equal(await detail.locator(".kb-evidence .kb-tally strong").first().textContent(),"1 checked · 0 used");
+   const report=detail.locator(".kb-evidence .kb-report");assert.equal(await report.count(),1);
+   assert.equal(await report.locator(".kb-reason").textContent(),item.evidence[0].title);
+   assert.equal(await report.locator(".kb-text").textContent(),item.evidence[0].body);
+ }else assert.equal(await detail.locator(".kb-evidence .kb-report").count(),0);
+}
+
 // Pass597: same-revision detail metadata can change while a reader is
 // copying the exact unchanged heading. The inline Evidence read starts at
 // desktop split width; a compact reader may become active before it settles.
@@ -75136,24 +75172,20 @@ test(`Pass597 Knowledge exact selected heading ${width} ${backward?"backward":"f
  const {p,handlers,open,user,posts}=await portal(t,{width:1180});
  Object.assign(user,{conversations:true,briefing:true});
  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
- const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference heading",status:"local",
-   summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
- const current={...note,summary:"Current metadata",checks:1,uses:2};
- if(mode==="changed-title")current.title="Different current heading";
- if(mode==="revision")current.revision=1;
+ const note=pass597Note(),current=pass597CurrentNote(note,mode);
  const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
  t.after(()=>reply.resolve({item:current}));
  handlers.knowledge=(_a,_b,_c,q)=>{
-   if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+   if(!q.has("item"))return {items:[pass597NoteCard(note)],total:1,disputed:0,before:""};
    reads.push(q.get("item"));
    if(reads.length===1)return {item:note};
    started.resolve();return reply.promise;
  };
  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
  const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
- const heading=detail.locator(".kb-intro > h3"),passage=mode==="body-metadata"?detail.locator(".kb-text"):heading;
+ const heading=detail.locator(".kb-intro > h3"),passage=mode==="body-metadata"?detail.locator(":scope > .kb-text"):heading;
  const field=mode==="body-metadata"?"body":"title",copy=note[field].slice(2,14);
- await row.locator(".kb-card").press("Enter");await heading.waitFor();
+ await row.locator(".kb-card").press("Enter");await heading.waitFor();await pass597ObserveNote(row,detail,note);
  await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;
  if(width===320)await p.setViewportSize({width,height:640});
  await detail.focus();
@@ -75165,7 +75197,7 @@ test(`Pass597 Knowledge exact selected heading ${width} ${backward?"backward":"f
  assert.deepEqual(await held.evaluate(h=>({current:h.text.isConnected,copy:h.copy,from:h.from,to:h.to})),
    {current:true,copy,from:backward?14:2,to:backward?2:14});
  assert.ok(await detail.evaluate(el=>document.activeElement===el));
- reply.resolve({item:current});await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+ reply.resolve({item:current});await pass597ObserveNote(row,detail,current);
  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
  const observed=await held.evaluate(h=>{
    const s=getSelection();
@@ -75175,7 +75207,7 @@ test(`Pass597 Knowledge exact selected heading ${width} ${backward?"backward":"f
  });
  console.log("PASS597_KNOWLEDGE_HEADING_SELECTION",JSON.stringify({width,backward,mode,copy,observed}));
  assert.equal(await heading.textContent(),current.title);
- assert.equal(await detail.locator(".kb-text").textContent(),current.body);
+ assert.equal(await detail.locator(":scope > .kb-text").textContent(),current.body);
  assert.ok(await detail.evaluate(el=>document.activeElement===el));
  assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
  if(mode==="metadata"||mode==="body-metadata")assert.deepEqual(observed,{elementAttached:true,textAttached:true,exactText:true,
@@ -75195,23 +75227,18 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
  const {p,handlers,open,user,posts}=await portal(t,{width:1180});
  Object.assign(user,{conversations:true,briefing:true});
  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
- const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference heading",status:"local",
-   summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
- const current={...note,summary:"Current metadata",checks:1,uses:2};
- if(mode==="changed-title")current.title="Different current heading";
- if(mode==="revision")current.revision=1;
- if(shape==="trailing"||mode==="gesture"||mode==="cross-range")current.byline="Pat";
+ const note=pass597Note(),current=pass597CurrentNote(note,mode);
  const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
  t.after(()=>reply.resolve({item:current}));
  handlers.knowledge=(_a,_b,_c,q)=>{
-   if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+   if(!q.has("item"))return {items:[pass597NoteCard(note)],total:1,disputed:0,before:""};
    reads.push(q.get("item"));
    if(reads.length===1)return {item:note};
    started.resolve();return reply.promise;
  };
  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
  const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail"),heading=detail.locator(".kb-intro > h3");
- await row.locator(".kb-card").press("Enter");await heading.waitFor();
+ await row.locator(".kb-card").press("Enter");await heading.waitFor();await pass597ObserveNote(row,detail,note);
  await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;
  if(width===320)await p.setViewportSize({width,height:640});
  await detail.focus();
@@ -75229,7 +75256,9 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
    const start=shape==="right-edge"?text:h,end=shape==="left-edge"?text:h;
    const from=shape==="right-edge"?2:0,to=shape==="left-edge"?14:1;
    if(mode==="cross-range"){
-     const other=h.parentElement.querySelector(".kb-meta");
+     // Positive metadata includes the old revision label, which genuinely
+     // changes on this accepted revised publication.
+     const other=h.parentElement.querySelector(":scope > small.kb-meta");
      s.setBaseAndExtent(h,0,other,other.childNodes.length);return;
    }
    if(shape==="trailing"){
@@ -75262,6 +75291,8 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
  console.log("PASS597_HEADING_BOUNDARY_BEFORE",JSON.stringify({width,shape,backward,mode,before}));
  assert.equal(before.rangeCount,1);assert.ok(!before.collapsed&&before.copy.length>0,JSON.stringify(before));
  if(mode==="external")assert.equal(before.copy,"Knowledge");
+ else if(mode==="gesture")assert.ok(before.inside||before.trailing,JSON.stringify(before));
+ else if(mode==="cross-range")assert.ok(!before.inside&&!before.trailing&&before.copy.includes("Revision 1"),JSON.stringify(before));
  else if(shape==="trailing")assert.ok(before.trailing&&before.positive===note.title&&before.outside===""&&
    before.copy===note.title+"\n"&&before.fromKind==="metadata-edge"&&before.toKind==="text",JSON.stringify(before));
  else if(mode!=="gesture"&&mode!=="cross-range"){
@@ -75270,7 +75301,7 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
    const first=shape==="right-edge"?"text":"heading",last=shape==="left-edge"?"text":"heading";
    assert.deepEqual([before.fromKind,before.toKind],backward?[last,first]:[first,last]);
  }
- reply.resolve({item:current});await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+ reply.resolve({item:current});await pass597ObserveNote(row,detail,current);
  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
  const after=await held.evaluate(h=>{
    const s=getSelection(),currentHeading=document.querySelector("#knowledge-detail .kb-intro > h3"),currentNext=currentHeading.nextElementSibling;
@@ -75280,11 +75311,11 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
      exactOffsets:s.anchorOffset===h.from&&s.focusOffset===h.to,copy:s.toString(),collapsed:s.isCollapsed,
      sameFocus:document.activeElement===h.active,
      mappedEndpoints:s.anchorNode===mapped(h.anchor)&&s.focusNode===mapped(h.focus),
-     freshMetadata:currentNext!==h.next&&!h.next.isConnected&&currentNext.matches("span.kb-meta")&&currentNext.textContent.includes("Pat"),
+     freshMetadata:currentNext!==h.next&&!h.next.isConnected&&currentNext.matches("span.kb-meta")&&currentNext.textContent===h.next.textContent,
      positive:s.rangeCount===1?s.getRangeAt(0).toString():""};
  });
  console.log("PASS597_HEADING_BOUNDARY_AFTER",JSON.stringify({width,shape,backward,mode,before,after}));
- assert.equal(await heading.textContent(),current.title);assert.equal(await detail.locator(".kb-text").textContent(),current.body);
+ assert.equal(await heading.textContent(),current.title);assert.equal(await detail.locator(":scope > .kb-text").textContent(),current.body);
  assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
  assert.ok(after.sameFocus,JSON.stringify({before,after}));
  if(before.trailing&&(mode==="metadata"||mode==="gesture"))assert.ok(after.headingAttached&&after.textAttached&&after.exactText&&

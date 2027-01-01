@@ -61454,11 +61454,21 @@ test("Chat keyboard · focus through passive refresh · docked Knowledge to memb
  handlers.knowledge=()=>({items:[],total:0,disputed:0,before:""});
  await enter();await p.fill("#draft","Check the recipients.");
  await p.press("#draft","Control+k");
- await p.waitForSelector("#side-knowledge #knowledge-search:focus");
+ await p.waitForSelector("#side-knowledge #knowledge-search:focus-visible");
  state.group.members=["eng"];state.group.revision++;
  await p.clock.fastForward(5200);await p.waitForSelector("#audience");
  assert.ok(await p.isHidden("#knowledge"));
- assert.ok(await p.isVisible("#chat-side:focus-visible"));
+ // Check the actual inset ring before Tab can restore keyboard modality.
+ const pane=await p.locator("#chat-side").evaluate(el=>{
+   const s=getComputedStyle(el),r=el.getBoundingClientRect();
+   return {active:document.activeElement===el&&el.matches(":focus"),keyboard:el.matches(":focus-visible"),
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tabIndex:el.tabIndex,
+     outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset,s.outlineColor]};
+ });
+ assert.ok(pane.active&&pane.hit&&pane.tabIndex===-1,JSON.stringify(pane));
+ assert.deepEqual(pane.outline,["solid","2px","-2px","rgb(255, 203, 126)"],JSON.stringify(pane));
+ await p.keyboard.press("Tab");
+ assert.ok(await p.isVisible("#side-close:focus-visible"));
  assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),"Check the recipients.");
  assert.deepEqual(posts,[]);
 });

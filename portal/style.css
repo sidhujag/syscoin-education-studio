@@ -1450,7 +1450,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .side-head h3{font-size:16px}
 #detail #side-close{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:10px;padding:0}
 /* Keep focus rings inside the edges of the panel and its scrolling reader. */
-#detail #side-close:focus-visible,#detail #chat-side:focus-visible,#group-status button:focus-visible{outline-offset:-2px}
+#detail #side-close:focus-visible,#group-status button:focus-visible{outline-offset:-2px}
+/* A pane can inherit focus from a keyboard search without inheriting :focus-visible. */
+#detail #chat-side:focus{outline:2px solid #ffcb7e;outline-offset:-2px}
 #side-title{overflow-wrap:anywhere}
 #chat-side :is(#person-more,#side-work,#side-shared){max-height:none;overflow:auto;min-height:0;
  flex:1 1 auto;padding:14px 18px 22px;scrollbar-width:thin;overscroll-behavior:contain;overflow-wrap:anywhere}

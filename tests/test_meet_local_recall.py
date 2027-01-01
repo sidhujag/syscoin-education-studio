@@ -81,7 +81,7 @@ class Recall(TestCase):
     def test_meet_offer_uses_existing_private_grant_but_opening_stays_empty(self):
         from studio import agent_notepad,agent_recall
         config,names=agent_live_sdk._profile(self.grant,packet(),True)
-        self.assertEqual(set(names),{"search_studio","local_recall","write_notepad"})
+        self.assertEqual(set(names),{"search_studio","local_recall","write_notepad","local_file"})
         tools=config["delegation"]["responses"]["tools"]
         note=next(t for t in tools if t["name"]=="write_notepad")
         with self.agent.store() as db:
@@ -98,7 +98,7 @@ class Recall(TestCase):
         self.assertEqual(self.grant.live_context(),"")
         self.agent.memory(enabled=False)
         config,names=agent_live_sdk._profile(self.grant,packet(),True)
-        self.assertEqual(names,{"search_studio"})
+        self.assertEqual(names,{"search_studio","local_file"})
         self.assertNotIn("local_recall",str(config))
         self.agent.memory(enabled=True)
         with self.agent.store(write=True) as db:

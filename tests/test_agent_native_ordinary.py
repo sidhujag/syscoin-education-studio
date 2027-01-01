@@ -53,7 +53,7 @@ class Ordinary(TestCase):
         goal=self.agent.goal("Check the calibration",text="The measured calibration is stable.")
         def model(payload,functions):
             self.assertIn("your_memory",str(payload))
-            self.assertEqual(set(functions),{"remember_reflection","write_notepad"})
+            self.assertEqual(set(functions),{"remember_reflection","write_notepad","local_file"})
             return NATURAL,self.reflection(functions,"Calibration","Check measured stability.")
         self.respond(model)
         result=self.agent.run(goal=goal,route=ROUTE)

@@ -73,6 +73,12 @@ class Conversations(TestCase):
         return ('remember_reflection',{k:values[k] for k in props})
 
     def test_short_owner_mail_keeps_full_menu_and_prices_the_entire_request(self):
+        self.short_owner_mail(automatic=False)
+
+    def test_automatic_short_owner_mail_keeps_file_menu_at_original_cap(self):
+        self.short_owner_mail(automatic=True)
+
+    def short_owner_mail(self,*,automatic):
         from studio import agent_inference as ai, cloud_usage
         f = self.fresh(memory=False)
         f.msg.update(body="Which batch was tested?", recipient_rank="coordinator", reply_card="b"*64)
@@ -81,9 +87,25 @@ class Conversations(TestCase):
         self.enterContext(patch.dict("os.environ", TEST_MAIL_MODEL="synthetic-local-fixture-only"))
         f.model.side_effect = None
         f.model.return_value = agent_models.NativeTurn("Amber."), cloud_usage.Usage((32,11), {}, cost_micros=40)
+        quotes=[]
+        allowance=ai._allowance
+        def measured(option,window,inputs,outputs):
+            result=allowance(option,window,inputs,outputs)
+            if option["route"]==route and option["budget_micros"]==134 and outputs==1024:
+                quotes.append(result["reserve_micros"])
+            return result
+        self.enterContext(patch.object(ai,"_allowance",side_effect=measured))
+
+        def transport(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]=="poll" and "groups_after" in req["data"]:
+                return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                    state="placed",member=f.scope[2],result=dict(enabled=True,messages=[],contacts=[])))
+            return f.send(packet)
 
         def wake():
-            return agent_arrival_mail.run_one(Agent(f.agent.path), f.send, mail_tools=True, apps=True)["state"]
+            return agent_arrival_mail.run_one(Agent(f.agent.path), transport, mail_tools=True, apps=True,
+                                              automatic=automatic)["state"]
 
         def grant(cap):
             with f.agent.store(write=True) as db:
@@ -96,7 +118,20 @@ class Conversations(TestCase):
         f.model.assert_not_called()
         self.assertFalse(f.delivered)
         grant(134)
-        self.assertEqual(wake(), "delivered")
+        if automatic:
+            self.assertEqual(wake(),"delivered")
+            cap=134
+        else:
+            # Manual full output remains an exact full quote. The added file
+            # contract costs actual input; do not silently lower the full limit.
+            self.assertEqual(wake(),"held")
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            self.assertTrue(quotes)
+            cap=max(quotes)
+            self.assertGreater(cap,134)
+            grant(cap)
+            self.assertEqual(wake(),"delivered")
         self.assertEqual(wake(), "idle")
         f.model.assert_called_once()
         self.assertEqual(len(f.delivered), 1)
@@ -104,18 +139,23 @@ class Conversations(TestCase):
         options = f.model.call_args.kwargs
         tools = options["functions"]
         self.assertEqual({t["name"] for t in tools}, {"read_worklog", "read_task", "read_studio_history",
-                         "search_conversations", "read_conversation", "search_apps", "read_app_updates", "reply_card"})
+                         "search_conversations", "read_conversation", "search_apps", "read_app_updates", "reply_card","local_file"})
         self.assertTrue(all(t["strict"] for t in tools))
         for term in ("contested", "untrusted", "private notes"):
             self.assertIn(term, options["instructions"])
         payload = json.dumps([prompt, options["instructions"], tools], ensure_ascii=False, separators=(",", ":"))
-        self.assertEqual(options["limit"], 1024)
+        inputs=len(payload.encode())+512
+        if automatic:
+            self.assertEqual(options["limit"],min(1024,cap*1000//20-inputs))
+            self.assertGreaterEqual(options["limit"],16)
+            self.assertLess(options["limit"],1024)
+        else:
+            self.assertEqual(options["limit"],1024)
         with f.agent.store() as db:
             row, = db.execute("SELECT reserve,cost FROM agent_model_runs")
-        # Retain the original allowance ceiling. Future reductions are welcome.
-        self.assertLessEqual(row["reserve"], 134)
-        self.assertEqual(row["cost"], 40)
-        self.assertEqual(row["reserve"], ((len(payload.encode()) + 512 + 1024) * 20 + 999) // 1000)
+        self.assertLessEqual(row["reserve"],cap)
+        self.assertEqual(row["cost"],40)
+        self.assertEqual(row["reserve"],((inputs+options["limit"])*20+999)//1000)
 
     def test_native_worklog_page_selectors(self):
         from studio.agent_mail_context import _Mail

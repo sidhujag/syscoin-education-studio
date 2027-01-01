@@ -144,7 +144,7 @@ class Decisions(TestCase):
                 self.assertNotIn("Unrelated personal profile.", str(model.call_args))
                 self.assertEqual("Selected note." in model.call_args.args[1], "memories" in options)
                 self.assertEqual([f["name"] for f in model.call_args.kwargs.get("functions", ())],
-                                 ["write_notepad"] if "memories" in options else [])
+                                 ["write_notepad","local_file"] if "memories" in options else [])
 
     def test_automatic_fallback_does_not_resume_a_new_hold(self):
         self.a.prefer(LLAMA)

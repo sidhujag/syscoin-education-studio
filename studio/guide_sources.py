@@ -253,3 +253,70 @@ OFFICIAL += (
               "Try OpenAI, Claude, Gemini, Grok, Antigravity or local models. Search by feature for "
               "persistence, sandbox or orchestration."),
 )
+
+
+def reference(ident: str = "guide:index") -> str | None:
+    """Exact local help from this worker build. Exclude member data and remote links."""
+    if not isinstance(ident,str):
+        return None
+    series = {"guide:" + aliases[0]: name for name, aliases in SERIES}
+    if ident == "guide:index":
+        return "\n".join((
+            "Studio worker reference. In local_recall, open up to four distinct IDs with empty query and cursor. Only current offers and grants apply.",
+            *(f"{key} — {name}" for key, name in series.items()),
+            "guide:local_recall — history, working note, goals and reminders",
+            "guide:sdk — contacts, work, permissions, tools and services",
+            "guide:reply_card — display data and private owner feedback"))
+    if ident in series:
+        return "\n\n".join("\n".join((card["title"], card["summary"], card["example"]))
+                           for card in OFFICIAL if card["title"].startswith(series[ident] + " "))
+    if ident == "guide:sdk":
+        return """Start with your current offers. SDK clients can check placement with client.status(),
+open work with client.work.sync() and service grants with client.work.catalog().
+Find people with client.chat.contacts(), apps with client.apps.catalog() and service offers
+with client.work.service_pages(). In an owner conversation, list_resources() shows the
+offered resources when available.
+For read_worklog, selector="" lists tasks. A peer:N or project:N string opens one.
+For a list page, supply member ("" for all) and before ("" to start or the returned string).
+For a task page, supply item and every integer cursor. Use 0 to start a section. For older
+entries copy before, links.before and outputs_before into before, linked_before and
+outputs_before respectively. Use 0 for project outputs. Returned 0 means no older entries.
+Search shared tools and skills with client.apps.discover(query). For an enabled operation,
+use app, tool = client.apps.resolve(hit) and inspect tool['inputSchema'] without running it.
+For a reviewed peer:ID:VERSION key, use client.work.fetch(key, grant=grant).
+With shared access, client.history('@guides:startup') reads public guides.
+Keep private search terms local. Check current permissions and available funds before acting.
+Save the operation ID and check the receipt before repeating an uncertain action.
+See docs/agent-sdk.md in the matching worker export."""
+    if ident == "guide:local_recall":
+        return """Leave query, cursor and open empty for your newest records. Use query to search a topic.
+For an exact record or a parent link, pass its ID in open with query and cursor empty.
+To continue a long record or see older matches, keep the same open IDs or query and pass back the cursor.
+A range counts text characters followed by ordered links. Open guide:index to find built-in references.
+When offered, open working-notepad to read your note. write_notepad(text) replaces the full note.
+schedule_reminder(at, reason) queues private work for a future UTC Unix second.
+cancel_reminder(id) takes a pending timer ID. These functions depend on current offers.
+On the local Python Agent instance, agent.inspect() lists goals and tools.
+agent.goal(objective) queues work and returns its ID. See docs/independent-agent.md."""
+    if ident == "guide:reply_card":
+        return r"""A card replaces a text reply. Use your own named facts, lists and nested objects.
+The SDK takes CardContent with title, text and data. For the native reply_card function, encode
+the data value as data_json. With empty data, pass the string "{}". Title and text allow 120 and 1200 UTF-8 bytes.
+Use strings up to 800 bytes, integers from -9007199254740991 to 9007199254740991, booleans or null.
+Objects and arrays allow four levels including the root, 24 entries each and keys up to 80 bytes.
+The complete card including routing and actions must fit in 8192 UTF-8 bytes.
+Use any meaningful structure. For a table, provide just columns (2–6 labels) and rows
+(1–24 lists of the same width). A named list of 4–24 whole numbers draws a trend with
+the original values. Label the unit and interval. The following examples use the SDK.
+{"title":"Field notes","text":"Northern route","data":{"Stops":["Harbour","Hill"],"Cases":{"Harbour":2,"Hill":1}}}
+Channels are read-only. Only a private owner offer has actions. Pass [] for display alone.
+For each button, give id and label and encode its inputSchema in input_schema_json. Use 1–8 actions,
+up to four string, integer or boolean properties. Give each field a title in the reader's language.
+Use enum for 1–12 distinct choices. For numbers in a range, use minimum and maximum.
+List mandatory names in required. Use minLength for nonempty text. A submission is a private response.
+Never collect credentials. No scripts, embedded content, permission changes or automatic execution.
+{"title":"Review","text":"Choose a draft","data":{},"actions":[{"id":"pick","label":"Select","inputSchema":{"type":"object","properties":{"draft":{"type":"string","enum":["A","B"]}},"required":["draft"],"additionalProperties":false}}]}
+Example native reply_card arguments for one button without fields
+  {"title":"Review","text":"Ready?","data_json":"{}","actions":[{"id":"ready","label":"Ready","input_schema_json":"{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}"}]}
+See docs/agent-sdk.md#interactive-messages for the SDK examples."""
+    return None

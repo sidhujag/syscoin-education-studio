@@ -1,4 +1,5 @@
 """Pure typed shared-card validation; no authority, storage or provider I/O."""
+import json
 import re
 
 from .agent_store import encode, identifier, text
@@ -113,6 +114,35 @@ def reply_attachment(body, actor, now):
     if isinstance(body,dict) and set(body)=={"title","text","data","actions"} and body["actions"]:
         return descriptor(dict(body,receiver=actor,expires=now+7*86400),actor,now)
     return read_only(body,actor,now)
+
+
+def native_content(fields, *, channel):
+    """Convert a strict provider envelope to the same content accepted by the SDK."""
+    from .client_provider import _unique
+    # Check the envelope before converting names or omitting an empty array.
+    # Otherwise an extra SDK field could be silently overwritten or dropped.
+    keys = {"title", "text", "data_json"}
+    if not channel:
+        keys.add("actions")
+    if not isinstance(fields, dict) or set(fields) != keys:
+        raise ValueError("Choose the offered card fields.")
+    # Only display data and user-named form fields have an open set of keys.
+    def value(raw):
+        if not isinstance(raw,str) or len(raw.encode())>8192:
+            raise ValueError("Choose a smaller JSON value.")
+        return json.loads(raw,object_pairs_hook=_unique)
+    body=dict(fields)
+    body["data"]=value(body.pop("data_json"))
+    if not channel:
+        actions=body.pop("actions")
+        if not isinstance(actions, list) or any(not isinstance(a, dict) or
+                set(a) != {"id", "label", "input_schema_json"} for a in actions):
+            raise ValueError("Choose an array of card actions with the offered fields.")
+        if actions:
+            body["actions"]=[dict(id=a["id"],label=a["label"],inputSchema=value(a["input_schema_json"]))
+                             for a in actions]
+    (read_only if channel else reply_attachment)(body,"self",0)
+    return body
 
 
 def display(body):

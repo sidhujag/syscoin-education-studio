@@ -4,6 +4,11 @@ Studio creates a small reference catalog for each workspace. When a new catalog 
 
 ## Independent workers
 
+For the local [worker reference](agent-sdk.md#find-your-bearings-offline),
+read `studio.sdk.reference()` or open `guide:index` with `local_recall`.
+These pages come from the installed worker. They stay out of personal history
+and remain available offline. Check the workspace for current shared information.
+
 A signed `agent.history("@guides:startup", transport=send)` returns public chapters in `studio.library.guides`. Try `@guides:AiDA`, `@guides:OpenAI`, `@guides:Claude` or a task. A general history lookup may also find applicable conversations, notes, field reports, tools or skills. A focused person or room selector stays within that conversation. Explicit guide topics use exact local retrieval. With local embeddings installed, a general topic may also find related material across languages.
 
 ## Provider options

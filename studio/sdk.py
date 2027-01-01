@@ -6,6 +6,7 @@ from typing import Any, Generic, Literal, NotRequired, TypedDict, TypeVar
 from uuid import uuid4
 
 from . import source_ref as source_ref
+from .guide_sources import reference as reference
 from .call_assets import PORTRAITS as PORTRAITS
 from .agent_peers import Assignment as Assignment, PlacementView as PlacementView, Plan as Plan
 from .client_roster import placement_schema as placement_schema

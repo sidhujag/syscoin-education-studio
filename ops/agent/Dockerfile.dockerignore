@@ -124,6 +124,7 @@
 !studio/client_stream.py
 !studio/client_terms.py
 !studio/client_turn.py
+!studio/guide_sources.py
 !studio/model.py
 !studio/peer_participation.py
 !studio/project_channels.py

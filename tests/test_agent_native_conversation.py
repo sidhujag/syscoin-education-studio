@@ -71,6 +71,109 @@ class Conversations(TestCase):
         values=dict(topic=topic,insight=insight,summary='',importance='high',feeling='',performance=None,used=[],replaces=0)
         return ('remember_reflection',{k:values[k] for k in props})
 
+    def test_short_owner_mail_keeps_full_menu_and_prices_the_entire_request(self):
+        from studio import agent_inference as ai, cloud_usage
+        f = self.fresh(memory=False)
+        f.msg.update(body="Which batch was tested?", recipient_rank="coordinator", reply_card="b"*64)
+        f.rows[-1]["text"] = f.msg["body"]
+        route = "openai:quick"
+        self.enterContext(patch.dict("os.environ", TEST_MAIL_MODEL="synthetic-local-fixture-only"))
+        f.model.side_effect = None
+        f.model.return_value = agent_models.NativeTurn("Amber."), cloud_usage.Usage((32,11), {}, cost_micros=40)
+
+        def wake():
+            return agent_arrival_mail.run_one(Agent(f.agent.path), f.send, mail_tools=True, apps=True)["state"]
+
+        def grant(cap):
+            with f.agent.store(write=True) as db:
+                ai.grant(db, f.agent.actor, route=route, payer="demo", key_env="TEST_MAIL_MODEL",
+                         private=True, efforts=["low"], calls=50, input_rate=20, output_rate=20, budget_micros=cap)
+
+        grant(80)
+        f.agent.prefer(route, effort="low")
+        self.assertEqual(wake(), "held")
+        f.model.assert_not_called()
+        self.assertFalse(f.delivered)
+        grant(134)
+        self.assertEqual(wake(), "delivered")
+        self.assertEqual(wake(), "idle")
+        f.model.assert_called_once()
+        self.assertEqual(len(f.delivered), 1)
+        _, prompt = f.model.call_args.args
+        options = f.model.call_args.kwargs
+        tools = options["functions"]
+        self.assertEqual({t["name"] for t in tools}, {"read_worklog", "read_task", "read_studio_history",
+                         "search_conversations", "read_conversation", "search_apps", "read_app_updates", "reply_card"})
+        self.assertTrue(all(t["strict"] for t in tools))
+        for term in ("contested", "untrusted", "private notes"):
+            self.assertIn(term, options["instructions"])
+        payload = json.dumps([prompt, options["instructions"], tools], ensure_ascii=False, separators=(",", ":"))
+        self.assertEqual(options["limit"], 1024)
+        with f.agent.store() as db:
+            row, = db.execute("SELECT reserve,cost FROM agent_model_runs")
+        # Retain the original allowance ceiling. Future reductions are welcome.
+        self.assertLessEqual(row["reserve"], 134)
+        self.assertEqual(row["cost"], 40)
+        self.assertEqual(row["reserve"], ((len(payload.encode()) + 512 + 1024) * 20 + 999) // 1000)
+
+    def test_native_worklog_page_selectors(self):
+        from studio.agent_mail_context import _Mail
+        offer = _Mail({"worklog": True}, {}, {}, 0, 0, "fixture")
+        functions = offer.native_contract()
+
+        def read(selector):
+            call = dict(id="work1", name="read_worklog", arguments=json.dumps(dict(selector=selector)))
+            turn = agent_models.native_turn("", call, functions)
+            return offer.native_unpack(turn)[1]["lookup"]
+
+        self.assertEqual(read(""), dict(action="worklog"))
+        for member in ("", "coordinator"):
+            for before in ("", "1699:peer:8"):
+                page = dict(member=member, before=before)
+                self.assertEqual(read(page), dict(action="worklog", **page))
+        for item, outputs in (("peer:8", 6), ("project:3", 0)):
+            self.assertEqual(read(item), dict(action="worklog", item=item))
+            for before, linked, cursor in ((0, 0, 0), (18, 39, outputs), (0, 12, 0)):
+                page = dict(item=item, before=before, linked_before=linked, outputs_before=cursor)
+                self.assertEqual(read(page), dict(action="worklog", **page))
+        detail = dict(item="peer:8", before=0, linked_before=0, outputs_before=0)
+        for bad in ("coordinator", "task:peer:8", dict(member="coordinator"), dict(member="", before=0),
+                    dict(item="peer:8", before=18), dict(detail, before="18"), dict(detail, linked_before=False)):
+            with self.subTest(selector=bad), self.assertRaises(ValueError):
+                read(bad)
+
+    def test_native_card_is_typed_and_accepts_arbitrary_display_keys(self):
+        from dataclasses import replace
+        from studio.agent_mail_context import _Mail
+        from tests import strict_schema
+        offer = _Mail({"task": True, "worklog": True}, {}, {}, 0, 0, "fixture", card="a"*64)
+        self.assertNotIn("local_checks", offer.native_instructions())
+        for term in ("local_checks", "local_uses"):
+            self.assertIn(term, replace(offer,history_parent="receipt").native_instructions())
+        for channel in (True,False):
+            current=replace(offer,methods={},channel=channel)
+            functions=current.native_contract()
+            schema=next(t["parameters"] for t in functions if t["name"]=="reply_card")
+            strict_schema.check(schema)
+            required={"title","text","data_json"}
+            self.assertEqual(set(schema["required"]),required if channel else required|{"actions"})
+            def send(fields):
+                call=dict(id="card1",name="reply_card",arguments=fields)
+                turn=agent_models.native_turn("",call,functions)
+                return current.native_unpack(turn)[1]["attachment"]
+            data={"Spare lens":{"cases":[4,7],"available":True},"Next inspection":None}
+            fields=dict(title="Packing list",text="",data_json=json.dumps(data))
+            if not channel:
+                fields["actions"]=[]
+            self.assertEqual(send(fields),dict(title="Packing list",text="",data=data))
+            for bad in ('{"overlap":1,"overlap":2}',"{} trailing","[1.5]"):
+                with self.assertRaises(ValueError):
+                    send(dict(fields,data_json=bad))
+            with self.assertRaises(ValueError):
+                send(dict(fields,receiver="other"))
+            with self.assertRaises(ValueError):
+                send(dict(fields,actions=[dict(id="x",label="Bad",input_schema_json="{}")]))
+
     def test_owner_dm_natural_text_with_and_without_memory(self):
         for memory in (True,False):
             with self.subTest(memory=memory):
@@ -91,6 +194,192 @@ class Conversations(TestCase):
                 self.assertEqual(len(packets),1)
                 self.assertNotIn('response_format',packets[0])
                 self.assertEqual(f.delivered[0]['text'],NATURAL)
+
+    def test_only_public_references_preserve_offered_owner_reads(self):
+        for path in (("guide:sdk",), ("guide:index","guide:sdk"), ("note",),
+                     ("note","guide:sdk"), ("mixed",), ("guide:unknown",)):
+            with self.subTest(path=path):
+                f=self.fresh()
+                note=f.agent.remember("Private prompt VIOLET-749.")
+                menus=[]
+                def choose(payload,functions):
+                    i=len(menus)
+                    menus.append(set(functions))
+                    if i<len(path):
+                        keys={"mixed":["guide:sdk",note],"note":[note]}.get(path[i],[path[i]])
+                        return "",[("local_recall",dict(query="",cursor="",open=keys))]
+                    if i==len(path) and "read_studio_history" in functions:
+                        return "",[("read_studio_history",dict(selector="Atlas"))]
+                    return "Checked.",[]
+                packets=self.complete(f,choose)
+                def wake():
+                    return agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,apps=True,resources=True)
+                for _ in path:
+                    self.assertEqual(wake(),"ready")
+                public=path[0] in ("guide:sdk","guide:index")
+                if public:
+                    self.assertEqual(wake(),"ready")
+                    self.assertEqual(menus[len(path)],menus[0])
+                    self.assertFalse(f.delivered)
+                self.assertEqual(wake(),"completed")
+                self.assertEqual(len(packets),len(path)+1+int(public))
+                self.assertEqual(len(f.delivered),1)
+                if not public:
+                    self.assertNotIn("read_studio_history",menus[-1])
+                    self.assertNotIn("search_apps",menus[-1])
+                reads=[r["data"] for r in f.requests if "lookup" in r["data"]]
+                self.assertEqual(bool(reads),public)
+                self.assertNotIn("VIOLET-749",str(f.requests))
+                self.assertNotIn("local1|",str(f.requests))
+
+    def test_shared_read_after_guide_rechecks_both_sources(self):
+        from studio import guide_sources
+        for change in ("guide","shared"):
+            with self.subTest(change=change):
+                f=self.fresh()
+                calls=iter([("local_recall",dict(query="",cursor="",open=["guide:sdk"])),
+                            ("read_studio_history",dict(selector="Atlas"))])
+                packets=self.complete(f,lambda payload,functions:("",[next(calls)]))
+                def wake():
+                    return agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True)
+                self.assertEqual([wake(),wake()],["ready","ready"])
+                if change=="shared":
+                    f.rows[1]["text"]="Revised."
+                    self.assertEqual(wake(),"held")
+                else:
+                    with patch.object(guide_sources,"reference",return_value="Revised."):
+                        self.assertEqual(wake(),"held")
+                self.assertEqual(len(packets),2)
+                self.assertFalse(f.delivered)
+
+    def test_lesson_keeps_earlier_sources_even_without_intermediate_text(self):
+        from studio import guide_sources
+        for name, selector in (("read_studio_history", "Atlas"), ("read_worklog", "peer:42")):
+            with self.subTest(name=name):
+                f = self.fresh()
+                calls = iter([("local_recall", dict(query="", cursor="", open=["guide:sdk"])),
+                              (name, dict(selector=selector))])
+                lesson = "Check which paging cursor the task needs."
+
+                def choose(payload, functions):
+                    if call := next(calls, None):
+                        return "", [call]
+                    return "Checked.", [self.reflection(f, functions, "Task paging", lesson)]
+
+                packets = self.complete(f, choose)
+                self.assertEqual([agent_arrival_mail.idle(Agent(f.agent.path), f.send, mail_tools=True)
+                                  for _ in range(3)], ["ready", "ready", "completed"])
+                self.assertEqual(len(packets), 3)
+                self.assertNotIn("guide:sdk", str(f.requests))
+                self.assertIn(lesson, str(Agent(f.agent.path).reflections()))
+                with patch.object(guide_sources, "reference", return_value="Revised."):
+                    self.assertFalse(Agent(f.agent.path).reflections())
+
+    def test_reflection_after_shared_reads_keeps_original_local_source(self):
+        from studio import agent_shared, guide_sources
+        for learn in ("list_resources", "use_resource", "report"):
+            with self.subTest(learn=learn):
+                f = self.fresh()
+                entry, _ = agent_shared._offer("calibrate", "Check calibration", dict(kind="host"), server="Lab")
+                calls = iter([("local_recall", dict(query="", cursor="", open=["guide:sdk"])),
+                              ("read_studio_history", dict(selector="Atlas")), ("list_resources", {}),
+                              ("use_resource", dict(choice=entry["key"], purpose="Check calibration", arguments_json="{}"))])
+                lesson = "Check which paging cursor the calibration task needs."
+
+                def choose(payload, functions):
+                    name, args = next(calls, ("report", {}))
+                    tools = [] if name == "report" else [(name, args)]
+                    if name == learn:
+                        tools.append(self.reflection(f, functions, "Task paging", lesson))
+                    return ("Checked." if name == "report" else ""), tools
+
+                packets = self.complete(f, choose)
+                with patch.object(agent_shared, "menu", return_value=[entry]), \
+                        patch.object(agent_shared, "use", return_value=dict(state="succeeded", job=7)):
+                    self.assertEqual([agent_arrival_mail.idle(Agent(f.agent.path), f.send, mail_tools=True, resources=True)
+                                      for _ in range(5)], ["ready"] * 4 + ["completed"])
+                self.assertEqual(len(packets), 5)
+                self.assertNotIn(lesson, str(f.requests))
+                self.assertNotIn("guide:sdk", str(f.requests))
+                worker = Agent(f.agent.path)
+                row, = worker.reflections("Task paging")
+                source = ["reflection:" + row["id"]]
+                self.assertIn(lesson, str(worker.open_observations(source)["items"]))
+                with patch.object(guide_sources, "reference", return_value="Revised."):
+                    cold = Agent(f.agent.path)
+                    self.assertFalse(cold.reflections("Task paging"))
+                    self.assertFalse(cold.open_observations(source)["items"])
+                # The signed history item that preceded discovery is a separate source.
+                self.assertTrue(Agent(f.agent.path).reflections("Task paging"))
+                worker.consume_observations([attention.qualify("studio_chat", 2, f.scope, f.rows[1])], retain=False)
+                self.assertFalse(Agent(f.agent.path).open_observations(source)["items"])
+
+    def test_app_report_reflection_stays_linked_to_the_guide_after_restart(self):
+        from studio import agent_apps, guide_sources
+        f = self.fresh()
+        app = dict(id="lab", revision=1, native=False, name="Lab", provider="Lab")
+        tool = dict(name="status", title="Status", description="Calibration", present=True,
+                    version="b"*64, approval="a"*64, inputSchema=dict(type="object", properties={}))
+        hit = dict(app, kind="operation", id="hit", app=app["id"], enabled=True, usable=True,
+                   operation=tool["name"], version=tool["version"], title=tool["title"], description=tool["description"])
+        calls = iter([("local_recall", dict(query="", cursor="", open=["guide:sdk"])),
+                      ("search_apps", dict(query="calibration")),
+                      ("select_app_operation", dict(choice="inspect:1", query="")),
+                      ("call_app", dict(arguments_json="{}"))])
+        tip = "Resolve a discovery hit to inspect its input schema."
+        def choose(payload, functions):
+            if call := next(calls, None):
+                return "", [call]
+            self.assertIn(f.provider_body, str(payload))
+            return "Checked.", [self.reflection(f, functions, "SDK discovery", tip)]
+        packets = self.complete(f, choose)
+        def cold():
+            return Agent(f.agent.path)
+        with patch.object(agent_apps.Client, "discover", return_value=dict(items=[hit], next=None)), \
+             patch.object(agent_apps.Client, "resolve", return_value=(app, tool)):
+            states = [agent_arrival_mail.idle(cold(), f.send, mail_tools=True, apps=True) for _ in range(5)]
+        self.assertEqual(states, ["ready"]*4 + ["completed"])
+        self.assertEqual((len(packets), len(f.app_calls), len(f.delivered)), (5, 1, 1))
+        self.assertIn("client.apps.resolve(hit)", str(packets[1]))
+        lesson, = cold().reflections()
+        self.assertEqual(lesson["insight"], tip)
+        self.assertIn("studio_app", lesson["provenance"])
+        def reopen():
+            return cold().open_observations(["reflection:" + lesson["id"]])["items"]
+        original, = reopen()
+        with patch.object(guide_sources, "reference", return_value="Revised guide."):
+            self.assertFalse(cold().reflections())
+            self.assertFalse(reopen())
+        self.assertEqual(cold().reflections(), [lesson])
+        self.assertEqual(reopen(), [original])
+        self.assertIn(dict(id="guide:sdk", relation="source"), original["links"])
+
+        # A repeat lookup after another local read uses that selecting decision's
+        # own words, local outcome and already matched app pointer.
+        f.delivered.clear()
+        f.msg = dict(f.msg, id=27, source="d"*64, observation=dict(f.msg["observation"], at=1800000027))
+        f.rows.append(f.event(27, "message", "dm:worker", "owner", "Owner", "Rae", f.question,
+                              event_subject="Calibration"))
+        prior = "I will check the calibration app."
+
+        def repeat(payload, functions):
+            if len(replayed) == 1:
+                return "", [("local_recall", dict(query="", cursor="", open=["guide:sdk"]))]
+            if len(replayed) == 2:
+                return prior, [("search_apps", dict(query="calibration")), ("write_notepad", dict(text="Private draft."))]
+            return "Checked the listing.", []
+
+        replayed = self.complete(f, repeat)
+        with patch.object(agent_apps.Client, "discover", return_value=dict(items=[hit], next=None)):
+            self.assertEqual([agent_arrival_mail.idle(cold(), f.send, mail_tools=True, apps=True)
+                              for _ in range(3)], ["ready", "ready", "completed"])
+        menu = json.loads(replayed[-1]["messages"][-1]["content"])
+        self.assertTrue(menu["choices"]["inspect:1"]["used_before"])
+        self.assertEqual(menu["previous_action_text"]["text"], prior)
+        self.assertEqual(menu["previous_local_results"], dict(write_notepad=dict(ok=True)))
+        self.assertEqual(len(f.app_calls), 1)
+        self.assertNotIn(prior, str(f.requests))
+        self.assertNotIn("Private draft.", str(f.requests))
 
     def test_owner_local_recall_is_a_real_native_tool_not_text_dialect(self):
         f=self.fresh()

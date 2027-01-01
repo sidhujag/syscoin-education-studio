@@ -216,6 +216,7 @@ def _project(board,entry,*,actions=True):
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
     invitations, acceptance, before_approval = {}, {}, {}
+    revoked = {}
     # Reports belong to the current commitment. Replay them in task order,
     # independently of which publication is displayed or under review.
     reports = {}
@@ -340,6 +341,7 @@ def _project(board,entry,*,actions=True):
             for contributor, item in work.items():
                 if item["state"]=="approved":
                     work[contributor], position = before_approval.pop(contributor)
+                    revoked[contributor] = work[contributor], item["review_id"]
                     if position:
                         receipts[key,contributor], board.task_steps[key,contributor] = position
         if not current or member and not scope.current(member,row["recipient"]):
@@ -360,8 +362,10 @@ def _project(board,entry,*,actions=True):
         elif step in ("approve","changes"):
             item = work.get(member)
             if (not item or item["state"]!="submitted" or item["output"]!=row["output"]
-                    or item.get("submission",0)!=row["submission"] or actor==member
-                    or step=="approve" and item.get("contested")):
+                    or item.get("submission",0)!=row["submission"] or actor==member):
+                continue
+            if step=="approve" and item.get("contested"):
+                revoked[member] = item, row["id"]
                 continue
             if step=="approve":
                 # A revoked approval must reveal the submission's own clock
@@ -411,6 +415,11 @@ def _project(board,entry,*,actions=True):
     if entry.get("historical") and not closed:
         state = "held"
     offers = {} if not actions or closed or entry.get("historical") else _choices(board,entry,work,status)
+    # A revoked judgment reopens just that result. A new submission has its
+    # own event, and an ineligible viewer has no review decision to make.
+    for member in offers.get("changes",()):
+        if member in revoked and work[member] is revoked[member][0]:
+            work[member]["invalidated_review_id"] = revoked[member][1]
     recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
     # Keep the work event for an in-flight recheck. An offered handoff
     # suspends new wakes and the assignment stamp until the recipient answers.

@@ -75182,3 +75182,115 @@ test(`Pass597 Knowledge exact selected heading ${width} ${backward?"backward":"f
    exactEndpoints:true,exactOffsets:true,copy,collapsed:false});
  else assert.ok(!observed.exactEndpoints&&observed.copy==="",JSON.stringify(observed));
 });
+
+// A native Range can represent identical heading prose by its text node,
+// its containing heading's child offsets, or a mixture of those endpoints.
+// Keep the exact native shape and direction across a same-revision redraw.
+for(const width of [1180,320])for(const [shape,backward,mode] of [
+ ...["element","left-edge","right-edge"].flatMap(shape=>[false,true].map(backward=>[shape,backward,"metadata"])),
+ ["trailing",true,"metadata"],["element",false,"changed-title"],["right-edge",true,"revision"],
+ ["element",false,"cross-range"],["gesture",false,"gesture"],
+ ...(width===1180?[["element",false,"external"]]:[])
+])test(`Pass597 Knowledge heading boundary ${width} ${shape} ${backward?"backward":"forward"} ${mode}`,async t=>{
+ const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference heading",status:"local",
+   summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+ const current={...note,summary:"Current metadata",checks:1,uses:2};
+ if(mode==="changed-title")current.title="Different current heading";
+ if(mode==="revision")current.revision=1;
+ if(shape==="trailing"||mode==="gesture"||mode==="cross-range")current.byline="Pat";
+ const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+ t.after(()=>reply.resolve({item:current}));
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+   reads.push(q.get("item"));
+   if(reads.length===1)return {item:note};
+   started.resolve();return reply.promise;
+ };
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail"),heading=detail.locator(".kb-intro > h3");
+ await row.locator(".kb-card").press("Enter");await heading.waitFor();
+ await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;
+ if(width===320)await p.setViewportSize({width,height:640});
+ await detail.focus();
+ if(mode==="gesture"){
+   // Real triple click, independently observed rather than assumed to
+   // produce an element endpoint. Never click the adjacent controls.
+   await heading.scrollIntoViewIfNeeded();
+   const point=await heading.evaluate(h=>{
+     const range=document.createRange();range.setStart(h.firstChild,2);range.setEnd(h.firstChild,8);
+     const box=range.getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2};
+   });
+   await p.mouse.click(point.x,point.y,{clickCount:3});
+ }else await heading.evaluate((h,{shape,backward,mode})=>{
+   const text=h.firstChild,s=getSelection();
+   const start=shape==="right-edge"?text:h,end=shape==="left-edge"?text:h;
+   const from=shape==="right-edge"?2:0,to=shape==="left-edge"?14:1;
+   if(mode==="cross-range"){
+     const other=h.parentElement.querySelector(".kb-meta");
+     s.setBaseAndExtent(h,0,other,other.childNodes.length);return;
+   }
+   if(shape==="trailing"){
+     const other=h.nextElementSibling;s.setBaseAndExtent(other,0,text,0);return;
+   }
+   if(shape==="element"&&!backward){const r=document.createRange();r.selectNodeContents(h);s.removeAllRanges();s.addRange(r);}
+   else if(backward)s.setBaseAndExtent(end,to,start,from);
+   else s.setBaseAndExtent(start,from,end,to);
+ },{shape,backward,mode});
+ if(mode==="external"){
+   await p.locator("#knowledge-refresh").focus();
+   await p.locator("#knowledge-title").evaluate(el=>{const text=el.lastChild;getSelection().setBaseAndExtent(text,0,text,text.length);});
+ }
+ const held=await heading.evaluateHandle(h=>{
+   const s=getSelection(),text=h.firstChild,next=h.nextElementSibling;
+   const kind=n=>n===h?"heading":n===text?"text":n===next?"metadata-edge":n===next?.firstChild?"metadata-text":n?.nodeName||null;
+   const local=n=>n===h||n===text,range=s.rangeCount===1&&s.getRangeAt(0);
+   let trailing=false,positive="",outside=null;
+   if(range&&local(range.startContainer)&&next?.matches("span.kb-meta")&&range.endOffset===0&&
+      (range.endContainer===next||range.endContainer===next.firstChild&&next.firstChild?.nodeType===Node.TEXT_NODE)){
+     const own=range.cloneRange(),edge=range.cloneRange();own.setEnd(text,text.length);edge.setStartAfter(h);
+     positive=own.toString();outside=edge.toString();trailing=positive.length>0&&outside===""&&range.toString()===positive;
+   }
+   return {heading:h,text,next,anchor:s.anchorNode,focus:s.focusNode,from:s.anchorOffset,to:s.focusOffset,copy:s.toString(),
+     active:document.activeElement,fromKind:kind(s.anchorNode),toKind:kind(s.focusNode),inside:local(s.anchorNode)&&local(s.focusNode),
+     trailing,positive,outside,rangeCount:s.rangeCount,collapsed:s.isCollapsed};
+ });
+ const before=await held.evaluate(h=>({copy:h.copy,from:h.from,to:h.to,fromKind:h.fromKind,toKind:h.toKind,inside:h.inside,
+   active:h.active?.id||"",rangeCount:h.rangeCount,collapsed:h.collapsed,trailing:h.trailing,positive:h.positive,outside:h.outside}));
+ console.log("PASS597_HEADING_BOUNDARY_BEFORE",JSON.stringify({width,shape,backward,mode,before}));
+ assert.equal(before.rangeCount,1);assert.ok(!before.collapsed&&before.copy.length>0,JSON.stringify(before));
+ if(mode==="external")assert.equal(before.copy,"Knowledge");
+ else if(shape==="trailing")assert.ok(before.trailing&&before.positive===note.title&&before.outside===""&&
+   before.copy===note.title+"\n"&&before.fromKind==="metadata-edge"&&before.toKind==="text",JSON.stringify(before));
+ else if(mode!=="gesture"&&mode!=="cross-range"){
+   const expect=shape==="element"?note.title:shape==="left-edge"?note.title.slice(0,14):note.title.slice(2);
+   assert.equal(before.copy,expect);assert.ok(before.inside);
+   const first=shape==="right-edge"?"text":"heading",last=shape==="left-edge"?"text":"heading";
+   assert.deepEqual([before.fromKind,before.toKind],backward?[last,first]:[first,last]);
+ }
+ reply.resolve({item:current});await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const after=await held.evaluate(h=>{
+   const s=getSelection(),currentHeading=document.querySelector("#knowledge-detail .kb-intro > h3"),currentNext=currentHeading.nextElementSibling;
+   const mapped=n=>n===h.next?currentNext:n===h.next.firstChild?currentNext.firstChild:n;
+   return {headingAttached:h.heading.isConnected,textAttached:h.text.isConnected,
+     exactText:h.text===h.heading.firstChild,exactEndpoints:s.anchorNode===h.anchor&&s.focusNode===h.focus,
+     exactOffsets:s.anchorOffset===h.from&&s.focusOffset===h.to,copy:s.toString(),collapsed:s.isCollapsed,
+     sameFocus:document.activeElement===h.active,
+     mappedEndpoints:s.anchorNode===mapped(h.anchor)&&s.focusNode===mapped(h.focus),
+     freshMetadata:currentNext!==h.next&&!h.next.isConnected&&currentNext.matches("span.kb-meta")&&currentNext.textContent.includes("Pat"),
+     positive:s.rangeCount===1?s.getRangeAt(0).toString():""};
+ });
+ console.log("PASS597_HEADING_BOUNDARY_AFTER",JSON.stringify({width,shape,backward,mode,before,after}));
+ assert.equal(await heading.textContent(),current.title);assert.equal(await detail.locator(".kb-text").textContent(),current.body);
+ assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+ assert.ok(after.sameFocus,JSON.stringify({before,after}));
+ if(before.trailing&&(mode==="metadata"||mode==="gesture"))assert.ok(after.headingAttached&&after.textAttached&&after.exactText&&
+   after.mappedEndpoints&&after.exactOffsets&&after.freshMetadata&&after.copy===before.copy&&after.positive===before.positive&&!after.collapsed,JSON.stringify(after));
+ else if(mode==="metadata"||mode==="gesture"&&before.inside)assert.ok(after.headingAttached&&after.textAttached&&after.exactText&&
+   after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
+ else if(mode==="external")assert.ok(after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
+ else if(mode!=="gesture")assert.ok(!after.exactEndpoints&&after.copy==="",JSON.stringify(after));
+});

@@ -675,7 +675,7 @@ def preferred(routes, pref, route="", effort=""):
     return chosen, effort, policy
 
 
-def choose(db, actor, *, objective="", route="", effort="", context="minimal",
+def choose(db, actor, *, objective="", route="", effort="", preference_snapshot=_UNSET, context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
            local_only=False, match_structure=False, match_provider=False, peer_reply=False,_payer_windows=None,
@@ -703,7 +703,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
         _positive(output_limit)
     if objective:
         _id(objective)
-    pref = preference(db, actor, objective)
+    pref = preference(db, actor, objective) if preference_snapshot is _UNSET else preference_snapshot
     if local_only and pref and pref["route"] not in models.LOCAL:
         pref = None
     routes = {c["route"]: c for c in discover(db, actor)}

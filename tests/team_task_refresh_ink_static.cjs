@@ -65,7 +65,9 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,760,1,"ltr","lig
    const labels=state.labels.map(l=>({text:l.text,own:l.own,glyphs:l.glyphs.map(g=>{
     let original=0,replaced=0;const seen=new Set();
     for(const fragment of g.fragments.filter(x=>x.hit)){const r=fragment.rect;
-     for(let y=Math.max(0,Math.ceil(r.top));y<Math.min(f.height,Math.floor(r.bottom));y++)for(let x=Math.max(0,Math.ceil(r.left));x<Math.min(f.width,Math.floor(r.right));x++){
+     // Include every half-open glyph fragment pixel center, including
+     // fractional edge pixels; exclude centers outside the viewport.
+     for(let y=Math.max(0,Math.ceil(r.top-.5));y<Math.min(f.height,Math.ceil(r.bottom-.5));y++)for(let x=Math.max(0,Math.ceil(r.left-.5));x<Math.min(f.width,Math.ceil(r.right-.5));x++){
       const pos=y*f.width+x;if(seen.has(pos))continue;seen.add(pos);
       const q=pix(b,x,y),p=pix(f,x,y);if(ratio(q,l.bg)>=3){original++;if(delta(q,p)>40)replaced++;}
      }

@@ -3604,7 +3604,7 @@ test("Pass358g catalog passive selection does not restore changed or abandoned l
  console.log("PASS358_NEGATIVE_SELECTION",JSON.stringify({width,mode,before,bookmark,after}));
 });
 
-for(const width of [360,1180])test("Pass358h held catalog native drag newer movement supersedes passive selection "+width,async t=>{
+for(const width of [360,1180])for(const stable of [false,true])test("Pass358h held catalog native drag newer movement supersedes passive selection "+width+(stable?" stable heading":""),async t=>{
  const {p,panel,directory,state,calls}=await mount(t,width,760,false,true,6000);
  const items=[0,1,2].map(i=>({...state.app,id:"fictional-"+i,name:"Fictional planner "+i,provider:"Local reference",description:"Fictional local description "+i}));
  const entered=Promise.withResolvers(),held=Promise.withResolvers();let wait=false;t.after(()=>held.resolve({items,next:null,pins:[],discover:true}));
@@ -3618,12 +3618,44 @@ for(const width of [360,1180])test("Pass358h held catalog native drag newer move
  const beforeMove=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className}));assert.ok(beforeMove.collapsed);assert.equal(beforeMove.text,"");
  await p.evaluate(()=>{window.pass358held=[];for(const type of ["pointermove","pointerup"])document.addEventListener(type,e=>{if(e.isTrusted)pass358held.push({type,buttons:e.buttons,x:e.clientX,y:e.clientY});},true);});
  await p.mouse.move(points.left,Math.max(5,points.y-120),{steps:8});await p.mouse.up();
- const newer=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className,events:pass358held,clicks:pass358clicks}));
+ const newer=await p.evaluate(()=>{
+   const s=getSelection(),loading=document.querySelector(".ap-content > [role=status]");
+   const range=s.rangeCount?s.getRangeAt(0):null;
+   // Retire only a selected transient text node actually replaced by the accepted page.
+   window.pass358LoadingNode=loading?.firstChild?.firstChild;
+   const loadingRange=!!range&&!s.isCollapsed&&!!pass358LoadingNode&&
+     pass358LoadingNode.nodeType===Node.TEXT_NODE&&range.intersectsNode(pass358LoadingNode)&&
+     s.toString().trim()===pass358LoadingNode.textContent.trim()&&/^Loading…$/.test(pass358LoadingNode.textContent);
+   return {text:s.toString(),collapsed:s.isCollapsed,focus:document.activeElement.className,events:pass358held,clicks:pass358clicks,loadingRange};
+ });
  assert.ok(newer.events.some(e=>e.type==="pointermove"&&e.buttons===1));assert.ok(newer.events.some(e=>e.type==="pointerup"&&e.buttons===0));assert.equal(newer.clicks,0);
+ let stableBefore;
+ if(stable){
+   const heading=panel.locator(".ap-heading");
+   const range=await heading.evaluate(e=>{
+     const text=e.firstChild,q=new Range();q.setStart(text,0);q.setEnd(text,4);const r=q.getBoundingClientRect();
+     window.pass358Heading=e;window.pass358HeadingText=text;
+     return {left:r.left+.1,right:r.right-.1,y:r.y+r.height/2};
+   });
+   await p.mouse.move(range.left,range.y);await p.mouse.down();await p.mouse.move(range.right,range.y,{steps:10});await p.mouse.up();
+   stableBefore=await heading.evaluate(e=>{const s=getSelection();return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),focus:e===document.activeElement,a:s.anchorOffset,f:s.focusOffset};});
+   assert.ok(stableBefore.text==="Find"&&stableBefore.owns&&stableBefore.focus,JSON.stringify(stableBefore));
+ }
  wait=false;held.resolve({items,next:null,pins:[],discover:true});await tick;await rows.nth(2).getByText(items[2].description,{exact:true}).waitFor();
- const after=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className,clicks:pass358clicks}));
+ const after=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className,clicks:pass358clicks,loadingRetired:!!pass358LoadingNode&&!pass358LoadingNode.isConnected}));
  console.log("PASS358_HELD_NEWER",JSON.stringify({width,before,beforeMove,newer,after,calls}));
- assert.equal(after.clicks,0);assert.equal(after.text,newer.text,"Never resurrect the earlier held selection after newer trusted movement");assert.equal(after.collapsed,newer.collapsed);assert.ok(calls.every(d=>d.action==="catalog"));
+ assert.equal(after.clicks,0);
+ assert.notEqual(after.text,before.text,"Never resurrect the earlier held selection after newer trusted movement");
+ if(stable){
+   const stableAfter=await panel.locator(".ap-heading").evaluate(e=>{const s=getSelection();return {same:e===pass358Heading&&e.firstChild===pass358HeadingText,state:{text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),focus:e===document.activeElement,a:s.anchorOffset,f:s.focusOffset}};});
+   assert.deepEqual(stableAfter,{same:true,state:stableBefore});
+ }else if(newer.loadingRange){
+   assert.ok(after.loadingRetired,"The exact selected transient text node must actually retire");
+   assert.deepEqual([after.text,after.collapsed],["",true]);
+ }else{
+   assert.equal(after.text,newer.text);assert.equal(after.collapsed,newer.collapsed);
+ }
+ assert.ok(calls.every(d=>d.action==="catalog"));
 });
 
 for(const width of [360,1180])for(const mode of ["sibling","changed","newer focus","newer header selection"])

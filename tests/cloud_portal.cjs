@@ -3615,6 +3615,64 @@ test("Profile selection across fields on manager rename and withdrawal · "+role
   assert.equal(await p.evaluate(()=>document.activeElement.id),exit);assert.deepEqual(posts,[]);
 });
 
+for(const [role,width] of [["viewer",320],["owner",1180]])for(const backward of [false,true])
+test("Profile selection across fields on report change · "+role+" "+(backward?"backward":"forward"),async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role,width});
+  const owner=role==="owner",exit=owner?"side-close":"close";
+  const snapshot=handlers.snapshot(),members=snapshot.members;
+  const person=members.find(m=>m.id==="eng"),report=members.find(m=>m.manager_id===person.id);
+  person.working=false;handlers.snapshot=()=>snapshot;
+  const latest={id:90,title:"Review record one",created_at:now-75,kind:"progress"};
+  if(owner)handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"Private message",created_at:now-20}],reports:[latest]});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  if(owner){
+    await p.waitForSelector("#messages article");await p.fill("#draft","Private unsaved reply");
+    await p.locator("#profile-toggle").press("Enter");
+  }
+  const end=owner?"#recent > p":"#reports h3";
+  await p.locator(end).waitFor();await p.locator("#"+exit).focus();
+  const refresh=async()=>{
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")===(owner?"messages":"snapshot")&&r.ok());
+    await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(75);
+  };
+  const select=target=>p.evaluate(({target,backward})=>{
+    const first=document.querySelector("#description").firstChild,last=document.querySelector(target).firstChild,s=getSelection();
+    if(backward)s.setBaseAndExtent(last,last.length-1,first,1);
+    else s.setBaseAndExtent(first,1,last,last.length-1);
+    window.reportPassage=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()];
+    return !s.isCollapsed&&s.getRangeAt(0).intersectsNode(last);
+  },{target,backward});
+  const same=()=>p.evaluate(()=>{
+    const s=getSelection();
+    return [s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()].every((v,i)=>v===window.reportPassage[i]);
+  });
+  assert.ok(await select(end));await refresh();assert.ok(await same());
+  if(owner){latest.id++;latest.title="Review record two";}
+  else members.splice(members.indexOf(report),1);
+  await refresh();
+  if(owner)await p.locator(end).filter({hasText:latest.title}).waitFor();
+  else await p.locator(end).waitFor({state:"detached"});
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed&&!getSelection().toString()));
+  assert.ok(await select("#description"));
+  if(owner)latest.id++;else members.push(report);
+  await refresh();assert.ok(await same());
+  if(owner){
+    // Ending before the first report child selects none of the report text.
+    assert.ok(await p.evaluate(backward=>{
+      const start=document.querySelector("#reports h3").firstChild,end=document.querySelector("#recent"),s=getSelection();
+      if(backward)s.setBaseAndExtent(end,0,start,1);
+      else s.setBaseAndExtent(start,1,end,0);
+      window.reportPassage=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()];
+      return !!s.toString()&&[...end.children].every(child=>!s.getRangeAt(0).intersectsNode(child));
+    },backward));
+    latest.kind="update";await refresh();assert.ok(await same());
+  }
+  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+  if(owner)assert.equal(await p.inputValue("#draft"),"Private unsaved reply");
+  assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

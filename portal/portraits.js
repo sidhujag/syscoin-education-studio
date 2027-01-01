@@ -190,7 +190,7 @@ export function portraitPicker({api,refresh,person,members}){
       reader?.close();holding=null;
     }
   }
-  return {open,close,update:()=>choiceNote?.()};
+  return {open,close,contains:el=>!!active?.contains(el),update:()=>choiceNote?.()};
 }
 
 // Owner side only. Reuse the same editor from setup, Settings and a profile.
@@ -294,7 +294,8 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     if(name.textContent!==p.name)name.textContent=p.name;
     const label=p.appearance_managed?(p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance")):"AI agent · "+p.id;
     if(agent.textContent!==label)agent.textContent=label;
-    avatar.textContent=avatarInitials(p.name);
+    const initials=avatarInitials(p.name);
+    if(avatar.textContent!==initials)avatar.textContent=initials;
     paintPortrait(avatar,p.portrait);
     change.hidden=!owner()||!!p.appearance_managed;
     if(change.hidden)retire();

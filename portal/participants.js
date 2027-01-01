@@ -2253,7 +2253,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
     }catch(error){
       if(serial!==readNumber||!isCurrent(visit))return;
-      const active=document.activeElement,owned=root.contains(active),reveal=owned&&elementPlacement(active)?.full;
+      const active=document.activeElement,owned=root.contains(active)||portraits.contains(active);
+      const reveal=owned&&elementPlacement(active)?.full;
       closePreview();
       if([401,403].includes(error.status)){
         retryPane=null;

@@ -721,7 +721,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 }
 .composer-bar{position:relative;display:flex;align-items:flex-end;gap:3px}
 #follow-up{display:block;max-width:100%;text-align:left;color:#a5b9b0;background:transparent;
- padding:7px 13px;font-size:14px;line-height:19px;border:0;border-radius:18px;overflow-wrap:anywhere}
+ padding:7px 13px;font-size:14px;line-height:max(19px,1.35em);border:0;border-radius:18px;overflow-wrap:anywhere}
 #follow-up:is(:hover,:focus-visible){background:#2d443b;color:#c6ddd4}
 @media(hover:hover) and (min-width:600px){
  #follow-up::after{content:"Tab";font-size:11px;margin-left:8px;border:1px solid #50675e;border-radius:4px;padding:1px 4px}

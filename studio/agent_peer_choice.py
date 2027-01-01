@@ -202,9 +202,9 @@ def step(study):
                 return "unknown" if current["state"]=="unknown" else "busy"
             study.current(db)
             if waiting:
-                # The evidence that triggered an unfunded choice disappeared.
-                # Restore the agent's own wait, even if no sibling needs a turn.
-                if p.pop("choosing",None) or db.execute("""SELECT 1 FROM peer_studies WHERE operation<>?
+                # Retire only the capacity wait. Keep the original policy and
+                # grants if the same opportunity returns on a later poll.
+                if study.retry_at or db.execute("""SELECT 1 FROM peer_studies WHERE operation<>?
                                  AND state IN ('ready','waiting')""",(study.operation,)).fetchone():
                     return study.save(db,"waiting",_waiting(study))
                 return "waiting"

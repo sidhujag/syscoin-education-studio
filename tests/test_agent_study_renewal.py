@@ -92,25 +92,42 @@ class Renewal(TestCase):
         done = work.report(f.a, "study")
         self.assertEqual((done["model_calls"], done["passed"], done["cost_micros"]), (1, 1, 23))
 
-    def test_expiry_does_not_cancel_a_voluntary_wait(self):
+    def _withdraw_at_renewal(self):
         self.f.a.prefer(fixtures.ROUTES[0])
         wait = agent_models.NativeTurn("", dict(id="w", name="study_operation", arguments=dict(choice="wait")))
         usage = cloud_usage.Usage((15, 5), {}, cost_micros=23)
-        with patch.object(agent_models, "complete", side_effect=[(wait, usage), (agent_models.NativeTurn("ash"), usage)]) as model:
-            self.assertEqual(self.step(), "waiting")
-            self.records.append(self.need)
-            self.assertEqual(self.step(), "waiting")
-            self.records.clear()
-            self.clock.return_value += 86400
-            self.assertEqual([self.step(), self.step()], ["waiting", "waiting"])
-            model.assert_called_once()
-            self.assertEqual(work.report(self.f.a, "study")["waiting"], "Watching for new methods.")
-            with self.f.a.store() as db:
-                progress = db.execute("SELECT progress FROM peer_studies WHERE operation='study'").fetchone()[0]
-                self.assertNotIn("retry_at", json.loads(progress))
-            self.records.append(self.need)
-            self.assertEqual([self.step(), self.step()], ["ready", "completed"])
-            self.assertEqual(model.call_count, 2)
+        model = self.enterContext(patch.object(agent_models, "complete",
+                         side_effect=[(wait, usage), (agent_models.NativeTurn("ash"), usage)]))
+        self.assertEqual(self.step(), "waiting")
+        self.records.append(self.need)
+        self.assertEqual(self.step(), "waiting")
+        self.records.clear()
+        self.clock.return_value += 86400
+        self.assertEqual([self.step(), self.step()], ["waiting", "waiting"])
+        model.assert_called_once()
+        self.assertEqual(work.report(self.f.a, "study")["waiting"], "Watching for new methods.")
+        with self.f.a.store() as db:
+            progress = db.execute("SELECT progress FROM peer_studies WHERE operation='study'").fetchone()[0]
+            self.assertNotIn("retry_at", json.loads(progress))
+        return model
+
+    def test_expiry_does_not_cancel_a_voluntary_wait(self):
+        model = self._withdraw_at_renewal()
+        self.records.append(self.need)
+        self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+        self.assertEqual(model.call_count, 2)
+
+    def test_returning_offer_cannot_switch_the_payer(self):
+        model = self._withdraw_at_renewal()
+        with self.f.a.store(write=True) as db:
+            ai.grant(db, self.f.a.actor, route=fixtures.ROUTES[0], key_env="FIXTURE_MODEL_KEY",
+                     payer="second", private=True, calls=2, input_rate=500, output_rate=1, budget_micros=90000)
+        self.assertEqual(self.step(), "waiting")
+        self.records.append(self.need)
+        self.assertEqual([self.step(), self.step()], ["held", "idle"])
+        model.assert_called_once()
+        report = work.report(self.f.a, "study")
+        self.assertEqual((report["model_calls"], report["cost_micros"]), (1, 23))
 
     def test_late_board_read_cannot_retire_a_newer_receipt(self):
         from studio import agent_peer_choice as choice

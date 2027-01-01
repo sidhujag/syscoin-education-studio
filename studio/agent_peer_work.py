@@ -231,6 +231,7 @@ class Study:
         self.spec = json.loads(row["assignment"])
         self.binding = json.loads(row["binding"])
         self.progress = json.loads(row["progress"])
+        self.retry_at = self.progress.pop("retry_at",0)
         self.epoch = epoch
         self.goal = self.binding["goal"]
         self.key = _key(agent,row)
@@ -655,7 +656,7 @@ class Study:
     def step(self):
         p = self.progress
         # Yield until the known expiry, without another board read or quote.
-        if p.pop("retry_at",0)>self.now:
+        if self.retry_at>self.now:
             _rotate(self.agent,self.operation,self.version)
             return "waiting"
         if p["pending"]:

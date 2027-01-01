@@ -1,4 +1,5 @@
 """Signed offline conversations distinguish a private tool preamble from a final reply."""
+from tests.local_result_fixture import local_status
 import json
 from unittest import TestCase
 
@@ -58,7 +59,7 @@ class MailPreamble(TestCase):
             with Agent(w.agent.path).store() as db:
                 request,=db.execute("SELECT request_id FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
                 receipt=ai.receipt(db,w.agent.actor,request)
-                self.assertEqual(receipt["local_results"],expected)
+                self.assertEqual(local_status(receipt["local_results"]),expected)
                 saved=db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()
                 self.assertEqual(saved[0] if saved else None,None if rejected else note["arguments"]["text"])
                 pending=agent_reminders.pending(db)
@@ -75,7 +76,7 @@ class MailPreamble(TestCase):
             self.assertEqual(len(prompts),1 if exhausted else 2)
             self.assertEqual(bodies(),[] if exhausted else ["I will check."])
             if not exhausted:
-                self.assertEqual(prompts[1]["previous_local_results"],expected)
+                self.assertEqual(local_status(prompts[1]["previous_local_results"]),expected)
                 if kind!="message":
                     self.assertEqual(prompts[1]["sender"]["id"],sender)
             self.assertEqual(settled(),original)
@@ -125,7 +126,7 @@ class MailPreamble(TestCase):
         self.assertEqual(len(prompts),2)
         lookup=dict(action="worklog")
         self.assertEqual(prompts[1]["lookup"],lookup)
-        self.assertEqual(prompts[1]["previous_local_results"],dict(write_notepad=dict(ok=True)))
+        self.assertEqual(local_status(prompts[1]["previous_local_results"]),dict(write_notepad=dict(ok=True)))
         sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
         page=dict(items=[f.rows[1]],before=0)
         self.assertEqual(sent["check"],agent_store.digest([f.msg["source"],lookup,page]))

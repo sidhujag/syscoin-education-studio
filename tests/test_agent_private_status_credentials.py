@@ -1,4 +1,5 @@
 """An approved actor's private status and local timer contracts must not carry keys."""
+from tests.local_result_fixture import local_status
 import asyncio
 from functools import partial
 import json
@@ -255,7 +256,7 @@ class PrivateStatusCredentials(TestCase):
             result=actor.run(goal=goal,route=ROUTE)
         model.assert_called_once()
         self.assertEqual((result["state"],result.get("text","")),("failed",""))
-        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+        self.assertEqual(local_status(result["local_results"]),dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
         with actor.store() as db:
             self.assertEqual(agent_reminders.pending(db),[])
             note=db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()
@@ -358,7 +359,7 @@ class PrivateStatusCredentials(TestCase):
             result=actor.run(goal=goal,route=ROUTE)
         model.assert_called_once()
         self.assertEqual((result["state"],result.get("text","")),("failed",""))
-        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=True),write_notepad=dict(ok=False)))
+        self.assertEqual(local_status(result["local_results"]),dict(schedule_reminder=dict(ok=True),write_notepad=dict(ok=False)))
         with actor.store() as db:
             self.assertEqual([r["reason"] for r in agent_reminders.pending(db)],["Healthy timer"])
             self.assertFalse(db.execute("SELECT 1 FROM memories WHERE id='working-notepad'").fetchone())

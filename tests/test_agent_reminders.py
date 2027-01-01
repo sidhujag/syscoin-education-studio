@@ -1,4 +1,5 @@
 """Local timer intents share the ordinary private goal and native receipt."""
+from tests.local_result_fixture import local_status
 import json
 from unittest import TestCase
 from unittest.mock import Mock,patch
@@ -85,7 +86,7 @@ class Reminders(TestCase):
         self.assertEqual([first["at"],later["at"]],[now+10,now+60])
         request=agent_local.decision_key(cold.identity,goal,0)
         with cold.store() as db:
-            self.assertEqual(agent_inference.receipt(db,cold.actor,request)["local_results"],expected)
+            self.assertEqual(local_status(agent_inference.receipt(db,cold.actor,request)["local_results"]),expected)
             self.assertNotIn("Rejected text",db.execute("SELECT proposed FROM agent_model_runs").fetchone()[0])
         effects={r["id"]:r for r in cold.history("schedule_reminder")["personal"]["items"]}
         rows=[effects[f"effect:{request}:{i}"] for i in range(len(args))]
@@ -96,7 +97,7 @@ class Reminders(TestCase):
         self.provider.side_effect=None
         self.provider.return_value=self.response("answer","Checked.")
         self.assertEqual(cold.run(goal=goal)["state"],"completed")
-        self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],expected)
+        self.assertEqual(local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"]),expected)
         self.assertEqual(Agent(self.path).run(goal=goal)["state"],"completed")
         self.assertEqual(self.provider.call_count,2)
         self.assertEqual(Agent(self.path).run()["goal"],first["id"])
@@ -120,7 +121,7 @@ class Reminders(TestCase):
         self.provider.side_effect=[(agent_models.NativeTurn("",tuple(calls)),(30,8)),self.response("answer","Done.")]
         result=self.a.run(goal=goal)
         self.assertEqual(result["state"],"completed")
-        self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],
+        self.assertEqual(local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"]),
                          dict(cancel_reminder=dict(ok=False,results=[True,False,False,True])))
         self.assertEqual(Agent(self.path).run(goal=goal),result)
         self.assertEqual([r["id"] for r in self.pending()],[c])
@@ -213,7 +214,7 @@ class Reminders(TestCase):
         self.provider.return_value=self.response("answer","Reviewed.")
         result=cold.run(goal=goal)
         self.assertEqual(result["state"],"completed")
-        flags=json.loads(self.provider.call_args.args[1])["previous_local_results"]
+        flags=local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"])
         self.assertEqual(flags[agent_notepad.NAME],dict(ok=False))
         for name in (schedule,cancel):
             self.assertEqual(flags[name],dict(ok=False,results=[ok for tool,_,ok in events if tool==name]))
@@ -316,7 +317,7 @@ class Reminders(TestCase):
                 goal=self.a.goal("Another real answer")
                 self.local_then_answer(self.call(at),"Actual text.")
                 self.assertEqual(self.a.run(goal=goal)["text"],"Actual text.")
-                self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],
+                self.assertEqual(local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"]),
                                  dict(schedule_reminder=dict(ok=False)))
                 self.assertEqual(len(self.pending()),1)
 
@@ -332,7 +333,7 @@ class Reminders(TestCase):
             first=self.a.goal("Check in ten seconds")
             def delayed(route,prompt,**kw):
                 if "previous_local_results" in json.loads(prompt):
-                    self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
                     return self.response("answer","Scheduled.")
                 offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
                 self.assertIn(f"(now {now})",offered["description"])
@@ -358,7 +359,7 @@ class Reminders(TestCase):
             second=self.a.goal("An independent result")
             def invalid(route,prompt,**kw):
                 if "previous_local_results" in json.loads(prompt):
-                    self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=False)))
+                    self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(schedule_reminder=dict(ok=False)))
                     return self.response("answer","Independent result.")
                 offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
                 self.assertIn(f"(now {now+11})",offered["description"])
@@ -388,7 +389,7 @@ class Reminders(TestCase):
                 goal=self.a.goal("Review this request")
                 self.local_then_answer(call,"Confirmed.")
                 result=self.a.run(goal=goal)
-                self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],{call["name"]:dict(ok=False)})
+                self.assertEqual(local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"]),{call["name"]:dict(ok=False)})
                 self.assertEqual(Agent(self.path).run(goal=goal),result)
             attempt(self.call(start+120))
             self.assertFalse(self.pending())
@@ -398,7 +399,7 @@ class Reminders(TestCase):
             self.local_then_answer(self.call(start+120),"Scheduled.")
             result=self.a.run()
             self.assertEqual(result["state"],"completed")
-            self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+            self.assertEqual(local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
             timer,=self.pending()
             attempt(dict(id="withdraw",name="cancel_reminder",arguments=dict(id="missing")))
             self.assertEqual(self.pending(),[timer])
@@ -414,7 +415,7 @@ class Reminders(TestCase):
                 self.provider.return_value=agent_models.NativeTurn("Done.",self.call(now-1)),(30,8)
                 result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
                 self.assertEqual((result["state"],result.get("text","")),("failed",""))
-                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False)))
+                self.assertEqual(local_status(result["local_results"]),dict(schedule_reminder=dict(ok=False)))
                 self.assertFalse(self.pending())
         self.assertEqual(self.provider.call_count,2)
 
@@ -433,7 +434,7 @@ class Reminders(TestCase):
                 note=dict(id="note",name="write_notepad",arguments=dict(text="Verified "+source))
                 result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
                 self.assertEqual((result["state"],result.get("text","")),("failed",""))
-                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+                self.assertEqual(local_status(result["local_results"]),dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
                 self.assertEqual(Agent(self.path).run(goal=goal),result)
                 with self.a.store() as db:
                     self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
@@ -447,7 +448,7 @@ class Reminders(TestCase):
         self.provider.return_value=agent_models.NativeTurn("At nine.",self.call(1)),(30,8)
         result=self.a.run(goal=goal,decide=True,route=A)
         self.assertEqual((result["state"],result.get("text","")),("failed",""))
-        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False)))
+        self.assertEqual(local_status(result["local_results"]),dict(schedule_reminder=dict(ok=False)))
         cold=Agent(self.path)
         self.assertEqual(cold.run(goal=goal,decide=True),result)
         self.assertEqual(cold.run(goal=goal),result)
@@ -475,7 +476,7 @@ class Reminders(TestCase):
                     for worker in (self.a,Agent(self.path)):
                         result=worker.run(goal=goal,**mode)
                         self.assertEqual(result["state"],expected)
-                        self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=True),
+                        self.assertEqual(local_status(result["local_results"]),dict(write_notepad=dict(ok=True),
                                                                      schedule_reminder=dict(ok=False)))
                     with self.a.store() as db:
                         self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],goal)
@@ -520,7 +521,7 @@ class Reminders(TestCase):
         note=dict(id="note",name="write_notepad",arguments=dict(text="Check the reading list."))
         def answer(route,prompt,**kw):
             packet=json.loads(prompt)
-            results=packet["previous_local_results"]
+            results=local_status(packet["previous_local_results"])
             self.assertEqual(results,dict(schedule_reminder=dict(ok=valid),write_notepad=dict(ok=True)))
             self.assertNotIn("local_history",packet)
             return self.response("answer","Saved." if results["schedule_reminder"]["ok"] else "Could not save.")
@@ -536,7 +537,7 @@ class Reminders(TestCase):
                 with self.a.store() as db:
                     key=agent_local.decision_key(self.a.identity,goal,0)
                     receipt=agent_inference.receipt(db,self.a.actor,key)
-                    self.assertEqual(receipt["local_results"],dict(schedule_reminder=dict(ok=valid)))
+                    self.assertEqual(local_status(receipt["local_results"]),dict(schedule_reminder=dict(ok=valid)))
                     self.assertEqual(receipt["text"],"")
                 self.provider.side_effect=answer
                 self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
@@ -564,7 +565,7 @@ class Reminders(TestCase):
                     self.provider.return_value=self.response("answer","Nothing was saved.")
                     final=Agent(self.path).run(goal=goal,steps=1)
                     packet=json.loads(self.provider.call_args.args[1])
-                    self.assertEqual(packet["previous_local_results"],{name:dict(ok=False)})
+                    self.assertEqual(local_status(packet["previous_local_results"]),{name:dict(ok=False)})
                     self.assertEqual(packet["previous_decision"],dict(action="reconsider",note="",truncated=False))
                     draft=dict(source=agent_recall.work_observation_id(goal,0),source_kind="authored_text",
                                who="self",text=words)
@@ -621,7 +622,7 @@ class Reminders(TestCase):
             for worker in (self.a,Agent(self.path)):
                 result=worker.run(goal=goal,steps=4)
                 self.assertEqual((result["state"],result.get("text","")),("failed",""))
-                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=True)))
+                self.assertEqual(local_status(result["local_results"]),dict(schedule_reminder=dict(ok=True)))
             self.assertEqual(len(self.pending()),1)
             self.provider.assert_called_once()
 
@@ -645,7 +646,7 @@ class Reminders(TestCase):
                 timer=dict(id="timer",name="schedule_reminder",arguments=dict(reason="No date provided"))
                 note=dict(id="pad",name="write_notepad",arguments=dict(text="Library"))
                 return agent_models.native_turn("",(timer,note),kw["functions"]),(30,8)
-            outcomes=json.loads(prompt)["previous_local_results"]
+            outcomes=local_status(json.loads(prompt)["previous_local_results"])
             self.assertEqual(outcomes,dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
             return self.response("answer","Only the note was saved." if not outcomes["schedule_reminder"]["ok"] else "Saved both.")
         self.provider.side_effect=model
@@ -667,7 +668,7 @@ class Reminders(TestCase):
                 self.provider.return_value=self.response("answer","Reviewed.")
                 final=Agent(self.path).run(goal=goal,steps=1)
                 prompt=json.loads(self.provider.call_args.args[1])
-                self.assertEqual(prompt["previous_local_results"],{"schedule_reminder":dict(ok=valid)})
+                self.assertEqual(local_status(prompt["previous_local_results"]),{"schedule_reminder":dict(ok=valid)})
                 self.assertEqual(len(self.pending()),int(valid))
                 self.assertEqual(final["text"],"Reviewed.")
                 self.assertEqual(Agent(self.path).run(goal=goal),final)
@@ -696,7 +697,7 @@ class Reminders(TestCase):
         with patch.object(agent_local,"now",return_value=now),patch.object(agent_reminders,"schedule",return_value=None):
             result=self.a.run()
         self.assertEqual((result["state"],result.get("text")),("completed","Reviewed."))
-        self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],
+        self.assertEqual(local_status(json.loads(self.provider.call_args.args[1])["previous_local_results"]),
                          dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
         with self.a.store() as db:
             self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
@@ -715,7 +716,7 @@ class Reminders(TestCase):
             other=self.a.goal("Keep this unrelated work")
             def model(route,prompt,**kw):
                 if "previous_local_results" in json.loads(prompt):
-                    self.assertEqual(json.loads(prompt)["previous_local_results"],dict(cancel_reminder=dict(ok=True)))
+                    self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(cancel_reminder=dict(ok=True)))
                     return self.response("answer","Done.")
                 cancel=next(f for f in kw["functions"] if f["name"]=="cancel_reminder")
                 self.assertIn(pending["id"],cancel["description"])
@@ -1305,7 +1306,7 @@ class Reminders(TestCase):
             self.provider.return_value=agent_models.NativeTurn("I will check.",self.call(now+60)),(30,8)
             first=self.a.run(goal=goal,route=A,decide=True)
             self.assertEqual(first["state"],"failed")
-            self.assertEqual(first["local_results"],dict(schedule_reminder=dict(ok=True)))
+            self.assertEqual(local_status(first["local_results"]),dict(schedule_reminder=dict(ok=True)))
             timer,=self.pending()
             cold=Agent(self.path)
             self.assertEqual(cold.run(goal=goal),first)

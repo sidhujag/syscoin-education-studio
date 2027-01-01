@@ -1,4 +1,5 @@
 """SQLite and native model choices. The guest runner and delivery are inert doubles."""
+from tests.local_result_fixture import local_status
 import json
 from pathlib import Path
 import re
@@ -117,7 +118,7 @@ class WorkAuthoring(TestCase):
         self.assertEqual(self.advance()["state"],"ready")
         self.worker.assert_not_called()
         self.assertEqual(self.advance()["decision"],"posted")
-        self.assertEqual(json.loads(self.model.call_args.args[1])["previous_local_results"],
+        self.assertEqual(local_status(json.loads(self.model.call_args.args[1])["previous_local_results"]),
                          dict(schedule_reminder=dict(ok=False)))
         self.worker.return_value.task.assert_called_once()
         self.assertEqual(self.worker.return_value.task.call_args.kwargs["body"],"Build 735.")

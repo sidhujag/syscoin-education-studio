@@ -25,11 +25,44 @@ def settled(proposal):
 
 
 def outcomes(proposal):
+    """The next decision sees actual local outcomes in their original call order."""
     grouped={}
     for index,effect in settled(proposal).items():
-        grouped.setdefault(proposal["own_requests"][index]["name"],[]).append(effect is not None)
-    return {name:dict(ok=all(flags),results=flags) if len(flags)>1 else dict(ok=flags[0])
-            for name,flags in grouped.items()}
+        name=proposal["own_requests"][index]["name"]
+        detail={k:v for k,v in effect["result"].items() if not k.startswith("_")} if effect is not None else None
+        grouped.setdefault(name,[]).append(detail)
+    result={}
+    for name,details in grouped.items():
+        flags=[item is not None for item in details]
+        if len(details)==1:
+            result[name]=dict(ok=flags[0])
+            if flags[0]:
+                result[name]["result"]=details[0]
+        else:
+            result[name]=dict(ok=all(flags),results=flags)
+            if any(flags):
+                result[name]["details"]=details
+    # Keep exact operation identity and time even when a very large batch
+    # has more prose labels than the existing native history page budget.
+    # Normal labels stay exact; a clipped label is explicitly marked.
+    from .agent_recall import _BUDGET
+    for details in reversed(tuple(grouped.values())):
+        for detail in reversed(details):
+            if len(encode(result).encode())<=_BUDGET:
+                return result
+            if detail is None or not isinstance(reason:=detail.get("reason"),str):
+                continue
+            detail.update(reason="",reason_excerpt=True)
+            lo,hi=0,len(reason)-1
+            while lo<hi:
+                middle=(lo+hi+1)//2
+                detail["reason"]=reason[:middle]
+                if len(encode(result).encode())<=_BUDGET:
+                    lo=middle
+                else:
+                    hi=middle-1
+            detail["reason"]=reason[:max(0,lo)]
+    return result
 
 
 def for_step(db, usage):

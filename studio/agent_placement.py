@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from . import agent_inference as ai, agent_local, agent_memory, agent_peer_work as work, agent_store
 from . import client_expenses, client_roster
-from .agent_decisions import Choices, native_calls, native_function
+from .agent_decisions import Initiative, native_function
 from .agent_initiative import _current_approval, _replay
 from .agent_store import digest, encode, identifier, text
 
@@ -31,7 +31,7 @@ def _review_page(client, view, selected):
 
 
 @dataclass(frozen=True)
-class _Chart(Choices):
+class _Chart(Initiative):
     notice_page: dict | None = None
 
     def _navigation(self):
@@ -125,17 +125,16 @@ class _Chart(Choices):
                                     {"position":dict(type="string",enum=navigation)}),)
         return tools
 
-    def native_unpack(self,turn):
-        call,reflection=native_calls(turn)
+    def _choice(self, call, words, reflection):
         if call is None:
             # Private thought or no effect does not mutate the chart, nor
             # explicitly reject anyone.
-            return turn.text,dict(review="wait"),reflection
+            return dict(review="wait")
         if call["name"]=="open_placement_page":
             action=call["arguments"]["position"]
             if action not in self._navigation():
                 raise ValueError("Choose a current review page.")
-            return turn.text,dict(review=action),reflection
+            return dict(review=action)
         if call["name"]!="place_members":
             raise ValueError("Choose an offered placement operation.")
         value=call["arguments"]
@@ -143,10 +142,10 @@ class _Chart(Choices):
         if (len(encode(value).encode())>agent_arrival._REQUEST-2048
                 or self._partial() and len(value["placements"])>self._DELTA_LIMIT):
             raise ValueError("Choose a smaller placement decision.")
-        return turn.text,value,reflection
+        return value
 
 
-class _AppearanceReview(Choices):
+class _AppearanceReview(Initiative):
     remember_own_text=True
 
     def native_instructions(self):
@@ -177,13 +176,12 @@ class _AppearanceReview(Choices):
             {"choice":dict(type="string",enum=list(self.methods)),
              "text":dict(type="string")}),) if self.methods else ()
 
-    def native_unpack(self,turn):
-        call,reflection=native_calls(turn)
+    def _choice(self, call, words, reflection):
         if call is None:
-            return turn.text,dict(action="defer",text=""),reflection
+            return dict(action="defer",text="")
         if call["name"]!="review_appearance":
             raise ValueError("Choose an offered appearance review.")
-        return turn.text,dict(action=call["arguments"]["choice"],text=call["arguments"]["text"]),reflection
+        return dict(action=call["arguments"]["choice"],text=call["arguments"]["text"])
 
 
 def _present(db):
@@ -340,7 +338,7 @@ def idle(agent, transport=None, *, distinguish_wait=False):
                 return "held"
             if run and charged:
                 agent_memory.commit(db,run["key"],agent_local.now(),accepted=False)
-            if run and run.get("appearance") and not (result.get("held") or result.get("generation_deferred")):
+            if run and run.get("appearance") and not (result.get("held") or result.get("generation_deferred") or result.get("reconsider")):
                 db.execute("INSERT OR IGNORE INTO peer_placement_appearance_seen VALUES(?,?)",(operation,run["stamp"]))
             if run and run.get("notices") and not (result.get("held") or superseded or navigation is not None):
                 db.executemany("""INSERT INTO peer_placement_seen VALUES(?,?,?)
@@ -385,6 +383,13 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             return "held"
         return finish(result) if result is not None else "unknown"
 
+    def reconsider():
+        # Reopen the same page without acknowledging notices or a visual review.
+        page = None if run.get("appearance") else run.get("page",dict(stamp=run["stamp"],notice_start=0))
+        return finish(dict(reconsider=True),navigation=page)
+
+    if receipt and receipt["state"]=="completed" and (receipt["proposal"] or {}).get("action")=="reconsider":
+        return reconsider()
     if run and run.get("appearance") and receipt:
         # Never re-infer a completed or uncertain visual decision. The signed
         # mutation itself is compare-and-swap and replays only the same revision.
@@ -567,6 +572,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             return receipt["state"]
         if receipt["state"]!="completed" or not receipt["proposal"]:
             return finish(dict(appearance_unavailable=True))
+        if receipt["proposal"]["action"]=="reconsider":
+            return reconsider()
         with agent.store() as db:
             valid=ready(db)
         if not valid:
@@ -618,6 +625,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             return receipt["state"]
         if receipt["state"] != "completed" or not receipt["proposal"]:
             return finish()
+    if receipt["proposal"].get("action")=="reconsider":
+        return reconsider()
     if "review" in receipt["proposal"]:
         return navigate(receipt["proposal"])
     # A recovered receipt above survives withdrawal. An unsent plan does not.

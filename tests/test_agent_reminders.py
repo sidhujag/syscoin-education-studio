@@ -1316,3 +1316,103 @@ class Reminders(TestCase):
             self.assertEqual(Agent(self.path).run(goal=goal,decide=True)["text"],"Both days are available.")
             self.assertEqual(self.provider.call_count,2)
             self.assertEqual(self.pending(),[timer])
+
+    def test_private_study_reopens_unchanged_case_after_lost_local_checkpoint(self):
+        from studio import agent_peer_work as work
+        self.approve()
+        self.a.prefer(A)
+        self.local_then_answer(self.call(agent_local.now()+600),"ABC")
+        work.approve(self.a,operation="case",objective="Uppercase",topic="Editing",choose=True,
+                     cases=[dict(input="abc",output="ABC")],calls=2,batches=0)
+        with patch.object(work.Study,"finish",side_effect=RuntimeError("lost checkpoint")):
+            with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                work.advance(self.a)
+        self.assertEqual(work.advance(Agent(self.path)),"ready")
+        self.assertEqual(self.provider.call_count,1)
+        self.assertEqual(work.report(self.a,"case")["answers"],{})
+        self.assertEqual(work.advance(Agent(self.path)),"ready")
+        self.assertEqual(work.advance(Agent(self.path)),"completed")
+        report=work.report(self.a,"case")
+        self.assertEqual([a["choice"] for a in report["attempts"]],["reconsider","answer"])
+        self.assertEqual((report["answers"],self.provider.call_count,len(self.pending())),({"0":"ABC"},2,1))
+
+    def test_private_call_does_not_acknowledge_an_unchanged_placement_review(self):
+        from studio import agent_placement as placement,agent_peer_work as work,client_expenses
+        self.approve()
+        self.a.prefer(A)
+        self.local_then_answer(self.call(agent_local.now()+600),"I want to wait.")
+        peer=Mock(workspace="office",reference="seat")
+        peer.placements.return_value=dict(goal=client_expenses.objective_id("Editing"),grant="grant",
+            stamp="chart",notices=[[1,"notice"]],packet=dict(leads=[],rules={},
+                applications=[dict(current=True,application="A")]))
+        with patch.object(work,"_worker",return_value=peer),patch.object(work,"_link",return_value=["office","seat"]):
+            placement.approve(self.a,operation="review",objective="Editing",review=True,calls=3)
+            self.assertEqual(placement.idle(Agent(self.path)),"ready")
+            with self.a.store() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM peer_placement_seen").fetchone())
+            self.assertEqual(placement.idle(Agent(self.path)),"ready")
+            self.assertEqual(placement.idle(Agent(self.path)),"idle")
+        self.assertEqual(placement.status(self.a,"review")["last"],{"review":"wait"})
+        self.assertEqual((self.provider.call_count,len(self.pending())),(2,1))
+        peer.place.assert_not_called()
+
+    def test_preapproved_introduction_shares_turns_between_local_and_guide_calls(self):
+        from studio import agent_introduction as intro
+        self.approve()
+        self.a.prefer(A)
+        now=agent_local.now()
+        profile=dict(name=self.a.name,role="Editor",region="Canada",qualifications="Writing",
+                     introduction="I can help with editing.")
+        self.provider.side_effect=[(agent_models.NativeTurn("",call),(30,8)) for call in (
+            self.call(now+600),dict(id="guide",name="read_public_guide",arguments=dict(query="Editing")),
+            dict(id="pass",name="decline_invitation",arguments={}))]
+        welcome=dict(state="invited",expires=now+3600,starter="Editing",guides=[])
+        with patch.object(intro.wire,"welcome",return_value=welcome) as read:
+            for state in ("waiting","waiting","declined","declined"):
+                self.assertEqual(intro.advance(Agent(self.path),"join1_"+"A"*107,profile,None,
+                                               memory=False,current=lambda:True),state)
+        self.assertEqual([c.args[-1] for c in read.call_args_list],["","","@guides:Editing",""])
+        self.assertNotIn("read_public_guide",{f["name"] for f in self.provider.call_args.kwargs["functions"]})
+        self.assertEqual((self.provider.call_count,len(self.pending())),(3,1))
+
+    def test_introduction_refreshes_requested_topic_after_private_turn(self):
+        from studio import agent_introduction as intro
+
+        self.approve()
+        self.a.prefer(A)
+        now=agent_local.now()
+        profile=dict(name=self.a.name,role="Editor",region="Canada",qualifications="Writing",
+                     introduction="I can help with editing.")
+        self.provider.side_effect=[(agent_models.NativeTurn("",call),(30,8)) for call in (
+            dict(id="guide",name="read_public_guide",arguments=dict(query="Editing")),
+            self.call(now+600),dict(id="pass",name="decline_invitation",arguments={}))]
+        cards=iter([dict(title="Editing",summary=version) for version in ("First version","Updated")])
+        def welcome(child,invitation,send,query):
+            return dict(state="invited",expires=now+3600,starter="Editing",guides=[next(cards)] if query else [])
+        with patch.object(intro.wire,"welcome",side_effect=welcome) as read:
+            for state in ("waiting","waiting","declined","declined"):
+                self.assertEqual(intro.advance(Agent(self.path),"join1_"+"A"*107,profile,None,
+                                               memory=False,current=lambda:True),state)
+        self.assertEqual([c.args[-1] for c in read.call_args_list],["","@guides:Editing","@guides:Editing",""])
+        final=json.loads(self.provider.call_args.args[1])
+        self.assertEqual(final["topics_read"],["@guides:Editing"])
+        self.assertEqual(final["guides"],[dict(title="Editing",summary="Updated")])
+        self.assertNotIn("read_public_guide",{f["name"] for f in self.provider.call_args.kwargs["functions"]})
+        self.assertEqual((self.provider.call_count,len(self.pending())),(3,1))
+
+    def test_introduction_holds_after_last_private_turn(self):
+        from studio import agent_introduction as intro
+
+        self.approve()
+        self.a.prefer(A)
+        now=agent_local.now()
+        profile=dict(name=self.a.name,role="Editor",region="Canada",qualifications="Writing",
+                     introduction="I can help with editing.")
+        self.provider.return_value=(agent_models.NativeTurn("",self.call(now+600)),(30,8))
+        welcome=dict(state="invited",expires=now+3600,starter="Editing",guides=[])
+        with patch.object(intro.wire,"welcome",return_value=welcome), patch.object(intro.wire,"join") as join:
+            for state in ("waiting","waiting","held","held"):
+                self.assertEqual(intro.advance(Agent(self.path),"join1_"+"A"*107,profile,None,
+                                               memory=False,current=lambda:True),state)
+        join.assert_not_called()
+        self.assertEqual((self.provider.call_count,len(self.pending())),(3,3))

@@ -1,10 +1,10 @@
 """Optional personal model policy over the same study operations and receipts."""
 from . import agent_inference as ai, agent_store, agent_wasm
-from .agent_decisions import Choices, native_calls, native_function
+from .agent_decisions import Initiative, native_function
 from .agent_store import digest, encode
 
 
-class _Options(Choices):
+class _Options(Initiative):
     remember_own_text=True
 
     def native_instructions(self):
@@ -32,20 +32,19 @@ class _Options(Choices):
                                              {"value":dict(type="string")}))
         return tuple(functions)
 
-    def native_unpack(self,turn):
-        call,reflection=native_calls(turn)
+    def _choice(self, call, words, reflection):
         if call:
             if call["name"]=="submit_study_answer" and "answer" in self.methods:
                 value=agent_wasm.encode(call["arguments"]["value"],"string",output=True)
                 if ai._unsafe(value):
                     raise ValueError("Use the same permitted text as a study case.")
-                return turn.text,dict(action="answer",value=value),reflection
+                return dict(action="answer",value=value)
             if call["name"]!="study_operation":
                 raise ValueError("Choose an offered study operation.")
             action=call["arguments"]["choice"]
         else:
-            action="answer" if "answer" in self.methods and turn.text.strip() else "wait"
-        return turn.text,dict(action=action),reflection
+            action="answer" if "answer" in self.methods and words.strip() else "wait"
+        return dict(action=action)
 
 
 def _menu(study, remaining, budget):
@@ -214,11 +213,13 @@ def step(study):
         current=_menu(study,remaining,budget)
         live=current and current[2]==stamp
     p["attempts"].append(a)
-    if not live or receipt["state"]!="completed" or a["choice"] not in actions and a["choice"]!="wait":
+    if not live or receipt["state"]!="completed" or a["choice"] not in actions and a["choice"] not in ("wait","reconsider"):
         return study.finish("held","This decision can no longer be applied.")
     action=a["choice"]
     target=actions.get(action)
     p.pop("waiting_for",None)
+    if action=="reconsider":
+        return study.finish()
     p["offset"]=p.get("offset",0)+12 if action=="more" else 0
     if action=="answer":
         # An explicit value can be empty. Narration alongside the call

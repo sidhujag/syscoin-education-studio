@@ -87,7 +87,7 @@ class Supervision(TestCase):
         self.p.agent.remember("Owner's private note.")
         self.search()
         self.job()
-        self.approve(calls=3)
+        self.approve(calls=4)
         self.sent.clear()
         self.assertEqual(self.wake(LIMIT),"ready")
         self.assertEqual([r["action"] for r in self.sent],["notice","supervise"])
@@ -101,7 +101,10 @@ class Supervision(TestCase):
         self.assertEqual(set(choices),{"event:1","grant:1"})
         for hidden in (FOCUS,"Owner's private note.","Private search phrase",cpu.PROGRAM,"signature","proof"):
             self.assertNotIn(hidden,str(prompt))
-        # An unchanged remaining grant is not another decision. Board activity has its own cursor.
+        # Only the chosen restriction settled. Explicitly pass on the other grant.
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(set(json.loads(self.model.call_args.args[1])["shared_uses"]),{"grant:1"})
+        self.assertEqual(self.status()["last"],"skip")
         self.assertEqual(self.wake(BOARD),"ready")
         public = json.loads(self.model.call_args.args[1])
         self.assertIn("records",public)

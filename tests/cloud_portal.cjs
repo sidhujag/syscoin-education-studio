@@ -72547,3 +72547,129 @@ test("Profile direct report rename preserves exact adjacent boundary · "+width+
  }
  assert.equal(await p.inputValue("#draft"),"Private unsaved reply");assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
 });
+
+// Explicit search results should finish the same polite status that
+// announced the pending query. These checks inspect DOM and native AX,
+// not synthesized speech or a remote library.
+for(const width of [320,1180])test("Knowledge explicit search announces its accepted current result count "+width,async t=>{
+  const {p,item,handlers,posts}=await libraryDesk(t,width);
+  const original=handlers.knowledge,pending=new Map(),terms=[];
+  const held=term=>{
+    const row={entered:Promise.withResolvers(),reply:Promise.withResolvers()};
+    pending.set(term,row);t.after(()=>row.reply.resolve({items:[],before:"",total:0,disputed:0}));return row;
+  };
+  const old=held("obsolete"),current=held("current"),away=held("away"),one=held("single"),nextPage=held("next:method:2");
+  const records=[item,{...item,key:"method:3",title:"Fictional second reference"}];
+  const page=items=>({items,before:"",total:items.length,disputed:0});
+  handlers.knowledge=(...args)=>{
+    const query=args[3],term=query.get("search");terms.push(term);
+    if(query.get("before")==="next:method:2"){nextPage.entered.resolve();return nextPage.reply.promise;}
+    if(term==="paged")return {items:[item],before:"next:method:2",total:2,disputed:0};
+    if(pending.has(term)){const row=pending.get(term);row.entered.resolve();return row.reply.promise;}
+    if(term==="empty")return page([]);
+    if(term==="failure")return {status:503,error:"Fictional unavailable."};
+    return original(...args);
+  };
+  await p.click("#top-knowledge");await p.locator("#knowledge-list .kb-card").waitFor();await pauseAfterSetup(p);
+  const field=p.locator("#knowledge-search"),status=p.locator("#knowledge-status"),summary=p.locator("#knowledge-summary"),close=p.locator("#knowledge-close");
+  const selector="#knowledge-status[role=status],#knowledge-status [role=status],#knowledge-status [aria-live]";
+  const sample=async()=>({roots:await exactPassiveLiveRoots(p,selector),ax:await status.ariaSnapshot(),
+    visibleCount:await summary.textContent(),summaryLive:await summary.evaluate(e=>!!e.closest('[aria-live],[role="status"],[role="log"]')),
+    fieldFocused:await field.evaluate(e=>e===document.activeElement),statusHeight:await status.evaluate(e=>e.getBoundingClientRect().height)});
+  const open=async term=>{await field.fill(term);await p.clock.fastForward(200);if(pending.has(term))await pending.get(term).entered.promise;};
+  const accepted=async row=>{row.reply.resolve(page(records));await p.locator("#knowledge-list .kb-card").nth(1).waitFor();};
+  const oneRoot=s=>{assert.equal(s.roots.length,1);assert.equal(s.roots[0].role,"status");
+    if(s.roots[0].native)assert.deepEqual(s.roots[0].native,{role:"status",live:"polite"});};
+  assert.equal(await status.textContent(),"","Opening the library is not an explicit search");
+  await open("obsolete");const loading=await sample();oneRoot(loading);assert.match(loading.roots[0].text,/Searching/);
+  await p.clock.fastForward(2200);const slow=await sample();oneRoot(slow);assert.match(slow.roots[0].text,/Still searching/);
+  await open("current");await field.press("Enter");await p.clock.fastForward(100);
+  assert.equal(terms.filter(term=>term==="current").length,1,"The same explicit pending query is not restarted");
+  await accepted(current);
+  const settled=await sample();oneRoot(settled);
+  console.log("KNOWLEDGE_SEARCH_COMPLETION",JSON.stringify({width,loading,slow,settled}));
+  assert.equal(settled.visibleCount,"2 results · Studio");assert.equal(settled.summaryLive,false);
+  assert.ok(settled.fieldFocused);
+  assert.match(settled.roots[0].text,/2 results/);assert.match(settled.ax,/2 results/);
+  assert.ok(settled.statusHeight<=4,"Completion should not add another visible result count");
+  old.reply.resolve(page([]));await p.clock.fastForward(100);
+  assert.deepEqual(await sample(),settled,"Obsolete response cannot replace current completion");
+  await status.evaluate(e=>{window.queryCompletionWrites=0;new MutationObserver(records=>queryCompletionWrites+=records.length)
+    .observe(e,{attributes:true,characterData:true,childList:true,subtree:true});});
+  await p.clock.fastForward(5300);
+  assert.deepEqual(await sample(),settled,"Ordinary unchanged refresh does not duplicate completion");
+  assert.equal(await p.evaluate(()=>queryCompletionWrites),0);assert.equal(terms.filter(term=>term==="current").length,1);
+  await open("single");one.reply.resolve(page([item]));await p.locator("#knowledge-list .kb-card").first().waitFor();
+  const single=await sample();oneRoot(single);assert.match(single.ax,/1 result\b/);assert.equal(single.visibleCount,"1 result · Studio");assert.ok(single.fieldFocused);
+  await open("");await p.locator("#knowledge-list .kb-card").first().waitFor();
+  const cleared=await sample();oneRoot(cleared);assert.equal(cleared.roots[0].text,"");assert.ok(cleared.fieldFocused);
+  assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+  await open("paged");await p.locator("#knowledge-more").waitFor();
+  const paged=await sample();oneRoot(paged);assert.match(paged.ax,/2 results/);assert.ok(paged.statusHeight<=4);
+  await p.locator("#knowledge-more").press("Enter");await nextPage.entered.promise;
+  const paging=await sample();oneRoot(paging);assert.match(paging.ax,/Searching/);
+  assert.ok(paging.statusHeight>4&&await status.evaluate(e=>e===document.activeElement&&!e.classList.contains("sr")));
+  nextPage.reply.resolve({items:[records[1]],before:"",total:2,disputed:0});await p.locator("#knowledge-list .kb-card").nth(1).waitFor();
+  assert.ok(await p.locator("#knowledge-list .kb-card").nth(1).evaluate(e=>e===document.activeElement));
+  assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+  await open("empty");await status.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();
+  const empty=await sample();oneRoot(empty);assert.match(empty.ax,/No matches/);assert.ok(empty.fieldFocused&&empty.statusHeight>4);
+  await open("failure");await status.getByRole("button",{name:"Try again"}).waitFor();
+  const refused=await sample();oneRoot(refused);assert.match(refused.ax,/Couldn.t load results/);assert.ok(refused.fieldFocused&&refused.statusHeight>4);
+  await open("away");await close.focus();await accepted(away);
+  const moved=await sample();oneRoot(moved);assert.equal(moved.roots[0].text,"");assert.ok(await close.evaluate(e=>e===document.activeElement));
+  assert.ok(terms.includes("obsolete")&&terms.includes("current")&&terms.includes("single")&&terms.includes("empty")&&terms.includes("failure")&&terms.includes("away"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["resolved one","resolved sibling","unavailable","unavailable newer focus"])
+test("Knowledge explicit search preserves subsequent visible read guidance "+width+" "+mode,async t=>{
+ const {p,row,item,handlers,posts,reads}=await libraryDesk(t,width);
+ const dispute=mode.startsWith("resolved"),sibling=mode==="resolved sibling";
+ Object.assign(item,{status:dispute?"contested":"local",version:"1",author:"eng",byline:"Sam"});
+ const other={...item,key:"method:3",title:"Other fictional disputed reference"};
+ let checked=false;
+ const calls=[],entered=Promise.withResolvers(),reply=Promise.withResolvers();
+ t.after(()=>reply.resolve());
+ handlers.knowledge=async(_a,_b,_c,q)=>{
+   calls.push(Object.fromEntries(q));
+   if(q.has("item")){
+     if(checked){entered.resolve();await reply.promise;
+       return dispute?{item:{...item,status:"local"}}:{status:404,error:"Synthetic reference unavailable"};
+     }
+     return {item};
+   }
+   const items=sibling?[item,other]:[item];
+   return {items,before:"",total:items.length,disputed:dispute?items.length:0};
+ };
+ await p.click("#top-knowledge");await row.waitFor();await pauseAfterSetup(p);
+ const box=p.locator("#knowledge"),field=box.locator("#knowledge-search"),status=box.locator("#knowledge-status"),
+   issues=box.locator("#knowledge-issues"),detail=box.locator("#knowledge-detail"),close=box.locator("#knowledge-close"),refresh=box.locator("#knowledge-refresh");
+ if(dispute){await issues.press("Enter");await row.waitFor();}
+ await field.fill("fictional");await p.clock.fastForward(200);
+ await status.getByText(sibling?"2 results.":"1 result.",{exact:true}).waitFor({state:"attached"});
+ const before=await status.evaluate(e=>({sr:e.classList.contains("sr"),height:e.getBoundingClientRect().height,role:e.getAttribute("role")}));
+ assert.ok(before.sr&&before.height<=4&&before.role==="status");
+ assert.ok(await field.evaluate(e=>e===document.activeElement));
+ if(dispute){
+   checked=true;await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await entered.promise;
+ }else{
+   await row.locator(".kb-card").press("Enter");await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+   checked=true;
+   // The exact local fixture refuses the read before any contact can open.
+   await detail.getByRole("button",{name:"Message Sam",exact:true}).press("Enter");await entered.promise;
+   if(mode==="unavailable newer focus")await close.focus();
+ }
+ const message=dispute?(sibling?"This entry is no longer disputed.":"No disputed entries."):"This reference is no longer available.";
+ const chatReads=reads.filter(op=>op==="messages").length;
+ reply.resolve();await status.getByText(message,{exact:true}).waitFor({state:"attached"});
+ await p.clock.runFor(50);
+ const after=await status.evaluate(e=>({sr:e.classList.contains("sr"),height:e.getBoundingClientRect().height,clip:getComputedStyle(e).clipPath,role:e.getAttribute("role"),text:e.textContent}));
+ console.log("KNOWLEDGE_SEARCH_VISIBLE_GUIDANCE",JSON.stringify({width,mode,before,after,calls}));
+ assert.equal(await row.count(),0);assert.equal(after.text,message);
+ assert.ok(after.height>4&&!after.sr&&after.clip==="none","Visible guidance must not inherit the prior screen-reader-only count");
+ assert.equal(after.role,"status");
+ assert.ok(await (dispute?issues:mode==="unavailable newer focus"?close:refresh).evaluate(e=>e===document.activeElement));
+ if(sibling)assert.equal(await box.locator('[data-item="method:3"]').count(),1);
+ assert.equal(reads.filter(op=>op==="messages").length,chatReads);assert.deepEqual(posts,[]);
+});

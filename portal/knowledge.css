@@ -109,7 +109,7 @@
 #knowledge .kb-row .kb-cite{margin-inline-start:auto;color:var(--accent)}
 .kb-row svg{width:15px;height:15px}
 .kb-row button[aria-expanded=true] svg{transform:rotate(180deg)}
-#knowledge-status:not(:empty){color:var(--sub);padding:20px 4px;line-height:1.5}
+#knowledge-status:not(:empty,.sr){color:var(--sub);padding:20px 4px;line-height:1.5}
 #knowledge-more{width:100%;margin-top:12px}
 /* Keep the reading offset when the split view changes width. Focused
    source links are revealed explicitly inside this pane. */

@@ -13,6 +13,7 @@ import { learningPanel } from "./learning.js";
 import { peerPanel } from "./peers.js";
 import { assignmentStage, conversationTools, taskBrowser } from "./worklog.js";
 import { chatNavigation } from "./chat-nav.js";
+import { conversationReadOrder } from "./thread-files.js";
 import { linkReferences } from "./knowledge.js";
 import { hostingPanel } from "./hosting.js";
 import { resourcePanel } from "./resources.js";
@@ -2707,7 +2708,7 @@ function audienceAction(check){
   button.replaceChildren(check?"Check ":"Review ",node("span","",subject));
   button.ariaLabel=button.textContent;
 }
-function drawAudience(list){
+function drawAudience(list,readAt){
   keepChannelActionVisible();
   if(!list.group?.id){
     text("description","");
@@ -2729,7 +2730,7 @@ function drawAudience(list){
     $("manage-group").hidden=true;
     text("description","Refreshing channel members…");
     // Keep the last confirmed revision. Never silently rebase an unsent draft.
-    waitingRoster={list,cursor:messageCursor};
+    waitingRoster={list,cursor:messageCursor,readAt};
     return;
   }
   waitingRoster=null;
@@ -3960,7 +3961,7 @@ function stoppedReceipt(ids){
   workReceipt(workKind(ids));
 }
 const recentReportKeys=new WeakMap();
-function drawMessages(list,auth=session){
+function drawMessages(list,auth=session,readAt){
   if((thread?list.thread:list.member)!==selected)return;
   // A new audience review can shrink the log before chat.draw replaces
   // a focused row. Measure the action in the reader's original layout.
@@ -3978,7 +3979,7 @@ function drawMessages(list,auth=session){
   const restore=$("pages").hidden!==hidePages?rememberPosition($("messages")):null;
   const person=thread?null:roster.get(selected);
   if(!thread&&(list.role_brief||!messageCursor))guidance.draw(list.role_brief);
-  if(thread)drawAudience(list);
+  if(thread)drawAudience(list,readAt);
   else inspection.show(person?.independent?selected:null);
   if(!thread){
     // Independent agents have no hosted preference record. Their own permission
@@ -4066,7 +4067,7 @@ function drawMessages(list,auth=session){
   pager?.reader?.close();
   edited?.();
   syncChannelActions();
-  tools.updateSide(list);
+  tools.updateSide(list,readAt);
   apps?.check();
   inbox.seen();
   if(watching&&!messageCursor&&watching.member===selected){
@@ -4124,7 +4125,9 @@ async function readChat(user,signal){
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
   const cursor=messageCursor,attempt=channelChanges.get(room);
   const confirmFirst=cursor&&attempt&&seq>attempt.after&&attempt.phase!=="ready";
+  let readAt;
   const read=async before=>{
+    readAt=conversationReadOrder();
     const list=await api(room?"conversation":"messages",null,
       "&member="+encodeURIComponent(member)+(before?"&before="+before:""),false,signal);
     const group=list.group;
@@ -4185,7 +4188,7 @@ async function readChat(user,signal){
     const remaining=Math.min(until-performance.now(),auth.expires_at*1000-Date.now());
     meetReadTimer=setTimeout(()=>{meetRead=null;chat.showDelivery();},Math.max(0,remaining));
   }
-  drawMessages(list,auth);
+  drawMessages(list,auth,readAt);
   return member;
 }
 function watchReply(member,id,responders){
@@ -4374,7 +4377,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(view==="activity"&&retryFocus&&!$("briefing").hidden&&!$("briefing").inert){
       const title=$("initiatives-title");title.tabIndex=-1;returnWorkRetry(retryFocus,title);
     }
-    if(member&&waitingRoster&&waitingRoster.cursor===messageCursor)drawMessages(waitingRoster.list);
+    if(member&&waitingRoster&&waitingRoster.cursor===messageCursor)drawMessages(waitingRoster.list,session,waitingRoster.readAt);
     if(member)chat.presence(roster,member,thread,rosterLabels);
     if(returnChannel&&view==="team"&&!selected&&owner())showConversation({thread:returnChannel,title:"Channel"});
     if(returnMember){

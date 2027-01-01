@@ -1,7 +1,10 @@
-import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,memberDisplayName,visibleName,identitySuffixes} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",links:"Links"};
+// Local dispatch order shared with the conversation reader; no wall clock.
+let readOrder=0;
+export const conversationReadOrder=()=>++readOrder;
 const positive=value=>Number.isSafeInteger(value)&&value>0;
 const endings={"image/jpeg":"jpg","audio/mpeg":"mp3","audio/mp4":"m4a","video/quicktime":"mov"};
 
@@ -79,6 +82,18 @@ export function threadFiles({root,api,name,jump}){
   const older=button("shelf-older","Earlier"),newer=button("shelf-newer","Newer"),retry=button("shelf-retry","Retry");
   const keys=Object.keys(categories);
   let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus;
+  let pendingRead=null;
+  const observed=new Map(),sourceKey=item=>JSON.stringify([item.id,item.member_id,item.created_at]);
+  const displayAuthor=(item,readAt)=>{
+    const fact=observed.get(sourceKey(item));
+    return item.member_id==="owner"?"You":
+      memberDisplayName((fact&&fact.at>readAt?fact.byline:item.byline)||name(item.member_id));
+  };
+  function pruneObserved(){
+    const displayed=new Map([...entries.values()].map(row=>[sourceKey(row.source),row.source.readAt]));
+    for(const [key,fact] of observed)
+      if(fact.at<=(pendingRead??Infinity)&&fact.at<=(displayed.get(key)??Infinity))observed.delete(key);
+  }
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
   const viewer=mediaViewer(request,null,{root:null,readOnly:true,retirePhoto(control){
     // Only an exact modal source being retired calls this. Reuse the
@@ -329,6 +344,7 @@ export function threadFiles({root,api,name,jump}){
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
+    pendingRead=null;observed.clear();
     for(const row of entries.values())row.release?.();
     entries.clear();viewer.reset();list.replaceChildren();
   }
@@ -345,7 +361,18 @@ export function threadFiles({root,api,name,jump}){
       if(readerFocus&&row.contains(readerFocus.control))return;
     }
   }
-  function render(items){
+  function relabel(row,when,day,event,relabels,metadataRelabels){
+    const media=row.mediaName;
+    if(media&&media.when!==when){
+      media.when=when;media.day=day;media.open=media.openPrefix+when;
+      relabels.push([media,event]);
+    }
+    const metadata=row.shelfTime;
+    if(metadata&&metadata.when!==when){
+      metadata.when=when;metadataRelabels.push([metadata,event]);
+    }
+  }
+  function render(items,readAt=conversationReadOrder()){
     rememberReaderScroll();
     const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
     const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
@@ -353,23 +380,16 @@ export function threadFiles({root,api,name,jump}){
     const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
-      const author=item.member_id==="owner"?"You":name(item.member_id);
+      const author=displayAuthor(item,readAt);
       const date=new Date(item.created_at*1000),when=author+" · "+date.toLocaleString();
       function card(identity,build){
-        const id=JSON.stringify([item.id,item.member_id,item.created_at,author,identity]);
+        const id=JSON.stringify([item.id,item.member_id,item.created_at,identity]);
         if(rows.has(id))return;
         const row=entries.get(id)||node("article","shelf-entry");
         rows.set(id,row);
-        // Local time can change while the exact media and reader stay put.
-        const media=row.mediaName;
-        if(media&&media.when!==when){
-          media.when=when;media.day=day(date);media.open=media.openPrefix+when;
-          relabels.push([media,item.id]);
-        }
-        const metadata=row.shelfTime;
-        if(metadata&&metadata.when!==when){
-          metadata.when=when;metadataRelabels.push([metadata,item.id]);
-        }
+        // Local time or the byline can change while the exact media and reader stay put.
+        row.source={id:item.id,member_id:item.member_id,created_at:item.created_at,readAt};
+        relabel(row,when,day(date),item.id,relabels,metadataRelabels);
         if(entries.has(id))return;
         row.dataset.event=item.id;
         const footer=node("div","shelf-meta");
@@ -423,6 +443,9 @@ export function threadFiles({root,api,name,jump}){
         }
       }
     }
+    applyRows(rows,relabels,metadataRelabels);
+  }
+  function applyRows(rows,relabels,metadataRelabels){
     // In the compact grid, distinguish otherwise matching open/download
     // controls with the same generated name the save handler uses. Once
     // shown, keep that file label during this visit even if a sibling leaves.
@@ -505,7 +528,8 @@ export function threadFiles({root,api,name,jump}){
       // the old refusal displayed beside a temporarily hidden Retry.
       showProgress(status,"Checking "+category+"…","Still checking "+category+"…",{announce:false});
     }
-    const current=scope,before=path.at(-1)||0;
+    const current=scope,before=path.at(-1)||0,readAt=conversationReadOrder();
+    pendingRead=readAt;pruneObserved();
     busy=true;retry.hidden=true;older.disabled=newer.disabled=true;
     panel.setAttribute("aria-busy","true");
     // Synchronous page teardown may clamp the pane before the read starts.
@@ -516,7 +540,7 @@ export function threadFiles({root,api,name,jump}){
         "&category="+category+(before?"&before="+before:""));
       if(scope!==current||again)return;
       validate(data,thread,category,before);
-      render(data.items);
+      render(data.items,readAt);
       next=data.before;
       status.textContent=entries.size?"":"No "+category+(before||next?" on this page.":" yet.");
     }catch{
@@ -526,7 +550,7 @@ export function threadFiles({root,api,name,jump}){
       retry.hidden=false;
     }finally{
       if(scope===current){
-        busy=false;
+        pendingRead=null;pruneObserved();busy=false;
         if(again){again=false;return load(path,true);}
         panel.setAttribute("aria-busy","false");
         older.hidden=!next;newer.hidden=!pages.length;
@@ -561,6 +585,31 @@ export function threadFiles({root,api,name,jump}){
   retry.onclick=event=>turnPage(event,pages);
   return {
     reset,
+    observe(list,readAt){
+      if(!thread)return;
+      // Keep the latest accepted evidence for the exact event, including
+      // an explicit missing byline. A different page cannot replace it.
+      // Keep only facts relevant to the current read or displayed rows;
+      // the existing abort/timeout and scope settlement retire the rest.
+      for(const item of list.items||[]){
+        if(!item.id||item.held||item.simulated||item.inferred)continue;
+        const key=sourceKey(item),prior=observed.get(key);
+        if(!prior||readAt>=prior.at)
+          observed.set(key,{at:readAt,byline:Object.hasOwn(list.names||{},item.member_id)?list.names[item.member_id]:null});
+      }
+      pruneObserved();
+      const relabels=[],metadataRelabels=[];
+      for(const row of entries.values()){
+        const item=row.source,fact=item&&observed.get(sourceKey(item));
+        if(!fact||fact.at!==readAt||readAt<=item.readAt)continue;
+        const date=new Date(item.created_at*1000),author=displayAuthor(item,item.readAt);
+        relabel(row,author+" · "+date.toLocaleString(),date.toLocaleDateString([],{day:"numeric",month:"short"}),item.id,relabels,metadataRelabels);
+      }
+      if(relabels.length||metadataRelabels.length){
+        rememberReaderScroll();
+        applyRows(entries,relabels,metadataRelabels);
+      }
+    },
     rememberReader(){
       if(!scope||!root.clientHeight||root.scrollTop<=0)return;
       const saved=scope,row=[...entries.values()].find(row=>elementPlacement(row)?.visible);
@@ -587,6 +636,7 @@ export function threadFiles({root,api,name,jump}){
         }
       }
       // Discard a read started before deletion and refill the page.
+      pruneObserved();
       if(busy)again=true;
       else return load(pages,true);
     },

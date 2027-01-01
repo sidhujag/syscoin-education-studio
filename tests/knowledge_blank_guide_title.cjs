@@ -14,7 +14,7 @@ const shared=[
  ui.match(/^export const line=.*$/m)[0].replace("export ",""),
  ui.match(/^export const memberDisplayName=.*$/m)[0].replace("export ",""),
  slice(ui,"export const calendarDate=","export const labelPair=").replace("export ",""),
- slice(source,"function facts(item","function evidence(item)"),
+ slice(source,"const datedFacts=","function evidence(item)"),
  source.match(/^const kindName=.*;$/m)[0],
  source.match(/^const visibleGuideTitle=.*;$/m)?.[0]||"",
  source.match(/^  const articleLabel=.*;$/m)[0]

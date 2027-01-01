@@ -707,6 +707,8 @@ def _publish_roots(scope, item):
     if kind in ("opportunity", "record") and "target" not in item:
         return []
     target = item.get("target")
+    if kind=="record" and type(target) is int and 0<target<2**63:
+        return _entry_roots(scope,target)
     if kind=="evidence" and type(target) is int and 0<target<2**63:
         # Evidence depends on the complete contribution branch, including
         # earlier versions and negative checks. Receipt uniqueness is still
@@ -733,7 +735,7 @@ def _publish_roots(scope, item):
     return [target]
 
 
-def _withdraw_roots(scope, key):
+def _entry_roots(scope, key):
     """Select its current goal ancestry; Board still decides every authority."""
     rows = scope.db.execute("""WITH RECURSIVE ancestry(id,kind,target) AS (
         SELECT id,kind,target FROM org_peer_entries WHERE id=%(key)s AND goal=%(goal)s
@@ -798,7 +800,7 @@ def _write(scope, principal, data):
         _only(data,("action","grant","operation","target"),("reason",))
         key = _id(data["target"])
         result = (org_field_reports.withdraw(scope,key,data.get("reason",""))
-                  or Board(scope,opportunities=_withdraw_roots(scope,key)).amend(data,signed=True))
+                  or Board(scope,opportunities=_entry_roots(scope,key)).amend(data,signed=True))
     elif data.get("action") in ("claim","release","close"):
         key = _id(data["target"])
         root = scope.db.execute("SELECT 1 FROM org_peer_entries WHERE id=%s AND goal=%s AND kind='opportunity'",

@@ -9869,3 +9869,18 @@ for(const width of [320,1180])test("Participant file drafts · large native past
  await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"pre"+clip+"fix");
  assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
 });
+
+for(const width of [320,1180])test("Participant file drafts · file-only draft survives ordinary channel navigation "+width,async t=>{
+ const {p,scope,picker,uploads,posts}=await participantDraftFiles(t,width);
+ await picker.setInputFiles({name:"draft.txt",mimeType:"text/plain",buffer:Buffer.from("local document")});
+ await scope.locator(".document-thumb").waitFor();await menu(p,width);
+ await p.locator('.ph-nav[data-anchor="channel:2"]').press("Enter");
+ await p.getByRole("textbox",{name:"Message #Design",exact:true}).waitFor();
+ assert.equal(await p.locator(".ph-main .document-thumb").count(),0);
+ await menu(p,width);await p.locator('.ph-nav[data-anchor="channel:1"]').press("Enter");
+ const chip=p.locator(".ph-main .document-thumb");await chip.waitFor();
+ assert.equal(await chip.locator(".document-name").textContent(),"draft.txt");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+ await chip.getByRole("button",{name:"Remove draft.txt",exact:true}).press("Enter");
+ await chip.waitFor({state:"detached"});assert.deepEqual(await posts(),[]);
+});

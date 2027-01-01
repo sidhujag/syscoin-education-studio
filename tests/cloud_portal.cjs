@@ -76323,3 +76323,17 @@ for(const width of [320,1180])test("Thread files · real oversized paste and inl
  await chip.getByRole("button",{name:"Show in text field",exact:true}).press("Enter");
  await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"pre"+clip+"fix");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Thread files · existing Apps launcher offers the same file picker at "+width,async t=>{
+ const f=await channelFixture(t,width),{p,user,handlers,posts}=f;
+ user.apps=true;handlers.apps=()=>({items:[],pins:[],next:null});
+ await f.enter();await p.locator("#messages .thread-summary").press("Enter");
+ const plus=p.locator("#side-discussion .apps-add");await plus.waitFor();
+ assert.equal(await plus.getAttribute("aria-label"),"Attachments and apps");
+ assert.ok(await p.isHidden("#side-discussion .document-add"));
+ await plus.press("Enter");await p.locator(".apps-file").waitFor();
+ const chooser=p.waitForEvent("filechooser");await p.locator(".apps-file").press("Enter");
+ await (await chooser).setFiles({name:"app-note.txt",mimeType:"text/plain",buffer:Buffer.from("file")});
+ const chip=p.locator("#side-discussion .document-thumb");await chip.waitFor();assert.equal(await chip.locator(".document-name").textContent(),"app-note.txt");
+ assert.deepEqual(posts,[]);
+});

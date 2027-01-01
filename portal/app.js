@@ -679,6 +679,31 @@ function deliveryNotice(message){
   row.append(node("span","",message),dismiss);
   $("alert").append(row);
   updateNotices();
+  return row;
+}
+function deliveryWarning(name,refused){
+  return refused?"The message to "+name+" was not sent.":
+    "Could not confirm the message to "+name+". Check that conversation before retrying.";
+}
+// The recipient may have left before a later contact takes the same name.
+// Reserve current labels and older warnings, keeping the original send target.
+function refreshDeliveryNames(){
+  const rows=Array.from($("alert").children).filter(row=>row.dataset?.recipient);
+  if(!rows.length)return;
+  const reserved=Array.from(roster.values(),p=>[p.id,rosterContact(p,true)]);
+  // A member's full display name can match a channel title and its key.
+  for(const row of $("alert").children)if(row.dataset?.channelLabel)reserved.push([null,row.dataset.channelLabel]);
+  for(const row of rows){
+    const {recipient:id,destination,refused}=row.dataset;
+    const mark=identitySuffixes([{id}],()=>destination,p=>p.id,{reserved}).get(id);
+    const name=line(destination,mark);
+    reserved.push([id,name]);
+    const message=deliveryWarning(name,refused==="true");
+    if(row.firstChild.textContent!==message){
+      row.firstChild.textContent=message;
+      row.lastElementChild.ariaDescription=message;
+    }
+  }
 }
 function decisionNotice(message){
   if($("detail").open)text("rail-outcome",message);
@@ -1876,11 +1901,17 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   pause.hidden=!outside||onboarding||!sharedPaused()||!(view==="team"||compact);
   const nextToGoal=enabled&&view==="team"&&savedGoal;
   const noticeHost=compact?$("sync").parentNode:nextToGoal?$("workspace-goal"):$("workspace");
-  if(!pause.hidden&&pause.parentNode!==noticeHost){
+  const movePause=!pause.hidden&&pause.parentNode!==noticeHost;
+  // Keep the full explanation and the current visible link cue in its name.
+  const pauseCue=movePause?(compact||nextToGoal?"Shared work paused · Settings":"Settings"):pauseLink.textContent;
+  const pauseContext="Shared work is paused. Agents can still exchange messages. Review shared work in Settings.";
+  const pauseName=pauseCue==="Settings"?pauseContext:pauseCue+". "+pauseContext;
+  if(!pause.hidden&&pauseLink.ariaLabel!==pauseName)pauseLink.ariaLabel=pauseName;
+  if(movePause){
     if(compact)$("sync").after(pause);
     else if(nextToGoal)noticeHost.prepend(pause);
     else $("team").before(pause);
-    pauseLink.textContent=compact||nextToGoal?"Shared work paused · Settings":"Settings";
+    pauseLink.textContent=pauseCue;
     if(keepPause&&document.activeElement===document.body&&pauseLink.getClientRects().length)
       pauseLink.focus({preventScroll:true});
   }
@@ -2879,7 +2910,10 @@ function adoptRoster(next,readAt){
   for(const [ref,expires] of closedCalls)if(expires<=next.now)closedCalls.delete(ref);
   if(closedCalls.size)for(const member of roster.values())clearCallActivity(member);
   rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
-  rosterLabels=rosterLabelProjection.labels;
+  if(rosterLabels!==rosterLabelProjection.labels){
+    rosterLabels=rosterLabelProjection.labels;
+    refreshDeliveryNames();
+  }
   // A conversation read may have rendered before this authoritative roster.
   // Reconcile only the already opened and confirmed exact pair, never an
   // unselected, closed or still-loading historical source.
@@ -4696,10 +4730,11 @@ $("send").onsubmit=e=>{
     // Bind only once. Retrying an unconfirmed save must replay the exact
     // request, even if Meet has started, ended or rejoined in the meantime.
     if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
-    // A late channel outcome may arrive after the owner switches chats.
-    // Keep the original readable title and exact channel key locally.
+    // Keep the original destination for a late warning, even if the
+    // owner switches chats and the recipient leaves the roster.
     pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()},
-      channelLabel:thread?channelTitle(audience.title,audience.id,"#","Channel #"+audience.id):null};
+      destination:thread?channelTitle(audience.title,audience.id,"#","Channel #"+audience.id):
+        memberDisplayName(rosterContact(roster.get(member),true))};
   }
   const request=pendingPost;
   request.draft=draft;
@@ -4763,10 +4798,11 @@ $("send").onsubmit=e=>{
         (e.status===409&&e.code==="owner_message_version_changed"&&!request.payload.media);
       if(!current()){
         if(retired)return;
-        const name=request.channelLabel||memberDisplayName(roster.get(member)?.name||"the previous conversation");
-        const warning=refused?"The message to "+name+" was not sent.":
-          "Could not confirm the message to "+name+". Check that conversation before retrying.";
-        deliveryNotice(warning);
+        const row=deliveryNotice(deliveryWarning(request.destination,refused));
+        if(op==="message"){
+          Object.assign(row.dataset,{recipient:member,destination:request.destination,refused:String(refused)});
+        }else row.dataset.channelLabel=request.destination;
+        refreshDeliveryNames();
         return;
       }
       // A rejected draft is still editable. An earlier lost receipt, however,

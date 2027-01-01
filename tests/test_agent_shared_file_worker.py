@@ -359,11 +359,24 @@ class SharedWorker(TestCase):
         with patch.object(agent_models,"complete",side_effect=complete) as provider:
             states.append(mail.idle(f.a,send,mail_tools=True))
             self.assertEqual(states[0],"ready")
+            def import_pin():
+                with f.a.store() as db:
+                    imports=[json.loads(row[0]) for row in db.execute("SELECT proposed FROM agent_model_runs WHERE proposed IS NOT NULL")]
+                    chosen=[p.get("local_history",{}).get("shared_file") for p in imports if isinstance(p,dict) and isinstance(p.get("local_history"),dict)]
+                    self.assertIn(dict(event=event,slot=0,sha256=incoming["sha256"]),chosen)
+                    marker=db.execute("SELECT evidence FROM arrival_reads WHERE event=?",(event,)).fetchone()[0]
+                    return marker
+            imported_marker=import_pin()
+            from studio import agent_recall,agent_store
+            first_metadata=f.a.file("list")["files"][0]
+            self.assertEqual(agent_recall.decode_page_pin(imported_marker.rsplit("|",1)[1]),agent_store.digest(first_metadata))
             if negative:
                 if negative=="unrelated_after":
                     self.assertEqual(mail.idle(Agent(f.a.path),send,mail_tools=True),"ready")
                 current=f.a.file("list")["files"][0]
-                physical=next(f.a.path.parent.glob(f.a.path.name+".files-*"))/current["id"][5:]
+                with f.a.store() as db:
+                    identity,path=agent_files._owner(db,f.a.actor)
+                physical=path.with_name(path.name+".files-"+identity)/current["id"][5:]
                 if negative in ("unrelated","unrelated_after"):
                     f.a.file("append",id=current["id"],sha256=current["sha256"],offset=current["bytes"],text="Separate private edit.")
                 elif negative=="missing":
@@ -374,8 +387,16 @@ class SharedWorker(TestCase):
                 self.assertEqual(provider.call_count,2 if negative=="unrelated_after" else 1)
                 self.assertFalse([r for r in self.team.sent if r["action"]=="deliver"])
                 return
-            for _ in range(edits+1):
+            for step in range(edits+1):
                 states.append(mail.idle(Agent(f.a.path),send,mail_tools=True))
+                if step<edits:
+                    marker=import_pin()
+                    self.assertNotEqual(marker,imported_marker)
+                    with f.a.store() as db:
+                        request=marker.split("|")[1]
+                        stored=json.loads(db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0])
+                        edge,=stored["own_effects"]
+                        self.assertEqual(edge["result"]["_append_from"],dict(sha256=sha256(raw+appended.encode()*step).hexdigest(),bytes=len(raw+appended.encode()*step)))
             count=provider.call_count
         revised=Agent(f.a.path).file("list")["files"]
         self.assertEqual(len(revised),1)
@@ -383,10 +404,6 @@ class SharedWorker(TestCase):
         self.assertEqual(current["id"],original[0]["id"])
         self.assertEqual(current["sha256"],sha256(raw+appended.encode()*edits).hexdigest())
         self.assertEqual(Agent(f.a.path).file("read",id=current["id"],sha256=current["sha256"])["text"],raw.decode()+appended*edits)
-        with f.a.store() as db:
-            imports=[json.loads(row[0]) for row in db.execute("SELECT proposed FROM agent_model_runs WHERE proposed IS NOT NULL")]
-            chosen=[p.get("local_history",{}).get("shared_file") for p in imports if isinstance(p,dict) and isinstance(p.get("local_history"),dict)]
-            self.assertIn(dict(event=event,slot=0,sha256=incoming["sha256"]),chosen)
         sent=[r["data"] for r in self.team.sent if r["action"]=="deliver"]
         print("FILE_EVOLUTION_WITNESS",json.dumps(dict(states=states,provider_calls=count,delivered=len(sent),original=original[0],revised=current)),flush=True)
         self.assertEqual(states,["ready"]*(edits+1)+["completed"])
@@ -394,11 +411,17 @@ class SharedWorker(TestCase):
         reply,=sent
         self.assertEqual(reply["event"],event)
         self.assertEqual(reply["body"],"Here is my revised copy.")
-        if memory:
+        self.assertEqual(Agent(f.a.path).memory()["enabled"],memory)
+        if memory and not group:
             self.assertIn(event,reply["recall"])
-            self.assertNotIn("PRIVATE_REVIEW_CONTEXT_NOT_FILE_CONTENT",json.dumps(reply))
         else:
             self.assertNotIn("recall",reply)
+        self.assertNotIn("PRIVATE_REVIEW_CONTEXT_NOT_FILE_CONTENT",json.dumps(reply))
+        with f.a.store() as db:
+            exported=json.dumps(agent_inference.export_state(db,f.a.actor))
+        self.assertNotIn("_append_from",exported)
+        self.assertNotIn(current["id"],exported)
+        self.assertNotIn(appended.strip(),exported)
         key,=reply["files"]
         response=f.history(f"group:{room}")[-1] if group else f.history()[-1]
         self.assertEqual(response["reply_to"],event)

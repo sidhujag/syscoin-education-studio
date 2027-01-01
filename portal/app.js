@@ -1575,76 +1575,44 @@ function sharedAge(row,at,beforeChange){
 function viewerSharedReadingGuard(list){
   const localFocus=()=>document.activeElement===document.body||
     $("shared-activity").contains(document.activeElement)||document.activeElement===$("work-back");
-  if(!document.hasFocus()||!localFocus())return;
-  const selection=document.getSelection(),inside=node=>node&&list.contains(node);
-  if(selection?.rangeCount!==1||selection.isCollapsed||!selection.toString()||
-     !inside(selection.anchorNode)||!inside(selection.focusNode))return;
-  const snapshot=range=>{
-    const walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT),parts=[];
-    for(let n=walker.nextNode();n;n=walker.nextNode())if(range.intersectsNode(n)){
-      const start=range.startContainer===n?range.startOffset:0,end=range.endContainer===n?range.endOffset:n.length;
-      if(end>start)parts.push([n,start,end,n.data.slice(start,end)]);
-    }
-    const rows=[...list.children].filter(row=>row.contains(range.startContainer)||
-      row.contains(range.endContainer)||parts.some(([n])=>row.contains(n)));
-    return {parts,rows};
-  };
-  const range=selection.getRangeAt(0),{startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
-  const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection,copy=selection.toString(),before=snapshot(range);
-  if(!before.parts.length)return;
-  const exact=()=>!selection.isCollapsed&&selection.toString()===copy&&selection.anchorNode===anchor&&
-    selection.anchorOffset===a&&selection.focusNode===focus&&selection.focusOffset===f;
-  const local=node=>node===list||before.rows.some(row=>row.contains(node));
-  const owned=()=>document.hasFocus()&&localFocus()&&document.getSelection()===selection;
-  const current=()=>[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset,selection.toString()];
-  const stillLocal=()=>!selection.toString()||inside(selection.anchorNode)&&inside(selection.focusNode)&&
-    (selection.isCollapsed||local(selection.anchorNode)||local(selection.focusNode));
-  const equivalent=()=>{
-    if(!inside(start)||!inside(end))return false;
-    try{
-      const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
-      const after=snapshot(next);
-      return !next.collapsed&&next.startContainer===start&&next.startOffset===from&&next.endContainer===end&&next.endOffset===to&&
-        before.rows.length===after.rows.length&&before.rows.every((row,i)=>row===after.rows[i])&&
-        before.parts.length===after.parts.length&&before.parts.every((part,i)=>part.every((value,j)=>value===after.parts[i][j]));
-    }catch{return false;}
-  };
-  return ()=>{
-    if(!owned()||!stillLocal())return;
-    // Retire changed passages before the focus handoff. A later selection
-    // then belongs to the reader, not to this old mutation.
-    if(!equivalent()){selection.removeAllRanges();return;}
-    const mutated=current();
-    return ()=>{
-      if(!owned()||!stillLocal())return;
-      // Preserve any newer nonempty selection made during focus repair.
-      // A collapsed Range can still expose unrelated copied text.
-      if(!selection.isCollapsed&&selection.toString()&&!exact()&&current().some((value,i)=>value!==mutated[i]))return;
-      if(!equivalent()){selection.removeAllRanges();return;}
-      if(!exact())selection.setBaseAndExtent(anchor,a,focus,f);
-      if(!exact())selection.removeAllRanges();
-    };
-  };
+  return readingPassageGuard(list,localFocus,true);
+}
+// Each list may own only one sampled passage during this render. A
+// changed passage retired in the first list must not be captured again
+// when focus moves in the second list.
+function captureSharedReading(list,readings){
+  if(!readings.has(list))readings.set(list,viewerSharedReadingGuard(list));
+}
+// A native focus handoff can clear a selection in the other visible public
+// Work list even if its projection is unchanged. Capture only immediately
+// before moving or removing the actual current focused direct row.
+function capturePeerSharedReading(list,row,readings){
+  if(row!==document.activeElement||row?.parentElement!==list||view!=="activity"||$("detail")?.open)return;
+  const shared=$("shared-activity"),peer=list.id==="timeline"?$("jobs"):$("timeline");
+  if(!shared||shared.hidden||!shared.contains(list)||!shared.contains(peer)||
+     !list.getClientRects().length||!peer?.getClientRects().length)return;
+  captureSharedReading(peer,readings);
+}
+// Settle all exact contributions before focus repair, including a peer
+// list captured before its own later mutation in this same render.
+function settleSharedReading(readings){
+  for(const [list,finish] of readings)readings.set(list,finish?.());
 }
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.
-function viewerSharedRows(id,rows,empty,readingRepairs=[]){
+function viewerSharedRows(id,rows,empty,readingRepairs=new Map()){
   const target=$(id),marks=rows.map(sharedRowMark);
   const signature=JSON.stringify(marks);
-  let sampled=false,finishReading;
-  const beforeChange=()=>{
-    if(!sampled){sampled=true;finishReading=viewerSharedReadingGuard(target);}
-  };
-  const settleReading=()=>{
-    const repair=finishReading?.();
-    if(repair)readingRepairs.push(repair);
-  };
+  const beforeChange=()=>captureSharedReading(target,readingRepairs);
   if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
     let changed=false;
-    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3],beforeChange)||changed;});settleReading();return changed;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3],beforeChange)||changed;});return changed;
   }
   beforeChange();sharedRowsRendered.set(id,signature);
-  if(!rows.length){target.replaceChildren(node("p","empty",empty));settleReading();return true;}
+  if(!rows.length){
+    capturePeerSharedReading(target,document.activeElement,readingRepairs);
+    target.replaceChildren(node("p","empty",empty));return true;
+  }
   const unique=new Map(),counts=new Map();
   for(const row of target.children){
     const mark=viewerSharedMarks.get(row);
@@ -1656,9 +1624,15 @@ function viewerSharedRows(id,rows,empty,readingRepairs=[]){
     const row=same||listRow(...item);viewerSharedMarks.set(row,mark);sharedAge(row,item[3]);return row;
   });
   const keep=new Set(next);
-  for(const row of [...target.children])if(!keep.has(row))row.remove();
-  next.forEach((row,i)=>{if(target.children[i]!==row)target.insertBefore(row,target.children[i]||null);});
-  settleReading();return true;
+  for(const row of [...target.children])if(!keep.has(row)){
+    capturePeerSharedReading(target,row,readingRepairs);row.remove();
+  }
+  next.forEach((row,i)=>{
+    if(target.children[i]!==row){
+      capturePeerSharedReading(target,row,readingRepairs);target.insertBefore(row,target.children[i]||null);
+    }
+  });
+  return true;
 }
 function sharedRows(id,rows,empty,readingRepairs){
   if(!owner())return viewerSharedRows(id,rows,empty,readingRepairs);
@@ -2056,7 +2030,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
   }
   if(view==="activity"){
     workSections();
-    const sharedReadingRepairs=[];
+    const sharedReadingRepairs=new Map();
     const timeline=sharedRows("timeline",state.activity.map(e=>["event:"+(e.id??JSON.stringify([e.member_id,e.kind,e.at])),
       roster.get(e.member_id),labels[e.kind]||"Activity",e.at]),"Shared updates will appear here as the team works.",sharedReadingRepairs);
     let jobsChanged=false;
@@ -2067,14 +2041,15 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
         .sort(([,a],[,b])=>b.updated_at-a.updated_at);
       jobsChanged=sharedRows("jobs",work.map(([kind,j])=>[kind+":"+(j.id??j.title),roster.get(j.lead_id),
         j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]),"No shared projects or cases yet.",sharedReadingRepairs);
-      if(!sharedFocus&&active?.row&&active.section.id==="jobs"&&jobsChanged)restoreMemberFocus(active);
     }else{
       // Detailed owners already see their projects in the briefing.
       $("jobs").replaceChildren();sharedRowsRendered.delete("jobs");
     }
+    settleSharedReading(sharedReadingRepairs);
+    if(!sharedFocus&&active?.row&&active.section.id==="jobs"&&jobsChanged)restoreMemberFocus(active);
     if(sharedFocus&&(timeline||jobsChanged))restoreSharedReaderFocus(sharedFocus);
     else if(!sharedFocus&&active?.row&&active.section.id==="timeline"&&timeline)restoreMemberFocus(active);
-    sharedReadingRepairs.forEach(repair=>repair());
+    sharedReadingRepairs.forEach(repair=>repair?.());
   }
   if(teamChanged){
     if(directoryFocus)restoreTeamDirectoryFocus(directoryFocus);
@@ -3351,9 +3326,16 @@ function titleProjectPage(){
 // replaced or moved row silently changes what is in the selected passage.
 function historyReadingGuard(list){
   const owner=list.closest("dialog"),localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
+  return readingPassageGuard(list,localFocus);
+}
+// Verify the same exact ordered native Text contributions and row identities
+// in both passive readers. History settles once; public Work also needs
+// to retire changed passages before its separate synchronous focus repair.
+function readingPassageGuard(list,localFocus,twoPhase=false){
   if(!document.hasFocus()||!localFocus())return;
   const selection=document.getSelection(),inside=node=>node&&list.contains(node);
-  if(selection?.rangeCount!==1||!selection.toString()||!inside(selection.anchorNode)||!inside(selection.focusNode))return;
+  if(selection?.rangeCount!==1||(twoPhase&&selection.isCollapsed)||!selection.toString()||
+     !inside(selection.anchorNode)||!inside(selection.focusNode))return;
   const snapshot=range=>{
     const walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT),parts=[];
     for(let n=walker.nextNode();n;n=walker.nextNode())if(range.intersectsNode(n)){
@@ -3366,30 +3348,46 @@ function historyReadingGuard(list){
   const range=selection.getRangeAt(0),{startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
   const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection,copy=selection.toString(),before=snapshot(range);
   if(!before.parts.length)return;
-  return ()=>{
-    if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
-    // A newer nonempty external selection is not owned by this draw. A
-    // collapsed native Range can still contain copied unrelated text.
-    if(selection.rangeCount&&selection.toString()){
-      if(!inside(selection.anchorNode)||!inside(selection.focusNode))return;
-      const local=node=>node===list||before.rows.some(row=>row.contains(node));
-      if(!selection.isCollapsed&&!local(selection.anchorNode)&&!local(selection.focusNode))return;
-    }
-    let same=false;
-    if(inside(start)&&inside(end))try{
+  const exact=()=>!selection.isCollapsed&&selection.toString()===copy&&selection.anchorNode===anchor&&
+    selection.anchorOffset===a&&selection.focusNode===focus&&selection.focusOffset===f;
+  const local=node=>node===list||before.rows.some(row=>row.contains(node));
+  const owned=()=>document.hasFocus()&&localFocus()&&document.getSelection()===selection;
+  // A newer external selection is not owned by this draw. A collapsed
+  // native Range can still contain copied unrelated text.
+  const stillLocal=()=>!selection.rangeCount||!selection.toString()||inside(selection.anchorNode)&&inside(selection.focusNode)&&
+    (selection.isCollapsed||local(selection.anchorNode)||local(selection.focusNode));
+  const equivalent=()=>{
+    if(!inside(start)||!inside(end))return false;
+    try{
       const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
       const after=snapshot(next);
-      same=!next.collapsed&&next.startContainer===start&&next.startOffset===from&&next.endContainer===end&&next.endOffset===to&&
+      return !next.collapsed&&next.startContainer===start&&next.startOffset===from&&next.endContainer===end&&next.endOffset===to&&
         before.rows.length===after.rows.length&&before.rows.every((row,i)=>row===after.rows[i])&&
         before.parts.length===after.parts.length&&before.parts.every((part,i)=>part.every((value,j)=>value===after.parts[i][j]));
-    }catch{}
-    if(!same){selection.removeAllRanges();return;}
+    }catch{return false;}
+  };
+  const restore=()=>{
+    if(!owned()||!stillLocal())return;
+    if(!equivalent()){selection.removeAllRanges();return;}
     // Re-inserting an exact surviving row can collapse native endpoints.
     // Reconstruct only the verified unchanged passage after focus repair.
-    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
-      selection.setBaseAndExtent(anchor,a,focus,f);
-    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
-      selection.removeAllRanges();
+    if(!exact())selection.setBaseAndExtent(anchor,a,focus,f);
+    if(!exact())selection.removeAllRanges();
+  };
+  if(!twoPhase)return restore;
+  const current=()=>[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset,selection.toString()];
+  return ()=>{
+    if(!owned()||!stillLocal())return;
+    // Retire changed passages before the focus handoff. A later selection
+    // then belongs to the reader, not to this old mutation.
+    if(!equivalent()){selection.removeAllRanges();return;}
+    const mutated=current();
+    return ()=>{
+      if(!owned()||!stillLocal())return;
+      // Preserve a newer nonempty selection made during focus repair.
+      if(!selection.isCollapsed&&selection.toString()&&!exact()&&current().some((value,i)=>value!==mutated[i]))return;
+      restore();
+    };
   };
 }
 function drawBriefing(next){

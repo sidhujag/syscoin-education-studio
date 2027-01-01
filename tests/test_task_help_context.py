@@ -264,3 +264,80 @@ class MultipleSignedHelp(unittest.TestCase):
         self.assertEqual(len(related),4)
         self.assertEqual({r["reply_to_help"] for r in related if "reply_to_help" in r},set(events))
         self.assertEqual(self.wake(t.ada),"waiting")
+
+    def ready_request(self):
+        t,peers=self.setup(True)
+        peer=peers[0]
+        self.approve(peer)
+        t.act(t.ada,"offer",peer)
+        self.assertEqual(self.wake(peer,f"accept_{t.key}",text="I will inspect it."),"ready")
+        self.assertEqual(self.wake(peer,f"update_continue_{t.key}",text=dict(
+            body="Which runner?",progress=self.progress("Bob"))),"ready")
+        return t,peer,t.worker(peer)["own_help_id"]
+
+    def replies(self,t,event,count,*,large=False):
+        values=[dict(kind="record",target=t.key,title="Runner",body=f"Answer {i:03d}. "+
+                     ("x"*760 if large else ""),reply_to_help=event) for i in range(count)]
+        return [t.post(t.ada,value) for value in values]
+
+    def view_answers(self,t,peer,choice="skip",text=""):
+        state=self.wake(peer,choice,text=text)
+        self.assertEqual(state,"ready")
+        packet=self.captures[-1][0]
+        self.assertLessEqual(len(initiative.encode(packet).encode()),64000)
+        card=next(r for r in packet["records"] if r["id"]==t.key)
+        return [r["id"] for r in card.get("discussion",())]
+
+    def test_multiple_small_current_answers_fit_one_turn(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,4)
+        general=[t.post(t.ada,dict(kind="record",target=t.key,title="General",body=f"General discussion {i}."))
+                 for i in range(3)]
+        chosen=self.view_answers(t,peer)
+        print("DIRECTED_HELP_SMALL",ids,chosen,flush=True)
+        self.assertTrue(set(ids).issubset(chosen))
+        self.assertEqual(self.wake(peer),"waiting")
+        later=self.replies(t,event,1)
+        self.assertTrue(set(later).issubset(self.view_answers(t,peer)))
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_actual_context_bound_leaves_oldest_unseen_replies_eligible(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,90,large=True)
+        self.assertGreater(sum(len(r["body"].encode()) for page in t.bob.pages(grant=t.bob.sync()["grant"])
+                               for r in page["records"] if r.get("reply_to_help")==event),64000)
+        first=self.view_answers(t,peer)
+        first_own=set(first)&set(ids)
+        self.assertGreater(len(first_own),4)
+        self.assertLess(len(first_own),len(ids))
+        self.assertEqual(first_own,set(ids[:len(first_own)]))
+        second=self.view_answers(t,peer)
+        remaining=set(ids)-first_own
+        print("DIRECTED_HELP_CONTEXT_BOUND",len(ids),len(first_own),len(remaining),len(set(second)&remaining),flush=True)
+        self.assertTrue(remaining.issubset(second))
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_explicit_decline_retires_remaining_current_answers(self):
+        t,peer,event=self.ready_request()
+        ids=self.replies(t,event,90,large=True)
+        chosen=self.view_answers(t,peer,f"decline_{t.key}",text="I cannot continue this task.")
+        self.assertGreater(len(chosen),4)
+        self.assertLess(len(chosen),len(ids))
+        self.assertEqual(t.worker(peer)["state"],"declined")
+        self.assertNotIn("own_help_id",t.worker(peer))
+        self.assertEqual(self.wake(peer),"waiting")
+        with self.assertRaises(ValueError):
+            t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body="Cannot rearm retired work.",
+                              reply_to_help=event))
+        self.assertEqual(self.wake(peer),"waiting")
+
+    def test_changed_and_denied_help_cannot_rearm(self):
+        t,peer,event=self.ready_request()
+        self.replies(t,event,3)
+        self.assertEqual(self.wake(peer,f"update_{t.key}",text=dict(
+            body="I no longer need runner help.",progress=self.progress("Bob",requested=False))),"ready")
+        self.assertNotIn("own_help_id",t.worker(peer))
+        self.assertEqual(self.wake(peer),"waiting")
+        with self.assertRaises(ValueError):
+            t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body="Old answer.",reply_to_help=event))
+        self.assertEqual(self.wake(peer),"waiting")

@@ -548,6 +548,9 @@ export function threadFiles({root,api,name,jump}){
   }
   function select(key,tab=null){
     if(!thread||category===key)return;
+    // Like paging, a trusted category choice owns focus even when the
+    // browser does not focus buttons on a pointer click.
+    tab?.focus({preventScroll:true});
     clearReaderFocus();category=list.dataset.category=key;
     for(const tab of tabs.children){
       const active=category===tab.dataset.category;

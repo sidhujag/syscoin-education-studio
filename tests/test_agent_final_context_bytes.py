@@ -167,7 +167,7 @@ class FinalContextBytes(TestCase):
             model.assert_called_once()
         self.assertEqual(result["state"], completion)
         if completion == "failed":
-            self.assertIn("context was withdrawn", result["reason"])
+            self.assertEqual(result["reason"], "Personal context changed before completion.")
         actual = model.call_args.args[1]
         prompt, guide, _, frame = contexts[-1]
         self.assertEqual(actual, prompt)

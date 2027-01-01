@@ -1235,6 +1235,8 @@ class _Relay:
                                     self.remember_recall(call,value,result)
                         elif await self._while_open(self._send_tool(self.live.send,event,call,check_voice=local_recall or local_reminder)) is False:
                             continue
+                        if local_recall and "note" in result and value==result["result"] and (not private_items or admitted):
+                            self.grant._notepad.update(result["note"])
                         if self._can_deliver():
                             await self._while_open(self._send_tool(self.live.send,dict(type="response.create"),call,
                                                                    check_voice=local_recall or local_reminder))

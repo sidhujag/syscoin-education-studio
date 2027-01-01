@@ -1415,6 +1415,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         _record(db, actor, request_id)
         from . import agent_activity
         activity_key=agent_activity.execution_key(db,actor)
+        # Bind optional edits to the same snapshot as the outgoing turn.
+        note_before=agent_notepad.stamp(db) if any(f["name"]==agent_notepad.NAME for f in local_tools) else None
     start = time.monotonic_ns()
     unspent = False
     counts = None
@@ -1640,7 +1642,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if state == "completed" and not _grant_current(db, row):
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db,direct=direct):
-            state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+            state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_CHANGED, "", None
         if state=="completed" and (memory_route or local_tools):
             # A sibling route may have been granted while this paid turn ran.
             current_keys=_disclosure_keys(db,row,keys)
@@ -1733,9 +1735,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     # This step's exact selected history may include its own
                     # editable pad. Settle after the existing checkpoint's
                     # source/authority checks in that same local writer.
-                    agent_notepad.stage_edit(db,actor,request_id,note_call,at=at)
+                    agent_notepad.stage_edit(db,actor,request_id,note_call,at=at,before=note_before)
                 else:
-                    result=agent_notepad.write(db,actor,note_call["arguments"],now=at)
+                    result=agent_notepad.write(db,actor,note_call["arguments"],now=at,expected=note_before)
                     agent_local_effects.record(db,actor,request_id,note_call["id"],agent_notepad.NAME,result,
                         at=at,source=local_effect_source,origins={})
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):

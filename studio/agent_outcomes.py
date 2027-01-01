@@ -13,13 +13,13 @@ TABLES = ("agent_model_trials", "agent_model_steps")
 AWARDS = "agent_model_awards"
 _SAMPLE_LIMIT = 256
 GRANT_CHANGED = "Provider grant changed before completion."
-CONTEXT_WITHDRAWN = "Personal context was withdrawn."
+CONTEXT_CHANGED = "Personal context changed before completion."
 NO_ANSWER = "No final answer."
 APP_STATUS = '{"status_only":true}'
 SOURCE_REFUSED = "Current source could not be confirmed before dispatch."
 AUTHORIZATION_CHANGED = "Authorization changed before dispatch."
 # A withheld request carries no evidence of model quality or availability.
-DISCARDED = (GRANT_CHANGED, CONTEXT_WITHDRAWN, SOURCE_REFUSED, AUTHORIZATION_CHANGED)
+DISCARDED = (GRANT_CHANGED, CONTEXT_CHANGED, SOURCE_REFUSED, AUTHORIZATION_CHANGED)
 
 
 def mail_stamp(value):

@@ -14928,7 +14928,7 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   const reviewed=panel.getByRole("button",{name:/Approved by Aster · 4m ago/});
   await reviewed.waitFor();
   assert.equal(await reviewed.getAttribute("title"),"Open task · "+title);
-  assert.equal((await p.innerText("#profile-assignment")).split("\n").at(-1),title);
+  assert.equal(await p.locator("#profile-assignment").evaluate(e=>e.lastChild.data),title);
   assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");
   assert.equal(await reviewed.getAttribute("data-key"),"peer:31");
   assert.deepEqual(await reviewed.locator(":scope > bdi").allTextContents(),[title,"peer:31"]);
@@ -45381,7 +45381,7 @@ test("Profile assignment · long labels, task target and private drafts across m
     await p.click("#profile-toggle");await action.waitFor();
     assert.equal(await action.getAttribute("aria-describedby"),"profile-assignment");
     assert.equal(await action.innerText(),task.active?"View assigned task":"View last task");
-    assert.ok((await summary.textContent()).endsWith("\n"+task.title));
+    assert.ok((await summary.textContent()).endsWith(" "+task.title));
     await p.focus("#side-close");
     for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await nextAction(p);
     assert.ok(await action.evaluate(el=>{
@@ -73245,7 +73245,7 @@ for(const backward of [false,true])test("Profile passive clock boundary preserve
   const before=await select(false);
   assert.ok(before.text&&before.intersects&&before.stableConnected,JSON.stringify(before));
   assert.equal(before.ageContribution,"");
-  if(surface==="assignment")assert.equal(before.text,person.assignment.key+"\n"+person.assignment.title);
+  if(surface==="assignment")assert.equal(before.text,person.assignment.key+" "+person.assignment.title);
   await refresh(5);await caption.filter({hasText:"1m ago"}).waitFor();
   const after=await state();console.log("PROFILE_CLOCK_BOUNDARY",JSON.stringify({surface,backward,before,after}));
   assert.deepEqual(after,{text:before.text,range:1,collapsed:false,stable:true,sameStableEndpoint:true,focus:exit});
@@ -74541,7 +74541,7 @@ for(const width of [390,1180])for(const mode of ["same title different keys","sa
   assert.deepEqual(await review.locator(":scope > bdi").allTextContents(),[reviewedTitle,"peer:31"]);
   const markers=assignment.locator(":scope > [data-assignment-marker] > bdi");
   assert.deepEqual(await markers.allTextContents(),[actor.assignment.key]);
-  assert.equal(await assignment.evaluate(e=>e.childNodes[1].matches("[data-assignment-marker]")&&e.childNodes[1].nextSibling.data==="\n"),true);
+  assert.equal(await assignment.evaluate(e=>e.childNodes[1].matches("[data-assignment-marker]")&&e.childNodes[1].nextSibling.data===" "),true);
   assert.equal(await textIdentity.evaluate((n)=>n===document.querySelector("#profile-assignment").lastChild&&n.isConnected),true);
   assert.deepEqual(await assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.lastChild&&s.focusNode===e.lastChild};}),selection);
   assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");

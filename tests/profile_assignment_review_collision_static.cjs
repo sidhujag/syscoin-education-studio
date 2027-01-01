@@ -59,11 +59,11 @@ test("Authored suffix cannot impersonate key; same title and age key replacement
  assert.ok(marker,"Exact current key must remain independently visible even when authored title imitates a suffix");
  const old=marker.lastChild,keyText=old.firstChild;
  assert.equal(body.textContent,title);assert.equal(old.textContent,"peer:32");assert.equal(old.tag,"bdi");
- assert.equal(f.line.textContent,"Assigned · 100 · peer:32\n"+title);
+ assert.equal(f.line.textContent,"Assigned · 100 · peer:32 "+title);
  f.assign(task(title,"peer:33"));
  assert.equal(f.line.firstChild,age);assert.equal(f.line.lastChild,body);assert.equal(f.marker(),marker);
  assert.equal(marker.lastChild,old);assert.equal(old.firstChild,keyText);assert.equal(keyText.textContent,"peer:33");assert.ok(f.prepares.includes(keyText));
- assert.equal(f.line.textContent,"Assigned · 100 · peer:33\n"+title);
+ assert.equal(f.line.textContent,"Assigned · 100 · peer:33 "+title);
  assert.ok(!f.prepares.includes(body));assert.ok(!f.prepares.includes(age));
  f.clear();assert.equal(f.marker().lastChild.textContent,"peer:33");
  f.assign(null);assert.equal(f.marker(),undefined);assert.equal(f.line.childNodes.length,0);

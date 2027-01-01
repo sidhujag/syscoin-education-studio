@@ -63390,7 +63390,20 @@ test("Calendar refused copy tag after native presented resize · "+mode,async t=
  user.voice=true;handlers.snapshot().members[1].independent=true;
  const tag="[Studio:Sam-1679f0929e36d47df34c]";
  handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
- await p.addInitScript(()=>{window.calendarCopies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText(value){calendarCopies.push(value);if(calendarCopies.length>1)return Promise.resolve();return new Promise((resolve,reject)=>{window.refuseCalendarCopy=()=>reject(Error("Synthetic unavailable"));});}}});});
+ await p.addInitScript(()=>{
+   // Keep native frame/input timing, but isolate this action-only receipt from
+   // the ordinary background workspace poll. Direct refreshes and reschedules
+   // still count, so neither copy nor resize may issue an extra read.
+   window.calendarPolls=[];
+   const schedule=window.setTimeout;
+   window.setTimeout=function(callback,delay,...args){
+     if(typeof callback==="function"&&callback.name==="refresh"&&[3500,5000,7000,12000].includes(delay)){
+       calendarPolls.push(delay);return schedule.call(this,callback,2147483647,...args);
+     }
+     return schedule.call(this,callback,delay,...args);
+   };
+   window.calendarCopies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText(value){calendarCopies.push(value);if(calendarCopies.length>1)return Promise.resolve();return new Promise((resolve,reject)=>{window.refuseCalendarCopy=()=>reject(Error("Synthetic unavailable"));});}}});
+ });
  await p.setViewportSize({width:320,height:340});await open();await p.click("#branches button");await p.click("#profile-toggle");
  const copy=p.locator("#copy-calendar-tag"),code=p.locator("#calendar-tag"),status=p.locator("#calendar-copy-status");
  await copy.waitFor();await p.keyboard.press("Tab");await copy.focus();await copy.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
@@ -63418,7 +63431,8 @@ test("Calendar refused copy tag after native presented resize · "+mode,async t=
  const before=await p.evaluate(()=>calendarFrameTrace.before);assert.ok(before.focus&&before.keyboard&&before.local&&before.selection===tag,JSON.stringify(before));
  await p.evaluate(()=>refuseCalendarCopy());
  if(mode==="settled"){await status.filter({hasText:"manually"}).waitFor();await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));}
- const count=reads.length;await p.evaluate(()=>calendarFrameTrace.requested=performance.now());
+ const count=reads.length,polls=await p.evaluate(()=>calendarPolls.slice());assert.ok(polls.includes(3500));
+ await p.evaluate(()=>calendarFrameTrace.requested=performance.now());
  await p.setViewportSize({width:320,height:540});
  await p.waitForTimeout(150);const early=await p.evaluate(()=>({sample:sampleCalendarFrame(),resize:calendarFrameTrace.resize,frames:calendarFrameTrace.frames.length}));
  await p.waitForTimeout(400);const wall=await p.evaluate(()=>({sample:sampleCalendarFrame(),resize:calendarFrameTrace.resize,frames:calendarFrameTrace.frames.length}));
@@ -63429,7 +63443,7 @@ test("Calendar refused copy tag after native presented resize · "+mode,async t=
  await status.filter({hasText:"manually"}).waitFor();assert.equal(await p.evaluate(()=>getSelection().toString()),tag);
  await p.keyboard.press("Shift+Tab");assert.ok(await copy.evaluate(e=>e===document.activeElement));
  await p.keyboard.press("Enter");await status.filter({hasText:"Copied"}).waitFor();
- assert.deepEqual(await p.evaluate(()=>calendarCopies),[tag,tag]);assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ assert.deepEqual(await p.evaluate(()=>calendarCopies),[tag,tag]);assert.equal(reads.length,count);assert.deepEqual(await p.evaluate(()=>calendarPolls),polls);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["same direct head","same decision","changed direct head","changed decision"])

@@ -1307,7 +1307,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 from . import agent_assignment
                 agent_assignment.hold(db,agent,run,"The original assigned work is no longer active.")
             agent_memory.commit(db,key,now,accepted=False)
-            if (public and not separate and decision!="local" or exhausted) and _has_checks(db):
+            completed = receipt["state"]=="completed"
+            if (public and completed and not separate and decision!="local" or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
             if not exhausted:
                 if result_check:
@@ -1320,9 +1321,13 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
             # A local-only turn consumed its budget and saw the ordinary
             # board, but did not settle a single offered decision.
-            stamps = [] if separate or decision=="local" else [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
             proposal=receipt.get("proposal") or {}
             action=proposal.get("action","")
+            # A deliberate skip considers the page. A restriction applies to one exact target.
+            reviews = [stamp for target,stamp in run.get("review",{}).items()
+                       if decision=="skip" and action=="skip"
+                       or decision in ("restricted","revoked") and action==target]
+            stamps = [] if separate or decision=="local" else [*reviews,*run.get("stamps",{}).get("reviews",())]
             if stamps and "review" not in run:
                 stamps=_handled(packet,cfg,stamps,proposal,decision)
             # Isolated assignments have their own key outside the card.

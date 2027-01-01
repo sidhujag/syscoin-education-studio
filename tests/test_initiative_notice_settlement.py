@@ -231,13 +231,13 @@ class NativeBoardNotices(TestCase):
         self.enterContext(patch.object(initiative.work, "_worker", return_value=self))
         self.notice = self.enterContext(patch.object(initiative.supervision, "notice", return_value=dict(offered={})))
 
-    def wake(self, *calls):
+    def wake(self, *calls, preamble=""):
         from studio import agent_models
         from studio.agent import Agent
 
         self.agent = Agent(self.path)
         tools = tuple(dict(id=f"call-{i}", name=name, arguments=args) for i,(name,args) in enumerate(calls))
-        self.model.return_value = (agent_models.NativeTurn("" if tools else "No reply needed.", tools or None), (30,8))
+        self.model.return_value = (agent_models.NativeTurn(preamble if tools else "No reply needed.", tools or None), (30,8))
         return initiative.idle(self.agent)
 
     def pair(self, team):
@@ -333,6 +333,28 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(self.writes, [(1,"Bo"), (1,"Kai")])
         self.assertEqual(self.agent.reflections("Build log")[0]["insight"], note["insight"])
 
+    def check_rejected_reflection(self, team):
+        self.agent.memory(enabled=True)
+        self.pair(team)
+        rejected = ("remember_reflection", dict(topic="Incomplete"))
+        self.assertEqual(self.wake(rejected, preamble="I will check my notes first."), "ready")
+        self.assertFalse(self.writes)
+        self.assertEqual(self.agent.reflections(), [])
+        # A real board choice in the same turn still settles only that request.
+        self.assertEqual(self.wake(rejected, self.board("reply_1_help_6", "Kai"), preamble="Checking."), "ready")
+        self.assertEqual(self.wake(self.board("reply_1_help_5", "Bo")), "ready")
+        self.assertEqual(self.writes, [(1,"Kai"), (1,"Bo")])
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual(initiative.status(self.agent, "test")["calls"], 3)
+        self.assertEqual(self.agent.reflections(), [])
+
+    def test_rejected_reflection_does_not_skip_public_requests(self):
+        self.check_rejected_reflection(False)
+
+    def test_rejected_reflection_does_not_skip_team_requests(self):
+        self.check_rejected_reflection(True)
+
     def test_team_opening_still_offers_its_review_after_a_timer(self):
         self.add(team=True, offers={"useful":[""]})
         self.assertEqual(self.wake(self.timer()), "ready")
@@ -370,3 +392,75 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(self.model.call_count, 6)
         self.assertEqual(initiative.status(self.agent, "test")["calls"], 6)
         self.assertFalse(self.writes)
+
+    def test_failed_resource_review_leaves_review_and_both_questions_open(self):
+        from studio import agent_models
+        from studio.agent import Agent
+
+        self.pair(True)
+        self.notice.return_value = dict(offered={"event:7":"stamp"}, page=dict(events=[dict(id=7)]))
+        self.model.return_value = agent_models.NativeTurn(""), (30,8)
+        self.assertEqual(initiative.idle(Agent(self.path)), "ready")
+        self.assertEqual(initiative.status(self.agent, "test")["last"], "failed")
+        self.assertEqual(self.wake(), "ready")
+        self.assertIn("restrict_resource", [f["name"] for f in self.model.call_args.kwargs["functions"]])
+        self.assertEqual(self.wake(self.board("reply_1_help_5", "Bo")), "ready")
+        self.assertEqual(self.wake(self.board("reply_1_help_6", "Kai")), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.writes, [(1,"Bo"), (1,"Kai")])
+        self.assertEqual(self.model.call_count, 4)
+
+    def test_failed_public_response_cannot_replace_an_existing_check(self):
+        from studio import agent_local, agent_models
+        from studio.agent import Agent
+
+        initiative.status(self.agent, "test", stop=True)
+        with self.agent.store(write=True) as db:
+            initiative._save(db, "check", dict(member="me", grant="board", goal="build",
+                objective="Check the build", focus="Read the log", oversee=True, calls=4,
+                allow_paid=False, link=["workspace","slot"], revisit=True))
+        self.assertEqual(self.wake(("schedule_revisit", dict(minutes=30, purpose="Check the log again"))), "ready")
+        self.add(offers={"useful":[""]})
+        self.model.return_value = agent_models.NativeTurn(""), (30,8)
+        self.assertEqual(initiative.idle(Agent(self.path)), "ready")
+        status = initiative.status(self.agent, "check")
+        self.assertEqual((status["last"], status["revisit_at"]), ("failed", 1800001800))
+        self.assertEqual(self.wake(), "waiting")
+        with patch.object(agent_local, "now", return_value=status["revisit_at"]):
+            self.assertEqual(self.wake(), "ready")
+            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.writes)
+
+    def resource_pair(self):
+        self.notice.return_value = dict(offered={"event:3":"use","grant:5":"cpu"},
+            page=dict(events=[dict(id=3)], grants=[dict(id=5)]))
+        return ("restrict_resource", dict(target="event:3", reason="Excessive use"))
+
+    def test_recovered_restriction_leaves_unrelated_grant_available_once(self):
+        event = self.resource_pair()
+        grant = ("restrict_resource", dict(target="grant:5", reason="Capacity pressure"))
+        with patch.object(self, "_send", create=True, side_effect=[
+                TimeoutError, dict(committed=True, result=dict(state="restricted")), dict(state="revoked")]) as send:
+            with self.assertRaises(TimeoutError):
+                self.wake(event)
+            self.assertEqual(self.wake(), "ready")
+            self.assertEqual(self.model.call_count, 1)
+            self.assertEqual(self.wake(grant), "ready")
+        requests = [call.args[0] for call in send.call_args_list]
+        self.assertEqual([r["action"] for r in requests], ["supervise","receipt","supervise"])
+        self.assertEqual(requests[0]["operation"],requests[1]["operation"])
+        self.assertEqual([requests[0]["stamp"],requests[2]["stamp"]], ["use","cpu"])
+        self.assertEqual(self.wake(), "ready")  # First board view.
+        self.assertEqual(self.wake(), "waiting")
+
+    def test_stale_restriction_preserves_both_targets_until_deliberate_skip(self):
+        event = self.resource_pair()
+        with patch.object(self, "_send", create=True, return_value=dict(state="stale")):
+            self.assertEqual(self.wake(event), "ready")
+        self.assertEqual(self.wake(), "ready")
+        tools = {f["name"]:f["parameters"]["properties"] for f in self.model.call_args.kwargs["functions"]}
+        self.assertIn("restrict_resource", tools)
+        self.assertEqual(set(tools["restrict_resource"]["target"]["enum"]), {"event:3","grant:5"})
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")

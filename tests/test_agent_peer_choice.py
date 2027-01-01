@@ -123,11 +123,11 @@ class Decisions(workers.Workers):
         from studio.agent_peer_choice import _Options
         offer=_Options({"answer":None},{},{},0,0,"study")
         turn=agent_models.NativeTurn("  ",dict(name="remember_reflection",arguments={"topic":"approach"}))
-        self.assertEqual(offer.native_unpack(turn)[1],{"action":"wait"})
+        self.assertEqual(offer.native_unpack(turn)[1],{"action":"reconsider"})
         closed=_Options({"finish":None},{},{},0,0,"study")
         self.assertNotIn("submit_study_answer",{f["name"] for f in closed.native_contract()})
 
-    def test_only_explicit_local_reflection_without_answer_waits_without_false_completion(self):
+    def test_only_explicit_local_reflection_leaves_case_open_without_false_completion(self):
         self.check_private_reflection("")
 
     def test_reflection_only_turn_does_not_record_incidental_space_as_authored_speech(self):
@@ -143,8 +143,7 @@ class Decisions(workers.Workers):
             fields={k:values[k] for k in tool["parameters"]["properties"]}
             return agent_models.NativeTurn(narration,dict(id="private-note",name="remember_reflection",arguments=fields)),(20,8)
         self.models.side_effect=think
-        self.assertEqual(self.tick(0),"waiting")
-        self.assertEqual(self.tick(0),"waiting")
+        self.assertEqual(self.tick(0),"ready")
         self.assertEqual(self.models.call_count,1)
         result=self.report(0,"package")
         self.assertEqual((result["passed"],result["model_calls"]),(0,1))
@@ -152,6 +151,9 @@ class Decisions(workers.Workers):
         with self.team.reopen(0).store() as db:
             self.assertEqual([r["text"] for r in db.execute(
                 "SELECT text FROM agent_model_runs WHERE state='completed'")],[""])
+        self.choose("answer:package")
+        result=self.finish(0,"package")
+        self.assertEqual((result["passed"],result["model_calls"]),(1,2))
         self.assertTrue(all(p["action"]=="events" for p in self.packets),self.packets)  # Existing read-only memory catch-up, never a post.
 
     def test_model_can_choose_new_request_even_with_an_exact_open_topic(self):

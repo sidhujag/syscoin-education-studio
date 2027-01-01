@@ -161,7 +161,9 @@ class Initiative(Choices):
 
     def native_unpack(self, turn):
         call, reflection = native_calls(turn)
-        if call is None and reflection is not None:
+        # Validation drops rejected arguments. The attempted private call still
+        # ended the turn, so its preamble cannot decide the pending offer.
+        if call is None and (reflection is not None or turn.rejected):
             return self.native_local_result(turn.text, reflection)
         return turn.text, self._choice(call, turn.text, reflection), reflection
 

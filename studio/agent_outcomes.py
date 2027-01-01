@@ -43,6 +43,11 @@ def _mail_part(digest):
 _MAIL_MAX = _mail_part("f"*64)
 
 
+def full_answer_key(request):
+    from .agent_store import digest
+    return digest(["full-answer", request])
+
+
 def mail_request(stamp, step):
     return f"mail-memory:{_mail_part(stamp)}:{_mail_part(step)}"
 
@@ -402,10 +407,17 @@ def _mail_turns(rows):
                     turn.append(row)
                     continue
         yield row, None
-    for turn in pending.values():
+    for stamp, turn in pending.items():
         # Only compact() after the exact signed receipt clears every draft.
         # It can retain an operation pointer on the resource step.
-        delivered=all(_mail_compacted(r,turn[0]["request_id"]) for r in turn)
+        # A charged, shortened step remains in costs. Only its specific
+        # completed replacement can settle that step for this same signed turn.
+        from . import model
+        settled={r["request_id"] for r in turn if _mail_compacted(r,turn[0]["request_id"])}
+        delivered=all(r["request_id"] in settled or (
+            r["state"]=="failed" and r["reason"]==model.OUTPUT_LIMIT_REACHED
+            and mail_stamp(stamp) and mail_request(stamp,full_answer_key(r["request_id"])) in settled
+        ) for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
         # A status-only reply is a delivery. The app couldn't provide a
         # usable result, so it gives no evidence for choosing between models.

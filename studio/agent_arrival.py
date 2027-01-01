@@ -708,7 +708,7 @@ def _operator(agent, args):
         return work.report(agent,args.operation)
     from . import agent_arrival_mail as mail
     if args.action == "poll":
-        return mail.poll(agent, send)
+        return mail.poll(agent, send, operator=True)
     if args.action == "deliver":
         return mail.deliver(agent, args.event, _read(args.body) if args.body else "", send, source=args.source,
                             delivery=dict(channel="Meet",reference=args.meet_reference) if args.meet_reference else None)

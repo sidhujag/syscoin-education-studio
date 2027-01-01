@@ -501,7 +501,7 @@ def _step(agent, job, *, brief=None, current=None):
         _settle(agent,job,**receipt)
 
 
-def _view(agent, request, current=None, *, public=False):
+def _view(agent, request, current=None, *, public=False, on_receipt=None):
     with agent.store() as db:
         row = _installed(db) and db.execute(_QUERY,(agent.actor,request)).fetchone()
         if not row:
@@ -517,7 +517,16 @@ def _view(agent, request, current=None, *, public=False):
             return dict(_HELD)
         result = dict(job=_handle(row["nonce"]))
         if row["state"]=="unknown":
+            # A local handle exists before provider acknowledgement. Only a
+            # confirmed running owner session can yield its receipt check.
+            if on_receipt and row["session"] and not row["lease"] and row["due"]>=0:
+                now=agent_local.now()
+                if db.execute("""SELECT 1 FROM agent_session_plans WHERE request=?
+                        AND confirmed BETWEEN ? AND ?""",(request,now-60,now)).fetchone():
+                    on_receipt()
             return dict(result,state="waiting")
+        if on_receipt:
+            on_receipt()
         if row["state"]!="completed" or not row["text"]:
             return dict(result,state="failed")
         summary = "The sandbox session returned a report."
@@ -531,7 +540,7 @@ def _view(agent, request, current=None, *, public=False):
         return dict(result,state="succeeded",summary=summary,response=answer)
 
 
-def use(agent,entry,purpose,arguments,operation,*,current,owner=False,before_submit=None):
+def use(agent,entry,purpose,arguments,operation,*,current,owner=False,before_submit=None,on_receipt=None):
     """Select an approved personal route, or collect this exact prior session."""
     try:
         reservation = _reserve(agent,entry,purpose,arguments,operation,current,owner=owner,before_submit=before_submit)
@@ -542,7 +551,7 @@ def use(agent,entry,purpose,arguments,operation,*,current,owner=False,before_sub
             _step(agent,row,brief=arguments["brief"],current=before_submit or current)
         elif job := _claim(agent,row["request"]):
             _step(agent,job)
-        return _view(agent,row["request"],current,public=entry["public"])
+        return _view(agent,row["request"],current,public=entry["public"],on_receipt=None if fresh else on_receipt)
     except (TypeError,KeyError,ValueError,RecursionError):
         return dict(_HELD)
 

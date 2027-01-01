@@ -54,13 +54,14 @@ class MailCursorRequalification(TestCase):
         with f.a.store() as db:
             selected=ai.choose(db,f.a.actor,**options,match_structure=True,match_provider=True)
             result=agent_mail_context.price(db,f.a,msg,f.member,options,None,route=selected["route"],
-                sender=sender,mail_tools=True,resources=False,private_text=False,apps=False)
+                sender=sender,mail_tools=True,resources=False,private_text=False,apps=False,automatic=True)
             allowance=ai.own_allowance(db,f.a.actor,agent_local.now(),route=FAST,peer_reply=bool(options.get("peer_reply")))
         bounds=self.bounds()
         self.assertTrue(bounds,(msg["id"],selected,result))
         return dict(event=msg["id"],sender=msg["sender"],available=result["available"],
                     reason=result.get("reason"),retry_at=result.get("retry_at"),
-                    cost=(sum(bounds[0])*20+999)//1000,bounds=bounds,allowance=allowance)
+                    cost=(sum(bounds[0])*20+999)//1000,bounds=bounds,allowance=allowance,
+                    minimum_cost=((bounds[0][0]+16)*20+999)//1000)
 
     def fingerprint(self):
         with self.f.a.store() as db:
@@ -117,7 +118,9 @@ class MailCursorRequalification(TestCase):
         for i in range(MAIL_PAGE-1):
             owner(f"Review independent item {i}?\n"+long)
         later=owner("Which Amber shipment later?")
-        self.grant(FAST,10000)
+        # Price the mandatory input after automatic trimming, before
+        # choosing a cap that admits only the smaller pinned pad.
+        self.grant(FAST,1)
         items=self.page_items()
         self.assertIn(earlier,items)
         self.assertIn(later,items)
@@ -126,7 +129,8 @@ class MailCursorRequalification(TestCase):
         small=self.quote(items[earlier])
         self.emit("GAP_PAD_RAW",large=large,small=small)
         self.assertGreater(large["cost"],small["cost"])
-        cap=small["cost"]+max(1,(large["cost"]-small["cost"])//2)
+        self.assertGreater(large["minimum_cost"],small["minimum_cost"])
+        cap=(small["minimum_cost"]+large["minimum_cost"])//2
         self.grant(FAST,cap)
         small=self.quote(items[earlier])
         later_small=self.quote(items[later])
@@ -154,7 +158,7 @@ class MailCursorRequalification(TestCase):
     def test_peer_spend_expiry_reopens_earlier_question(self):
         f=self.f
         owner,post=self.setup_room()
-        self.grant(FAST,10000,peer_calls=6,peer_budget_micros=100)
+        self.grant(FAST,10000,peer_calls=6,peer_budget_micros=80)
         prior=post("What was the earlier release?","prior")
         self.model.return_value=(agent_models.NativeTurn("Earlier release."),cloud_usage.Usage((24,11),{},cost_micros=40))
         result=self.step()

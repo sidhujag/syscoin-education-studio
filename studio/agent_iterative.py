@@ -501,6 +501,10 @@ class Choice(agent_decisions.Choices):
                  body=dict(type="string"),progress=dict(anyOf=[dict(type="null"),tasks.progress_schema()["properties"]["progress"]]),
                  continue_work=dict(type="boolean"))))
 
+    def native_local_result(self,turn):
+        if self.again and not self.public_release:
+            return "",dict(action="reconsider",next="keep"),None
+
     def native_unpack(self, turn):
         call,reflection=agent_decisions.native_calls(turn)
         if call and call["name"]=="publish_reviewed_asset":

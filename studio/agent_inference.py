@@ -1604,9 +1604,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 answer=models.NativeTurn(answer.text,remaining or None)
             from .agent_decisions import native_calls
             actual,_ = native_calls(answer)
-            native_effect = bool(actual and actual["name"] != "prefer_next_model")
+            continuation=None
+            if personal is not None and (reminder_calls or note_call) and not answer.call and not answer.text.strip():
+                continuation=personal.native_local_result(answer)
+            native_effect = bool(continuation or actual and actual["name"] != "prefer_next_model")
             if personal is not None:
-                answer,selection,reflection=personal.native_unpack(answer)
+                answer,selection,reflection=continuation or personal.native_unpack(answer)
                 proposal=_json(selection)
             else:
                 call,reflection=native_calls(answer)

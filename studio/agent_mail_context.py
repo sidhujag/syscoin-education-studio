@@ -106,6 +106,9 @@ class _Mail(Choices):
             offer("listen","Acknowledge this eligible channel post without sending a message.")
         return tuple(tools)
 
+    def native_local_result(self,turn):
+        return "",dict(action="reconsider",history_parent=self.history_parent),None
+
     def native_unpack(self, turn):
         call,reflection=native_calls(turn)
         if call is None:
@@ -325,7 +328,7 @@ def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="
                  message=msg["body"] if "apps" in methods else "",
                  local_memory=local,
                  mailbox=agent_mailbox.read_allowance(db,agent,mail_route) if local and mail_route else "",
-                 history_parent=check if local_check else "", event=msg["id"],
+                 history_parent=check, event=msg["id"],
                  destination=msg.get("reply_audience",{}).get("reference",""), card=card,
                  signed_sender=sender is not None)
 
@@ -374,7 +377,7 @@ def _memory_marker(request,pin):
 
 
 def _memory_receipts(db, actor, key, check):
-    """Resolve only the original completed lookup receipts, without opening a private page."""
+    """Resolve completed private continuations without opening a page."""
     seen=set()
     while check:
         fields=check.split("|")
@@ -387,13 +390,20 @@ def _memory_receipts(db, actor, key, check):
         proposal=(receipt or {}).get("proposal") or {}
         parent=proposal.get("history_parent")
         selector=proposal.get("local_history")
-        if not receipt or receipt["state"]!="completed" or not selector or type(parent)is not str:
-            raise ValueError("Check the original memory lookup receipt.")
-        if request!=(_memory_request(key,parent) if parent else "mail-choose:"+key):
+        if not receipt or receipt["state"]!="completed" or type(parent)is not str:
+            raise ValueError("Check the original private continuation.")
+        if selector is None:
+            results=receipt.get("local_results")
+            if not results or proposal.get("action")!="reconsider" or check!=_memory_marker(request,digest(results)):
+                raise ValueError("Check the original local result.")
+        # A result after a signed shared read also needs its original page proof.
+        shared=parent and not parent.startswith("local1|")
+        expected=("mail-answer:"+key if shared else _memory_request(key,parent) if parent else "mail-choose:"+key)
+        if request!=expected or shared and selector is not None:
             raise ValueError("The local memory receipt belongs to another message.")
         seen.add(request)
-        yield request,selector,stamp
-        check=parent
+        yield request,selector,stamp,parent
+        check="" if shared else parent
 
 
 def _original_pin(db,agent,route,selector):
@@ -409,11 +419,14 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
     from . import agent_recall, agent_memory_mail
     requests=[]
     latest=None
-    for request,selector,stamp in _memory_receipts(db,agent.actor,key,check):
+    parent=""
+    for request,selector,stamp,parent in _memory_receipts(db,agent.actor,key,check):
         requests.append(request)
         if validate:
             if not agent_memory_mail.current(db,request,private_text=private_text):
                 raise ValueError("A private memory source changed.")
+            if selector is None:
+                continue  # The next turn reads this receipt directly, without a lookup.
             pin=agent_recall.decode_page_pin(stamp)
             if "mailbox" in selector:
                 if _original_pin(db,agent,mail_route,selector)!=pin:
@@ -430,9 +443,9 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
                         records[ident]=agent_recall.record_pin(db,ident,agent)
                         if not records[ident]:
                             raise ValueError("Review the changed private history.")
-            if latest is None:
+            if len(requests)==1:
                 latest=page
-    return latest,requests
+    return latest,requests,parent
 
 
 def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools, resources=False, private_text=False, pushed=None,
@@ -458,7 +471,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         requests=[initial,request,*substeps]
         if local_check:
             try:
-                _,related=_memory_chain(db,agent,key,check,private_text=private_text,validate=False)
+                _,related,_=_memory_chain(db,agent,key,check,private_text=private_text,validate=False)
                 requests.extend(related)
             except ValueError:
                 pass
@@ -521,7 +534,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         live = current(db)
         seat = agent_arrival._link(db)["member"]
         receipt = ai.receipt(db,agent.actor,request)
-        if check and not local_check:
+        if check:
             first = ai.receipt(db,agent.actor,initial)
     if not live:
         return result("held",block=True)
@@ -555,27 +568,31 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         return result("busy")
     except ValueError:
         return result("held",block=True)
+    shared_check=check
     if local_check:
         try:
             with agent.store() as db:
-                local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text,
+                local_page,previous,shared_check=_memory_chain(db,agent,key,check,private_text=private_text,
                                                   mail_route=mail_route,records=None if receipt else records)
                 # Delivery compacts the page selectors before ordinary cleanup.
                 # Bind every intermediate page to the same exact receipt now.
                 substeps+=tuple(item for item in previous if item!=initial)
         except ValueError:
             return result("held",block=True)
-        if not receipt:
+        if not receipt and not shared_check:
             # Only the next fresh inference gets the requested page. Replaying
             # a paid result and checking earlier links never reopens the inbox.
             try:
-                if "mailbox" in local_page:
-                    local_page=agent_mailbox.read_page(agent,local_page,local_page["purpose"])
-                prompt["local_history"]=local_page
+                if local_page is not None:
+                    if "mailbox" in local_page:
+                        local_page=agent_mailbox.read_page(agent,local_page,local_page["purpose"])
+                    prompt["local_history"]=local_page
                 frame=recall.resume(agent,msg,initial,records=records)
             except (OSError,ValueError):
                 return result("held",block=True)
-    elif check:
+    if shared_check:
+        if channel or not mail_tools:
+            return dict(result("held"),disabled_tools=not mail_tools)
         if not first or not (lookup:=(first["proposal"] or {}).get("lookup")):
             return result("held",block=True)
         query["lookup"] = lookup
@@ -585,7 +602,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return result("busy")
         except ValueError:
             return result("held",block=True)
-        if observed["check"]!=check:
+        if observed["check"]!=shared_check:
             return result("held",block=True)
         prompt.update(lookup=lookup,page=agent_history.presentation(observed["page"]))
         if not receipt:
@@ -599,7 +616,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     # pinned by current(). A checked Worklog page also carries its exact
     # lookup proof into owner delivery. Other later shared scopes stay
     # text-only; the original signed card audience is never widened.
-    card_choice=msg.get("reply_card","") if (not check or local_check or lookup["action"]=="worklog") else ""
+    card_choice=msg.get("reply_card","") if (not shared_check or lookup["action"]=="worklog") else ""
     fresh_answer = not receipt and not direct_action
     if fresh_answer:
         attachments = {}
@@ -622,10 +639,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return (not pushed or pushed.current(db)) and current(db, target)
 
         def verify_source():
-            if check and not local_check:
+            if shared_check:
                 # The shared-page read also verifies the exact question and
                 # all its current media descriptors in one Studio transaction.
-                if page(query)["check"] != check:
+                if page(query)["check"] != shared_check:
                     raise ValueError("Check the current shared source.")
             elif attachments:
                 agent_mail_media.recheck(agent,transport,msg,seat)
@@ -636,7 +653,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             earlier=(previous[0] if local_check else initial,) if check else ()
             frame = frame or _draft(db, agent, msg, prompt, agent_local.now(), records=records)
             offer = _offer(db, agent, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
-                           check=check, local_check=local_check, mail_route=mail_route)
+                           check=check, local_check=local_check and not shared_check, mail_route=mail_route)
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                peer_reply=msg["sender"]!="owner",
@@ -645,7 +662,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                                before_send=selected,memory=frame,input_origins=inputs,previous_requests=earlier,
                                local_effect_source=agent_messages.reply_source(msg),
                                owner_control="resources" in methods or "apps" in methods,
-                               verify_source=verify_source if attachments or check and not local_check else None,
+                               verify_source=verify_source if attachments or shared_check else None,
                                mail_turn=key if local_check else None,**attachments)
         if receipt["state"]!="completed":
             return unfinished(receipt)
@@ -734,15 +751,19 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
     if silent:
         body=""
-    if lookup_local:=proposal.get("local_history"):
+    lookup_local=proposal.get("local_history")
+    effects=proposal.get("action")=="reconsider" and receipt.get("local_results")
+    if lookup_local or effects:
         from . import agent_recall
-        if (check and not local_check or proposal.get("history_parent")!=(check if local_check else "")):
+        if proposal.get("history_parent")!=check or lookup_local and shared_check:
             return result("held",block=True)
         try:
             with agent.store(write=True) as db:
-                if not current(db) or not memory.settings(db):
+                if not current(db) or lookup_local and not memory.settings(db):
                     return result("held")
-                if "mailbox" in lookup_local:
+                if effects:
+                    pin=digest(effects)
+                elif "mailbox" in lookup_local:
                     pin=_original_pin(db,agent,mail_route,lookup_local)
                 else:
                     _,pin=agent_recall.capture_page(db,agent,lookup_local)
@@ -782,10 +803,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return result("ready")
         if not silent and proposal!={"action":"answer"}:
             return result("held",block=True)
-        if check and not local_check:
-            if page(query)["check"]!=check:
+        if shared_check:
+            if page(query)["check"]!=shared_check:
                 return result("held",block=True)
-            query["check"] = check
+            query["check"] = shared_check
         elif app_turn and app_turn.evidence:
             # Revalidate an in-flight report and any saved draft before it
             # can cross the wire. Delivery repeats this under the write lock.

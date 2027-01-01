@@ -141,7 +141,7 @@ class Reminders(TestCase):
         with patch.object(agent_local,"now",return_value=now):
             self.a.goal("Need a real answer")
             self.provider.return_value=agent_models.NativeTurn("",self.call(now+60)),(30,8)
-            self.assertNotEqual(self.a.run()["state"],"completed")
+            self.assertEqual(self.a.run(steps=1)["state"],"ready")
             self.assertEqual(len(self.pending()),1)
             for at in (now,now-1):
                 goal=self.a.goal("Another real answer")
@@ -285,7 +285,7 @@ class Reminders(TestCase):
             for mode,goal,extra,expected in (
                     (dict(route=A),plain,(),"failed"),
                     (dict(route=A,decide=True),planned,(),"failed"),
-                    ({},self.a.goal("Review unfinished work"),(),"failed"),
+                    ({},self.a.goal("Review unfinished work",loop=dict(route=A,effort="low",steps=1,budget_micros=0)),(),"failed"),
                     ({},self.a.goal("Ask about the draft"),(dict(id="q",name="request_input",
                         arguments=dict(question="Which version?")),),"help"),
                     ({},self.a.goal("Decline the review"),(dict(id="s",name="stop_goal",
@@ -302,6 +302,69 @@ class Reminders(TestCase):
                         self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],goal)
                     self.assertFalse(self.pending())
         self.assertEqual(self.provider.call_count,5)
+
+    def test_tool_only_work_answers_from_settled_results_after_restart(self):
+        from studio import agent_inference, agent_iterative
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        note=dict(id="note",name="write_notepad",arguments=dict(text="Check the reading list."))
+        def answer(route,prompt,**kw):
+            packet=json.loads(prompt)
+            results=packet["previous_local_results"]
+            self.assertEqual(results,dict(schedule_reminder=dict(ok=valid),write_notepad=dict(ok=True)))
+            self.assertNotIn("local_history",packet)
+            return self.response("answer","Saved." if results["schedule_reminder"]["ok"] else "Could not save.")
+        with patch.object(agent_local,"now",return_value=now):
+            for valid in (False,True):
+                goal=self.a.goal("Remind me about the library")
+                timer=self.call(now+60 if valid else now-1)
+                self.provider.side_effect=None
+                self.provider.return_value=agent_models.NativeTurn("",(timer,note)),(30,8)
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                    with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                        self.a.run(goal=goal,steps=1)
+                with self.a.store() as db:
+                    key=agent_local.decision_key(self.a.identity,goal,0)
+                    receipt=agent_inference.receipt(db,self.a.actor,key)
+                    self.assertEqual(receipt["local_results"],dict(schedule_reminder=dict(ok=valid)))
+                    self.assertEqual(receipt["text"],"")
+                self.provider.side_effect=answer
+                self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+                final=Agent(self.path).run(goal=goal,steps=1)
+                self.assertEqual(final["text"],"Saved." if valid else "Could not save.")
+                self.assertEqual(Agent(self.path).run(goal=goal),final)
+                self.assertEqual(len(self.pending()),int(valid))
+        self.assertEqual(self.provider.call_count,4)
+
+    def test_tool_only_reconsideration_still_needs_call_allowance(self):
+        self.grant(A,calls=1)
+        self.approve()
+        goal=self.a.goal("Check the next opening")
+        self.provider.return_value=agent_models.NativeTurn("",self.call(1)),(30,8)
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        held=Agent(self.path).run(goal=goal)
+        self.assertIn(held["state"],("ready","held"))
+        self.assertIn("allowance",held["reason"])
+        self.provider.assert_called_once()
+        self.assertFalse(self.pending())
+
+    def test_valid_note_and_malformed_timer_only_allow_a_result_informed_answer(self):
+        self.approve()
+        self.a.memory(enabled=True)
+        def model(route,prompt,**kw):
+            if self.provider.call_count==1:
+                timer=dict(id="timer",name="schedule_reminder",arguments=dict(reason="No date provided"))
+                note=dict(id="pad",name="write_notepad",arguments=dict(text="Library"))
+                return agent_models.native_turn("",(timer,note),kw["functions"]),(30,8)
+            outcomes=json.loads(prompt)["previous_local_results"]
+            self.assertEqual(outcomes,dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+            return self.response("answer","Only the note was saved." if not outcomes["schedule_reminder"]["ok"] else "Saved both.")
+        self.provider.side_effect=model
+        goal=self.a.goal("Leave a note and remind me")
+        self.assertEqual(self.a.run(goal=goal)["text"],"Only the note was saved.")
+        self.assertEqual(self.provider.call_count,2)
+        self.assertFalse(self.pending())
 
     def test_requested_reconsideration_sees_the_actual_local_outcome(self):
         self.approve()

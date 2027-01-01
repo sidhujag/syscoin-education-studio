@@ -272,6 +272,20 @@ def _pair(db,actor,route,anchor,peer_reply=False):
     return True
 
 
+def _goal_room(db,goal,config,used,*,after_decision):
+    """A selected paid result needs one subsequent decision in this goal."""
+    row=db.execute("SELECT step FROM goals WHERE id=?",(goal,)).fetchone()
+    if not row or config["steps"]-row["step"]<2:
+        return False
+    assignment=config.get("assignment")
+    if assignment is None:
+        return True
+    if not assignment.get("allow_paid"):
+        return False
+    limit=assignment.get("decisions")
+    return limit is None or limit-used>=(2 if after_decision else 3)
+
+
 def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=False):
     """Only currently compatible explicit embedding grants, never a model preference."""
     from . import agent_inference as ai, agent_iterative, agent_assignment, agent_local, agent_public_scope
@@ -285,9 +299,8 @@ def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=Fa
         config=json.loads(saved["config"])
         if not agent_iterative.remaining(db,actor,goal):
             return ()
-        limit=config.get("assignment",{}).get("decisions")
         used,unknown=agent_assignment._counts(db,actor,goal)
-        if unknown or limit is not None and used+(0 if after_decision else 1)>=limit:
+        if unknown or not _goal_room(db,goal,config,used,after_decision=after_decision):
             return ()
     offered=[]
     for route in ROUTES:
@@ -361,11 +374,10 @@ def goal_allowed(db,actor,goal,parent,route,reserve,operation):
     spent=loop._spent(db,actor,goal)
     if spent+(0 if prior else reserve)>config["budget_micros"]:
         return False
-    limit=config.get("assignment",{}).get("decisions")
     used,unknown=db.execute("""SELECT count(*),coalesce(max(r.state='unknown'),0)
         FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
         WHERE s.actor=? AND s.goal=? AND r.request_id!=?""",(actor,goal,operation)).fetchone()
-    return not unknown and (limit is None or used<limit)
+    return not unknown and _goal_room(db,goal,config,used,after_decision=True)
 
 
 def fulfill(agent,parent,*,current,goal="",peer_reply=False,verify_source=None,validate=None,key=None):

@@ -803,17 +803,41 @@ class SemanticFiles(TestCase):
                 self.assertEqual(body.encode()[match["offset"]:match["end_offset"]].decode(),match["text"])
             self.assertTrue(result["result"]["complete"])
 
+    def test_native_work_last_step_cannot_choose_paid_retrieval(self):
+        from tests.test_agent_iterative import native_reply
+        route="llama:semantic-native"
+        self.model_grant(route)
+        self.grant()
+        self.file()
+        turns=[]
+        def model(selected,prompt,**kw):
+            self.assertEqual(selected,route)
+            turns.append(prompt)
+            tool=next(f for f in kw["functions"] if f["name"]==agent_files.NAME)
+            self.assertIn("search",tool["parameters"]["properties"]["action"]["enum"])
+            self.assertNotIn("semantic",tool["parameters"]["properties"]["action"]["enum"])
+            return native_reply("answer","The paid retrieval needs another decision.")
+        goal=self.a.goal("Review own file.",text="Check relevant information.",
+            loop=dict(route=route,effort="low",steps=1,budget_micros=100000))
+        with patch.object(agent_models,"complete",side_effect=model):
+            result=self.a.run(goal=goal,steps=1)
+        self.assertEqual(result["state"],"completed",result)
+        self.assertEqual(len(turns),1)
+        self.assertEqual(self.posts,[])
+
 class SemanticAssigned(TestCase):
     connection=SemanticFiles.connection
     call=SemanticFiles.call
     grant=SemanticFiles.grant
     file=SemanticFiles.file
 
-    def check(self,calls,expect):
+    def check(self,calls,expect,*,paid=True,steps=5,blocked=None,literal=False):
         from tests import test_agent_assignment as assigned
         from tests.borrowed_fixture import setup_fixture
         from studio import agent_assignment
         case=setup_fixture(self,assigned.Assigned())
+        approve=case.approve
+        case.approve=lambda **kw: approve(allow_paid=paid,**kw)
         case.prepare(calls=calls,model_calls=12)
         self.a=case.agent
         self.posts=[]
@@ -823,7 +847,7 @@ class SemanticAssigned(TestCase):
         self.enterContext(patch.dict(os.environ,{"OPENAI_API_KEY":KEY},clear=False))
         self.enterContext(patch.object(semantic,"HTTPSConnection",self.connection))
         self.grant(payer="self",calls=12)
-        case.agent.continuation(dict(route=assigned.base.LOCAL,effort="low",steps=5,budget_micros=100000))
+        case.agent.continuation(dict(route=assigned.base.LOCAL,effort="low",steps=steps,budget_micros=100000))
         item=self.file()
         goal=case.start()
         turns=[]
@@ -834,11 +858,16 @@ class SemanticAssigned(TestCase):
             tool=next(f for f in kw["functions"] if f["name"]==agent_files.NAME)
             if len(turns)==1:
                 self.assertEqual("semantic" in tool["parameters"]["properties"]["action"]["enum"],expect)
+                if literal:
+                    action=self.call(item)
+                    action["arguments"].update(action="search",name="",text="ocean vessel")
+                    return agent_models.native_turn("",action,kw["functions"]),(30,8)
                 if not expect:
                     return agent_models.NativeTurn("No remaining paid retrieval allowance."),(30,8)
                 return agent_models.native_turn("",self.call(item),kw["functions"]),(30,8)
             result=json.loads(prompt)["previous_local_results"][agent_files.NAME]["result"]
-            self.assertEqual(result["state"],"completed")
+            if not literal:
+                self.assertEqual(result["state"],"completed")
             self.assertIn("ocean vessel",result["matches"][0]["text"])
             return assigned.task_update("Checked the relevant exact file span."),(30,8)
         case.model.side_effect=choose
@@ -848,12 +877,26 @@ class SemanticAssigned(TestCase):
                 break
         with self.a.store() as db:
             used,unknown=agent_assignment._counts(db,self.a.actor,goal)
+            goal_state=db.execute("SELECT state,reason FROM goals WHERE id=?",(goal,)).fetchone()
             self.assertFalse(unknown)
-            self.assertEqual(used,3 if expect else 1)
-        self.assertEqual(len(self.posts),1 if expect else 0)
-        self.assertEqual(case.model.call_count,5 if expect else 3)
-        self.assertEqual(case.history()["task"]["state"],"submitted" if expect else "working")
+            self.assertEqual(used,2 if blocked or literal else 3 if expect else 1)
+        task=case.history()["task"]["state"]
+        print("SEMANTIC_ASSIGNMENT",dict(calls=calls,paid=paid,steps=steps,offered=expect,used=used,
+              posts=len(self.posts),model_calls=case.model.call_count,goal=goal_state["state"],reason=goal_state["reason"],task=task),flush=True)
+        self.assertEqual(len(self.posts),1 if expect and not literal else 0)
+        self.assertEqual(case.model.call_count,4 if blocked or literal else 5 if expect else 3)
+        self.assertEqual(task,"submitted" if not blocked and (expect or literal) else "working")
+        if blocked:
+            self.assertEqual(goal_state["state"],blocked)
         self.assertNotIn("ocean vessel",str(case.history()["events"]))
 
     def test_exact_assignment_model_call_allowance(self): self.check(5,True)
     def test_last_assignment_decision_does_not_offer_paid_helper(self): self.check(3,False)
+
+    def test_helper_leaves_one_decision_to_use_the_result(self): self.check(4,False)
+    def test_helper_needs_another_work_step(self): self.check(5,False,steps=1)
+    def test_private_grant_does_not_change_unpaid_participation(self): self.check(5,False,paid=False)
+    def test_literal_search_still_finishes_unpaid_assignment_in_four_calls(self): self.check(4,False,paid=False,literal=True)
+    def test_literal_search_still_finishes_paid_assignment_in_four_calls(self): self.check(4,False,literal=True)
+
+    def test_exact_two_step_assignment_can_use_paid_helper_result(self): self.check(5,True,steps=2)

@@ -2115,12 +2115,28 @@ export function createApps(host){
     }
     // A snapshot can arrive between keystrokes. Retain this actual input,
     // including its composition and selection, while replacing stale rows.
+    let reloadReturn;
     reloadSearch=()=>{
-      if(!live(token)||!search.contains(document.activeElement))return false;
+      if(!live(token))return false;
+      if(reloadReturn&&document.activeElement===top.querySelector(".ap-heading")){
+        reloadReturn();
+        return true;
+      }
+      if(!search.contains(document.activeElement))return false;
       if(local||!composing)load();
       return true;
     };
-    return load();
+    if(v.kind!=="directory"||!v.focus)return load();
+    // Another snapshot can arrive while the heading holds focus. Keep the
+    // same reader and selection guard until the newest list read settles.
+    return new Promise((resolve,reject)=>{
+      let latest;
+      reloadReturn=()=>{
+        const read=latest=load();
+        read.then(()=>{if(read===latest){reloadReturn=null;resolve();}},reject);
+      };
+      reloadReturn();
+    });
   }
   // The same field browses the catalog until Studio advertises discovery.
   // Followed, enabled and pinned remain personal filters on apps alone.

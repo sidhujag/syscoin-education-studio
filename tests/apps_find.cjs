@@ -3723,3 +3723,52 @@ test("Catalog selection belongs to an app even when its ID names a panel control
   assert.ok(await current.evaluate(row=>document.activeElement===row));
   assert.ok(calls.every(d=>["catalog","tools"].includes(d.action)));
 });
+
+for(const width of [360,1180])for(const mode of ["row","header","Back"])
+test("An overlapping catalog refresh keeps the current reader "+width+" "+mode,async t=>{
+  const {p,panel,directory,pick,button,state,calls}=await mount(t,width,760,false,true,6000);
+  const app={...state.app,id:"east",name:"Project planner"};
+  const sibling={...state.app,id:"west",name:"Reading list"};
+  const data=()=>({items:[app,{...sibling}],next:null,pins:[],discover:true});
+  const entered=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve(data()));
+  let wait=false;
+  state.hook=d=>{
+    if(d.action!=="catalog")return null;
+    if(wait&&d.filter==="all"){wait=false;entered.resolve();return held.promise;}
+    return data();
+  };
+  await directory();
+  const row=pick(app.name),heading=panel.locator(".ap-heading");
+  await row.focus();
+  const select=el=>{
+    const text=(el.querySelector("strong")||el).firstChild;
+    getSelection().setBaseAndExtent(text,4,text,0);
+  };
+  if(mode==="Back"){await row.click();await panel.locator(".ap-operation-row").first().waitFor();}
+  else await row.evaluate(select);
+  wait=true;
+  const old=data();
+  if(mode==="Back")await button("Back").click();
+  else{state.appRevision++;await p.clock.fastForward(16000);}
+  await entered.promise;
+  assert.ok(await heading.evaluate(el=>el===document.activeElement));
+  if(mode==="header")await heading.evaluate(select);
+  sibling.name="Reading list revised";state.appRevision++;
+  await p.clock.fastForward(16000);
+  await pick(sibling.name).waitFor();
+  const active=mode==="header"?heading:row;
+  const inspect=el=>{
+    const s=getSelection();
+    return [document.activeElement===el,s.toString(),s.isCollapsed||el.contains(s.anchorNode)&&el.contains(s.focusNode)&&s.anchorOffset===4&&s.focusOffset===0];
+  };
+  const expected=[true,mode==="header"?"Find":mode==="row"?"Proj":"",true];
+  assert.deepEqual(await active.evaluate(inspect),expected);
+  const stale=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().filter==="all");
+  held.resolve(old);await stale;
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  assert.deepEqual(await active.evaluate(inspect),expected);
+  await pick(sibling.name).waitFor();
+  assert.equal(calls.filter(d=>d.action==="catalog"&&d.filter==="all").length,3);
+  assert.ok(calls.every(d=>d.action==="catalog"||mode==="Back"&&d.action==="tools"));
+});

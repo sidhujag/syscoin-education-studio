@@ -1157,6 +1157,20 @@ function personCard(p,cls="",depth=0,card=cardState(p)){
   };
   row.append(b,task);return row;
 }
+// Compare the complete visible hierarchy before constructing detached cards.
+// A closed branch's current disclosure count is visible, but its descendants
+// are drawn from the current roster when it opens.
+const hierarchyVersions=new WeakMap();
+function hierarchyCardMark(person,compact){
+  return [cardState(person),compact?rosterContact(person):null];
+}
+function hierarchyBranchMark(person,ancestors,lead,compact){
+  const path=new Set(ancestors).add(person.id);
+  const children=directReports(person.id).filter(p=>!path.has(p.id));
+  const open=!!children.length&&(branchChoices.get(person.id)??(lead&&compact));
+  return [hierarchyCardMark(person,compact),children.length,children.length?rosterContact(person):null,open,
+    open?children.map(p=>hierarchyBranchMark(p,path,false,compact)):[]];
+}
 // The shared manager index is also used by the directory and contact panel.
 function reportBranch(person,ancestors=new Set(),lead=false){
   const branch=node("div","report-branch");
@@ -1182,8 +1196,17 @@ function reportBranch(person,ancestors=new Set(),lead=false){
   tree.ontoggle=()=>{
     if(!tree.isConnected)return;
     if(tree.open===branchChoices.get(person.id))return;
+    // Before changing the saved disclosure choice, verify the complete
+    // previously rendered branch against the current visible projection.
+    // Only this exact local transition can update its retained version.
+    const outer=tree.closest("#branches > .report-branch"),rootId=$("root").querySelector("[data-member]")?.dataset.member;
+    const lead=roster.get(outer?.querySelector("[data-member]")?.dataset.member),compact=!!operatingRoster(),rail=!!hasRail();
+    const version=()=>JSON.stringify([compact,rail,hierarchyBranchMark(lead,new Set([rootId]),true,compact)]);
+    const same=outer&&rootId&&lead&&directReports(rootId).includes(lead)&&hierarchyVersions.get(outer)===version();
     branchChoices.set(person.id,tree.open);
     show();
+    if(same&&tree.isConnected&&tree.closest("#branches > .report-branch")===outer)hierarchyVersions.set(outer,version());
+    else hierarchyVersions.delete(outer);
   };
   return branch;
 }
@@ -1361,21 +1384,32 @@ function directory(passive=false){
     directoryRendered=null;
     $("people").replaceChildren();
     const sameRoot=$("root").querySelector("[data-member]")?.dataset.member===first.id;
+    const compact=!!operatingRoster(),rail=!!hasRail();
     const replace=(id,rows)=>{
       const target=$(id);
       // The exact current member and task keys own these actions. Keep
       // equivalent branches attached when another branch changes; a
       // different coordinator must rebuild the captured ancestor paths.
-      if(!sameRoot){target.replaceChildren(...rows);return;}
-      for(const [i,row] of rows.entries()){
+      if(!sameRoot){
+        target.replaceChildren(...rows.map(({mark,build})=>{
+          const row=build();hierarchyVersions.set(row,mark);return row;
+        }));return;
+      }
+      for(const [i,{mark,build}] of rows.entries()){
         const prior=target.childNodes[i];
+        if(passive&&prior&&hierarchyVersions.get(prior)===mark)continue;
+        const row=build();
         if(!prior)target.append(row);
         else if(!row.isEqualNode(prior))prior.replaceWith(row);
+        hierarchyVersions.set(target.childNodes[i],mark);
       }
       while(target.childNodes.length>rows.length)target.lastChild.remove();
     };
-    replace("root",[personCard(first,"leader")]);
-    replace("branches",directReports(first.id).map(p=>reportBranch(p,new Set([first.id]),true)));
+    replace("root",[{mark:JSON.stringify([compact,rail,hierarchyCardMark(first,compact)]),build:()=>personCard(first,"leader")}]);
+    const path=new Set([first.id]);
+    replace("branches",directReports(first.id).map(p=>({
+      mark:JSON.stringify([compact,rail,hierarchyBranchMark(p,path,true,compact)]),build:()=>reportBranch(p,path,true)
+    })));
     return;
   }
   $("root").replaceChildren();

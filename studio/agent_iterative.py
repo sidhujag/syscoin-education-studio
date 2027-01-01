@@ -256,9 +256,14 @@ def create_local_goal(db, agent, config, objective, key, *, brief="", reserved=F
             raise ValueError("This operation belongs to another local work intent.")
         return prior["goal"]
     goal=uuid4().hex
+    # Only the agent's standing private work selects automatic local methods.
+    # A task uses the signed brief as data. A reminder uses the chosen reason,
+    # never its scheduling notice. Neither supplies structured Studio grants.
+    work = not config.get("local_attention")
+    value = objective if work and not config.get("assignment") else None
     db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,
-        reason,result,created) VALUES(?,?,?,'[]','private','','null',0,'iterate','ready','','',?)""",
-        (goal,objective,brief,agent_local.now()))
+        reason,result,created) VALUES(?,?,?,'[]','private',?,?,0,'iterate','ready','','',?)""",
+        (goal,objective,brief,"auto" if work else "",encode(value),agent_local.now()))
     db.execute("INSERT INTO originated VALUES(?)",(goal,))
     db.execute("INSERT INTO goal_operations VALUES(?,?,?)",(key,signature,goal))
     configure(db,goal,config)
@@ -708,10 +713,17 @@ def _current_tools(db, actor):
 
 
 def _authoring_menu(row, methods, observed):
-    kind = agent_authoring.input_type(row, json.loads(row["arguments"]))
+    local = row["tool"] == "auto"
+    value = _source_value(row) if local else json.loads(row["arguments"])
+    if local and (type(value) is not str or not value.strip()):
+        return {}
+    kind = agent_authoring.input_type(row, value)
     if not kind:
         return {}
-    plan = dict(authoring=kind, digest=digest(_source_value(row)))
+    plan = dict(authoring=kind, digest=digest(value))
+    if local:
+        # Creating a new private method does not authorize revising inventory.
+        return {"author":plan}
     return {"author":plan, **{k.replace("use:","revise:"):dict(plan,tool=v["tool"])
                             for k,v in methods.items() if k.startswith("use:") and v["source"]=="input"
                             and v["contract"]["input"]==kind and v["tool"]["id"] not in observed}}

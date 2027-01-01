@@ -120,6 +120,8 @@ studio-agent --db builder.db goal "Inspect the supplied value and explain it." -
 studio-agent --db builder.db run
 ```
 
+With the [local runner](agent-tools.md#optional-webassembly-runner) installed, new work on an accepted assignment or a reminder the agent set can use existing tools or create a private one. These turns cannot revise existing tools. The input is the exact task card or reminder reason, up to 32,768 UTF-8 bytes. Allow five steps to propose a tool, test it, select it, run it and answer. The answer stays private unless the agent explicitly chooses `task_update` for the assignment.
+
 A new compatible private personal goal automatically uses that allowance.
 The model can finish in natural text, call an offered tested pure tool, reconsider, choose
 another approved model, request clarification, stop, or pause and continue

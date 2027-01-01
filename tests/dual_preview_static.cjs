@@ -296,3 +296,49 @@ test("a quick screen restart keeps the camera visible until both views are accep
   gate.resolve();await f.flush();
   f.dual();await f.close();
 });
+
+for(const first of ["screen","camera"])for(const phase of ["pending","current","buffered"])
+test("a failed monitor with buffered data cannot supply a frame, "+first+" first, "+phase,async()=>{
+  const f=fixture(),next=first==="screen"?"camera":"screen";
+  await f.toggle(first);
+  const gate=f.controls.monitor=Promise.withResolvers();
+  await f.toggle(next);
+  const fail=f.players.find(v=>v.parent!==f.preview&&v.srcObject===f.controls.screen);
+  if(phase==="current"){gate.resolve();await f.flush();f.dual();}
+  fail.error={code:3};
+  if(phase!=="buffered")fail.onerror();
+  await f.flush();
+  if(phase!=="current"){
+    if(phase==="pending")assert.equal(f.controls[next].track.readyState,"ended");
+    gate.resolve();await f.flush();
+    assert.equal(f.display.track,f.controls[first].track);
+    assert.equal(f.controls[next].track.readyState,"ended");
+    assert.equal(f.canvases.length,0);
+  }else{
+    f.paint();
+    assert.deepEqual(f.display.track.canvas.ctx.draws.map(d=>d[0]),["camera"]);
+  }
+  await f.close();
+});
+
+for(const first of ["screen","camera"])for(const renew of ["screen","camera"])for(const decision of ["accept","decline"])
+test("delayed "+decision+" after "+first+" starts and "+renew+" restarts paused",async()=>{
+  const f=fixture(),survivor=renew==="screen"?"camera":"screen";
+  await f.toggle(first);
+  const pending=f.controls.accept=Promise.withResolvers();
+  await f.toggle(first==="screen"?"camera":"screen");
+  const retired=f.controls[renew].track;
+  await f.toggle(renew);
+  f.controls.accept=null;
+  const fresh=f.controls[renew]=media(renew);
+  fresh.track.muted=true;await f.toggle(renew);
+  if(decision==="accept")pending.resolve();else pending.reject(Error("declined"));
+  await f.flush();
+  assert.equal(retired.readyState,"ended");
+  assert.equal(f.display.track,f.controls[survivor].track);
+  assert.equal(f.display.track.readyState,"live");
+  assert.equal(fresh.track.readyState,"live");
+  if(survivor==="camera")assert.equal(f.preview.children[0].srcObject,f.controls.camera);
+  fresh.track.muted=false;fresh.track.onunmute();await f.flush();
+  f.dual();await f.close();
+});

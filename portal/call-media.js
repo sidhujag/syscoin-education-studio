@@ -212,7 +212,7 @@ function player(host,source){
     },{threshold:Number.EPSILON});
     observer.observe(video);
   });
-  return {video,track:source.track,ready,stop(){
+  return {video,track:source.track,ready,cancel,stop(){
     observer.disconnect();cancel();video.onstalled=video.onerror=null;
     video.onloadeddata=video.oncanplay=video.onplaying=video.onresize=null;
     video.pause();video.srcObject=null;video.remove();
@@ -220,7 +220,7 @@ function player(host,source){
 }
 
 function drawable({video,track}){
-  return !track.muted&&track.readyState!=="ended"&&video.readyState>=2&&video.videoWidth&&video.videoHeight;
+  return !video.error&&!track.muted&&track.readyState!=="ended"&&video.readyState>=2&&video.videoWidth&&video.videoHeight;
 }
 
 // Keep the entire selected view readable. The smaller camera goes in its
@@ -316,6 +316,15 @@ function sharing({display,member,events,screenNote},preview){
     track.onended=track.onmute=track.onunmute=null;
     track.stop();
   }
+  function attached(...sources){
+    for(const source of sources)if(source?.track){
+      source.attached=true;
+      // Keep the mirror connected across screen changes.
+      if(!source.preview)source.showPreview?.();
+    }
+    if(mix?.canvas)preview.append(mix.canvas);
+    notice();show();
+  }
   function sync(added){
     const current=++version;
     show();
@@ -325,6 +334,14 @@ function sharing({display,member,events,screenNote},preview){
       const both=camera?.track&&screen?.track;
       try{
         if(both){
+          // An earlier replacement can settle after its canvas was stopped.
+          // Restore the surviving source before waiting on either decoder.
+          const survivor=added==="screen"?camera:screen;
+          if(display.track!==survivor.track){
+            await display.replaceTrack(survivor.track);
+            if(current!==version)return;
+          }
+          if(!survivor.attached)attached(survivor);
           // A later failure of the local mirror must not stop this camera.
           camera.triedMix=true;
           // Use the two live share controls as source monitors. The full
@@ -337,6 +354,9 @@ function sharing({display,member,events,screenNote},preview){
           await left.ready;
           if(current!==version)return;
           right=player(choices.camera,camera);
+          // The first play promise has settled. A decoder failure must
+          // also interrupt the pending start of the other monitor.
+          left.video.onerror=right.cancel;
           await right.ready;
           if(current!==version)return;
           // A track may resume before its decoder has a frame. A stop also
@@ -372,14 +392,7 @@ function sharing({display,member,events,screenNote},preview){
         return;
       }
       if(current!==version)return;
-      for(const source of [camera,screen])if(source?.track)source.attached=true;
-      // Keep a working mirror connected. Stopping the screen should not
-      // depend on a second successful camera playback request.
-      if(camera?.track){
-        if(!camera.preview)camera.showPreview();
-        if(both)preview.append(mix.canvas);
-      }
-      notice();show();
+      attached(camera,screen);
     });
   }
   function release(){

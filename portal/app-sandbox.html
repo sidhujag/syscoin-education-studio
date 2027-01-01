@@ -33,6 +33,11 @@ if(window.origin==="null"&&parent!==window){
       parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-departed"},"*");
     },true);
     document.addEventListener("focusin",()=>{candidate=null;},true);
+    // A completed click on the app background ends the previous edit,
+    // even if a resize overtakes the relay's reply to focusout.
+    document.addEventListener("click",e=>{
+      if(e.isTrusted&&document.hasFocus()&&document.activeElement===document.body)candidate=null;
+    },true);
     addEventListener("blur",()=>{
       // A return to the frame background followed by another departure
       // must not bring a previously abandoned control back.

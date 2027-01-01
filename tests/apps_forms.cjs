@@ -641,7 +641,7 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(p.frames().length,1);
     assert.equal(log("call").length,1);assert.deepEqual(log("share"),[]);
   });
-  for(const action of ["selection","Tab","blur","immediate blur","outer frame"])test(role+" Parcel planner across docks after "+action,async t=>{
+  for(const action of ["selection","Tab","blur","immediate blur","outer frame","click away"])test(role+" Parcel planner across docks after "+action,async t=>{
     const {p,tool,state,log}=await mount(t,role,width,"on",false);
     state.html=require("node:fs").readFileSync(path.join(__dirname,"../ops/apps/parcel-planner/view.html"),"utf8");
     const names=["length_cm","width_cm","height_cm","weight_g"];
@@ -666,7 +666,11 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     }else{
       await weight.click();await weight.evaluate(i=>i.setSelectionRange(0,2,"backward"));
     }
-    if(action==="Tab")await p.keyboard.press("Tab");
+    if(action==="Tab"||action==="click away")await p.keyboard.press("Tab");
+    if(action==="click away"){
+      assert.equal(await weight.evaluate(()=>document.activeElement.id),"back");
+      await frame.locator("#dimensions").click();
+    }
     if(action==="blur")await weight.evaluate(i=>i.blur());
     const check=async()=>{
       const state=await weight.evaluate(async i=>{
@@ -677,7 +681,7 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
       assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action==="selection"?"weight_g":"BODY","2500"]);
       if(action==="selection")assert.deepEqual(state.slice(3),[0,2,"backward"]);
     };
-    if(!outer&&action!=="immediate blur")await check();
+    if(!outer&&action!=="immediate blur"&&action!=="click away")await check();
     for(const w of [width===320?1320:390,width]){
       // No wait for paint between leaving the field and changing docks.
       if(action==="immediate blur"){

@@ -984,7 +984,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),
     changed(){
-      showQuestion();previewPost();
+      showDelivery();previewPost();
       // Place the warning before a disappearing thumbnail can reset the chat scroll.
       if(!$("failed-file").hidden&&$("attachments").hidden){
         fitDraft();
@@ -1028,8 +1028,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
   }
   let sending=null;
-  const question=$("follow-up");
-  let offered=0,used=0;
   function showDelivery(){
     const visit=meetReference();
     const live=visit&&!media.list().length&&(draftVisit===undefined||draftVisit===visit);
@@ -1038,26 +1036,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(descriptions.length)input.setAttribute("aria-describedby",descriptions.join(" "));
     else input.removeAttribute("aria-describedby");
   }
-  function showQuestion(){
-    showDelivery();
-    const hidden=!offered||offered===used||!question.textContent||!!input.value||!!target||
-      media.list().length||!$("audience").hidden||$("send").hidden;
-    const retiring=hidden&&!question.hidden&&document.activeElement===question;
-    question.hidden=hidden;
-    // A passive reply can retire the focused suggestion without accepting it.
-    if(retiring&&$("detail").open&&[question,document.body].includes(document.activeElement)){
-      if(active?.owner&&!input.readOnly&&!input.disabled&&input.clientWidth&&$("audience").hidden&&!$("send").hidden)
-        input.focus({preventScroll:true});
-      else if(box.clientWidth&&box.clientHeight){box.tabIndex=-1;box.focus({preventScroll:true});}
-    }
-  }
-  function accept(){
-    if(question.hidden||input.value||input.disabled||!active?.owner||busy())return;
-    input.value=question.textContent;
-    input.focus();input.setSelectionRange(input.value.length,input.value.length);
-    resize();
-  }
-  question.onclick=accept;
   const menu=$("mentions");
   let members=[];
   function validTags(raw,report){
@@ -1167,7 +1145,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A draft started outside Meet stays private even if the member joins.
     if(size.empty)draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
-    showQuestion();
+    showDelivery();
     fitDraft();
   }
   let emojiReader,trayReader;
@@ -1263,7 +1241,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       }
       strip.append(preview,clear);
     }
-    showQuestion();
+    showDelivery();
     if(focus)input.focus();
   }
   function hasDraft(){
@@ -1396,7 +1374,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function reset(){
     sending=null;unsent.clear();unsentMediaSerial=unsentTextSerial=0;cited.clear();
-    offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();humanPortraits.clear();closePickers();editor.reset();
     edits.reset();
     active=speaking=target=null;signature="";draftVisit=undefined;
@@ -1437,10 +1414,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)dismiss();};
   input.onkeydown=e=>{
     if(input.readOnly)return;
-    if(e.key==="Tab"&&!e.repeat&&!e.isComposing&&e.keyCode!==229&&!e.shiftKey&&!e.altKey&&
-        !e.ctrlKey&&!e.metaKey&&menu.hidden&&!question.hidden&&!busy()){
-      e.preventDefault();accept();return;
-    }
     if(mentions.key(e))return;
     if(e.key==="Enter"&&!e.isComposing&&!e.shiftKey&&e.keyCode!==229){
       e.preventDefault();
@@ -1478,7 +1451,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(!e.target.closest("#emoji,#emoji-tray"))emojis(false);
   });
   function page(){
-    offered=0;showQuestion();
+    showDelivery();
     viewer.reset();signature="";
   }
   function meetReceipt(item,list){
@@ -1640,12 +1613,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(allowReply&&document.activeElement===active.anchor&&!$("detail").dataset.side)input.focus({preventScroll:true});
       active.anchor=null;
     }
-    const latest=list.items.at(-1);
-    offered=active?.owner&&allowReply&&!latest?.held&&latest?.member_id!=="owner"&&
-      typeof list.follow_up==="string"?latest?.id:0;
-    const proposal=offered?list.follow_up:"";
-    if(question.textContent!==proposal)question.textContent=proposal;
-    showQuestion();
+    showDelivery();
     const changes=list.group?.changes||[];
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
@@ -1835,7 +1803,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(!body||active?.group&&!validTags(body))return;
     const selectedMentions=active?.group?mentions.selected(msg=>{hint(msg);input.focus();}):[];
     if(selectedMentions===null)return;
-    const quote=target,proposal=offered,visit=draftVisit;
+    const quote=target,visit=draftVisit;
     const citations=activeReferences(),submitted={raw,files,quote,cited:new Map(cited),mentions:mentions.snapshot()};
     let row;
     function forget(){
@@ -1950,7 +1918,6 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       },
       saved(){
         sending=null;forget();
-        if(proposal)used=proposal;
         if(!submitted.edited&&input.value===raw){dismiss();input.value="";cited.clear();mentions.clear();resize();}
         if(!submitted.edited&&target&&target===quote)reply(null,false);
         media.discard(files);

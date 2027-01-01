@@ -61,7 +61,7 @@ function parkPlain(){
 function restorePlain(key){
   const saved=plainDrafts.get(key);
   if(!saved||key!==conversation()||messageCursor||!owner()||retired||draftTouched)return null;
-  // A reply, attachment or follow-up can start a new draft without an
+  // A reply or attachment can start a new draft without an
   // input event. Keep the earlier copy for the next visit in that case.
   if(pendingPost||!chat.restorePlain(saved.draft)){draftTouched=true;return null;}
   forgetPlain(key);
@@ -3995,11 +3995,7 @@ function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
   requestHistory();
 }
 function setFormer(value){
-  if(value){
-    // The former-member style hides composer buttons before the chat draw.
-    if(document.activeElement===$("follow-up")&&$("detail").open)focusMessages();
-    apps?.leave();
-  }
+  if(value)apps?.leave();
   $("detail").classList.toggle("former",value);
   $("former-note").hidden=!value;
   $("draft").readOnly=value;

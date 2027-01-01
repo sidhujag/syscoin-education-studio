@@ -8179,46 +8179,39 @@ test("An ordinary delayed save cannot overwrite another chat or send its next dr
   assert.equal(posts[0].body.member_id,"coordinator");
 });
 
-for(const width of [320,1170])test("Chat suggestions are cached, editable, and never send themselves at "+width,async t=>{
+for(const width of [320,1170])test("Chat keyboard · Tab leaves the draft untouched and Enter sends the edit at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width});
   const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
-  const offer="Who will run that check, and what still needs to pass before the release?";
   let requests=0;
   handlers.messages=member=>{
     requests++;
-    return {member,items,follow_up:items.length===1?offer:""};
+    return {member,items};
   };
   handlers.message=body=>{
     items.push({id:5,member_id:"owner",body:body.body,created_at:now});
     return {event_id:5};
   };
-  await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
-  const draft=p.locator("#draft"),button=p.locator("#follow-up");
-  assert.equal(await button.textContent(),offer);
-  assert.equal(await button.evaluate(b=>b.scrollHeight<=b.clientHeight),true);
-  const initial=requests;
+  await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+  const draft=p.locator("#draft"),initial=requests;
   await draft.click();
   assert.equal(await draft.inputValue(),"");
   await draft.fill("My question");
-  assert.equal(await button.isVisible(),false);
   await draft.fill("");
-  assert.equal(await button.isVisible(),true);
-  await draft.press("Tab");
-  assert.equal(await draft.inputValue(),offer);
-  await draft.fill("");
-  assert.equal(await button.isVisible(),true);
+  await p.keyboard.press("Tab");
+  await chatTargets(p,["#draft","#emoji:focus","#post"]);
+  assert.equal(await draft.inputValue(),"");
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
   assert.equal(requests,initial);
-  await button.click();
-  assert.equal(await draft.inputValue(),offer);
-  assert.equal(await draft.evaluate(el=>document.activeElement===el),true);
-  await draft.fill("What still needs to pass?");
+  await p.keyboard.type("What still needs to pass?");
   await p.clock.fastForward(3600);
   assert.equal(await draft.inputValue(),"What still needs to pass?");
   assert.equal(posts.length,0);
-  await draft.press("Enter");await p.waitForSelector('#messages [data-message="5"]');
+  await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="5"]');
   assert.equal(posts.length,1);
+  assert.equal(posts[0].op,"message");
   assert.equal(posts[0].body.body,"What still needs to pass?");
-  assert.equal(await button.isVisible(),false);
+  assert.equal(await draft.inputValue(),"");
 });
 
 for(const [width,kind] of [[320,"owner_update"],[1170,"owner_update"],[320,"progress"],[1170,"owner"]])
@@ -44875,18 +44868,20 @@ test("Short channel thread · keep both exits, tools and drafts with "+action,as
   assert.deepEqual(posts,[]);
 });
 
-test("Chats · touch suggestion and quote cancellation leave the draft editable",async t=>{
-  const {p,start,channel,handlers,posts}=await chatDesk(t,320),read=handlers.conversation;
-  handlers.conversation=(...args)=>({...read(...args),follow_up:"What changed?"});
+test("Chats · touch draft and quote cancellation leave the draft editable",async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,320);
   await p.setViewportSize({width:320,height:180});await start();await p.locator(channel).press("Enter");
-  await p.waitForSelector("#follow-up");
-  const question=await composerTarget(p,"#follow-up");
-  await p.touchscreen.tap(question.x,question.y);assert.equal(await p.inputValue("#draft"),"What changed?");
+  await p.waitForSelector('#messages [data-message="44"]');
+  const draft=await composerTarget(p,"#draft");
+  await p.touchscreen.tap(draft.x,draft.y);await p.keyboard.type("What changed?");
+  assert.equal(await p.inputValue("#draft:focus"),"What changed?");
   await chooseMessageAction(p,44,"Quote in chat");
   await composerTarget(p,"#quote button");await p.setViewportSize({width:320,height:640});
   const cancel=await composerTarget(p,"#quote button");
   await p.touchscreen.tap(cancel.x,cancel.y);assert.ok(await p.isHidden("#quote"));
-  assert.equal(await p.inputValue("#draft"),"What changed?");assert.deepEqual(posts,[]);
+  assert.equal(await p.inputValue("#draft:focus"),"What changed?");
+  await p.keyboard.press("ControlOrMeta+A");await p.keyboard.type("What changed since yesterday?");
+  assert.equal(await p.inputValue("#draft"),"What changed since yesterday?");assert.deepEqual(posts,[]);
 });
 
 test("Chats · a new channel's automatic Profile starts in view after editing another draft",async t=>{
@@ -61316,76 +61311,76 @@ for(const width of [320,1180])test("Workspace goal · exact stored Unicode direc
  assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
 });
 
-for(const width of [320,1180])for(const mode of ["retired","newer focus","unchanged"])test("Independent Chat suggestion passive focus · "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["incoming","newer focus","unchanged"])test("Chat keyboard · focus through passive refresh · "+mode+" at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width});
  const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
- const offer="Who will run that check?";
- handlers.messages=member=>({member,items,...(items.length===1?{follow_up:offer}:{})});
- await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
- const draft=p.locator("#draft"),question=p.locator("#follow-up");
- await draft.focus();await p.keyboard.press("Shift+Tab");
- assert.ok(await question.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.matches(":focus-visible")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
- if(mode==="newer focus")await draft.focus();
+ handlers.messages=member=>({member,items});
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+ const draft=p.locator("#draft");
+ await draft.focus();await p.keyboard.press("Tab");
+ await chatTargets(p,["#emoji:focus-visible"]);
+ if(mode==="newer focus")await p.keyboard.press("Shift+Tab");
  if(mode!=="unchanged"){
    items.push({id:5,member_id:"eng",body:"Another note arrived.",created_at:now});
    await p.clock.fastForward(4200);
-   await p.waitForSelector("#messages [data-message='5']");await question.waitFor({state:"hidden"});
+   await p.waitForSelector("#messages [data-message='5']");
  }else{
    const prior=await p.textContent("#sync");
    await p.clock.fastForward(5200);await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,prior);
-   assert.ok(await question.isVisible());
  }
  const after=await p.evaluate(()=>({focus:document.activeElement.id||document.activeElement.tagName,raw:document.getElementById("draft").value}));
  assert.equal(after.raw,"");assert.deepEqual(posts,[]);
- assert.equal(after.focus,mode==="unchanged"?"follow-up":"draft",JSON.stringify(after));
+ assert.equal(after.focus,mode==="newer focus"?"draft":"emoji",JSON.stringify(after));
 });
 
-for(const width of [320,1180])test("Chat suggestion retired after member leaves at "+width,async t=>{
+for(const width of [320,1180])test("Chat keyboard · the draft stays readable after a member leaves at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width}),roster=handlers.snapshot().members;
  const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
- handlers.messages=member=>({member,items,follow_up:"Who will run that check?"});
- await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
- const draft=p.locator("#draft"),question=p.locator("#follow-up");
- await draft.focus();await p.keyboard.press("Shift+Tab");assert.ok(await question.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ handlers.messages=member=>({member,items});
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+ const draft=p.locator("#draft"),text="Who will run that check?";
+ await draft.fill(text);await p.keyboard.press("Tab");await p.waitForSelector("#emoji:focus");
+ await p.keyboard.press("Shift+Tab");await p.waitForSelector("#draft:focus");
  roster.splice(roster.findIndex(m=>m.id==="eng"),1);
  await p.clock.fastForward(5200);await p.waitForSelector("#former-note");
  assert.ok(await draft.evaluate(el=>el.readOnly));
- await p.clock.fastForward(5200);await question.waitFor({state:"hidden"});
- assert.equal(await draft.inputValue(),"");assert.deepEqual(posts,[]);
- assert.equal(await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName),"messages");
+ await p.clock.fastForward(5200);assert.ok(await p.isDisabled("#post"));
+ assert.equal(await p.inputValue("#draft:focus"),text);
+ await p.keyboard.press("Enter");
+ assert.equal(await draft.inputValue(),text);assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])test("Chat suggestion retired during deliberate reader scroll at "+width,async t=>{
+for(const width of [320,1180])test("Chat reader · a new message preserves a deliberate scroll at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width,wheel:true});
  const items=Array.from({length:28},(_,i)=>({id:i+1,member_id:"eng",body:"Fictional earlier note "+(i+1)+" "+("Read this earlier message. ".repeat(3)),created_at:now-50+i}));
- handlers.messages=member=>({member,items,...(items.length===28?{follow_up:"Who will run that check?"}:{})});
- await p.setViewportSize({width,height:420});await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
- const draft=p.locator("#draft"),question=p.locator("#follow-up"),log=p.locator("#messages");
- await draft.focus();await p.keyboard.press("Shift+Tab");
- assert.ok(await question.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ handlers.messages=member=>({member,items});
+ await p.setViewportSize({width,height:420});await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="28"]');
+ const draft=p.locator("#draft"),log=p.locator("#messages");
+ await p.locator("#emoji").focus();await p.keyboard.press("Shift+Tab");
+ assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
  const initial=await log.evaluate(el=>el.scrollTop),bounds=await log.boundingBox();assert.ok(initial>300);
  // Capture the complete trusted native gesture in this exact port. Two
  // animation frames can precede WebKit's final wheel scroll delta.
  await log.evaluate(el=>{
-   window.suggestionWheel=[];window.suggestionScroll=[];window.suggestionEnds=[];
-   const sample=e=>({trusted:e.isTrusted,top:el.scrollTop,wheels:suggestionWheel.length,at:e.timeStamp});
-   el.addEventListener("wheel",e=>{if(e.isTrusted)suggestionWheel.push({...sample(e),delta:e.deltaY});},{capture:true,passive:true});
-   el.addEventListener("scroll",e=>suggestionScroll.push(sample(e)),{passive:true});
-   el.addEventListener("scrollend",e=>suggestionEnds.push(sample(e)),{passive:true});
+   window.chatReaderWheel=[];window.chatReaderScroll=[];window.chatReaderEnds=[];
+   const sample=e=>({trusted:e.isTrusted,top:el.scrollTop,wheels:chatReaderWheel.length,at:e.timeStamp});
+   el.addEventListener("wheel",e=>{if(e.isTrusted)chatReaderWheel.push({...sample(e),delta:e.deltaY});},{capture:true,passive:true});
+   el.addEventListener("scroll",e=>chatReaderScroll.push(sample(e)),{passive:true});
+   el.addEventListener("scrollend",e=>chatReaderEnds.push(sample(e)),{passive:true});
  });
  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-300);
  await p.waitForFunction(expected=>{
-   const port=document.getElementById("messages"),end=suggestionEnds.at(-1),scroll=suggestionScroll.at(-1);
-   return suggestionWheel.length===1&&suggestionWheel[0].delta===-300&&end?.trusted&&end.wheels===1&&
+   const port=document.getElementById("messages"),end=chatReaderEnds.at(-1),scroll=chatReaderScroll.at(-1);
+   return chatReaderWheel.length===1&&chatReaderWheel[0].delta===-300&&end?.trusted&&end.wheels===1&&
      port.scrollTop===expected&&end.top===expected&&scroll?.trusted&&scroll.top===expected&&scroll.at<=end.at;
  },initial-300);
- assert.ok(await question.evaluate(el=>el===document.activeElement));
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));
  const before=await log.evaluate(el=>({top:el.scrollTop,outer:document.getElementById("chat").scrollTop}));
  assert.equal(before.top,initial-300);
- console.log("CHAT_SUGGESTION_WHEEL_SETTLED",JSON.stringify({width,initial,before,trace:await p.evaluate(()=>({wheel:suggestionWheel,scroll:suggestionScroll,end:suggestionEnds}))}));
+ console.log("CHAT_READER_WHEEL_SETTLED",JSON.stringify({width,initial,before,trace:await p.evaluate(()=>({wheel:chatReaderWheel,scroll:chatReaderScroll,end:chatReaderEnds}))}));
  items.push({id:29,member_id:"eng",body:"Another unrelated note.",created_at:now});
- await p.clock.fastForward(5200);await p.waitForSelector("#messages [data-message='29']");await question.waitFor({state:"hidden"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#messages [data-message='29']");
  const after=await log.evaluate(el=>({focus:document.activeElement.id||document.activeElement.tagName,top:el.scrollTop,outer:document.getElementById("chat").scrollTop}));
- console.log("CHAT_SUGGESTION_AFTER",JSON.stringify({width,before,after,trace:await p.evaluate(()=>({wheel:suggestionWheel,scroll:suggestionScroll,end:suggestionEnds}))}));
+ console.log("CHAT_READER_AFTER",JSON.stringify({width,before,after,trace:await p.evaluate(()=>({wheel:chatReaderWheel,scroll:chatReaderScroll,end:chatReaderEnds}))}));
  assert.equal(after.top,before.top,JSON.stringify({before,after}));
  assert.ok(Math.abs(after.outer-before.outer)<=1,JSON.stringify({before,after}));
  assert.equal(await draft.inputValue(),"");assert.deepEqual(posts,[]);

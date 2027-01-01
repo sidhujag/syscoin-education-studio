@@ -238,3 +238,29 @@ class MultipleSignedHelp(unittest.TestCase):
         self.assertNotIn("own_help_id",t.worker(t.bob))
         with self.assertRaises(ValueError): t.post(t.ada,dict(value,reply_to_help=changed["id"]))
         self.assertFalse(any(r.get("target")==t.key for r in t.dan.sync()["records"]))
+
+    def test_same_wording_different_signed_request_is_not_duplicate(self):
+        t,peers=self.setup(False)
+        events=[]
+        for n,peer in enumerate(peers):
+            t.act(t.ada,"offer",peer);t.act(peer,"accept")
+            events.append(peer.task(**t.request(peer,"update"),progress=self.progress(str(n)))["id"])
+        self.approve(t.ada,manager=True)
+        for event in events[:2]:
+            self.assertEqual(self.wake(t.ada,f"reply_{t.key}_help_{event}",title="Runner",
+                                      text="Use the same runner."),"ready")
+        related=[r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"]
+        self.assertEqual({r["reply_to_help"] for r in related},set(events[:2]))
+        self.assertEqual(len(related),2)
+        self.assertEqual(self.wake(t.ada,f"reply_{t.key}",title="Runner",text="Use the same runner."),"ready")
+        general=[r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"
+                 and "reply_to_help" not in r]
+        self.assertEqual(len(general),1)
+        self.assertEqual(self.wake(t.ada,f"reply_{t.key}",title="Runner",text="Use the same runner."),"ready")
+        self.assertEqual(len([r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"]),3)
+        self.assertEqual(self.wake(t.ada,f"reply_{t.key}_help_{events[2]}",title="Runner",
+                                  text="Use the same runner."),"ready")
+        related=[r for r in t.bob.sync()["records"] if r.get("target")==t.key and r["kind"]=="record"]
+        self.assertEqual(len(related),4)
+        self.assertEqual({r["reply_to_help"] for r in related if "reply_to_help" in r},set(events))
+        self.assertEqual(self.wake(t.ada),"waiting")

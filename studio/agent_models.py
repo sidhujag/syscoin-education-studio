@@ -185,6 +185,23 @@ def native_turn(text, call, functions, *, rejected=()):
     return NativeTurn(text,result,tuple(rejected))
 
 
+def _wire_schema(schema):
+    """Strict Responses objects name every field. Keep local validation sparse."""
+    if "anyOf" in schema:
+        return dict(schema,anyOf=[_wire_schema(branch) for branch in schema["anyOf"]])
+    if schema.get("type")=="array" and "items" in schema:
+        return dict(schema,items=_wire_schema(schema["items"]))
+    if schema.get("type")!="object":
+        return schema
+    fields={k:_wire_schema(v) for k,v in schema.get("properties",{}).items()}
+    return dict(schema,properties=fields,required=list(fields),additionalProperties=False)
+
+
+def strict_functions(functions):
+    return [dict(f,parameters=_wire_schema(f["parameters"])) if f.get("strict") else f
+            for f in functions]
+
+
 def _openai_native(output, functions):
     from .client_provider import commentary
     text=[];calls=[]
@@ -425,7 +442,7 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         if schema:
             payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
         if functions:
-            payload.update(tools=list(functions),tool_choice="auto",parallel_tool_calls=_parallel_functions(functions))
+            payload.update(tools=strict_functions(functions),tool_choice="auto",parallel_tool_calls=_parallel_functions(functions))
         raw = _json(payload).encode()
         if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
             raise model.StepError("Check the approved model settings.", unspent=True)

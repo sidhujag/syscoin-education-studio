@@ -75,18 +75,25 @@ class NativeTurn(TestCase):
             choice=agent_iterative.Choice({"studio:1":plan},{},{},0,0,"fixture",local_ids=("obs",) if local else ())
             functions=choice.native_contract()
             name,field=("studio_action","input") if local else ("work_tool","text")
-            schema=next(t["parameters"] for t in functions if t["name"]==name)["properties"][field]
+            schema=next(t["parameters"] for t in models.strict_functions(functions) if t["name"]==name)["properties"][field]
             shape=schema if local else schema["anyOf"][-1]
             self.assertEqual(set(shape["required"]),set(tool["inputSchema"]["properties"]))
             for values in ({},{"offset":0},{"reverse":False},{"offset":42,"reverse":True}):
-                supplied=dict(topic="Harbour",offset=None,reverse=None)|values
-                args=dict(choice="studio:1",**{field:supplied},**({} if local else {"next":"keep"}))
-                response=self.response("openai",name)
-                response["output"][-1]["arguments"]=json.dumps(args)
-                turn=self.invoke("openai",response,functions)
-                saved=choice.native_unpack(turn)[1]["studio_selection"]
-                self.assertEqual(saved,dict(topic="Harbour",**values))
-                self.assertEqual(studio.select(plan,saved)["arguments"],saved)
+                sparse=dict(topic="Harbour",**values)
+                for supplied in (sparse,dict(offset=None,reverse=None)|sparse):
+                    args=dict(choice="studio:1",**{field:supplied},**({} if local else {"next":"keep"}))
+                    for provider in ("openai","anthropic","llama"):
+                        response=self.response(provider,name)
+                        if provider=="openai":
+                            response["output"][-1]["arguments"]=json.dumps(args)
+                        elif provider=="anthropic":
+                            response["content"][-1]["input"]=args
+                        else:
+                            response["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]=json.dumps(args)
+                        turn=self.invoke(provider,response,functions)
+                        saved=choice.native_unpack(turn)[1]["studio_selection"]
+                        self.assertEqual(saved,sparse)
+                        self.assertEqual(studio.select(plan,saved)["arguments"],saved)
             for invalid in (dict(supplied,topic=None),dict(supplied,extra=None),dict(supplied,offset="42")):
                 with self.assertRaises(ValueError):
                     models.native_turn("",dict(name=name,id="bad",arguments=dict(args,**{field:invalid})),functions)

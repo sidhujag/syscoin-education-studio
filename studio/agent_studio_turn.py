@@ -420,7 +420,7 @@ def selection_schema(plan):
 
 
 def native_schema(plan):
-    """Expose optional operation inputs as nullable fields in a strict function."""
+    """Permit null as the omission marker without requiring it from sparse callers."""
     schema=selection_schema(plan)
     if not schema:
         return
@@ -430,7 +430,7 @@ def native_schema(plan):
         return schema
     omit=dict(type="null",description="Omit this optional input.")
     fields={k:v if k in required else dict(anyOf=[v,omit]) for k,v in properties.items()}
-    return dict(schema,properties=fields,required=sorted(fields))
+    return dict(schema,properties=fields)
 
 
 def native_selection(plan,value):

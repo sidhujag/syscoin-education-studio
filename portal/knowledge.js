@@ -634,9 +634,34 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A selection can run from the body into the example. Leave its native
     // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
-    const rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
+    let rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
     const start=same&&rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
-    if(start<0||!rows.every((row,i)=>parts[start+i]?.isEqualNode(row))){
+    const unchanged=rows=>start>=0&&rows.every((row,i)=>parts[start+i]?.isEqualNode(row));
+    let boundary;
+    // A native range can end just inside the following example while
+    // selecting only unchanged prose. Keep the exact copied passage if
+    // ending at the preceding block's outer edge preserves its whitespace.
+    if(!unchanged(rows)&&rows.length===2&&unchanged(rows.slice(0,1))&&
+       rows[0].matches(".kb-text")&&rows[1].matches(".kb-example")&&parts[start+1]?.matches(".kb-example")){
+      const selection=document.getSelection(),range=selection.getRangeAt(0);
+      if(rows[1].contains(range.endContainer)){
+        const contribution=range.cloneRange();
+        contribution.setStartBefore(rows[1]);
+        if(!contribution.toString()){
+          const {anchorNode,anchorOffset,focusNode,focusOffset}=selection,copied=selection.toString();
+          const backward=anchorNode===range.endContainer&&anchorOffset===range.endOffset;
+          const safe=range.cloneRange();safe.setEndAfter(rows[0]);
+          if(backward)selection.setBaseAndExtent(safe.endContainer,safe.endOffset,safe.startContainer,safe.startOffset);
+          else selection.setBaseAndExtent(safe.startContainer,safe.startOffset,safe.endContainer,safe.endOffset);
+          if(selection.toString()===copied){
+            boundary={selection,copied,backward,startNode:safe.startContainer,startOffset:safe.startOffset};
+            rows=rows.slice(0,1);
+          }
+          selection.setBaseAndExtent(anchorNode,anchorOffset,focusNode,focusOffset);
+        }
+      }
+    }
+    if(!unchanged(rows)){
       // Replacing nodes can move the old range onto the new text. Retire
       // only a selection still owned by the prose being replaced.
       if(rows.length)document.getSelection().removeAllRanges();
@@ -646,6 +671,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     for(const row of [...detail.children])if(!rows.includes(row))row.remove();
     detail.prepend(...parts.slice(0,start));
     detail.append(...parts.slice(start+rows.length));
+    if(boundary){
+      // Inserting surrounding blocks can move a live parent-offset
+      // endpoint. Reapply the verified empty edge on the new example,
+      // after all changes, and retain only the exact native copy string.
+      const {selection,copied,backward,startNode,startOffset}=boundary,end=parts[start+1];
+      if(backward)selection.setBaseAndExtent(end,0,startNode,startOffset);
+      else selection.setBaseAndExtent(startNode,startOffset,end,0);
+      if(selection.toString()!==copied)selection.removeAllRanges();
+    }
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   function identifyPending(){

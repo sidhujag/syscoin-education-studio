@@ -721,9 +721,6 @@ def _authoring_menu(row, methods, observed):
     if not kind:
         return {}
     plan = dict(authoring=kind, digest=digest(value))
-    if local:
-        # Creating a new private method does not authorize revising inventory.
-        return {"author":plan}
     return {"author":plan, **{k.replace("use:","revise:"):dict(plan,tool=v["tool"])
                             for k,v in methods.items() if k.startswith("use:") and v["source"]=="input"
                             and v["contract"]["input"]==kind and v["tool"]["id"] not in observed}}

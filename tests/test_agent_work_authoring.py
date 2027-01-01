@@ -69,7 +69,6 @@ class WorkAuthoring(TestCase):
         packet=json.loads(prompt)
         functions={m["name"]:m["parameters"] for m in kw["functions"]}
         choices=functions.get("work_tool",{}).get("properties",{}).get("choice",{}).get("enum",[])
-        self.assertFalse(any(x.startswith("revise:") for x in choices))
         self.assertNotIn("inert fixture",prompt)
         if not packet["observations"]:
             self.assertIn("author",choices)
@@ -80,6 +79,7 @@ class WorkAuthoring(TestCase):
             self.assertTrue(packet["observations"][0]["authored"])
             choice,=[k for k,v in packet["methods"].items() if v["name"]=="extract"]
             self.assertIn(choice,choices)
+            self.assertIn(choice.replace("use:", "revise:"),choices)
             text=""
         else:
             number=packet["observations"][-1]["value"]
@@ -122,7 +122,8 @@ class WorkAuthoring(TestCase):
         for goal in (self.assign(raw),self.reminder(raw)):
             row=self.row(goal)
             self.assertEqual(agent_studio_turn._typed(row),{})
-            self.assertEqual(set(loop._authoring_menu(row,method,set())),{"author"})
+            self.assertEqual(set(loop._authoring_menu(row,method,set())),{"author","revise:1"})
+            self.assertEqual(set(loop._authoring_menu(row,method,{"old"})),{"author"})
             with patch.object(agent_authoring,"find_spec",return_value=None):
                 self.assertEqual(loop._authoring_menu(row,method,set()),{})
         typed=self.row(self.a.goal("Read my input",args="build"))
@@ -145,13 +146,50 @@ class WorkAuthoring(TestCase):
             self.assertEqual("revise:1" in choices,revisions)
             self.assertEqual("revise" in tool["description"],revisions)
 
+        self.approve(7)
         self.model.side_effect=self.choose
-        self.assertEqual(self.a.run(goal=self.reminder("Build 735"),steps=3)["state"],"ready")
+        goal=self.reminder("Build 735")
+        self.assertEqual(self.a.run(goal=goal,steps=3)["state"],"ready")
+        check(True)
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"completed")
         check(False)
         self.model.side_effect=None
         self.model.return_value=agent_models.NativeTurn("Private answer."),(20,4)
         self.assertEqual(self.a.run(goal=self.a.goal("Read build",args="Build 271"))["state"],"completed")
         check(True)
+
+    def test_assignment_and_reminder_revise_the_selected_private_version(self):
+        first=self.a.author(dict(name="extract",purpose="Read a build number.",source="inert fixture",
+            contract=dict(input="string",output="integer"),
+            tests=[dict(input="Build 7",output=7),dict(input="Build 8",output=8)]),objective="Build")
+        self.assertTrue(first["ok"])
+        def revise(route,prompt,**kw):
+            turn,usage=self.choose(route,prompt,**kw)
+            packet=json.loads(prompt)
+            if not packet["observations"]:
+                key,=[k for k,v in packet["methods"].items() if v["name"]=="extract"]
+                action=key.replace("use:","revise:")
+                tool=next(f for f in kw["functions"] if f["name"]=="work_tool")
+                self.assertIn(action,tool["parameters"]["properties"]["choice"]["enum"])
+                turn.call["arguments"]["choice"]=action
+            return turn,usage
+        self.model.side_effect=revise
+        self.assign()
+        for _ in range(4):
+            self.assertEqual(self.advance()["state"],"ready")
+            self.worker.assert_not_called()
+        self.assertEqual(self.advance()["decision"],"posted")
+        goal=self.reminder("Build 735")
+        self.assertEqual(Agent(self.path).run(goal=goal)["text"],"The build number is 735.")
+        self.worker.return_value.task.assert_called_once()
+        with self.a.store() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT id,personal,shared FROM agent_tools")],
+                             [(first["id"],3,0)])
+            self.assertEqual([tuple(r) for r in db.execute("SELECT version,parent FROM agent_tool_versions ORDER BY version")],
+                             [(1,0),(2,1),(3,2)])
+            history=[json.loads(r[0]) for r in db.execute(
+                "SELECT result FROM agent_tool_runs WHERE phase='regression' ORDER BY version")]
+            self.assertEqual([(r["version"],r["passed"],r["total"]) for r in history],[(2,2,2),(3,4,4)])
 
     def test_input_limit_uses_actual_utf8_bytes(self):
         row=self.row(self.assign())

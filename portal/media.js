@@ -406,7 +406,7 @@ function chooseRecording(){
   // Native resume changes paused before its queued play event arrives.
   // Those earlier resumes do not cancel the new request.
   const players=document.querySelectorAll(".chat-file :is(audio,video)");
-  return recordingIntent=new WeakSet([...players].filter(player=>!player.paused));
+  return recordingIntent={started:performance.now(),playing:new WeakSet([...players].filter(player=>!player.paused))};
 }
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
@@ -624,12 +624,15 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           // Native controls can consume input internally. A later resume
           // still supersedes a pending start. Our own play() is not a resume.
           let initialPlay=false;
-          player.addEventListener("pause",()=>{
-            if(player.paused)recordingIntent?.delete(player);
+          player.addEventListener("pause",e=>{
+            // A rapid native resume can clear paused before this event arrives.
+            // Only a pause created after the request proves a new cycle.
+            const pending=recordingIntent;
+            if(pending&&(player.paused||e.timeStamp>pending.started))pending.playing.delete(player);
           });
           player.addEventListener("play",()=>{
             if(initialPlay){initialPlay=false;return;}
-            if(currentPlayer()&&!player.paused&&!recordingIntent?.has(player))recordingIntent=null;
+            if(currentPlayer()&&!player.paused&&!recordingIntent?.playing.has(player))recordingIntent=null;
           });
           const recording=readOnly?recordingName:attachment;
           player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");

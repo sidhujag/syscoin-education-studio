@@ -458,6 +458,36 @@ test("Shared "+type+" respects pending playback across "+action,async t=>{
   }finally{frame.release();main.reset();}
 });
 
+// Both native controls can run before the queued pause is delivered.
+// Preserve the creation order while delivering both notifications late.
+for(const type of ["audio","video"])for(const when of ["before","after","tied with"])
+test("Shared "+type+" handles a queued pause and resume "+when+" another request",async t=>{
+  const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t);
+  const clip=file("clip",type+"/webm"),message=item(78,{media:[clip]});
+  const main=mediaViewer(f.api,()=>{}),frame=main.render(message,clip);
+  f.get("messages").append(frame);
+  try{
+    f.read=()=>page([message]);await f.open();
+    await frame.querySelector(".preview").click();
+    const first=frame.querySelector(type);
+    first.dispatchEvent(new Event("play"));
+    const held=Promise.withResolvers();f.media=()=>held.promise;
+    t.mock.method(performance,"now",()=>100);
+    const pending=when==="after"?f.find(".preview").click():null;
+    first.pause();
+    const paused=new Event("pause");
+    Object.defineProperty(paused,"timeStamp",{value:when==="before"?90:when==="after"?110:100});
+    await first.play();
+    const opening=pending??f.find(".preview").click();
+    assert.equal(first.paused,false);
+    first.dispatchEvent(paused);
+    first.dispatchEvent(new Event("play"));
+    held.resolve({data:"YWJj"});await opening;
+    assert.equal(f.find(type).paused,when==="after");
+    assert.equal(first.paused,false);
+  }finally{frame.release();main.reset();}
+});
+
 test("Partial media can retry, and hiding the shelf leaves an ordinary chat image open",async t=>{
   const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t),pic=file("i");
   f.read=()=>page([item(9,{media:[pic]})]);await f.open();

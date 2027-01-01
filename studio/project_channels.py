@@ -232,7 +232,7 @@ def disclosed_bot(host,token,guard):
 
 @dataclass(frozen=True)
 class Mastodon:
-    """One approved self-hosted Mastodon project bot. No registration or discovery."""
+    """Transport for one approved Mastodon bot. No registration or discovery."""
     host: str
     uid: str
     handle: str
@@ -266,6 +266,7 @@ class Mastodon:
         return _https(self.host,path,_credential_guard(guard,self.credential,token),body,auth,allowed)
 
     def verify(self,guard,*,provision=False):
+        """Check a project account. Personal accounts use agent_social's own disclosure check."""
         guard()
         token=self.credential()
         uid,handle,note=disclosed_bot(self.host,token,_credential_guard(guard,self.credential,token))

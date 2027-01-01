@@ -194,6 +194,38 @@ class OfflineWorker(_Commands):
         helper.a.prefer(fixture.LLAMA)
         return helper, fixture
 
+    def test_paid_decisions_do_not_offer_or_submit_a_personal_draft(self):
+        from tests import provider_fixtures as http
+
+        helper, fixture = self.builder()
+        self.enterContext(patch.dict(os.environ, self.env, DECISION_MODEL="synthetic-worker-grant"))
+
+        def turn(tools):
+            helper.grant(route=fixture.OPENAI, key_env="DECISION_MODEL", payer="fixture-paid",
+                         budget_micros=100000, input_rate=10, output_rate=5, efforts=["low"], tools=tools)
+            helper.a.prefer(fixture.OPENAI, effort="low")
+            goal = helper.a.goal("Prepare a public release note.", text=fixture.LOG)
+            helper.remote.getresponse.return_value = http.reply(http.response("The build failed."))
+            self.assertEqual(self.invoke("builder", "--decide"), {"states": ["completed"]})
+            self.assertGreater(helper.a.run(goal=goal)["receipt"]["estimate_micros"], 0)
+            return json.loads(helper.remote.request.call_args.kwargs["body"])["tools"]
+
+        ordinary = turn([])
+        self.assertEqual(turn(["select_action"]), ordinary)
+        with helper.a.store() as db:
+            self.assertFalse(agent_store.has_table(db, "personal_profile"))
+
+        # Even an authorized file feed and a ready draft are not an offer.
+        from studio.agent_social import Personal
+        personal = Personal(helper.a)
+        personal.create_folder(operator_directory(self), "BuilderNotes", confirmed=True)
+        personal.allow(["post"], personal.now()+300, confirmed=True)
+        draft = personal.draft("The build failed.")
+        self.assertEqual(turn(["select_action"]), ordinary)
+        self.assertEqual(helper.remote.request.call_count, 3)
+        self.assertEqual(personal.status(draft)["state"], "draft")
+        self.assertEqual(personal.submit(draft)["state"], "accepted")
+
     def test_timed_out_decision_never_retries_or_blocks_a_sibling(self):
         helper, _ = self.builder()
         helper.a.goal("What failed?", text=PRIVATE)

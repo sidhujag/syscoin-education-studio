@@ -531,7 +531,9 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     terms = dialogue._key(store.clean(query, 200, "search", optional=True)).split()
     person = store.clean(person, 100, "person", optional=True)
     group = store.clean(group, 72, "group", optional=True)
-    names = _names(db)
+    # An exact owner ID selects only this actor's owner conversation. Keep
+    # the full directory for every ambiguous display-name or group selector.
+    names = _names(db, actor=actor, ids=[]) if person=="owner" and not group else _names(db)
     room = _room(db, actor, group, wire=wire) if group else ""
     if person and room:
         # Participant names are meaningful within this channel, never as

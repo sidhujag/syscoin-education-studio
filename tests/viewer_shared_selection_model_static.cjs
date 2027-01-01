@@ -3,7 +3,9 @@
 const {test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const app=fs.readFileSync(path.join(__dirname,"../portal/app.js"),"utf8");
 const i=app.indexOf("function viewerSharedReadingGuard("),j=app.indexOf("// The public viewer rows",i);
-const source=i<0?"function viewerSharedReadingGuard(){}":app.slice(i,j);
+const sharedStart=app.indexOf("function readingPassageGuard("),sharedEnd=app.indexOf("function drawBriefing(",sharedStart);
+const source=(i<0?"function viewerSharedReadingGuard(){}":app.slice(i,j))+
+ (sharedStart<0?"":app.slice(sharedStart,sharedEnd));
 function fixture(backward,single=false){
  const text=data=>({data,get length(){return this.data.length}}),row=data=>{const n=text(data);return {n,contains:x=>x===n};};
  const a=row("First"),b=row("Middle"),c=row("Last"),other=row("Other"),outside=text("Outside"),body={},list={children:[a,b,c,other],contains(n){return n===this||this.children.some(row=>row===n||row.contains(n));}};

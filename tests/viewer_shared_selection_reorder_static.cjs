@@ -5,7 +5,8 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {test,before,after}=require("node:test"),{chromium}=require("playwright-core");
 const read=n=>fs.readFileSync(path.resolve(__dirname,"../portal",n),"utf8"),app=read("app.js"),html=read("index.html"),css=read("style.css")+"\n"+read("portraits.css");
 const take=(s,x,y)=>{const a=s.indexOf(x),b=s.indexOf(y,a+x.length);assert.ok(a>=0&&b>a,x);return s.slice(a,b)};
-const rowsCode=take(app,"function sharedRowMember(key,p){","function sharedRows(");
+const rowsCode=take(app,"function sharedRowMember(key,p){","function sharedRows(")+
+ (app.includes("function readingPassageGuard(")?take(app,"function readingPassageGuard(","function drawBriefing("):"");
 const focusHelpers=take(app,"function sharedViewerVisible(","function sharingLauncher(")+take(app,"function sharedReaderFocus(","function renderWorkingCount(");
 const contact=take(app,"const rosterContact=","const coordinatorId=");
 const elapsed=take(app,"function elapsed(t){","function avatar(p){");
@@ -43,7 +44,7 @@ for(const [width,height,scale,dir,forcedColors] of [[320,760,1,"ltr","active"],[
    const events=activity.map(e=>["event:"+e.id,roster.get(e.member_id),labels[e.kind],e.at]);
    const jobs=()=>[...projects.map(j=>["project",j]),...cases.map(j=>["case",j])].sort((a,b)=>b[1].updated_at-a[1].updated_at).map(([kind,j])=>[kind+":"+j.id,roster.get(j.lead_id),j.title+" · "+j.status.replaceAll("_"," "),j.updated_at]);
    function draw(){viewerSharedRows("timeline",events,"Shared updates will appear here as the team works.");viewerSharedRows("jobs",jobs(),"No shared projects or cases yet.");}
-   draw();return {tick(){state.now+=2;draw();},reorder(mode){const anchor=sharedReaderFocus(null);if(mode==="changed status caption")cases[0].status="checked";else if(mode!=="equal projection")cases[0].updated_at=state.now-1;const repairs=[];const changed=viewerSharedRows("jobs",jobs(),"No shared projects or cases yet.",repairs);if(anchor&&changed)restoreSharedReaderFocus(anchor);repairs.forEach(repair=>repair());return {anchor:!!anchor,reveal:anchor?.reveal,changed};},expected(){return [...events,...jobs()].map(([key,p,title,at])=>({key,title,member:sharedRowMember(key,p),age:elapsed(at),button:!!p}));}};
+   draw();return {tick(){state.now+=2;draw();},reorder(mode){const anchor=sharedReaderFocus(null);if(mode==="changed status caption")cases[0].status="checked";else if(mode!=="equal projection")cases[0].updated_at=state.now-1;const sharedSettle=typeof settleSharedReading==="function",repairs=sharedSettle?new Map():[];const changed=viewerSharedRows("jobs",jobs(),"No shared projects or cases yet.",repairs);if(sharedSettle)settleSharedReading(repairs);if(anchor&&changed)restoreSharedReaderFocus(anchor);repairs.forEach(repair=>repair?.());return {anchor:!!anchor,reveal:anchor?.reveal,changed};},expected(){return [...events,...jobs()].map(([key,p,title,at])=>({key,title,member:sharedRowMember(key,p),age:elapsed(at),button:!!p}));}};
   `)(ui,portrait,members,activity,projects,cases,now,forbidden);
   window.controller=controller;const outside=document.createElement("p");outside.id="outside-reading";outside.textContent="Separate fictional reading passage";document.body.append(outside);const detail=document.createElement("dialog");detail.id="detail";document.body.append(detail);window.saved=[...document.querySelectorAll("[data-shared-row]")].map(e=>({row:e,age:e.lastElementChild.firstChild}));
   const all=[...document.querySelectorAll("#workspace,#workspace *")].filter(e=>e instanceof HTMLElement),sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)all.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));

@@ -814,3 +814,47 @@ class Live(TestCase):
             self.assertEqual(call["state"],"unknown")
             self.assertEqual((run["state"],run["cost"],run["dispatches"]),("unknown",None,1))
         self.assertEqual(len([c for c in self.commands if c["type"]=="session.start"]),1)
+
+    
+class RelativeReminderWire(Live):
+    def test_actual_native_provider_relative_schema_and_local_result(self):
+        from tests.test_agent_live import Live as Placements
+        from studio import agent_inference,agent_reminders
+        worker=setup_fixture(self,Placements())
+        actor=worker.agent
+        route="llama:private-reminder-clock"
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route=route,private=True,payer="own",calls=12)
+        actor.continuation(dict(route=route,effort="low",steps=3,budget_micros=0))
+        with actor.store() as db:
+            tools=agent_reminders.contract(db,actor.actor,worker.now)
+        self.grant.reminder_tools=lambda:tools
+        calls=[]
+        def local(name,call,arguments):
+            calls.append((name,call,json.loads(arguments)))
+            return {"result":{"id":"private-reminder","at":worker.now+420}}
+        self.grant.live_tool=local
+        original=self.send
+        async def send(command):
+            await original(command)
+            if json.loads(command)["type"]=="response.create":
+                self.ws.put_nowait(self.terminal)
+        self.send=send
+        async def emit(data):
+            await self.studio(data)
+            if data["type"]=="session.started":
+                definition=next(t for t in self.commands[0]["session"]["delegation"]["responses"]["tools"]
+                                if t["name"]=="schedule_reminder")
+                self.assertEqual(set(definition["parameters"]["required"]),{"at","after_seconds","reason"})
+                self.assertEqual(definition["parameters"]["properties"]["at"]["anyOf"],
+                                 [dict(type="integer"),dict(type="null")])
+                self.assertEqual(definition["parameters"]["properties"]["after_seconds"]["anyOf"],
+                                 [dict(type="integer"),dict(type="null")])
+                self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name="schedule_reminder",call_id="relative",
+                              arguments=json.dumps(dict(at=None,after_seconds=300,reason="Private follow-up"))))))
+        self.exercise(self.packet(True),emit=emit)
+        self.assertEqual(calls,[("schedule_reminder","relative",dict(at=None,after_seconds=300,reason="Private follow-up"))])
+        self.assertEqual(json.loads(next(p["item"]["output"] for p in self.commands if p["type"]=="response.item.create")),
+                         {"id":"private-reminder","at":worker.now+420})
+        self.assertNotIn("Private follow-up",str(self.out))

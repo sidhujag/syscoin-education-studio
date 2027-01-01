@@ -3257,3 +3257,42 @@ for(const [width,n,m] of [[320,6,2],[1180,9,1]])test("Find references whose diff
  assert.deepEqual(observed.map(x=>JSON.parse(x.exact)),refs.map(r=>[r.kind,r.id]));
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
 });
+
+for(const width of [320,1180])test("Find equal references retain exact identity through a mismatched read and reordered return "+width,async t=>{
+ const {panel,directory,find,state,calls,button}=await mount(t,width,760);
+ const sample=state.rows.find(r=>r.kind==="method");
+ const refs=[87,88].map((n,i)=>({...sample,id:"method:"+n,reference:"method:"+n,status:"proven",
+   title:"Release verification",description:"Compare release files.",checks:3,uses:i+1}));
+ state.rows.splice(0,state.rows.length,...refs);
+ const [first,second]=refs,marker="Reference "+second.id;
+ state.knowledgeDetails={[second.id]:{key:first.id,body:"Mismatched response"}};
+ await directory();await panel.getByLabel("Filter results").selectOption("knowledge");await find();
+ const rows=panel.locator(".ap-row");await rows.nth(1).waitFor();
+ const counts=rows.locator(".ap-copy small:last-of-type");
+ const clipped=await counts.evaluateAll(els=>els.map(e=>{
+   // Constrain just the usage preview to exercise its real line clamp.
+   Object.assign(e.style,{fontSize:"24px",maxInlineSize:"5em"});
+   const digit=e.textContent.lastIndexOf(" used")-1,r=new Range();
+   r.setStart(e.firstChild,digit);r.setEnd(e.firstChild,digit+1);
+   return e.scrollHeight>e.clientHeight+1&&r.getBoundingClientRect().top>=e.getBoundingClientRect().bottom;
+ }));
+ assert.deepEqual(clipped,[true,true]);
+ assert.deepEqual(await rows.locator(".ap-find-reference").allTextContents(),refs.map(r=>"Reference "+r.id));
+ const selection=rows.nth(1);
+ assert.ok((await selection.ariaSnapshot()).split("\n")[0].includes(marker));
+ await selection.press("Enter");
+ const retry=button("Try again");await retry.waitFor();
+ assert.equal(await panel.locator(".ap-match-reference,.ap-reading").count(),0);
+ assert.doesNotMatch(await panel.innerText(),/Mismatched response/);
+ state.knowledgeDetails[second.id]={body:"Current verified source."};
+ await retry.press("Enter");
+ const reader=panel.getByRole("region",{name:second.title+" · "+marker,exact:true});
+ await reader.getByText("Current verified source.",{exact:true}).waitFor();
+ assert.equal(await reader.locator(".ap-match-reference").innerText(),marker);
+ state.rows.reverse();
+ await button("Back").press("Enter");await rows.nth(1).waitFor();
+ assert.equal(await rows.first().getAttribute("data-return-key"),JSON.stringify([second.kind,second.id]));
+ assert.ok(await rows.first().evaluate(e=>e===document.activeElement));
+ assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),[second.id,second.id]);
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});

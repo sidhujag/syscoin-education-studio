@@ -2053,10 +2053,10 @@ export function createApps(host){
     const referenceLabels=new WeakMap();
     function distinguishReferences(out){
       const rows=[...out.children].filter(el=>referenceLabels.has(el)).map(el=>({el,...referenceLabels.get(el)}));
-      // A reference title and source context identify the chooser.
-      // The summary is a preview, so neither its hidden tail nor viewport
-      // measurements can decide whether an exact reference marker appears.
-      const context=row=>[row.parts[0],row.parts[1],...row.parts.slice(3)];
+      // The source label and title wrap in full. Summary and usage lines
+      // are previews that can both be clipped, so compare the unclipped
+      // caption and the full accessible name independently.
+      const context=row=>row.parts.slice(0,2);
       const marks=identitySuffixes(rows,row=>context(row).join(" "),row=>"Reference "+row.id,{
         labels:(row,mark)=>[[...context(row),mark].filter(Boolean).join(" "),
           [...row.parts,mark].filter(Boolean).join(" ")]
@@ -2432,7 +2432,7 @@ export function createApps(host){
         placeFormActions();
         for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
       }
-      body.role="region";body.ariaLabel=item.title;
+      body.role="region";body.ariaLabel=line(item.title,v.referenceIdentity);
       fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
     }

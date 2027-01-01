@@ -986,9 +986,10 @@ class UnifiedExperience(TestCase):
             query=own_voice+" "+own_meet
             terms=agent_recall._terms(query)
             cards=agent_memory._matched_sources(db,query,terms,set(),terms,{},2)
+            # Equal matches are newest first. The meeting draft followed the private call.
             self.assertEqual([c["view"]["source_id"] for c in cards],
-                             [by_text[own_voice]["id"],by_text[own_meet]["id"]])
-            card,other=cards
+                             [by_text[own_meet]["id"],by_text[own_voice]["id"]])
+            other,card=cards
             self.assertFalse(card["view"]["pending"])
             view=other["view"]
             self.assertEqual((view["source_kind"],view["audience"],view["direction"],view["who"],

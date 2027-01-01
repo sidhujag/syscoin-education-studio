@@ -35,8 +35,10 @@ def _epoch(db):
     return row["epoch"]
 
 
-_OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
-                      "coalesce(json_extract(payload,'$.observed'),json_extract(payload,'$.at'))","id")
+# A bounded read must select the same prefix as its caller's full ordering.
+_MAIL_TIME = "json_extract(payload,'$.at')"
+_PENDING_ORDER = (_MAIL_TIME,f"coalesce(json_extract(payload,'$.observed'),{_MAIL_TIME})","id")
+_RECENT_ORDER = (_MAIL_TIME,"position")
 
 
 def _install(db):
@@ -59,10 +61,10 @@ def _install(db):
         position INTEGER NOT NULL DEFAULT 0, UNIQUE(mailbox,source))""")
     db.execute(store.order_trigger("personal_mail_observations"))
     db.execute(f"""CREATE INDEX personal_mail_observations_recent
-        ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
+        ON personal_mail_observations(mailbox,generation,{",".join(_RECENT_ORDER)})
         WHERE payload IS NOT NULL""")
     db.execute(f"""CREATE INDEX personal_mail_observations_pending
-        ON personal_mail_observations(mailbox,generation,pending,{",".join(_OBSERVATION_ORDER)})
+        ON personal_mail_observations(mailbox,generation,pending,{",".join(_PENDING_ORDER)})
         WHERE payload IS NOT NULL AND pending=1""")
     db.execute("""CREATE TABLE personal_mail_replies(
         operation TEXT PRIMARY KEY, goal TEXT NOT NULL, decision TEXT NOT NULL,
@@ -176,10 +178,10 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
         return db.execute("SELECT count(*) FROM personal_mail_observations WHERE "+where,args).fetchone()[0]
     if recent is not None and all_rows and not pending and event is None:
         # Exact source-local chronological rank, before Python projection.
-        order=" ORDER BY "+" DESC,".join(_OBSERVATION_ORDER)+" DESC LIMIT ?"
+        order=" ORDER BY "+" DESC,".join(_RECENT_ORDER)+" DESC LIMIT ?"
         args.append(recent)
     elif chronological:
-        order=" ORDER BY "+",".join(_OBSERVATION_ORDER)
+        order=" ORDER BY "+",".join(_PENDING_ORDER)
     else:
         order=" ORDER BY id"+("" if all_rows else " LIMIT 257")
     rows=db.execute("SELECT id,payload,pending,position FROM personal_mail_observations WHERE "+where+order,args)

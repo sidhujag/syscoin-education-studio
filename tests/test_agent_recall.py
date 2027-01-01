@@ -687,7 +687,7 @@ class Recall(TestCase):
             # original authored lesson may still justify other goals globally.
             sample=dict(db.execute("SELECT * FROM goals WHERE id=?",(reused,)).fetchone())
             fields=list(sample)
-            checkpoints=[tuple(r)[1:] for r in db.execute("SELECT * FROM checkpoints WHERE goal=? ORDER BY step",(reused,))]
+            checkpoints=list(db.execute("SELECT step,phase,value,receipt,recorded FROM checkpoints WHERE goal=? ORDER BY step",(reused,)))
             keys=[f"practice-archive-{i}" for i in range(12000)]
             db.executemany(f"INSERT INTO goals({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
                            (tuple(key if field=="id" else sample[field] for field in fields) for key in keys))

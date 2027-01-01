@@ -354,15 +354,15 @@ def _chronological(item):
     return (item["body"]["at"],item["observed"],0,item["source"],order,item["id"])
 
 
-def _source_items(db,agent,binding,source,**options):
-    for key,original,observed,is_pending,position in _source_rows(db,agent,binding,source,**options):
+def _source_items(db,agent,binding,source,*,pending,**options):
+    for key,original,observed,is_pending,position in _source_rows(db,agent,binding,source,pending=pending,**options):
         actual=source
         if source==_STUDIO_PENDING:
             coordination=original.get("coordination")
             actual=("studio_callbacks" if isinstance(coordination,dict)
                     and coordination.get("type")=="card.response" else "studio_chat")
         item=_local_item(_item(actual,binding,key,original,observed),is_pending)
-        if options.get("pending") is not True:
+        if pending is not True:
             item["position"]=position
         yield item
 
@@ -405,7 +405,7 @@ def _pending_items(db,agent,config):
     from heapq import merge
     # The signed sources partition the same rows. Their independent ordered
     # seeks are already disjoint, and the merge supplies the original tie.
-    streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config,combine=False))
+    streams=(_source_items(db,agent,binding,source,pending=True) for source,binding in _pending_sources(db,agent,config,combine=False))
     return (_attention_view(item) for item in merge(*streams,key=_chronological))
 
 

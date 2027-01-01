@@ -92,7 +92,9 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         start INTEGER NOT NULL, end INTEGER NOT NULL, observed INTEGER NOT NULL, body TEXT NOT NULL,
         position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(ticket,event))""")
     db.execute(order_trigger("agent_private_captions",condition="WHEN NEW.position=0"))
-    db.execute("CREATE INDEX IF NOT EXISTS agent_caption_scope_time ON agent_private_captions(scope,observed,position)")
+    # Pending intake breaks time ties by native row ID. Recall uses admission order.
+    db.execute("CREATE INDEX IF NOT EXISTS agent_caption_scope_time ON agent_private_captions(scope,observed)")
+    db.execute("CREATE INDEX IF NOT EXISTS agent_caption_recent ON agent_private_captions(scope,observed,position)")
     if observed_times is not None and (not admitted or len(observed_times)!=len(events)):
         raise ValueError("Check the original local capture times.")
     for event,observed in zip(events,observed_times if observed_times is not None else [now]*len(events)):
@@ -243,15 +245,19 @@ def _select(db,agent,channel,*,pending_only=False,key=None,recent=None,retained_
     if key is not None:
         conditions+=" AND o.rowid=?"
         args.append(key)
-    where=(" FROM agent_private_captions o JOIN agent_live_calls c ON c.ticket=o.ticket"+join+
+    # Drive ordered streams from the captions even after ANALYZE sees very few calls.
+    ordered=recent or pending_only and all_pending and not (count_only or exists_only)
+    link="CROSS JOIN" if ordered else "JOIN"
+    where=(f" FROM agent_private_captions o {link} agent_live_calls c ON c.ticket=o.ticket"+join+
         " WHERE c.channel=? AND o.scope=? AND o.body!='' AND c.session IS NOT NULL AND c.session!=''"+
         conditions+_receipt_filter(db))
     if exists_only:
         return bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
     if count_only:
         return db.execute("SELECT count(*)"+where,args).fetchone()[0]
+    tie="o.rowid" if pending_only else "o.position"
     return db.execute("""SELECT o.rowid AS id,o.*,c.channel,c.binding,c.session,"""+fields+where+
-            (" ORDER BY o.observed DESC,o.position DESC LIMIT ?" if recent else
+            (f" ORDER BY o.observed DESC,{tie} DESC LIMIT ?" if recent else
              " ORDER BY o.observed,o.rowid" if pending_only and all_pending else
              " ORDER BY o.rowid"+(" LIMIT 257" if pending_only and key is None else "")),
             (*args,recent) if recent else args)

@@ -533,9 +533,11 @@ function field(schema,required,native,textBytes=0){
     input.type="text";input.inputMode="numeric";
   }
   if(schema.default!=null)input.value=wide?schema.default.rawJSON:String(schema.default);
-  // The signed card schema requires the key, not nonempty text. Preserve an
-  // allowed empty required string, while leaving a blank optional input out.
-  const allowsEmpty=Boolean(textBytes&&required&&kind==="string"&&(schema.minLength??0)===0);
+  // A required string needs the key, not necessarily nonempty text. Preserve
+  // an allowed empty value in ordinary schemas and signed cards; blank
+  // optional inputs are still omitted. Studio native operations keep their
+  // own required-input contract.
+  const allowsEmpty=Boolean((textBytes||!native)&&required&&kind==="string"&&(schema.minLength??0)===0);
   const value=()=>input.value===""?(allowsEmpty?"":undefined):kind==="string"?input.value:
     wide?(/^-?(?:0|[1-9]\d*)$/.test(input.value)?JSON.rawJSON(input.value):NaN):input.valueAsNumber;
   input.addEventListener("input",()=>{

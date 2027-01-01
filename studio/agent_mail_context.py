@@ -525,7 +525,11 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
             if "shared_file" in selector:
                 from . import agent_shared_files
                 selected=selector["shared_file"]
-                imported=agent_shared_files.imported_local(db,agent,selected["event"],selected["slot"],selected["sha256"],operation=request)
+                # Include the current decision before its receipt becomes the
+                # next marker. Never consult other conversations or goals.
+                active=_answer_request(db,agent.actor,key,check)[0]
+                imported=agent_shared_files.imported_local(db,agent,selected["event"],selected["slot"],
+                    selected["sha256"],operation=request,edits=(active,*requests[:-1]))
                 if digest(imported)!=pin:
                     raise ValueError("Review the changed local file.")
                 references=False

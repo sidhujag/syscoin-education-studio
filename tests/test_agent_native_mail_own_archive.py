@@ -630,7 +630,7 @@ class OwnArchive(TestCase):
             return result
         run=agent_resource_turn._run
         def report(*args,**kw):
-            if boundary=="report" and args[5].startswith("mail-result-"):
+            if boundary=="report" and isinstance(args[6],agent_resource_turn._Report):
                 retire()
             return run(*args,**kw)
         f.model.side_effect=model

@@ -7,6 +7,10 @@ An adapter can stop at *any* such boundary, including before invoking a tool.
 from dataclasses import dataclass
 
 
+# A worker yields at this boundary without renewing the goal or its funding.
+POLL_STEPS = 16
+
+
 @dataclass(frozen=True, slots=True)
 class Step:
     key: str | int

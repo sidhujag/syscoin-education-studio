@@ -134,6 +134,68 @@ class ResourceReports(_Fixture):
 
 
 class StaleReceipts(_Fixture):
+    def _edited_result(self,kind,state,expected,*,interrupted=False):
+        from studio import agent_messages
+        f=self.f
+        f.agent.goal("First private task.")
+        f.begin_tool("resources")
+        service=kind=="service"
+        target=dict(grant_id=5,revision=2,target="lab") if service else dict(host="lab")
+        offer=agent_shared._offer("calibrate","Calibration",dict(kind=kind,grant="b"*64,**target))
+        self.enterContext(patch.object(agent_shared,"_catalog",return_value=[offer]))
+        self.choose({})
+        calls=[]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]!="resource":
+                return f.send(packet)
+            data=req["data"]
+            if data["action"]=="preview":
+                item=dict(digest=agent_store.digest(data))
+            else:
+                calls.append((data["action"],data["operation"]))
+                if len(calls)==1:
+                    if interrupted:
+                        raise Interrupted()
+                    raise TimeoutError()
+                self.assertEqual(len(calls),2,"A terminal result needs no second read")
+                item=dict(id=7,state=state)
+                if state=="succeeded":
+                    item["response"]=dict(body=f.provider_body)
+                Agent(f.agent.path).memory(profile="Keep replies brief.")
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=item))
+        class Interrupted(BaseException):
+            pass
+        submit,read=("request","result") if service else ("host_request","host_result")
+        if interrupted:
+            with self.assertRaises(Interrupted):
+                self.wake(send)
+        else:
+            self.assertEqual(self.wake(send),"waiting")
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual([a for a,_ in calls],[submit,submit if interrupted else read])
+        self.assertEqual(len({op for _,op in calls}),1)
+        page=agent_messages.poll(Agent(f.agent.path),send,operator=True)
+        notice,=page["unfinished_replies"]
+        self.assertEqual(notice["event"],f.msg["id"])
+        self.assertIn(expected,notice["reason"])
+        self.assertNotIn(f.provider_body,str(page))
+        self.assertNotIn("unfinished_replies",page["result"])
+        self.assertEqual((f.model.call_count,f.delivered),(2,[]))
+
+    def test_profile_edit_during_host_failure_keeps_the_first_result(self):
+        self._edited_result("host","failed","failed")
+
+    def test_profile_edit_during_service_success_keeps_the_first_result(self):
+        self._edited_result("service","succeeded","succeeded")
+
+    def test_profile_edit_during_retry_keeps_original_service_result(self):
+        self._edited_result("service","failed","failed",interrupted=True)
+
+    def test_profile_edit_during_withheld_host_result_keeps_only_its_disposition(self):
+        self._edited_result("host","withheld","succeeded")
+
     def test_lost_host_result_releases_slot_without_sending_stale_answer(self):
         from studio import agent_messages
         f=self.f

@@ -359,9 +359,13 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
         job = item.get("id")
         with agent.store(write=True) as db:
             if not current(db):
-                # Preserve only the signed job ID. A later receipt must still match it.
+                # Pin the job before handing a terminal receipt to the original
+                # mail turn. Keep the response body out of a retired draft.
                 if (kind in ("host","service") and receipt_current and receipt_current(db)
                         and pin_job(db,operation,job)):
+                    state=item.get("state")
+                    if state in ("succeeded","failed","withheld") or (kind=="service" and state=="held"):
+                        return dict(state="stale",receipt=dict(operation=operation,kind=kind,id=job,state=state))
                     return dict(state="waiting",receipt_only=bool(collecting))
                 return dict(state="held")
             if kind in ("host","service","cpu") and not pin_job(db,operation,job):

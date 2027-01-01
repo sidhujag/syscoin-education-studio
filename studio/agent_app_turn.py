@@ -255,6 +255,11 @@ class Turn:
             try:
                 result = self.client.call(app, tool, args, request_id=request)
             except OSError:
+                # The fallback read would be refused locally if the draft expired
+                # during dispatch. Leave the claim for the next authorized poll.
+                with self.agent.store() as db:
+                    if not self.current(db):
+                        return dict(state="waiting"), None
                 fresh = False
         if not fresh:
             try:
@@ -267,6 +272,14 @@ class Turn:
                 return dict(state="waiting",receipt_only=True), None
             except ValueError:
                 result = dict(state="unknown")
+        if not isinstance(result, dict):
+            raise ValueError("Review the selected operation receipt.")
+        # The draft can expire during the signed exchange. Keep the original
+        # claim open until mail checks its disposition, without saving a reply.
+        with self.agent.store() as db:
+            if not self.current(db):
+                keys = ("request_id", "app", "revision", "tool", "version", "state")
+                return dict(state="stale", receipt={k: result.get(k) for k in keys}), None
         if result.get("state") != "succeeded":
             return self._finish(request, "failed" if result.get("state") == "failed" else "unknown"), None
         if (result["request_id"], result["app"], result["revision"], result["tool"], result["version"]) != (

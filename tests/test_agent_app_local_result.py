@@ -211,6 +211,75 @@ class AppLocalResult(TestCase):
         self.assertEqual((first,second),("waiting","held"))
         self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])
 
+    def _edit_during_receipt(self, state):
+        agent = self.f.agent
+        agent.goal("First private task.")
+        for _ in range(3):
+            self.assertEqual(self.wake(), "ready")
+
+        def lost(packet):
+            reply = self.send(packet)
+            if packet["action"] == "apps" and packet["data"]["action"] in ("call", "receipt"):
+                raise TimeoutError()
+            return reply
+
+        def edited(packet):
+            reply = self.send(packet)
+            if packet["action"] != "apps" or packet["data"]["action"] != "receipt":
+                return reply
+            Agent(agent.path).memory(profile="Keep replies brief.")
+            if state == "succeeded":
+                return reply
+            signed = wire._verify(wire._public(self.f.signer), b"reply", reply)
+            item = signed["result"]["item"]
+            signed["result"]["item"] = dict({key: item[key] for key in
+                ("app", "revision", "tool", "version", "request_id", "updated")}, state=state)
+            return wire._signed(self.f.signer, b"reply", signed)
+
+        with self.assertRaises(TimeoutError):
+            mail.idle(Agent(agent.path), lost, mail_tools=True, apps=True)
+        mail.idle(Agent(agent.path), edited, mail_tools=True, apps=True)
+        if state == "unconfirmed":
+            self.assertEqual(self.wake(), "held")
+        self.assertEqual(mail.idle(Agent(agent.path), self.send, mail_tools=True, apps=True,
+                                   distinguish_wait=True), "inactive")
+        warning, = mail.poll(Agent(agent.path), self.send, operator=True)["unfinished_replies"]
+        self.assertEqual(warning["event"], self.f.msg["id"])
+        self.assertIn("failed" if state == "failed" else "succeeded", warning["reason"])
+        self.assertNotIn(self.f.provider_body, str(warning))
+        self.assertEqual(self.actions.count("receipt"), 3 if state == "unconfirmed" else 2)
+        self.assertEqual((len(self.f.app_calls), self.f.model.call_count, self.f.delivered), (1, 3, []))
+
+    def test_profile_changed_while_reading_success(self):
+        self._edit_during_receipt("succeeded")
+
+    def test_profile_changed_while_reading_failure(self):
+        self._edit_during_receipt("failed")
+
+    def test_profile_changed_while_reading_unconfirmed(self):
+        self._edit_during_receipt("unconfirmed")
+
+    def test_profile_changed_during_lost_call_acknowledgement(self):
+        agent = self.f.agent
+        agent.goal("First private task.")
+        for _ in range(3):
+            self.assertEqual(self.wake(), "ready")
+
+        def lost(packet):
+            reply = self.send(packet)
+            if packet["action"] == "apps" and packet["data"]["action"] == "call":
+                Agent(agent.path).memory(profile="Keep replies brief.")
+                raise TimeoutError()
+            return reply
+
+        self.assertEqual(mail.idle(Agent(agent.path), lost, mail_tools=True, apps=True), "waiting")
+        self.assertNotIn("receipt", self.actions)
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(self.actions[-2:], ["call", "receipt"])
+        warning, = mail.poll(Agent(agent.path), self.send, operator=True)["unfinished_replies"]
+        self.assertIn("succeeded", warning["reason"])
+        self.assertEqual((len(self.f.app_calls), self.f.model.call_count, self.f.delivered), (1, 3, []))
+
     def test_timed_out_receipt_waits_without_resubmitting_the_app(self):
         self.pause("report")
         def offline(packet):

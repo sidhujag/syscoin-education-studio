@@ -561,25 +561,30 @@ def _claim(db,actor,key,request,proposal):
                 return operation,kind,binding,row["job"]
 
 
-def _collect(agent,transport,msg,claim,authorized):
+def _collect(agent,transport,msg,claim,authorized,*,received=None):
     """Read the original signed disposition only. Never pass a stale draft or result to the model."""
     from . import agent_apps,agent_resources
     operation,kind,plan,prior=claim
+    item=received
     if kind=="app":
-        if prior>agent_local.now():
-            return "waiting"
-        client=agent_apps.Client(agent,transport,owner_dm=msg,before_dispatch=authorized)
-        item=client.receipt(plan["app"],operation)
+        if item is None:
+            if prior>agent_local.now():
+                return "waiting"
+            client=agent_apps.Client(agent,transport,owner_dm=msg,before_dispatch=authorized)
+            item=client.receipt(plan["app"],operation)
         if not isinstance(item,dict) or any(item.get(k)!=v for k,v in dict(request_id=operation,app=plan["app"]["id"],
                 revision=plan["app"]["revision"],tool=plan["tool"]["name"],version=plan["tool"]["version"]).items()):
             return
     else:
-        client=agent_resources.Client(agent,transport,before_dispatch=authorized)
-        if kind=="host":
-            item=client.resource(dict(action="host_result",operation=operation,grant=plan["grant"],host=plan["host"]))
-        else:
-            item=client.result(grant=plan["grant"],operation=operation)
+        if item is None:
+            client=agent_resources.Client(agent,transport,before_dispatch=authorized)
+            if kind=="host":
+                item=client.resource(dict(action="host_result",operation=operation,grant=plan["grant"],host=plan["host"]))
+            else:
+                item=client.result(grant=plan["grant"],operation=operation)
         if not isinstance(item,dict) or type(item.get("id")) is not int or item["id"]<1 or prior and item["id"]!=prior:
+            return
+        if received is not None and (not prior or (item.get("operation"),item.get("kind"))!=(operation,kind)):
             return
     state=item.get("state") or "unknown"
     # Service and host receipts can confirm success without releasing the body.
@@ -635,7 +640,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         for item in dict.fromkeys(requests):
             memory.commit(db,item,agent_local.now(),accepted=accepted and item==initial)
 
-    def result(state, *, block=False, disposition=None):
+    def result(state, *, block=False, disposition=None, claim=None):
         if block:
             # Keep the DM unread for a manual reply without monopolizing later polls.
             with agent.store(write=True) as db:
@@ -735,13 +740,15 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         receipt = ai.receipt(db,agent.actor,request)
         if check:
             first = ai.receipt(db,agent.actor,initial)
-    if not live:
+
+    def pending(db):
+        if current(db,receipt_only=True):
+            return _claim(db,agent.actor,key,request,receipt["proposal"] or {})
+
+    def retired(received=None):
         # A changed private context retires the draft. Reading a journaled
         # operation's disposition needs the original authority, not the draft.
         if msg["kind"]=="message" and msg["sender"]=="owner" and "media" not in msg and receipt:
-            def pending(db):
-                if current(db,receipt_only=True):
-                    return _claim(db,agent.actor,key,request,receipt["proposal"] or {})
             with agent.store() as db:
                 claim=pending(db)
             if claim:
@@ -749,7 +756,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 if not (mail_tools and private_text and (apps if claim[1]=="app" else resources)):
                     return dict(result("held"),disabled_tools=True)
                 try:
-                    state=_collect(agent,transport,msg,claim,lambda db: pending(db)==claim)
+                    state=_collect(agent,transport,msg,claim,lambda db: pending(db)==claim,received=received)
                 except (agent_arrival.Superseded,OSError):
                     state="waiting"
                 except (KeyError,TypeError,ValueError):
@@ -757,8 +764,17 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 if state in ("waiting","confirmed_wait"):
                     return dict(result("waiting"),confirmed_wait=state=="confirmed_wait",receipt_only=True)
                 if state:
-                    return result("held",block=True,disposition=state)
+                    return result("held",block=True,disposition=state,claim=claim)
         return result("held",block=True)
+
+    def handoff(answer,*,dispatched):
+        held = retired(answer["receipt"])
+        if dispatched:
+            held.pop("receipt_only", None)  # A fresh call used the wake.
+        return held
+
+    if not live:
+        return retired()
     if receipt and receipt["state"]!="completed":
         return unfinished(receipt)
     # A saved shared lookup is not permission to reopen its page after the
@@ -925,7 +941,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             task = dict(subject=msg["subject"],message=msg["body"])
             task["page"] = (page(dict(query,lookup=dict(action="resources")))["page"] if follow
                             else prompt["page"])
-            receipt = agent_resource_turn.advance(agent,transport,task,choice,options,operation,
+            answer = agent_resource_turn.advance(agent,transport,task,choice,options,operation,
                                                  current=current,verify=verify,message=msg,
                                                  previous=prior,
                                                  frame=recall.resume(agent,msg,prior[-1]),
@@ -933,6 +949,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                                                      agent,transport,msg,initial,data),
                                                  remember=lambda operation,stamp: recall.resume(
                                                      agent,msg,prior[-1],resource=(operation,stamp)))
+            if answer["state"]=="stale":
+                return handoff(answer,dispatched=not answer["receipt_only"])
+            receipt=answer
         except agent_arrival.Superseded:
             return result("busy")
         except ValueError:
@@ -951,7 +970,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         from . import agent_app_turn
         try:
             app_turn = agent_app_turn.Turn(agent, transport, msg, choice, options, key, current, context_request=request)
-            receipt = app_turn.advance(receipt["proposal"])
+            answer = app_turn.advance(receipt["proposal"])
+            if answer["state"] == "stale":
+                return handoff(answer,dispatched=app_turn.dispatched)
+            receipt = answer
         except agent_arrival.Superseded:
             return result("busy")
         except ValueError:

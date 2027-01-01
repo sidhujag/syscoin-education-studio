@@ -991,7 +991,38 @@ export function createApps(host){
   }
   // A failed access check can replace an open form without navigating.
   // End its observers and pending frame whenever its content is retired.
+  let catalogSelectionGuard;
+  const catalogRowIdentity=new WeakMap();
+  function captureCatalogSelection(){
+    const row=document.activeElement,s=document.getSelection(),list=row.parentElement;
+    if(!document.hasFocus()||!row.matches(".ap-list > .ap-row")||!main.contains(row)||
+       s?.rangeCount!==1||s.isCollapsed||!row.contains(s.anchorNode)||!row.contains(s.focusNode))return;
+    const identity=catalogRowIdentity.get(row),key=row.dataset.returnKey;
+    if(!identity||!key||[...list.children].filter(e=>e.dataset.returnKey===key).length!==1)return;
+    const path=node=>{
+      const indices=[];
+      while(node!==row){const parent=node.parentNode;if(!parent)return;indices.unshift([...parent.childNodes].indexOf(node));node=parent;}
+      return indices;
+    };
+    const anchor=path(s.anchorNode),focus=path(s.focusNode),text=s.toString();
+    if(!anchor||!focus||!text)return;
+    return {identity,key,shape:row.cloneNode(true),anchor,focus,a:s.anchorOffset,f:s.focusOffset,text};
+  }
+  function restoreCatalogSelection(saved,row){
+    const s=document.getSelection();
+    if(!document.hasFocus()||!s?.isCollapsed||document.activeElement!==row||
+       catalogRowIdentity.get(row)!==saved.identity||row.dataset.returnKey!==saved.key||
+       [...row.parentElement.children].filter(e=>e.dataset.returnKey===saved.key).length!==1||
+       !row.isEqualNode(saved.shape))return;
+    const at=path=>path.reduce((node,i)=>node?.childNodes[i],row);
+    const a=at(saved.anchor),f=at(saved.focus);
+    const valid=(n,o)=>n&&Number.isInteger(o)&&o>=0&&o<=(n.nodeType===Node.TEXT_NODE?n.length:n.childNodes.length);
+    if(!valid(a,saved.a)||!valid(f,saved.f))return;
+    s.setBaseAndExtent(a,saved.a,f,saved.f);
+    if(s.toString()!==saved.text)s.removeAllRanges();
+  }
   function replaceContent(...children){
+    catalogSelectionGuard?.abort();catalogSelectionGuard=null;
     directorySearchReader?.reader.close();directorySearchReader=null;
     directoryPendingReader?.close();directoryPendingReader=null;
     stopControlReader();
@@ -1387,7 +1418,7 @@ export function createApps(host){
     delete v.preferenceRefusal;
     if(v.app?.id||v.kind==="match"&&!v.openNative&&
        ["method","solution","note","guide","tool","person"].includes(v.ref?.kind))repaintAccess(refusal);
-    else paint(true);
+    else paint(true,true,{catalogSelection:v.kind==="directory"?captureCatalogSelection():null});
   }
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
@@ -1645,7 +1676,7 @@ export function createApps(host){
     const text=person?"Published by "+memberDisplayName(host.memberLabel?.(v.author,person.name)||person.name):v.title;
     if(title&&title.textContent!==text)title.textContent=title.title=text;
   }
-  function paint(returning=false,focus=true,{headerFocus,refusal}={}){
+  function paint(returning=false,focus=true,{headerFocus,refusal,catalogSelection}={}){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1700,6 +1731,17 @@ export function createApps(host){
     // or a real scroll (even back to the top) supersedes the saved view.
     const returnReader=returning&&document.activeElement?
       watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
+    // Only this passive catalog read may restore an unchanged native range
+    // on its fresh row. A newer gesture or content retirement releases it.
+    const selectionGuard=catalogSelection&&document.activeElement===title?new AbortController():null;
+    if(selectionGuard){
+      catalogSelectionGuard=selectionGuard;
+      const abandon=event=>{
+        if(event.isTrusted&&(event.type!=="pointermove"||event.buttons))selectionGuard.abort();
+      };
+      for(const type of ["pointerdown","pointerup","pointermove","keydown","wheel","touchstart","selectstart"])
+        document.addEventListener(type,abandon,{capture:true,passive:true,signal:selectionGuard.signal});
+    }
     // An overlapping read must not replace the exact parked preview reader
     // with the temporary loading view while that header still owns it.
     const savedHeader=v.kind==="preview"&&v.previewHeaderReader,active=document.activeElement;
@@ -1722,6 +1764,9 @@ export function createApps(host){
     }).finally(()=>{
       const restore=returnReader?.reveal();
       returnReader?.close();
+      const restoreSelection=selectionGuard&&!selectionGuard.signal.aborted;
+      selectionGuard?.abort();
+      if(catalogSelectionGuard===selectionGuard)catalogSelectionGuard=null;
       if(!live(token))return;
       loading.remove();
       if(recover)recoverFocus(main.querySelector(".ap-retry")||title);
@@ -1756,6 +1801,7 @@ export function createApps(host){
             if(navigation?.contains(control))revealDirectoryTab(control);
           }
           restoreControlFocus(control,v.focusVisible);
+          if(restoreSelection)restoreCatalogSelection(catalogSelection,control);
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
           if(document.activeElement===control&&v.destinationScroll!=null&&control.matches(".ap-destination"))control.scrollTop=v.destinationScroll;
         }
@@ -2134,6 +2180,8 @@ export function createApps(host){
         // Installation and enabled state identify the actual opening.
         // Only the description is a lossy preview.
         const entry=row(hit.name,line(appSource(hit),appPreference(hit)),()=>openApp(hit),hit.name);
+        if(typeof hit.id==="string"&&hit.id&&typeof hit.revision==="string"&&hit.revision)
+          catalogRowIdentity.set(entry,JSON.stringify([hit.id,hit.revision]));
         const copy=entry.querySelector(".ap-copy");
         copy.querySelector("small").classList.add("ap-catalog-source");
         if(hit.description)copy.append(node("small","",hit.description));

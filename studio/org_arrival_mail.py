@@ -463,10 +463,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     extra = org_chat.replay_filter()
     if _installed(db, "org_portable_relay"):
         extra += " AND NOT EXISTS (SELECT 1 FROM org_portable_relay rly WHERE rly.event=e.id)"
-    # A text-only signed replay already excludes marked owner mail before
-    # counting its direct page. Apply the same exact marker predicate in
-    # the event query, not another catalog/key lookup for each candidate.
-    if replay_after is not None and not media and _installed(db,"org_private_media"):
+    # Count only mail this transport can recheck. A retained attachment
+    # marker must not crowd later text out of an inbox or replay page.
+    if not media and _installed(db,"org_private_media"):
         extra += """ AND (e.member_id!='owner' OR NOT EXISTS(
             SELECT 1 FROM org_private_media p WHERE p.event=e.id))"""
     posted = "FALSE"

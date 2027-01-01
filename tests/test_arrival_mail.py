@@ -467,6 +467,65 @@ class Mail(TestCase):
         self.assertNotIn("can_acknowledge", self.messages()[0])
         self.assertRaises(ValueError, mail.deliver, self.agent, direct, "", self.exchange)
 
+    def test_exact_group_reply_receipt_measures_unrelated_current_roster(self):
+        from studio import org_agent_history, org_roster
+        from studio.agent_store import digest
+        from tests.native_signed_checks import measured, assert_read_only
+
+        room = self.room()
+        secret = self.owner("Private decision about shipping.", member_id="engineering")
+        with store.database(self.path, write=True) as db:
+            post = org_chat.post(db, self.now, dict(group_id=room, revision=1, body="@Leo Grey Status?"),
+                                 actor="engineering", question={"event": secret})
+        event = post["event_id"]
+        self.assertEqual([m["id"] for m in self.messages()], [event])
+        sent = mail.deliver(self.agent, event, "Build checked.", self.exchange)["result"]["event"]
+        original=next(r for r in reversed(self.requests) if r["action"]=="deliver" and r["data"]["event"]==event)
+        checksum=digest(original["data"])
+        names=org_agent_history._names
+
+        def sample(label, field):
+            projections=[]
+            def observe(db, *, actor=None, ids=None):
+                work,sql=[],[]
+                with measured(db,work=work,sql=sql):
+                    result=names(db,actor=actor,ids=ids)
+                assert_read_only(sql)
+                projections.append((actor,ids,len(result),sum(work)))
+                return result
+            with patch.object(org_agent_history,"_names",side_effect=observe):
+                result=agent_arrival.call(self.agent,"poll",{field:event,"checksum":checksum},self.exchange)["result"]
+            print("GROUP_EXACT_RECEIPT_ROSTER",label,field,projections,flush=True)
+            self.assertEqual(result["event"],sent)
+            observation=result["observation"]
+            self.assertEqual((observation["id"],observation["sender"],observation["name"],
+                              observation["thread"],observation["text"],observation["reply_to"]),
+                             (sent,self.actor,"Leo Grey",f"group:{room}","Build checked.",event))
+            self.assertNotIn("Private decision",str(result))
+            self.assertNotIn("Unrelated current worker",str(result))
+            return result,projections
+
+        small=[sample("small",field) for field in ("receipt","delivered")]
+        self.assertEqual(small[0][0],small[1][0])
+        with store.database(self.path,write=True) as db:
+            db.executemany(org_roster._INSERT,((f"other-receipt-{i:05d}","coordinator","studio","staff",
+                f"Unrelated current worker {i}","Reviewer","Global","","",self.now) for i in range(4096)))
+            db.execute("ANALYZE org_members")
+        dense=[sample("dense",field) for field in ("receipt","delivered")]
+        for before,after in zip(small,dense):
+            self.assertEqual(before[0],after[0])
+            self.assertEqual(len(before[1]),len(after[1]))
+            self.assertTrue(before[1])
+            self.assertTrue(all(row[:2]==(self.actor,[sent]) for row in after[1]))
+            self.assertEqual([r[:3] for r in before[1]],[r[:3] for r in after[1]])
+            self.assertTrue(all(r[2]<=3 for r in after[1]))
+            for sparse,loaded in zip(before[1],after[1]):
+                self.assertLessEqual(loaded[3],2*sparse[3]+128)
+        self.assertEqual(agent_arrival.call(self.agent,"poll",dict(receipt=event,checksum="0"*64),self.exchange)["result"],{"event":0})
+        self.action("remove_group",group_id=room,revision=1,members=[self.actor])
+        for field in ("receipt","delivered"):
+            self.assertEqual(agent_arrival.call(self.agent,"poll",{field:event,"checksum":checksum},self.exchange)["result"],{"event":0})
+
     def test_group_retry_after_commit_and_removal(self):
         room = self.room()
         event = self.ask(room, "@Leo Grey @Mika Soren Which version?")

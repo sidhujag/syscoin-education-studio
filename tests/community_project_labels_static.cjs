@@ -10,7 +10,8 @@ const helper=source.indexOf("function projectLabels(");
 const summary=source.match(/^\s*const box=section\(p\.label,true[^\n]+$/m)?.[0];
 const optionStart=source.indexOf('      baseline.add(new Option("No baseline",""));');
 const optionEnd=source.indexOf("      baseline.parentElement.hidden=",optionStart);
-const periodStart=source.indexOf('      box.append(node("small","","Initial week · "');
+const phaseStart=source.indexOf('      const initialEnd=date(p.initial_end);');
+const periodStart=phaseStart>=0?phaseStart:source.indexOf('      box.append(node("small","","Initial week · "');
 const periodEnd=source.indexOf("      if(owner){",periodStart);
 assert.ok(start>=0&&end>start&&summary&&optionStart>=0&&optionEnd>optionStart&&periodStart>=0&&periodEnd>periodStart);
 function node(tag,cls,value){
@@ -19,9 +20,9 @@ function node(tag,cls,value){
  return n;
 }
 class Option{constructor(text,value){this.text=text;this.value=value;}}
-async function render(projects,now=2e6,withBaseline=true){
+async function render(projects,now=2e6,withBaseline=true,formatDate){
  const {identitySuffixes,line,localTimestamp}=await ui;
- const dates=new Map(),date=seconds=>{dates.set(seconds,(dates.get(seconds)||0)+1);return localTimestamp(seconds);};
+ const dates=new Map(),date=seconds=>{dates.set(seconds,(dates.get(seconds)||0)+1);return (formatDate||localTimestamp)(seconds);};
  const projectNamesCode=helper>=0?source.slice(helper,start):"function projectLabels(){return new Map();}";
  const sectionCode=source.slice(start,end),optionCode=source.slice(optionStart,optionEnd);
  const projectNames=Function("projects","identitySuffixes","line","date",projectNamesCode+"\nreturn projectLabels(projects);")(projects,identitySuffixes,line,date);
@@ -94,4 +95,39 @@ test("Current summaries and baseline options reuse the exact period start date w
  assert.equal(owner.dates.get(2e6),1,"Active valid project uses its start once");
  assert.equal(owner.dates.get(2000),2,"Missing ID keeps original baseline/period fallback");
  assert.equal(viewer.dates.get(1000),1);assert.equal(viewer.dates.get(2e6),1);assert.equal(viewer.dates.get(2000),1);
+});
+
+
+// Existing visible-member viewer data shape from Pass59 Community: unique
+// IDs, distinct local phase starts, one visible invited/current member per
+// project. This tests only the detached summary/date construction; never
+// execute member forms, operations or any actual reader request.
+test("Visible member project phase captions format their shared boundary once",async()=>{
+ const {localTimestamp}=await ui;
+ const now=1800000000,projects=Array.from({length:16},(_,i)=>{
+  const start=now-1000-i*10;
+  return {id:"00000000000040008000"+i.toString(16).padStart(12,"0"),label:"Generic feedback project "+i,
+    brief:"Review ordinary workflow feedback.",kind:"general",start,initial_end:start+604800,end:start+1209600,
+    members:[{id:i+5,revision:1,state:i===4?"active":"invited",credit:"",first_action:null,returned:null,posts:[]}]};
+ });
+ const modes=[{format:localTimestamp,options:new Intl.DateTimeFormat().resolvedOptions()},
+  ...[["fr-FR","America/Los_Angeles"],["ja-JP","Asia/Tokyo"]].map(([locale,timeZone])=>({
+    format:seconds=>new Date(seconds*1000).toLocaleString(locale,{timeZone}),
+    options:new Intl.DateTimeFormat(locale,{timeZone}).resolvedOptions()
+  }))];
+ const samples=[];
+ for(const {format,options} of modes){
+  const r=await render(projects,now,false,format),expected=projects.map(p=>[
+    "Initial week · "+format(p.start)+" – "+format(p.initial_end),
+    "Follow-up · "+format(p.initial_end)+" – "+format(p.end)
+  ]);
+  assert.deepEqual(r.periods,expected);
+  assert.deepEqual(r.boxes.map(b=>b.textContent),projects.map(p=>p.label));
+  const calls=[...r.dates.values()].reduce((a,b)=>a+b,0);
+  samples.push({locale:options.locale,zone:options.timeZone,projects:projects.length,unique:r.dates.size,calls,first:r.periods[0],boundaryCalls:projects.map(p=>r.dates.get(p.initial_end))});
+ }
+ console.log("COMMUNITY_LAWFUL_PHASE_DATES",JSON.stringify(samples));
+ for(const sample of samples){assert.equal(sample.unique,48);assert.equal(sample.calls,48);assert.ok(sample.boundaryCalls.every(n=>n===1));}
+ // The process default may legitimately match either explicit locale/zone.
+ assert.notEqual(samples[1].first[0],samples[2].first[0]);
 });

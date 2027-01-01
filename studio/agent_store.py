@@ -34,6 +34,12 @@ def order_trigger(table, *, change="INSERT", condition="", name="ordered", befor
         END"""
 
 
+def install_order(db, table, **options):
+    """Install a source and its shared clock together, even in a minimal client store."""
+    db.execute(OBSERVATION_CLOCK)
+    db.execute(order_trigger(table, **options))
+
+
 def observation_position(db):
     return db.execute(_TICK+" RETURNING position").fetchone()[0]
 

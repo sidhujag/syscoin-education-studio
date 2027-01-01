@@ -59,7 +59,7 @@ def _install(db):
         id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, source TEXT NOT NULL,
         generation TEXT NOT NULL, payload TEXT, stamp TEXT NOT NULL, pending INTEGER NOT NULL,
         position INTEGER NOT NULL DEFAULT 0, UNIQUE(mailbox,source))""")
-    db.execute(store.order_trigger("personal_mail_observations"))
+    store.install_order(db,"personal_mail_observations")
     db.execute(f"""CREATE INDEX personal_mail_observations_recent
         ON personal_mail_observations(mailbox,generation,{",".join(_RECENT_ORDER)})
         WHERE payload IS NOT NULL""")

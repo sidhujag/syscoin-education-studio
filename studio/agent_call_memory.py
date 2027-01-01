@@ -6,7 +6,7 @@ request. Preserve provider event IDs and distinguish unconfirmed speech drafts.
 from dataclasses import dataclass
 import json
 from . import client_dialogue, client_live
-from .agent_store import digest, encode, text, order_trigger
+from .agent_store import digest, encode, text, install_order
 
 _CHANNELS = ("Studio call", "Meet")
 RECALL_UNAVAILABLE = "Local memory authority changed before delivery."
@@ -91,7 +91,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         ticket TEXT NOT NULL, event TEXT NOT NULL, scope TEXT NOT NULL, role TEXT NOT NULL,
         start INTEGER NOT NULL, end INTEGER NOT NULL, observed INTEGER NOT NULL, body TEXT NOT NULL,
         position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(ticket,event))""")
-    db.execute(order_trigger("agent_private_captions",condition="WHEN NEW.position=0"))
+    install_order(db,"agent_private_captions",condition="WHEN NEW.position=0")
     # Pending intake breaks time ties by native row ID. Recall uses admission order.
     db.execute("CREATE INDEX IF NOT EXISTS agent_caption_scope_time ON agent_private_captions(scope,observed)")
     db.execute("CREATE INDEX IF NOT EXISTS agent_caption_recent ON agent_private_captions(scope,observed,position)")

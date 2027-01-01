@@ -594,8 +594,6 @@ def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
     if not _has_observations(db):
-        # A signing-only client installs history on its first signed read.
-        db.execute(agent_store.OBSERVATION_CLOCK)
         db.execute("""CREATE TABLE arrival_observations(
             workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
             payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,
@@ -603,10 +601,10 @@ def _store_observations(db,scope,items,*,replay=False):
         # Signed IDs order equal-time events, even when the inbox does not
         # yet have their timestamps. An earlier replay sorts just before
         # its known successor without moving it or any existing cursor.
-        db.execute(agent_store.order_trigger("arrival_observations",before="""
+        agent_store.install_order(db,"arrival_observations",before="""
             SELECT position FROM arrival_observations
             WHERE workspace=NEW.workspace AND reference=NEW.reference AND member=NEW.member
-                AND event>NEW.event ORDER BY event LIMIT 1"""))
+                AND event>NEW.event ORDER BY event LIMIT 1""")
         db.execute("""CREATE INDEX arrival_observations_pending ON arrival_observations
             (workspace,reference,member,pending,event)""")
         db.execute(f"""CREATE INDEX arrival_observations_recent ON arrival_observations

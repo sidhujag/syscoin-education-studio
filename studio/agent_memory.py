@@ -44,8 +44,8 @@ def _install(db):
         importance INTEGER, created INTEGER, last_used INTEGER, uses INTEGER, stage INTEGER,
         origins TEXT, parents TEXT, terms TEXT, prior TEXT,
         revised INTEGER NOT NULL DEFAULT 0 CHECK(revised IN (0,1)), position INTEGER NOT NULL DEFAULT 0)""")
-    from .agent_store import order_trigger
-    db.execute(order_trigger("agent_insights"))
+    from .agent_store import install_order
+    install_order(db,"agent_insights")
     # These drafts have no public read/share path. Only the matching outcome
     # transaction can turn one into a memory. Dropped sends are reconciled by ID.
     db.execute("""CREATE TABLE agent_pending_insights(

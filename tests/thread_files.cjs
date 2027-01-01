@@ -66,7 +66,7 @@ class Element extends EventTarget{
   toggle(open){this.open=open;return this.ontoggle();}
 }
 
-async function fixture(t){
+async function fixture(t,name=id=>"Name "+id){
   const {threadFiles}=await import("../portal/thread-files.js");
   const nodes={},blobs=new Map(),saved=[],jumps=[],calls=[],observers=[],allocations=new Map();
   const get=id=>nodes[id]??=Object.assign(new Element("div"),{id,attached:true});
@@ -111,7 +111,7 @@ async function fixture(t){
     if(op==="media")return f.media?f.media(body):{data:"YWJj"};
     throw Error("Unexpected action "+op);
   };
-  f.shelf=threadFiles({root,api:f.api,name:id=>"Name "+id,jump:id=>jumps.push(id)});
+  f.shelf=threadFiles({root,api:f.api,name,jump:id=>jumps.push(id)});
   f.open=()=>f.shelf.open("dm:ren");
   f.tab=key=>f.all(".shelf-tab").find(b=>b.dataset.category===key).click();
   t.after(()=>{
@@ -224,6 +224,85 @@ test("Shared provides only the two categories with retrievable chat content",asy
   }
   assert.deepEqual(f.calls.map(x=>new URLSearchParams(x.query).get("category")),["media","links","media","links","media"]);
   assert(f.calls.every(x=>x.op==="thread_files"));
+});
+
+test("Shared uses the returned source byline only for that message",async t=>{
+  const f=await fixture(t),source=item(14,{member_id:"ren",byline:"Earlier author"});
+  f.read=()=>page([{...source,media:[file("photo")]}]);
+  await f.open();
+  const photo=f.find(".shelf-jump");
+  assert.match(photo.ariaLabel,/Go to message #14 · Earlier author ·/);
+  await f.shelf.refresh();assert.equal(f.find(".shelf-jump"),photo);
+  f.read=()=>page([{...source,links:["https://example.invalid/"]}],"links");
+  await f.tab("links");
+  const link=f.find(".shelf-jump");
+  assert.match(link.textContent,/^Earlier author ·/);assert.match(link.ariaLabel,/message #14 · Earlier author ·/);
+  link.click();assert.deepEqual(f.jumps,[14]);
+  f.read=()=>page([item(15,{member_id:"ren",links:["https://example.invalid/"]})],"links");
+  await f.shelf.refresh();assert.match(f.find(".shelf-jump").textContent,/^Name ren ·/);
+});
+
+for(const type of ["audio","video"])test("Shared "+type+" retains its player when only the source name changes",async t=>{
+  let name="River Park";
+  const f=await fixture(t,()=>name);
+  const message=item(74,{member_id:"ren",media:[file("clip",type+"/webm")]});
+  f.read=()=>page([message]);await f.open();
+  const jump=f.find(".shelf-jump"),preview=f.find(".preview");
+  await preview.click();
+  const player=f.find(type),url=player.src;
+  assert(player.playing);
+  const delayed=Promise.withResolvers();
+  f.read=()=>delayed.promise;
+  const pending=f.shelf.refresh(true);
+  // A roster update can beat a previously dispatched attachment read.
+  name="Former member";
+  delayed.resolve(page([message]));await pending;
+  assert(f.find(type)===player);assert(player.playing);
+  assert.match(jump.ariaLabel,/message #74 · Former member ·/);
+  player.focus();
+  f.read=()=>page([{...message,byline:"River Park"}]);await f.shelf.refresh(true);
+  assert(f.find(type)===player);assert(document.activeElement===player);
+  assert(player.playing&&player.src===url&&f.blobs.has(url));
+  assert(f.find(".shelf-jump")===jump);assert.match(jump.ariaLabel,/message #74 · River Park ·/);
+  assert.equal(jump.title,jump.ariaLabel);
+  assert.equal(f.calls.filter(c=>c.op==="media").length,1);
+  jump.click();assert.deepEqual(f.jumps,[74]);
+  document.body.focus();
+  f.read=()=>page([{...message,member_id:"other"}]);await f.shelf.refresh(true);
+  assert(!player.playing&&!f.blobs.has(url));
+});
+
+test("Shared link updates and drops only its current source label across retry and room changes",async t=>{
+  const f=await fixture(t),source=item(51,{member_id:"ren",links:["https://guide.invalid/"]});
+  f.read=()=>page([]);await f.open();
+  f.read=()=>page([{...source,byline:"Earlier name"}],"links");await f.tab("links");
+  const jump=f.find(".shelf-jump");
+  assert.match(jump.textContent,/^Earlier name ·/);
+  f.read=()=>page([source],"links");await f.shelf.refresh(true);
+  assert(f.find(".shelf-jump")===jump);assert.match(jump.textContent,/^Name ren ·/);
+  assert.doesNotMatch(jump.ariaLabel,/Earlier name/);
+  f.read=()=>{throw Error("Lookup failed");};await f.shelf.refresh(true);
+  assert(!f.find(".shelf-jump"));jump.click();assert.deepEqual(f.jumps,[]);
+  f.read=()=>page([{...source,byline:"Current name"}],"links");await f.find(".shelf-retry").click();
+  const current=f.find(".shelf-jump");assert.match(current.textContent,/^Current name ·/);
+  f.read=()=>page([],"media",0,"group:7");await f.shelf.open("group:7");
+  f.read=()=>page([source],"links",0,"group:7");await f.tab("links");
+  assert.match(f.find(".shelf-jump").textContent,/^Name ren ·/);
+  current.click();assert.deepEqual(f.jumps,[]);
+});
+
+test("Shared photo retry keeps the corrected chat caption on the same control",async t=>{
+  const f=await fixture(t),message=item(72,{member_id:"ren",media:[file("photo")]});
+  f.read=()=>page([message]);await f.open();
+  const preview=f.find(".preview");
+  f.media=()=>{throw Error("Interrupted");};await preview.click();
+  assert.match(preview.ariaLabel,/^Try again · Open photo · Name ren ·/);
+  f.read=()=>page([{...message,byline:"River\ufe0f Park"}]);await f.shelf.refresh(true);
+  assert(f.find(".preview")===preview);
+  assert.match(preview.ariaLabel,/^Try again · Open photo · River Park ·/);
+  f.media=()=>({data:"YWJj"});await preview.click();
+  assert(f.get("photo-view").open);
+  assert.match(preview.ariaLabel,/^Open photo · River Park ·/);
 });
 
 test("Only HTTP links without credentials, never load external previews",async t=>{

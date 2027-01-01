@@ -1,4 +1,4 @@
-import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,visibleName,identitySuffixes} from "./ui.js";
+import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,memberDisplayName,visibleName,identitySuffixes} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",links:"Links"};
@@ -353,14 +353,14 @@ export function threadFiles({root,api,name,jump}){
     const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
-      const author=item.member_id==="owner"?"You":name(item.member_id);
+      const author=item.member_id==="owner"?"You":memberDisplayName(item.byline||name(item.member_id));
       const date=new Date(item.created_at*1000),when=author+" · "+date.toLocaleString();
       function card(identity,build){
-        const id=JSON.stringify([item.id,item.member_id,item.created_at,author,identity]);
+        const id=JSON.stringify([item.id,item.member_id,item.created_at,identity]);
         if(rows.has(id))return;
         const row=entries.get(id)||node("article","shelf-entry");
         rows.set(id,row);
-        // Local time can change while the exact media and reader stay put.
+        // Local time or the byline can change while the exact media and reader stay put.
         const media=row.mediaName;
         if(media&&media.when!==when){
           media.when=when;media.day=day(date);media.open=media.openPrefix+when;

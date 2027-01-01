@@ -65,6 +65,35 @@ class NativeTurn(TestCase):
                 self.assertEqual(call,models.NativeTurn(TEXT,dict(id="call-1",name="task_update",arguments=ARGS)))
                 self.assertEqual(self.invoke(provider,self.response(provider,"task_update",text="")).text,"")
 
+    def test_optional_studio_inputs_are_strict_on_wire_and_sparse_on_selection(self):
+        from studio import agent_apps, agent_iterative, agent_studio_turn as studio
+        tool=agent_apps.native_tool_profile("browse","Browse","Read a page.",
+            inputs=dict(topic=dict(type="string"),offset=dict(type="integer"),reverse=dict(type="boolean")),
+            required=("topic",))
+        plan=dict(studio="call",tool=tool)
+        for local in (False,True):
+            choice=agent_iterative.Choice({"studio:1":plan},{},{},0,0,"fixture",local_ids=("obs",) if local else ())
+            functions=choice.native_contract()
+            name,field=("studio_action","input") if local else ("work_tool","text")
+            schema=next(t["parameters"] for t in functions if t["name"]==name)["properties"][field]
+            shape=schema if local else schema["anyOf"][-1]
+            self.assertEqual(set(shape["required"]),set(tool["inputSchema"]["properties"]))
+            for values in ({},{"offset":0},{"reverse":False},{"offset":42,"reverse":True}):
+                supplied=dict(topic="Harbour",offset=None,reverse=None)|values
+                args=dict(choice="studio:1",**{field:supplied},**({} if local else {"next":"keep"}))
+                response=self.response("openai",name)
+                response["output"][-1]["arguments"]=json.dumps(args)
+                turn=self.invoke("openai",response,functions)
+                saved=choice.native_unpack(turn)[1]["studio_selection"]
+                self.assertEqual(saved,dict(topic="Harbour",**values))
+                self.assertEqual(studio.select(plan,saved)["arguments"],saved)
+            for invalid in (dict(supplied,topic=None),dict(supplied,extra=None),dict(supplied,offset="42")):
+                with self.assertRaises(ValueError):
+                    models.native_turn("",dict(name=name,id="bad",arguments=dict(args,**{field:invalid})),functions)
+        self.assertEqual(studio.selection_schema(plan)["required"],["topic"])
+        with self.assertRaises(ValueError):
+            studio.select(plan,dict(topic="Harbour",offset=None))
+
     def test_optional_reflection_can_accompany_one_task_but_never_two_effects(self):
         reflection=dict(type="function",name="remember_reflection",strict=True,description="Keep a private lesson.",
                         parameters=dict(type="object",properties=dict(insight=dict(type="string")),required=["insight"],additionalProperties=False))

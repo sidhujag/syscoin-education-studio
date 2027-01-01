@@ -1936,7 +1936,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     // is selected. Keep only its exact unique current rows, never changed,
     // reordered or newly intervening text.
     const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
-      ([targets.profile,document.body,modal,close].includes(active)||(sameReview&&active===review))?selection.getRangeAt(0):null;
+      ([targets.profile,document.body,modal,close].includes(active)||(reviewRows.length===1&&active===review))?selection.getRangeAt(0):null;
     const start=range?previous.findIndex(row=>row.contains(range.startContainer)):-1;
     const end=range?previous.findIndex(row=>row.contains(range.endContainer)):-1;
     const selected=start>=0&&end>=start?previous.slice(start,end+1):[];
@@ -1949,8 +1949,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     const keep=new Map();
     // A selected passage wholly inside the same reviewed receipt also
     // remains current. Its only mutable text is the relative clock label.
-    const ownReview=selected.length===1&&selected[0]===review&&sameReview&&
-      (active===review||active===close);
+    const ownReview=selected.length===1&&selected[0]===review&&sameReview;
     const retainedClock=sameReview?review.querySelector("time"):null,clockText=retainedClock?.firstChild;
     const changedClock=retainedClock&&retainedClock.textContent!==currentClock.textContent;
     const clockContributes=ownReview&&changedClock&&clockText&&range.intersectsNode(clockText)&&

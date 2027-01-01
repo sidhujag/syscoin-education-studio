@@ -45652,7 +45652,7 @@ test("Chats · enlarged desktop search fits the typed text beside the magnifier"
     const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
     nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");
   });
-  const search=p.getByRole("searchbox",{name:"Search channels and people",exact:true});
+  const search=p.getByRole("searchbox",{name:"Find chats: channels and people",exact:true});
   await chatTargets(p,["#rail-search:focus"]);assert.ok(await p.isVisible(".rail-search svg"));
   await p.keyboard.insertText("Ég");assert.equal(await search.inputValue(),"Ég");
   assert.ok(await search.evaluate(el=>{

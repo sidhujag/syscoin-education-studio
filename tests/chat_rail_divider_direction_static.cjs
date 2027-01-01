@@ -41,7 +41,7 @@ for(const width of [320,859,860,900,1180])for(const dir of ['ltr','rtl'])test('C
     },{bytes:[...shot],g,dir});
   }
   console.log('RAIL_DIVIDER',JSON.stringify({width,dir,g,pixels}));
-  assert.deepEqual(requests,[]);assert.ok(g.query.focus&&g.query.hit&&g.query.full,JSON.stringify(g.query));assert.equal(g.query.label,'Search channels and people');
+  assert.deepEqual(requests,[]);assert.ok(g.query.focus&&g.query.hit&&g.query.full,JSON.stringify(g.query));assert.equal(g.query.label,'Find chats: channels and people');
   if(!wide){
     assert.equal(g.bodyDisplay,'none');assert.deepEqual([g.left,g.right],['0px','0px']);
     assert.ok(Math.abs(g.rail.left-g.dialog.left)<=1.01&&Math.abs(g.rail.right-g.dialog.right)<=1.01,JSON.stringify(g));

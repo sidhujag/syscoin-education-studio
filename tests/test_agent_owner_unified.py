@@ -397,7 +397,10 @@ class OwnerUnified(TestCase):
     def test_resource_report_after_expired_timer_and_saved_note(self):
         self._resource_after_local_results(with_note=True)
 
-    def _resource_after_local_results(self,*,with_note):
+    def test_replaced_grant_retires_resource_context_with_resources_off(self):
+        self._resource_after_local_results(with_note=False,replace_grant=True)
+
+    def _resource_after_local_results(self,*,with_note,replace_grant=False):
         import os
         from studio import agent_local,agent_reminders,agent_shared,cloud_usage
         from tests.test_agent_mail_memory_accounting import LocalHistoryAccounting,ROUTES,totals
@@ -473,6 +476,21 @@ class OwnerUnified(TestCase):
             self.assertEqual(wake(),"ready",f"model turn {n}")
             self.assertEqual(self.model.call_count,n)
             self.assertFalse(self.delivered)
+            if replace_grant and n==3:
+                # The local timer result has already informed a paid service selection.
+                with self.agent.store(write=True) as db:
+                    self.assertTrue(db.execute("SELECT 1 FROM agent_pending_insights WHERE request GLOB 'mail-memory:*'").fetchone())
+                    LocalHistoryAccounting.grant(db,self.agent.actor,route)
+                self.assertEqual(agent_arrival_mail.idle(Agent(self.agent.path),send,mail_tools=True),"held")
+                self.assertEqual(stats(self.agent),[(1,0,3,30,0,0)])
+                self.assertEqual(self.model.call_count,3)
+                self.assertEqual([r["data"]["action"] for r in self.requests if r["action"]=="resource"],["host_request"])
+                self.assertFalse(self.delivered)
+                with self.agent.store() as db:
+                    self.assertEqual(db.execute("SELECT blocked FROM arrival_reads").fetchone()[0],1)
+                    self.assertEqual([r["at"] for r in agent_reminders.pending(db)],[now+3600])
+                    self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+                return
         with self.assertRaises(TimeoutError):
             wake()
         self.assertEqual(stats(self.agent),[(1,0,5,50,0,0)])

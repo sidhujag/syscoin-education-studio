@@ -498,7 +498,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
 
     def children(db):
         from . import agent_outcomes
-        return agent_outcomes.mail_children(db,agent.actor,key) if apps or resources else ()
+        return agent_outcomes.mail_children(db,agent.actor,key)
 
     def substeps_current(db):
         return memory.pending_contexts_current(db,substeps,operational=True)

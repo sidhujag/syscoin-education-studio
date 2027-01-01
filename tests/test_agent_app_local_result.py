@@ -127,6 +127,20 @@ class AppLocalResult(TestCase):
         self.assertEqual(self.wake(),"completed")
         self.check_reply()
 
+    def test_disabling_apps_retires_child_context_before_dispatch(self):
+        self.pause("form")
+        self.assertEqual(self.wake(),"ready")
+        with self.f.agent.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM agent_pending_insights WHERE request GLOB 'mail-memory:*'").fetchone())
+        self.assertEqual(mail.idle(Agent(self.f.agent.path),self.send,mail_tools=True),"held")
+        self.assertEqual(self.wake(),"held")
+        self.assertEqual(self.f.model.call_count,4)
+        self.assertFalse(self.f.app_calls)
+        self.assertFalse(self.f.delivered)
+        with self.f.agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+            self.assertEqual(db.execute("SELECT note_revision FROM agent_mind").fetchone()[0],self.revision)
+
     def test_report_reopens_same_receipt_and_recovers_lost_ack(self):
         self.pause("report")
         self.drop=True

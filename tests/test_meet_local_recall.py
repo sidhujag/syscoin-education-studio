@@ -105,6 +105,50 @@ class Recall(TestCase):
             agent_inference.revoke(db,self.agent.actor,ROUTE)
         self.assertFalse(self.grant.local_recall_allowed())
 
+    def test_explicit_recall_keeps_corrected_history_out_of_current_context(self):
+        from dataclasses import replace
+        from studio import agent_messages, agent_recall
+        from tests.test_agent_history_corrections import HistoryCorrections
+
+        def current(grant, page):
+            return grant.current_recall(page["result"], page["pins"], page["shared"])
+
+        event = HistoryCorrections.event
+        scope = ("studio", "reference", "worker")
+        dm, room = "dm:worker", "group:5"
+        with self.agent.store(write=True) as db:
+            agent_arrival.seed(db)
+            db.execute("UPDATE arrival_link SET workspace=?,reference=?,member=?,state='placed'", scope)
+            agent_messages._store_observations(db, scope, [
+                event(1, "message", dm), event(2, "group", room),
+                dict(event(3, "progress", dm, reply_to=1), sender="worker", name="Worker")])
+        ids = [item["id"] for item in self.agent.observations()["items"]]
+        lookup = dict(query="", cursor="", open=ids)
+        args = json.dumps(lookup)
+        before = self.grant.local_recall(args)
+        self.assertEqual(len(current(self.grant, before)["items"]), 3)
+        with self.agent.store(write=True) as db:
+            agent_messages._store_observations(db, scope, [
+                event(4, "message", dm, supersedes=1), event(5, "group", room, supersedes=2)])
+            recent, _ = agent_context.recent(db, self.agent, ("studio_chat",))
+            self.assertEqual({row["source_id"] for row in recent}, {4, 5})
+            expected = agent_recall.model_page(db, self.agent, lookup)
+        self.assertFalse(current(self.grant, before)["items"])
+        rows = expected["items"]
+        self.assertCountEqual([r["audience"] for r in rows if r.get("superseded")], ["direct", "group"])
+        self.assertEqual([r["superseded_sources"] for r in rows if "superseded_sources" in r], [[1]])
+        grants = self.grant, replace(self.grant, context="private")
+        pages = [(grant, grant.local_recall(args)) for grant in grants]
+        for grant, page in pages:
+            with self.subTest(context=grant.context):
+                self.assertEqual(current(grant, page), expected)
+                reply = next(row for row in rows if "superseded_sources" in row)
+                wrong = dict(page, result=dict(expected, items=[dict(reply, superseded_sources=[2])]))
+                self.assertFalse(current(grant, wrong)["items"])
+        self.agent.consume_observations([ids[0]], retain=False)
+        for grant, page in pages:
+            self.assertEqual(current(grant, page)["items"], rows[1:])
+
     def test_same_second_work_result_follows_the_checkpoint_it_resolves(self):
         from dataclasses import replace
         from studio import agent_local, agent_models, agent_recall

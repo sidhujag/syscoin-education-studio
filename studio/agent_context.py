@@ -141,7 +141,7 @@ def visible(key,pin,verified):
     return shared({key:pin}).items()<=verified.items()
 
 
-def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
+def private_pin(db,agent,approved,ident,*,authored=False,origins=None,record=None):
     """Reopen a local result and its sources in the same private snapshot."""
     from . import agent_recall
     reads={}
@@ -155,7 +155,13 @@ def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
     active=[]
     retained=[]
     for row in evidence:
-        if row["body"].get("withheld") or attention.stale(row["body"]):
+        body=row["body"]
+        if body.get("withheld"):
+            return None
+        # A correction is part of the original's history. It cannot support
+        # current context or a conclusion that cites the superseded source.
+        if attention.stale(body) and (row["id"]!=ident or not record or
+                any(record.get(k)!=body.get(k) for k in ("superseded","superseded_sources"))):
             return None
         proof=(row["id"],row["body_stamp"])
         # A retained local receipt has the same lifetime whether opened by
@@ -178,7 +184,7 @@ def recall_pin(db,agent,approved,item):
     kind=item["source"]
     if kind not in PRIVATE and kind not in attention.SOURCES:
         return agent_recall.record_pin(db,item["id"],agent)
-    pin=private_pin(db,agent,approved,item["id"])
+    pin=private_pin(db,agent,approved,item["id"],record=item)
     # A current source of the same kind can belong to a different account.
     # Keep a retained proof whenever this particular receipt is inactive.
     if pin and kind in attention.SOURCES and not pin.retained:

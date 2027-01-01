@@ -270,6 +270,78 @@ class ModelPool(TestCase):
         self.assertEqual(code, status, stream.getvalue())
         return json.loads(stream.getvalue())
 
+    def test_cli_repricing_preserves_disabled_peer_replies_until_explicit_reset(self):
+        cloud.grant_model(self.a, "mail", MODEL, value=VALUES[0], private=True, **LIMITS)
+        args = ("grant-model", MODEL, "--private", "--calls", "2", "--budget-micros", "10000")
+        with patch.object(agent_models, "complete", return_value=("Checked.", USAGE)) as send:
+            for rate, flags in (("5", ("--peer-calls", "0")), ("6", ("--peer-calls", "0")), ("7", ())):
+                result = self.cli(*args, "--label", "mail", "--input-rate", rate, "--output-rate", rate, *flags)
+                cold = Agent(self.a.path)
+                grant = next(g for g in cold.inspect()["models"] if g["route"] == MODEL)
+                self.assertEqual(grant["peer_calls"], 0)
+                self.assertEqual(self.invoke(cold, "pending", context="private", peer_reply=True)["state"], "held")
+            self.assertEqual(result["peer_calls"], 0)
+            send.assert_not_called()
+            result = self.cli(*args, "--label", "mail", "--input-rate", "7", "--output-rate", "7",
+                              "--peer-calls", "ordinary")
+            self.assertIsNone(result["peer_calls"])
+            self.assertEqual(self.invoke(cold, "pending", context="private", peer_reply=True)["state"], "completed")
+            send.assert_called_once()
+
+    def test_cli_repricing_keeps_the_payer_window_until_an_explicit_switch(self):
+        args = ("grant-model", MODEL, "--pool", LABEL, "--private", "--calls", "2",
+                "--budget-micros", "10000", "--output-rate", "5")
+        def reply(request):
+            return self.invoke(Agent(self.a.path), request, context="private", peer_reply=True)["state"]
+
+        with patch.object(agent_models, "complete", return_value=("Checked.", USAGE)) as send:
+            self.cli(*args, "--payer", "build", "--peer-calls", "1", "--input-rate", "5")
+            self.assertEqual(reply("one"), "completed")
+            renewal = self.cli(*args, "--input-rate", "7")
+            self.assertEqual(renewal["payer"], "build")
+            self.assertFalse(renewal["peer_budget_fixed"])
+            self.assertEqual(reply("two"), "held")
+            self.cli(*args, "--payer", "self", "--input-rate", "7")
+            self.assertEqual(reply("two"), "completed")
+            self.cli(*args, "--payer", "build", "--input-rate", "7")
+            self.assertEqual(reply("three"), "held")
+            self.assertEqual(send.call_count, 2)
+
+    def test_pool_cli_updates_peer_terms_independently(self):
+        args = ("grant-model", MODEL, "--pool", LABEL, "--private", "--calls", "4",
+                "--input-rate", "5", "--output-rate", "5", "--budget-micros", "10000")
+        def terms(*flags):
+            result = self.cli(*args, *flags)
+            return result["peer_calls"], result["peer_budget_micros"]
+        self.assertEqual(terms(), (None, None))
+        self.assertEqual(terms("--peer-calls", "2", "--peer-budget-micros", "400"), (2, 400))
+        self.assertEqual(terms("--peer-calls", "1"), (1, 400))
+        inspected = next(g for g in Agent(self.a.path).inspect()["models"] if g["route"] == MODEL)
+        self.assertTrue(inspected["peer_budget_fixed"])
+        self.assertEqual(terms("--peer-budget-micros", "200"), (1, 200))
+        self.assertEqual(terms(), (1, 200))
+        self.assertEqual(terms("--peer-budget-micros", "auto"), (1, 2500))
+        self.assertEqual(terms("--peer-calls", "0"), (0, 2500))
+        self.assertEqual(terms("--peer-calls", "2"), (2, 2500))
+        self.assertEqual(terms("--peer-calls", "ordinary"), (None, None))
+
+    def test_sealed_rotation_keeps_peer_policy_only_on_the_renewed_route(self):
+        for route in (MODEL, OTHER):
+            cloud.grant_model(self.a, "mail", route, value=VALUES[0], private=True, peer_calls=1,
+                              peer_budget_micros=500, **LIMITS)
+        def rotate(budget):
+            return cloud.grant_model(self.a, "mail", MODEL, value=VALUES[1], replace=True, private=True,
+                                     **dict(LIMITS, budget_micros=budget))
+        with self.assertRaisesRegex(ValueError, "peer spend"):
+            rotate(500)
+        with self.a.store() as db:
+            self.assertEqual({g["route"] for g in ai.discover(db, self.a.actor)
+                              if g["available"] and g["input_rate"]}, {MODEL, OTHER})
+        self.assertEqual(rotate(2000)["peer_budget_micros"], 500)
+        with self.a.store() as db:
+            self.assertEqual([(g["route"], g["peer_calls"]) for g in ai.discover(db, self.a.actor)
+                              if g["input_rate"]], [(MODEL, 1)])
+
     def test_cli_pause_and_unlink_keep_other_slot_and_single_connection(self):
         args = ("grant-model", MODEL, "--pool", LABEL, "--private", "--calls", "8",
                 "--budget-micros", "5000", "--input-rate", "2", "--output-rate", "4")

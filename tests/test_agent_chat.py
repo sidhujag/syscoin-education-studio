@@ -3372,6 +3372,37 @@ class Channels(Scenarios,TestCase):
         self.bob.chat.respond(card,"choose",dict(note="Private",count=0),operation="button")
         self.hints.assert_not_called()
 
+    def test_card_response_hints_use_only_current_receiving_author_scope(self):
+        from types import SimpleNamespace
+        from studio import org_coord_events as coord, org_updates
+        room=self.create()
+        self.join(room,self.ada,self.bob,"hint-scope-bob")
+        self.join(room,self.ada,self.cam,"hint-scope-cam")
+        group=self._callback_scope_group_card(room,"hint-scope-card")
+        _,dm=self._callback_scope_dm_card()
+        expected=self.ids["Bob"]
+        original=coord.recipients
+        observed=[]
+        def recipients(db,now,event,placed):
+            with patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as roster:
+                result=list(original(db,now,event,placed))
+            roster.assert_not_called()
+            observed.append(event)
+            self.assertEqual(result,[expected])
+            yield from result
+        for response in (lambda:self._callback_scope_group_responses([group],self.cam,1),
+                         lambda:self._callback_scope_dm_responses(dm,1)):
+            self.hints.reset_mock()
+            with patch.object(org_updates,"time",SimpleNamespace(time=lambda:self.team.now)), \
+                    patch.object(coord,"recipients",side_effect=recipients):
+                response()
+            self.hints.assert_called_once()
+            self.assertEqual(self.hints.call_args.args[2:],("",{expected:"chat"}))
+        self.assertEqual(len(set(observed)),2)
+        self.assertEqual(len(observed),2)
+        self.assertEqual(set(self.bob.event_stamps(observed)),set(observed))
+        self.assertEqual(self.cam.event_stamps(observed),{})
+
     def test_native_prejoin_branch_never_hints_new_agent_or_human_stay(self):
         from types import SimpleNamespace
         from studio import org_people,org_updates

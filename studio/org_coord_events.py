@@ -196,7 +196,7 @@ def recipients(db, now, event, placed):
     if not rows:
         return
     payload = json.loads(rows[0]["payload"])
-    if payload["type"] in ("channel.membership","channel.agreement","channel.mention"):
+    if payload["type"] in ("channel.membership","channel.agreement","channel.mention","card.response"):
         # These current source checks need only the exact recipients' stays
         # and reporting lineages. Other callback types retain full authority.
         from . import org_roster

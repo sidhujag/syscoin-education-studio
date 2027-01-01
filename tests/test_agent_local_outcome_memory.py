@@ -1,0 +1,127 @@
+"""Independent cold turns see actual private outcomes after the original action settles."""
+from dataclasses import replace
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival_mail, agent_call_memory, agent_inference, agent_iterative, agent_local
+from studio import agent_messages, agent_models, agent_observation_turn as attention, agent_recall, agent_reminders
+from studio.agent import Agent
+from tests import test_agent_owner_unified as owner, test_meet_local_recall as meet
+from tests.borrowed_fixture import setup_fixture
+
+
+REJECTED="Rejected argument MORSE-5126"
+ANSWER="The library opens at nine."
+
+
+class LocalOutcomeMemory(TestCase):
+    def mixed(self,route,prompt,**kw):
+        timer=dict(id="timer",name="schedule_reminder",arguments=dict(reason=REJECTED))
+        note=dict(id="note",name="write_notepad",arguments=dict(text="Check the reading list."))
+        return agent_models.native_turn(ANSWER,(timer,note),kw["functions"]),(30,8)
+
+    def check(self,rows,source,*,saved=True):
+        self.assertNotIn(REJECTED,json.dumps(rows))
+        effects=[r for r in rows if r.get("source_kind")=="tool_result"]
+        self.assertCountEqual([(r["tool"],r["ok"]) for r in effects],
+                              [("schedule_reminder",False),("write_notepad",saved)])
+        for row in effects:
+            if not row["ok"]:
+                self.assertEqual(json.loads(row["text"].splitlines()[-1]),dict(ok=False))
+            self.assertEqual((row["source"],row["source_context"],row["audience"]),
+                             ("work",source,"agent_private"))
+        return {r["tool"]:r["id"] for r in effects}
+
+    def lookup(self,cold,source):
+        rows=[row for name in ("schedule_reminder","write_notepad")
+              for row in cold.history(name)["personal"]["items"] if row.get("tool")==name]
+        ids=self.check(rows,source)
+        selector=dict(query="",cursor="",open=list(ids.values()))
+        with cold.store() as db:
+            self.assertFalse(agent_reminders.pending(db))
+            page,pin=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual(self.check(page["items"],source),ids)
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),page)
+            self.assertNotIn(REJECTED,json.dumps(agent_inference.export_state(db,cold.actor)))
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE instr(proposed,?)",(REJECTED,)).fetchone())
+        return ids,selector
+
+    def test_work_checkpoint_and_later_meet(self):
+        f=setup_fixture(self,meet.Recall())
+        a=f.agent
+        with a.store(write=True) as db:
+            agent_inference.grant(db,a.actor,route=owner.ROUTE,private=True,calls=2,payer="own")
+        a.continuation(dict(route=owner.ROUTE,effort="low",steps=4,budget_micros=0))
+        commit=agent_iterative.Iterative._commit
+        def before(worker,step,*args,**kw):
+            cold=Agent(a.path)
+            with cold.store() as db:
+                status=agent_inference.receipt(db,cold.actor,step.key)["local_results"]
+                self.assertEqual(status,{"schedule_reminder":dict(ok=False)})
+            self.assertFalse(cold.history("write_notepad")["personal"]["items"])
+            return commit(worker,step,*args,**kw)
+        with patch.object(agent_iterative.Iterative,"_commit",before),patch.object(
+                agent_models,"complete",side_effect=self.mixed) as model:
+            goal=a.goal("Check the opening time")
+            result=a.run(goal=goal)
+            self.assertEqual(result.get("text"),ANSWER,result)
+            self.assertEqual(Agent(a.path).run(goal=goal),result)
+            model.assert_called_once()
+        cold=Agent(a.path)
+        ids,selector=self.lookup(cold,"work")
+        grant=replace(f.grant,_agent=cold,_parent=cold)
+        seen=agent_call_memory.ContextPins()
+        self.assertTrue(grant.live_context(seen=seen))
+        self.assertEqual(self.check(seen.bodies,"work"),ids)
+        recalled=grant.local_recall(json.dumps(selector))
+        self.assertEqual(self.check(recalled["result"]["items"],"work"),ids)
+        self.assertTrue(grant.context_access(["work"],pins=recalled["pins"]))
+        cold.memory(enabled=False)
+        self.assertFalse(grant.context_access(["work"],pins=recalled["pins"]))
+
+    def direct(self):
+        f=setup_fixture(self,owner.OwnerUnified())
+        # The fixture's 24 older messages must precede the new actions.
+        self.enterContext(patch.object(agent_local,"now",return_value=f.msg["observation"]["at"]+60))
+        f.agent.continuation(dict(route=owner.ROUTE,effort="low",steps=4,budget_micros=0))
+        return f
+
+    def test_signed_direct_reply_then_unrelated_work_after_source_discard(self):
+        f=self.direct()
+        f.hide_anchor=True
+        self.assertEqual(agent_messages.catch_up(f.agent,f.send),"caught_up")
+        f.model.side_effect=self.mixed
+        self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),"completed")
+        self.assertEqual([m["text"] for m in f.delivered],[ANSWER])
+        source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+        f.agent.consume_observations([source],retain=False)
+        cold=Agent(f.agent.path)
+        ids,_=self.lookup(cold,"direct")
+        f.model.side_effect=lambda *_a,**_kw:(agent_models.NativeTurn("Unrelated answer."),(30,8))
+        self.assertEqual(cold.run(goal=cold.goal("Check the weather"))["state"],"completed")
+        self.assertEqual(f.model.call_count,2)
+        prompt=f.model.call_args.args[1]
+        self.assertNotIn(f.question,prompt)
+        recent=json.loads(prompt)["your_memory"]["recent_observations"]
+        self.assertEqual(self.check(recent,"direct"),ids)
+
+    def test_signed_direct_reader_sees_both_failures_without_a_committed_sibling(self):
+        f=self.direct()
+        def reject(route,prompt,**kw):
+            timer=dict(id="later",name="schedule_reminder",arguments=dict(at=1,reason=REJECTED))
+            note=dict(id="pad",name="write_notepad",arguments=dict(text=False))
+            return agent_models.native_turn(ANSWER,(timer,note),kw["functions"]),(30,8)
+        f.model.side_effect=reject
+        result=f.agent.run(goal=f.agent.goal("Check library hours"))
+        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=False)))
+        cold=Agent(f.agent.path)
+        f.hide_anchor=True
+        f.model.side_effect=lambda *_a,**_kw:(agent_models.NativeTurn("Independent reply."),(30,8))
+        self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True),"completed")
+        self.assertEqual([m["text"] for m in f.delivered],["Independent reply."])
+        self.assertEqual(f.model.call_count,2)
+        prompt=f.model.call_args.args[1]
+        self.assertNotIn(REJECTED,prompt)
+        recent=json.loads(prompt)["your_memory"]["recent_observations"]
+        self.check(recent,"work",saved=False)

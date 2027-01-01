@@ -239,7 +239,9 @@ class Notepad(TestCase):
                         result=self.agent.run(goal=goal,steps=3) if staged else self.agent.run(goal=goal,route=ROUTE)
                         self.assertEqual(result["state"],"completed")
                         self.assertEqual(self.page()["items"][0]["text"],changes[-1])
-        self.assertFalse([r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME])
+        effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
+        self.assertEqual([r["ok"] for r in effects],[False]*6)
+        self.assertNotIn("Stale replacement",json.dumps(effects))
 
     def test_note_only_is_not_completed_work_and_invalid_note_does_not_cancel_words(self):
         client=self.enterContext(patch.object(agent_models,"HTTPConnection")).return_value
@@ -262,6 +264,9 @@ class Notepad(TestCase):
         self.assertEqual((second["state"],second["text"]),("completed","The second result is valid."))
         self.assertEqual(self.page()["items"][0]["text"],"Private next step.")
         self.assertEqual(client.request.call_count,2)
-        effect,=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
+        effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
+        self.assertCountEqual([r["ok"] for r in effects],[True,False])
+        self.assertNotIn("界",str(effects))
+        effect,=[r for r in effects if r["ok"]]
         self.assertIn('"updated":true',effect["text"])
         self.assertNotIn("Private next step",effect["text"])

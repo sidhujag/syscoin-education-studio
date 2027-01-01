@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchFreshTabLanding,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchFreshTabLanding,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,referenceKinds,referenceKind,referenceTitle,identitySuffixes,exactKeyLabels,displayMark,memberDisplayName,setMemberName,setButtonDestination,trimUnicodeWhitespace,decimalKey} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -87,14 +87,11 @@ function receiptMarker(text){
 }
 const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
-const findKind={person:"Person",method:"Note",tool:"Tool",guide:"Guide",note:"Note",
-  solution:"Field report",app:"App",operation:"Operation"};
+const findKind={...referenceKinds,person:"Person",app:"App",operation:"Operation"};
 const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","method"],
   reports:["solution"],apps:["app"],operations:["operation"]};
 const findLabel=key=>key==="tools"?"Tools & skills":key==="reports"?"Field reports":label(key);
 const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
-// Match Knowledge's readable guide-title fallback without changing the authored reference.
-const findReferenceTitle=item=>item.kind==="guide"?(typeof item.title==="string"&&authoredDisplayName(item.title)||findKind.guide):item.title;
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
   const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];
   return line(opening?"Open "+sourceKind(item).toLowerCase():sourceKind(item),item.kind==="solution"?"Unverified":evidence,
@@ -159,8 +156,12 @@ function resultBody(result,choose,restoreDetails=false){
   // Other apps own their own status meanings, even with similar row shapes.
   const knownEvidence=item=>result.native===true&&result.app==="studio.knowledge"&&
     (item?.kind==="method"||item?.kind==="tool"||item?.kind==="note")?evidenceLabel(item):null;
-  const named=knownEvidence(data)&&result.summary===data.title+" · "+data.status;
-  const body=div("result",node("p","ap-answer",named?data.title:result.summary));
+  const knowledgeReceipt=typeof choose==="function"&&result.native===true&&result.app==="studio.knowledge";
+  // Use the same readable titles as Find for direct Knowledge results.
+  // Receipt JSON, the original summary and action arguments stay exact.
+  const displayTitle=item=>knowledgeReceipt&&typeof item?.key==="string"?referenceTitle(item):item?.title;
+  const named=(knownEvidence(data)||displayTitle(data)!==data?.title)&&result.summary===data.title+" · "+data.status;
+  const body=div("result",node("p","ap-answer",named?displayTitle(data):result.summary));
   if(data==null)return body;
   if(lostDigits(result)){
     body.append(hint("This browser can’t show the exact digits. Check the receipt in the SDK or a newer browser."));
@@ -170,7 +171,6 @@ function resultBody(result,choose,restoreDetails=false){
   // Shared objects, provider data and old receipts never create controls.
   const actions=choose&&Array.isArray(result.actions)?result.actions:[];
   const times=new Set(choose&&Array.isArray(result.timestamps)?result.timestamps:[]);
-  const knowledgeReceipt=typeof choose==="function"&&result.native===true&&result.app==="studio.knowledge";
   function addChoices(parent,choices){
     if(!choices.length)return;
     const buttons=div("choices");
@@ -205,11 +205,11 @@ function resultBody(result,choose,restoreDetails=false){
   const keyedDetails=restoreDetails&&countReaderKeys(data);
   // A list of titled summaries reads as a single column. Use only the
   // record shape, with the same authorized choices and exact field values.
-  const titled=item=>item&&typeof item.title==="string"&&visibleName(item.title)&&
+  const titled=item=>item&&typeof item.title==="string"&&visibleName(displayTitle(item))&&
     typeof item.summary==="string"&&item.summary.trim();
   // Compare complete accessible names without rewriting visible labels.
   const labelKey=text=>visibleName(text).toLowerCase();
-  const titleKey=item=>labelKey(item.title);
+  const titleKey=item=>labelKey(displayTitle(item));
   function disambiguateLabels(entries,context){
     if(entries.length<2)return;
     const keys=entries.map(el=>labelKey(el.ariaLabel)),used=new Set(keys),seen=new Set(),repeated=new Set();
@@ -239,9 +239,9 @@ function resultBody(result,choose,restoreDetails=false){
     return line(table.ariaLabel,...parents);
   }
   function reading(row,item,depth,steps,duplicate=0){
-    const {title,summary,...fields}=item;
+    const {title:raw,summary,...fields}=item,title=displayTitle(item);
     const note=[],details={},full=item===data;
-    if(!full||result.summary!==title&&!result.summary?.startsWith(title+" · "))row.append(node("h4","",title));
+    if(!full||result.summary!==raw&&!result.summary?.startsWith(raw+" · "))row.append(node("h4","",title));
     for(const key of ["status","kind","byline","scope"]){
       if(typeof fields[key]!=="string")continue;
       const text=fields[key];
@@ -256,7 +256,12 @@ function resultBody(result,choose,restoreDetails=false){
     if(full){
       // A summary can be a clipped copy of the full text. Keep a distinct
       // abstract, but don't make the reader wade through the same text twice.
-      if(summary!==fields.body&&!fields.body.replace(/\s+/g," ").trim().startsWith(summary.replace(/…$/,"")))
+      // Match the server's split and join for comparison only.
+      const text=fields.body.split(/[\p{White_Space}\x1c-\x1f]+/u).filter(Boolean).join(" ");
+      // Only a marked preview can stop inside a word or number.
+      const excerpt=summary.endsWith("…")?summary.slice(0,-1):"";
+      const clipped=excerpt.length>0&&excerpt.length<text.length&&text.startsWith(excerpt);
+      if(summary!==fields.body&&summary!==text&&!text.startsWith(summary+" ")&&!clipped)
         row.append(node("p","",summary));
       row.append(node("p","",fields.body));
       delete fields.body;
@@ -2147,7 +2152,7 @@ export function createApps(host){
       // explicit Open needs no intermediate duplicate detail. Remote metadata
       // still requires the separate deliberate Open on its source detail.
       const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
-      const result=row(findReferenceTitle(hit),hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
+      const result=row(referenceTitle(hit),hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
         ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative,
           referenceIdentity:result.querySelector(".ap-find-reference")?.textContent}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
@@ -2433,8 +2438,8 @@ export function createApps(host){
     if(host.owner&&host.knowledge&&["method","solution","note","guide","tool"].includes(kind)){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
-      if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(findReferenceTitle(item)));
+      if(item?.key!==id||referenceKind(item)!==kind)throw changed();
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(referenceTitle(item)));
       // The exact published reference already distinguished this choice in
       // Find. Keep that visible context with its matching read-only detail.
       if(v.referenceIdentity){
@@ -2451,7 +2456,7 @@ export function createApps(host){
         placeFormActions();
         for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
       }
-      body.role="region";body.ariaLabel=line(findReferenceTitle(item),v.referenceIdentity);
+      body.role="region";body.ariaLabel=line(referenceTitle(item),v.referenceIdentity);
       fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
     }
@@ -2471,7 +2476,7 @@ export function createApps(host){
     }
     const hit=await exact();
     if(!live(token))return;
-    const label=heading(findReferenceTitle(hit));
+    const label=heading(referenceTitle(hit));
     main.append(node("span","ap-kind",sourceLabel(hit)),label);
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));

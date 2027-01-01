@@ -15,8 +15,7 @@ const shared=[
  ui.match(/^export const memberDisplayName=.*$/m)[0].replace("export ",""),
  slice(ui,"export const calendarDate=","export const labelPair=").replace("export ",""),
  slice(source,"const datedFacts=","function evidence(item)"),
- source.match(/^const kindName=.*;$/m)[0],
- source.match(/^const visibleGuideTitle=.*;$/m)?.[0]||"",
+ slice(ui,"export const referenceKinds=","// Reserved angle brackets").replaceAll("export ",""),
  source.match(/^  const articleLabel=.*;$/m)[0]
 ].join("\n");
 const content=source.match(/^    const content=\[badge\(item\),node\("strong","",[^\n]+;/m)?.[0];
@@ -63,10 +62,22 @@ test("An authored Guide label and blank Guide fallback remain distinct only at t
  assert.equal(new Set(result.map(r=>r.accessible)).size,result.length);
  assert.deepEqual(items.map(r=>r.title),["\u2800","Guide","\u200b","Café"]);
 });
-test("Unchanged non-guide titles and source-shaped exact row identity",()=>{
- for(const title of ["Fictional note","\u2800","\u200b"]){
+test("Note titles retain readable text and exact identity",()=>{
+ for(const [title,expected] of [["Fictional note","Fictional note"],["\u2800","Note"],["\u200b","Note"]]){
   const item=guide(5,title,"note"),[drawn]=project([item]);
-  assert.equal(drawn.title,title);assert.equal(drawn.heading,title);assert.equal(drawn.id,item.key);
+  assert.equal(drawn.title,expected);assert.equal(drawn.heading,expected);assert.equal(drawn.id,item.key);
+  assert.equal(item.title,title);assert.equal(drawn.mark,undefined);
  }
  assert.ok(source.includes("b.dataset.item=item.key;b.dataset.page=page;"));
+});
+test("Note and field report fallback collisions retain distinct exact keys",()=>{
+ for(const [family,scope,title] of [["report","Field report","Field report"],["note","Studio","Note"]]){
+  const items=["\u2800",title,"\u2800Café"].map((value,i)=>Object.freeze({
+   ...guide(i+1,value,"note"),scope,key:family+":"+(i+1)}));
+  const result=project(items);
+  assert.deepEqual(result.map(r=>r.title),[title,title,items[2].title]);
+  assert.deepEqual(result.map(r=>r.heading),[title,title,items[2].title]);
+  assert.deepEqual(result.map(r=>r.mark),[items[0].key,items[1].key,undefined]);
+  assert.equal(new Set(result.map(r=>r.accessible)).size,3);
+ }
 });

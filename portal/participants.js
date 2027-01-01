@@ -1074,7 +1074,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor;
     const pager=el.querySelector(":scope > .ph-pages");
     const focusedPager=pager?.contains(activeBefore)&&activeBefore.matches("button");
-    const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
+    const priorTitle=el.querySelector(".ph-heading h2");
+    const focusedHeading=priorTitle===activeBefore;
+    // Recovery may have focused the title. Its local tab index is not a member change.
+    if(type==="person"&&person&&priorTitle?.getAttribute("tabindex")==="-1")head.querySelector("h2").tabIndex=-1;
     const focusedHeadControl=el.querySelector(".ph-head > button")===activeBefore;
     const revealRow=focusedRow&&fullyVisible(activeBefore,previousContent);
     const revealHeading=(focusedPager||focusedHeading||focusedHeadControl)&&fullyVisible(activeBefore);
@@ -1143,8 +1146,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // heading text only when the caption is the sole rendered change.
         const comparable=priorHead.cloneNode(true);
         comparable.querySelector(".ph-heading small").textContent=nextCaption.textContent;
-        const title=comparable.querySelector(".ph-heading h2"),nextTitle=head.querySelector(".ph-heading h2");
-        if(title?.getAttribute("tabindex")==="-1"&&!nextTitle?.hasAttribute("tabindex"))title.removeAttribute("tabindex");
         keepHead=comparable.isEqualNode(head);
         if(keepHead&&caption.textContent!==nextCaption.textContent)caption.textContent=nextCaption.textContent;
       }

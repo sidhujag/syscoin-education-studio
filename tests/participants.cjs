@@ -9312,3 +9312,40 @@ for(const width of [320,1180])for(const driver of ["Space","pointer"])test("Memb
  assert.equal(await side.locator(".ph-link").getAttribute("data-anchor"),"discussion:1:40");
  await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const via of ["retry","removed"])
+for(const driver of ["Space","pointer"])
+test("Member task sibling refresh holds "+driver+" after heading recovery "+width+" "+via,async t=>{
+ const p=await mount(t,width),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{
+   fixture.info.tasks[1].workers=["ana"];
+   fixture.info.tasks.push({key:"peer:5",title:"Temporary assignment",state:"open",workers:["ana"],links:[]});
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator('.ph-sidebar [data-anchor="member:ana"]').press("Enter");
+ await side.locator('[data-anchor="task:peer:5"]').focus();
+ if(via==="retry"){
+   await p.evaluate(async()=>{fixture.directoryError=503;await home.refresh();delete fixture.directoryError;});
+   await button(p,"Try again").press("Enter");
+ }else await p.evaluate(async()=>{fixture.info.tasks.pop();await home.refresh();});
+ await side.locator("h2:focus").waitFor();
+ await p.keyboard.press("Tab");
+ const row=await side.locator('[data-anchor="task:peer:3"]').elementHandle();
+ assert.ok(await row.evaluate(e=>e===document.activeElement));
+ if(driver==="Space")await p.keyboard.down("Space");
+ else{
+   const b=await row.boundingBox();
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();
+ }
+ await p.evaluate(async()=>{
+   fixture.info.tasks[1].title="Updated sibling";
+   fixture.info.tasks[0].links=[{id:39,thread:"group:1"}];
+   await home.refresh();
+ });
+ const held=await row.evaluate((e,k)=>e.isConnected&&(k!=="Space"||e===document.activeElement),driver);
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ assert.ok(held);
+ assert.equal(await side.locator(".ph-title").textContent(),"Check the release notes");
+ assert.equal(await side.locator(".ph-link").getAttribute("data-anchor"),"discussion:1:39");
+ await noParticipantWrites(p);
+});

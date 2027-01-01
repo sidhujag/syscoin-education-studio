@@ -3632,6 +3632,17 @@ function profileSelection(box){
   return selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
     reader.contains(selection.focusNode)?selection:null;
 }
+// Detaching a selected report can leave only the preceding fields ready to copy.
+function retireProfileSelection(field){
+  const selection=profileSelection(field),range=selection?.getRangeAt(0);
+  if(!range?.intersectsNode(field))return;
+  // A boundary inside the field can still select only its neighbour.
+  const part=range.cloneRange();
+  if(!field.contains(part.startContainer))part.setStartBefore(field);
+  if(!field.contains(part.endContainer))part.setEndAfter(field);
+  if(part.toString())selection.removeAllRanges();
+  else if(field.contains(range.startContainer))range.setStartAfter(field);
+}
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
   const same=profileDescriptionMember===person.id&&box.lastChild===profileActivity;
@@ -3709,16 +3720,20 @@ function drawReports(id){
   const owned=existing.get(focused?.dataset.report)===focused;
   const reveal=owned&&focused.matches(":focus-visible")&&elementPlacement(focused)?.full&&!channelMotion.focused();
   const desired=reports.length?[box.querySelector("h3")||node("h3","","Direct reports"),...reports.map(person=>{
+    const label=rosterContact(person);
     let b=existing.get(person.id);
     if(!b){
       b=node("button","sub");b.type="button";b.dataset.report=person.id;b.dataset.from=id;
-    }
-    setMemberName(b,rosterContact(person));
+    }else if(b.textContent!==memberDisplayName(label))retireProfileSelection(b);
+    setMemberName(b,label);
     b.onclick=e=>openRelatedMember(id,person.id,person.name,false,!e.detail);
     return b;
   })]:[];
   const keep=new Set(desired);
-  for(const child of [...box.children])if(!keep.has(child))child.remove();
+  for(const child of [...box.children])if(!keep.has(child)){
+    retireProfileSelection(child);
+    child.remove();
+  }
   // Reorder around keyboard focus rather than detaching its exact contact.
   let anchor=null;
   for(let i=desired.length-1;i>=0;i--){
@@ -3977,9 +3992,12 @@ function drawMessages(list,auth=session){
   // exact current title attached while unrelated reads update the history.
   const reportKey=owner()&&!thread&&last?.id!=null?
     JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at]):null;
-  if(reportKey&&recentReportKeys.get(title)===reportKey)
-    statusText(title.previousElementSibling,"Latest report · "+elapsed(last.created_at));
-  else{
+  if(reportKey&&recentReportKeys.get(title)===reportKey){
+    const heading=title.previousElementSibling,label="Latest report · "+elapsed(last.created_at);
+    if(heading.textContent!==label)retireProfileSelection(heading.firstChild);
+    statusText(heading,label);
+  }else{
+    if(title)retireProfileSelection(recent);
     recent.replaceChildren();
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);

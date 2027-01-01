@@ -98,6 +98,25 @@ function retainActions(container,rows){
   });
 }
 
+// A filtered directory can keep many existing members while other rows
+// disappear. Compare the exact rendered inputs before constructing a row.
+function directoryMemberRows(container,people,names,marks,build){
+  const previous=uniqueAnchors(container.children),counts=new Map();
+  for(const person of people)counts.set(person.id,(counts.get(person.id)||0)+1);
+  return people.map(person=>{
+    const {label,suffix}=names.get(person.id);
+    const fields=[person.id,person.name,person.role,person.portrait,label,suffix];
+    const old=counts.get(person.id)===1&&previous.get("member:"+person.id);
+    const prior=old&&marks.get(old);
+    if(prior&&fields.every((value,i)=>Object.is(value,prior[i])))return old;
+    const fresh=build(person);
+    // A changed raw value can still have exactly the old presentation.
+    const row=old&&old.isEqualNode(fresh)?old:fresh;
+    marks.set(row,fields);
+    return row;
+  });
+}
+
 // Keep a native press on an unchanged page destination. Each page button
 // includes its label and full cursor path, so a new path gets a new control.
 function retainPager(pager,next){
@@ -395,6 +414,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // Use the whole authorized directory for collisions, even in a filtered
   // list or a channel with only one of two equally named members.
   let directoryNames=new Map(),directoryNameFields;
+  const directoryMemberMarks=new WeakMap();
   function memberLabels(guests=[],reserved=[]){
     const people=[owner,...overview.members,...guests];
     const marks=identitySuffixes(people,p=>p.name,p=>p.id,{reserved});
@@ -926,7 +946,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(main.id===g.id)b.setAttribute("aria-current","page");
       return b;
     }));
-    section("Members",members.map(p=>memberButton(p)));
+    section("Members",directoryMemberRows(list,members,directoryNames,directoryMemberMarks,p=>memberButton(p)));
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager());

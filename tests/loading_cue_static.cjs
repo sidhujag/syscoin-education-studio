@@ -67,3 +67,20 @@ for(const [forcedColors,colorScheme,reducedMotion] of [
   }
   assert.equal(await label.innerText(),"Reading");assert.deepEqual(requests,[]);
 });
+
+for(const dir of ["ltr","rtl"])for(const scale of [1,3])
+test(`Fictional loading cue inline gap ${dir} ${scale}x`,async t=>{
+  const p=await browser.newPage({viewport:{width:320,height:400},offline:true,serviceWorkers:"block"});
+  t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+  await p.emulateMedia({reducedMotion:"reduce"});
+  await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><p class="still-loading" style="display:inline-block;margin:20px">Reading</p></html>');
+  const margins=await p.locator(".still-loading").evaluate((e,scale)=>{
+    e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+"px";
+    const s=getComputedStyle(e,"::before");
+    return {direction:s.direction,font:parseFloat(s.fontSize),left:parseFloat(s.marginLeft),right:parseFloat(s.marginRight)};
+  },scale);
+  assert.equal(margins.direction,dir);
+  const [inside,outside]=dir==="rtl"?[margins.left,margins.right]:[margins.right,margins.left];
+  assert.ok(Math.abs(inside-.48*margins.font)<.1&&outside===0,JSON.stringify(margins));
+  assert.deepEqual(requests,[]);
+});

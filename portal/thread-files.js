@@ -78,7 +78,7 @@ export function threadFiles({root,api,name,jump}){
   const list=node("div","shelf-list"),status=node("small","shelf-status"),nav=node("div","shelf-nav");
   const older=button("shelf-older","Earlier"),newer=button("shelf-newer","Newer"),retry=button("shelf-retry","Retry");
   const keys=Object.keys(categories);
-  let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus;
+  let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus,explicitTab;
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
   const viewer=mediaViewer(request,null,{root:null,readOnly:true,retirePhoto(control){
     // Only an exact modal source being retired calls this. Reuse the
@@ -94,13 +94,14 @@ export function threadFiles({root,api,name,jump}){
     const tab=button("shelf-tab",categories[key]);
     tab.id=panel.id+"-"+key;tab.dataset.category=key;
     tab.setAttribute("role","tab");tab.setAttribute("aria-controls",panel.id);
-    tab.onclick=()=>select(key);
+    tab.onclick=event=>select(key,event.isTrusted?tab:null);
+    tab.addEventListener("blur",()=>{if(explicitTab===tab)explicitTab=null;});
     tab.onkeydown=event=>{
       if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
       const i=keys.indexOf(key),step=getComputedStyle(tabs).direction==="rtl"?-1:1;
       const target={ArrowLeft:(i-step+keys.length)%keys.length,ArrowRight:(i+step+keys.length)%keys.length,Home:0,End:keys.length-1}[event.key];
       if(!Number.isInteger(target))return;
-      event.preventDefault();tabs.children[target].focus();select(keys[target]);
+      event.preventDefault();const chosen=tabs.children[target];chosen.focus();select(keys[target],event.isTrusted?chosen:null);
     };
     tabs.append(tab);
   }
@@ -334,7 +335,7 @@ export function threadFiles({root,api,name,jump}){
   }
   function reset(){
     entryTab=null;clearEntryVisit();clearPager();clearReaderFocus();dispose();thread=category="";pages=[];next=0;
-    status.textContent="";shell.remove();
+    explicitTab=null;status.classList.remove("sr");status.textContent="";shell.remove();
   }
   function readingAnchor(rows){
     if(readerFocus?.reveal||root.scrollTop<=0)return;
@@ -484,8 +485,12 @@ export function threadFiles({root,api,name,jump}){
       if(Math.abs(shift)>1)root.scrollBy({top:Math.round(shift),behavior:"instant"});
     }
   }
-  async function load(path,keep=false,revealTarget=null){
+  async function load(path,keep=false,revealTarget=null,tab=null){
     if(!thread)return;
+    explicitTab=tab;
+    if(status.classList.contains("sr")){
+      status.textContent="";status.classList.remove("sr");
+    }
     const active=document.activeElement;
     const pager=pagerControl(active);
     const link=category==="links"&&!keep&&list.contains(active)&&active.matches(".shelf-link,.shelf-entry .shelf-jump");
@@ -518,7 +523,13 @@ export function threadFiles({root,api,name,jump}){
       validate(data,thread,category,before);
       render(data.items);
       next=data.before;
-      status.textContent=entries.size?"":"No "+category+(before||next?" on this page.":" yet.");
+      // The exact explicitly selected tab owns a nonempty page completion.
+      // Keep the existing live root, with no new visible summary or poll echo.
+      if(entries.size&&explicitTab&&document.hasFocus()&&document.activeElement===explicitTab&&
+         explicitTab.dataset.category===category&&explicitTab.getAttribute("aria-selected")==="true"){
+        const unit=category==="links"?(entries.size===1?"link":"links"):(entries.size===1?"media item":"media items");
+        status.classList.add("sr");status.textContent=entries.size+" "+unit+" on this page.";
+      }else status.textContent=entries.size?"":"No "+category+(before||next?" on this page.":" yet.");
     }catch{
       if(scope!==current||again)return;
       render([]);next=0;
@@ -526,7 +537,7 @@ export function threadFiles({root,api,name,jump}){
       retry.hidden=false;
     }finally{
       if(scope===current){
-        busy=false;
+        explicitTab=null;busy=false;
         if(again){again=false;return load(path,true);}
         panel.setAttribute("aria-busy","false");
         older.hidden=!next;newer.hidden=!pages.length;
@@ -535,15 +546,18 @@ export function threadFiles({root,api,name,jump}){
       }
     }
   }
-  function select(key){
+  function select(key,tab=null){
     if(!thread||category===key)return;
+    // Like paging, a trusted category choice owns focus even when the
+    // browser does not focus buttons on a pointer click.
+    tab?.focus({preventScroll:true});
     clearReaderFocus();category=list.dataset.category=key;
     for(const tab of tabs.children){
       const active=category===tab.dataset.category;
       tab.setAttribute("aria-selected",String(active));tab.tabIndex=active?0:-1;
       if(active)panel.setAttribute("aria-labelledby",tab.id);
     }
-    return load([]);
+    return load([],false,null,tab);
   }
   function turnPage(event,path){
     // WebKit doesn't focus buttons on click. Give explicit page actions

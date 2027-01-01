@@ -9381,3 +9381,27 @@ test("Member task sibling refresh after recovered heading "+width+" "+recovery+"
  assert.equal(await mountedHeading.evaluate(e=>e.getAttribute("tabindex")),"-1");
  await noParticipantWrites(p);
 });
+
+for(const [width,height] of [[360,640],[820,640],[1180,760]])
+test("Public participant directory native retained member allocation "+width,async t=>{
+ const names=Array.from({length:64},(_,i)=>(i%2?"Alpha":"Beta")+" Member "+i);
+ const p=await mount(t,width,"UTC",{height,passiveDirectory:names});await menu(p,width);
+ await p.evaluate(async()=>{fixture.info.members.forEach(m=>m.role="Team contributor");await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox");await search.focus();await p.keyboard.insertText("team");
+ const members=p.locator('.ph-list [data-anchor^="member:"]');await p.waitForFunction(()=>document.querySelectorAll('.ph-list [data-anchor^="member:"]').length===64);
+ await p.evaluate(()=>{window.savedRows=new Map([...document.querySelectorAll('.ph-list [data-anchor^="member:"]')].map(e=>[e.dataset.anchor,e]));window.created=[];const original=document.createElement;document.createElement=function(tag,...args){created.push(tag);return original.call(this,tag,...args)};});
+ await p.keyboard.insertText(" alpha");
+ const state=await p.evaluate(()=>({count:document.querySelectorAll('.ph-list [data-anchor^="member:"]').length,
+  order:[...document.querySelectorAll('.ph-list [data-anchor^="member:"]')].map(e=>e.dataset.anchor),retained:[...document.querySelectorAll('.ph-list [data-anchor^="member:"]')].every(e=>savedRows.get(e.dataset.anchor)===e),created:[...created],
+  focused:document.activeElement.matches('input[type="search"]'),caret:[document.activeElement.selectionStart,document.activeElement.selectionEnd]}));
+ console.log("PASS312_NATIVE_DIRECTORY_ALLOC",JSON.stringify({width,...state}));
+ assert.equal(state.count,32);assert.ok(state.retained&&state.focused);assert.deepEqual(state.caret,[10,10]);
+ assert.deepEqual(state.order,Array.from({length:32},(_,i)=>"member:reader-"+(2*i+1)));
+ await p.evaluate(async()=>{fixture.info.members[0].name=fixture.info.members[1].name;fixture.info.members[0].role="Other contributor";await home.refresh();});
+ const collision=await p.evaluate(()=>{const a=document.querySelector('[data-anchor="member:reader-1"]'),b=document.querySelector('[data-anchor="member:reader-3"]');return {label:a?.getAttribute("aria-label"),changed:a!==savedRows.get("member:reader-1"),sibling:b===savedRows.get("member:reader-3"),count:document.querySelectorAll('.ph-list [data-anchor^="member:"]').length,focus:document.activeElement.matches('input[type="search"]'),caret:[document.activeElement.selectionStart,document.activeElement.selectionEnd]};});
+ assert.match(collision.label,/reader-1/);assert.ok(collision.changed&&collision.sibling&&collision.focus);assert.equal(collision.count,32);assert.deepEqual(collision.caret,[10,10]);
+ await search.press("Control+a");await p.keyboard.press("Backspace");assert.equal(await members.count(),64);assert.equal(await search.inputValue(),"");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ assert.ok(await p.evaluate(()=>fixture.calls.every(x=>x.op==="channel-list")));assert.equal(await p.evaluate(()=>fixture.calls.length),1);
+ console.log("PASS312_NATIVE_DIRECTORY_COLLISION",JSON.stringify({width,...collision}));
+ assert.deepEqual(state.created,["div","strong","small","span","h3"],"Only the existing profile presentation and section heading are constructed");
+});

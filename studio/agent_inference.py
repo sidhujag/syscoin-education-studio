@@ -1376,7 +1376,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
           verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=(),
           local_effect_source="work", minimum_output=None,_file_selection=None,_file_quote=None,
-          _embedding_goal="",_embedding_parent=""):
+          _embedding_goal="",_embedding_parent="",_embedding_cache=None):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -1391,7 +1391,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 or not allow_external or not callable(before_send)
                 or _embedding_goal and not _embedding_parent or peer_reply and not _embedding_parent):
             raise ValueError("Use the explicitly authorized private embedding helper.")
-    elif _embedding_goal or _embedding_parent:
+    elif _embedding_goal or _embedding_parent or _embedding_cache is not None:
         raise ValueError("Choose the original embedding helper.")
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > PROMPT_BYTES or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -1612,6 +1612,10 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
         def admit(bound, minimum_output=None):
             if file_input is not None:
                 bound=1 if _file_quote is None else _file_quote[0].tokens
+            elif _embedding_cache is not None:
+                if type(_embedding_cache) is not agent_semantic._Cache:
+                    raise ValueError("Choose the original selected file cache.")
+                bound=_embedding_cache.bound()
             return choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply, input_bound=bound, output_limit=requested_output,
                           minimum_output=minimum_output, steering=owner_control, _payer_windows=payer_windows)
@@ -1905,6 +1909,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                                        **({"previews": previews} if previews else {}),
                                        **({"public_visuals": public_visuals} if public_visuals else {}),
                                        **({"_file_input":file_input,"_file_count":_file_quote[0]} if file_input is not None else {}),
+                                       **({"_embedding_cache":_embedding_cache} if _embedding_cache is not None else {}),
                                        **({"accounts": True, "on_throttle": throttle} if accounts else {}),
                                        **({"before_post": before_post} if target not in models.LOCAL else {}))
 

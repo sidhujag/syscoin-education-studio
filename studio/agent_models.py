@@ -529,7 +529,7 @@ def _count_file(route, prompt, *, effort, key, limit, instructions="", schema=No
 
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
              accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False, before_post=None,
-             functions=(), _file_input=None, _file_count=None):
+             functions=(), _file_input=None, _file_count=None, _embedding_cache=None):
     if _file_input is not None and (not route.startswith("openai:") or previews or public_visuals
                                     or not callable(before_post) or type(_file_count) is not _FileCount):
         raise model.StepError("Use a currently admitted OpenAI file request.", unspent=True)
@@ -538,7 +538,9 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         if (functions or schema or previews or public_visuals or instructions or effort!="low" or _file_input is not None):
             raise model.StepError("Choose the explicit embedding helper.",unspent=True)
         return agent_semantic.openai(route,prompt,key,accounts=accounts,on_throttle=on_throttle,
-                                     before_post=before_post)
+                                     before_post=before_post,cache=_embedding_cache)
+    if _embedding_cache is not None:
+        raise model.StepError("Choose the explicit embedding helper.",unspent=True)
     if functions and (schema is not None or route in LOCAL):
         raise model.StepError("Choose an approved native-tool model.",unspent=True)
     if previews:

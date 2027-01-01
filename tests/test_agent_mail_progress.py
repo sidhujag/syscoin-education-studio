@@ -316,6 +316,40 @@ class MailProgress(TestCase):
         self.assertEqual(ids(resumed),ids(fresh))
         self.model.assert_not_called()
 
+    def test_priority_request_becomes_current_as_one_peer_is_acknowledged(self):
+        from studio import agent_chat
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        def post(i):
+            return peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        earlier=[post(i) for i in range(MAIL_PAGE-1)]
+        priority=f.owner("group_message",group_id=room,revision=1,body="@Leo Grey Which build?")["event_id"]
+        # Simulate one second of clock skew between already committed requests.
+        f.p.now-=1
+        anchor=post(MAIL_PAGE)
+        initial=page()
+        self.assertEqual(ids(initial),[*earlier,anchor])
+        f.p.now+=1
+        mail.deliver(f.a,earlier[0],"",self.send)
+        tail=post(MAIL_PAGE+1)
+        private=f.owner(body="New private question?")["event_id"]
+        direct=page()
+        self.assertEqual(ids(direct),[private])
+        scope=_direct_cursor(direct["messages"])
+        fresh=page(groups_after=scope)
+        self.assertEqual(ids(fresh),[priority,*earlier[1:],anchor])
+        self.assertEqual(ids(page(mail_after=fresh["mail_after"])),[tail])
+        resumed=page(groups_after=scope,group_after=initial["group_after"])
+        self.assertEqual(ids(resumed),ids(fresh))
+        self.model.assert_not_called()
+
     def test_new_priority_group_request_precedes_deferred_peer_tail(self):
         from studio import agent_chat
         from studio.client_dialogue import _direct_cursor

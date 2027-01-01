@@ -50,16 +50,18 @@ class MailPricing(TestCase):
         self.assertFalse(self.reads())
         self.assertFalse(self.f.runs())
 
-    def held_quote(self):
-        original, refreshed = self.bounds()
-        self.assertEqual(original, refreshed)
-        return refreshed
+    def held_quote(self, *, direct):
+        # The group-only poll also reopens any denied private prefix.
+        quotes = self.bounds()
+        self.assertEqual(len(quotes), 3 if direct else 2)
+        self.assertEqual(quotes, [quotes[0]] * len(quotes))
+        return quotes[0]
 
-    def boundary(self):
+    def boundary(self, *, direct=False):
         # Start below the price. Recheck the exact same source one micro
         # below the quote, then at the quote, even as the wire schema grows.
         self.unspent()
-        quote = self.held_quote()
+        quote = self.held_quote(direct=direct)
         cost = (sum(quote) * 20 + 999) // 1000
         # The actor now sees its exact remaining allowance, so a changed
         # number's digit count also changes the real wire size. Converge
@@ -67,7 +69,7 @@ class MailPricing(TestCase):
         for _ in range(8):
             self.grant(FAST,cost-1)
             self.unspent()
-            quote = self.held_quote()
+            quote = self.held_quote(direct=direct)
             adjusted=(sum(quote)*20+999)//1000
             self.assertGreaterEqual(adjusted,cost)
             if adjusted!=cost:
@@ -79,7 +81,7 @@ class MailPricing(TestCase):
                 self.model.assert_not_called()
                 self.assertFalse(self.reads())
                 self.assertFalse(self.f.runs())
-                quote = self.held_quote()
+                quote = self.held_quote(direct=direct)
                 adjusted=(sum(quote)*20+999)//1000
                 self.assertGreater(adjusted,cost)
                 cost=adjusted
@@ -142,7 +144,7 @@ class MailPricing(TestCase):
         self.files.add(event, media._JPEG)
         self.files.add(event, media._VIDEO, slot=2, mime="video/mp4")
         self.files.add(event, b"", slot=3, mime="audio/wav")
-        options = self.boundary()
+        options = self.boundary(direct=True)
         self.assertIn("Private guidance", options["instructions"])
         self.assertIn("audio unavailable", self.model.call_args.args[1])
         self.assertEqual(self.reads(), [0, 2])
@@ -293,7 +295,7 @@ class MailPricing(TestCase):
         event = self.f.owner(body="Read this label.")["event_id"]
         self.files.add(event, media._JPEG)
         self.unspent()
-        quote = self.held_quote()
+        quote = self.held_quote(direct=True)
         budget = (sum(quote) * 20 + 999) // 1000 - 1
         self.grant(FAST, budget)
         self.grant(CHEAP, budget)

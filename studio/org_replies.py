@@ -304,16 +304,19 @@ def inbox_checkpoint(db, now, actor, priority, key):
     Only the next page needs bodies and ancestry. Newer priority requests
     precede an ordinary anchor, but follow one already in the priority lane.
     """
+    # Bound an owner-priority cursor by the indexed event ID. Ordinary
+    # cursors must also cover newer owner questions ahead of them.
+    prefix = (f"r.event<=%s AND ({_PRIORITY})" if priority else f"r.event<=%s OR ({_PRIORITY})")
     row = db.execute(f"""WITH prefix AS (
-            SELECT r.room,max(r.event) AS latest,count(*) AS n
+            SELECT r.room,max(r.event) AS latest,max(e.created_at) AS newest_at,count(*) AS n
             FROM org_chat_routes r JOIN org_events e ON e.id=r.event
             JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=r.member
             WHERE r.member=%s AND r.answer IS NULL AND r.room IS NOT NULL
               AND c.joined_after<r.event AND e.created_at<=%s
               AND NOT EXISTS (SELECT 1 FROM org_chat_corrections WHERE target=r.event)
-              AND (NOT ({_PRIORITY}),r.event) <= (%s,%s)
+              AND ({prefix})
             GROUP BY r.room)
-        SELECT max(p.latest),sum(p.n)::text,sum(g.revision)::text,
+        SELECT max(p.latest),max(p.newest_at),sum(p.n)::text,sum(g.revision)::text,
                max(CASE WHEN n.room IS NOT NULL THEN a.id END)
         FROM prefix p JOIN org_chat_groups g ON g.id=p.room
         LEFT JOIN org_agent_channels n ON n.room=g.id
@@ -322,7 +325,7 @@ def inbox_checkpoint(db, now, actor, priority, key):
             WHERE room=g.id AND action IN ('archived','restored')
             ORDER BY id DESC LIMIT 1) a ON TRUE
         WHERE n.room IS NULL OR a.action IS DISTINCT FROM 'archived'""",
-        (actor,now,not priority,key)).fetchone()
+        (actor,now,key)).fetchone()
     return list(row)
 
 

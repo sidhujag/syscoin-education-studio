@@ -336,10 +336,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     # unaffordable quote only applies to the signed page it was made on.
     declined = {}
     checked = set()
+    direct = None
+    prefix = 0
     cached = None
 
     def request(msg, pending):
-        sender = _signed_sender(msg, inbox.get("contacts", ()))
+        sender = _signed_sender(msg, view.get("contacts", ()))
         if msg["kind"] == "handoff":
             objective, material = _peer_prompt(msg, sender, pending)
         else:
@@ -383,7 +385,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     def defer(msg, result):
         # Only a pre-dispatch refusal or a receipt-only check can leave
         # the wake free for another message. Do not unpin or settle anything.
-        if deferred is None or len(deferred) >= _PAGE:
+        if deferred is None or len(deferred) >= _PAGE + prefix:
             return False
         deferred[msg["source"]] = result
         return True
@@ -391,7 +393,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     def decline(msg, result):
         nonlocal cached
         source = msg["source"]
-        if not automatic or (source not in checked and len(checked | declined.keys() | deferred.keys()) >= _PAGE):
+        if not automatic or (source not in checked and len(checked | declined.keys() | deferred.keys()) >= _PAGE + prefix):
             return False
         declined[source] = result
         cached = inbox
@@ -412,9 +414,20 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             pushed = None
             inbox = poll(agent, transport, **scope, **({} if "groups_after" in scope else notice),
                          **({"observe":True} if automatic else {}))["result"]
+            if inbox["enabled"] and prefix:
+                # The group-only reply cannot itself authorize a direct answer.
+                # Reopen the exact direct prefix, including current local context.
+                direct = poll(agent, transport, mail_after=after)["result"]
+                if not direct["enabled"]:
+                    return {"state": "paused"}
+                if _direct_cursor(direct["messages"]) != scope["groups_after"]:
+                    return {"state": "held"}
         if not inbox["enabled"]:
             return {"state": "paused"}
-        if not any(automatic_reply(m) for m in inbox["messages"]):
+        messages = inbox["messages"]
+        if direct:
+            messages = direct["messages"] + messages
+        if not any(automatic_reply(m) for m in messages):
             if after and "groups_after" not in scope and not deferred and not checked:
                 # Wrap once. Keep the original position until this scan
                 # succeeds so a lost reply does not erase group progress.
@@ -440,7 +453,6 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
-            messages=inbox["messages"]
             if automatic:
                 captured_messages=[m for m in messages if captured(db,link,m["id"],m["source"])]
                 if any(automatic_reply(m) and m not in captured_messages for m in messages):
@@ -471,13 +483,17 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 scope["groups_after"] = _direct_cursor(inbox["messages"])
                 if group:
                     scope["group_after"] = group
-                if automatic:
+                if declined:
+                    # The direct prefix retains its own scope and previous attempts.
+                    prefix = len(checked | deferred.keys())
+                elif automatic:
                     deferred.clear()  # One separate bounded, group-only page.
                     checked.clear()
                     declined.clear()
                 transport = agent_arrival._bound(transport, link)
                 continue
             event = msg["id"]
+            view = direct if direct and msg["kind"] != "group" else inbox
 
             sender, objective, material, options = request(msg, pending)
             # Guidance belongs to the appointment. Keep it out of the goal,
@@ -562,7 +578,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if mode != "resume" and not (mode == "new" and choice["structured"]):
                 break
             from . import agent_mail_context
-            private_text = event in inbox.get("private_text", ())
+            private_text = event in view.get("private_text", ())
             if price:
                 # Do not commit an unpriced alternative, or hold a local write
                 # lock while reopening the owner's signed context.
@@ -691,6 +707,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     # A fresh push is checked by Studio's delivery transaction. No extra
     # read is needed between a new answer and that same signed write.
     if not pushed:
+        if view is direct:
+            scope = {"mail_after": after} if after else {}
         latest = agent_arrival.call(agent, "poll", scope, transport)["result"]
         if not any(item["source"] == msg["source"] and not item.get("reply_deferred") for item in latest["messages"]):
             return dict(receipt, state="held")

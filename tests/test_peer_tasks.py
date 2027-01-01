@@ -763,6 +763,197 @@ class Tasks(TestCase):
         self.assertFalse(hints(self.bob))
         self.assertFalse(hints(self.cam))
 
+    def test_exact_signed_lease_coordination_measures_unrelated_current_roster(self):
+        from studio import agent_messages, org_coord_events as coord, cloud_updates
+        from tests.native_signed_checks import measured, assert_read_only
+
+        self.key=self.post(self.bob,need(exclusive=True))
+        bob,dan=self.bob.sync()["actor"],self.dan.sync()["actor"]
+        grant=self.dan.sync()["grant"]
+        roster=org_peer_access._roster_projection
+        recipients,items=coord.recipients,coord.items
+        expected={bob,dan}
+        with self.p.db() as db:
+            lineage=set(org_roster.active_lineages(db,expected))
+        for client in (self.ada,self.cam,self.aster):
+            self.assertEqual(agent_arrival.call(client.agent,"status",{},self.p.exchange)["state"],"placed")
+
+        def measure(label,db,read):
+            projections,work,sql=[],[],[]
+            def observe(db,actors=None):
+                result=roster(db,actors)
+                projections.append((None if actors is None else sorted(actors),len(result[0])))
+                return result
+            with patch.object(org_peer_access,"_roster_projection",side_effect=observe), measured(db,work=work,sql=sql):
+                value=list(read())
+            assert_read_only(sql)
+            print("COORD_LEASE_EXACT_ROSTER",label,projections,sum(work),flush=True)
+            return value,projections,sum(work)
+
+        def claim(label):
+            callbacks=[]
+            def observe(db,now,event,current):
+                value,projections,work=measure(label+"-callback",db,lambda:recipients(db,now,event,current))
+                callbacks.append((event,value,projections,work,len(current)))
+                return value
+            with patch.object(coord,"recipients",side_effect=observe), patch.object(cloud_updates,"publish") as publish:
+                lease=self.dan.claim(self.key,grant=grant,operation=label,seconds=5)
+            self.assertTrue(publish.called)
+            self.assertEqual(len(callbacks),1)
+            event,actors,projections,work,count=callbacks[0]
+            self.assertEqual(count,2)
+            self.assertEqual(set(actors),expected)
+            self.assertEqual(len(actors),2)
+            self.assertTrue(expected.issubset(publish.call_args.args[3]))
+            return event,lease,projections,work
+
+        def stamp(label,client,event):
+            reads=[]
+            def observe(db,now,applicant,after,limit,*,scope,ids=None):
+                value,projections,work=measure(label,db,lambda:items(db,now,applicant,after,limit,scope=scope,ids=ids))
+                reads.append((projections,work,value))
+                return value
+            with patch.object(coord,"items",side_effect=observe):
+                result=agent_messages.event_stamps(client.agent,self.p.exchange,[event])
+            self.assertEqual(set(result),{event})
+            self.assertEqual(len(reads),1)
+            projections,work,value=reads[0]
+            self.assertEqual(len(value),1)
+            self.assertEqual(value[0]["id"],event)
+            return result,projections,work,value[0]
+
+        event,lease,small_callback,small_work=claim("small")
+        small=[stamp("small-"+name,client,event) for name,client in (("author",self.bob),("holder",self.dan))]
+        self.assertEqual(small[0][3],small[1][3])
+        self.assertEqual(small[0][3]["coordination"]["facts"],dict(until=lease["until"]))
+        self.assertNotIn(lease["lease"],encode(small[0][3]))
+        for client in (self.ada,self.cam,self.aster):
+            self.assertEqual(agent_messages.event_stamps(client.agent,self.p.exchange,[event]),{})
+        with self.p.db() as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            actors=[f"unrelated-lease-{i:05d}" for i in range(4096)]
+            db.executemany(org_roster._INSERT,((actor,"coordinator","studio","staff",
+                f"Unrelated lease worker {i}","Reviewer","Global","","",self.p.now) for i,actor in enumerate(actors)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((self.p.batch,actor,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+                  self.p.now+3600,self.p.now) for i,actor in enumerate(actors)))
+            db.execute("ANALYZE org_members,org_arrivals")
+        dense=[stamp("dense-"+name,client,event) for name,client in (("author",self.bob),("holder",self.dan))]
+        for before,after in zip(small,dense):
+            self.assertEqual((before[0],before[3]),(after[0],after[3]))
+            self.assertTrue(before[1])
+            self.assertEqual(len(before[1]),len(after[1]))
+            self.assertEqual(before[1],after[1])
+            self.assertTrue(all(r[0] is not None and set(r[0])==lineage and r[1]==len(lineage) for r in after[1]))
+            self.assertLessEqual(after[2],2*before[2]+128)
+        self.p.now+=5
+        self.assertEqual(agent_messages.event_stamps(self.dan.agent,self.p.exchange,[event]),small[1][0])
+        replacement,new_lease,dense_callback,dense_work=claim("dense")
+        self.assertNotEqual(replacement,event)
+        self.assertNotEqual(new_lease["lease"],lease["lease"])
+        self.assertTrue(small_callback)
+        self.assertEqual(len(dense_callback),len(small_callback))
+        self.assertEqual(small_callback,dense_callback)
+        self.assertTrue(all(r[0] is not None and set(r[0])==lineage and r[1]==len(lineage) for r in dense_callback))
+        self.assertLessEqual(dense_work,2*small_work+128)
+        for client in (self.bob,self.dan):
+            stamps=agent_messages.event_stamps(client.agent,self.p.exchange,[event,replacement])
+            self.assertEqual(set(stamps),{replacement})
+        for client in (self.ada,self.cam,self.aster):
+            self.assertEqual(agent_messages.event_stamps(client.agent,self.p.exchange,[event,replacement]),{})
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Changed lease holder' WHERE id=%s",(dan,))
+        for client in (self.bob,self.dan):
+            self.assertEqual(agent_messages.event_stamps(client.agent,self.p.exchange,[replacement]),{})
+
+    def test_exact_lease_replay_reuses_only_current_endpoint_pair(self):
+        from studio import agent_messages, org_coord_events as coord
+        from tests.native_signed_checks import measured, assert_read_only
+
+        clients={"bob":self.bob,"dan":self.dan,"cam":self.cam,"ada":self.ada,"aster":self.aster}
+        ids={name:client.sync()["actor"] for name,client in clients.items()}
+        pairs=[("bob","dan")]*12+[("bob","cam"),("bob","dan"),("ada","dan"),("bob","dan")]
+        events=[]
+        for i,(author,holder) in enumerate(pairs):
+            key=self.post(clients[author],dict(need(exclusive=True),title=f"Current lease source {i}"))
+            worker=clients[holder]
+            worker.claim(key,grant=worker.sync()["grant"],operation=f"lease-source-{i}",seconds=300)
+            with self.p.db() as db:
+                row=db.execute("""SELECT event FROM org_coord_events
+                    WHERE payload::jsonb->>'type'='work.lease' AND payload::jsonb->>'object'=%s
+                    ORDER BY event DESC LIMIT 1""",(f"work:{key}",)).fetchone()
+            self.assertIsNotNone(row)
+            events.append(row[0])
+        self.assertEqual(len(set(events)),len(pairs))
+        with self.p.db() as db:
+            def lineage(a,b):
+                return set(org_roster.active_lineages(db,{ids[a],ids[b]}))
+            same=lineage("bob","dan")
+            other_holder=lineage("bob","cam")
+            other_author=lineage("ada","dan")
+        self.assertNotEqual(same,other_holder)
+        self.assertNotEqual(same,other_author)
+        expected={"bob":[same,other_holder,same],"dan":[same,other_author,same],
+                  "cam":[other_holder],"ada":[other_author],"aster":[]}
+        items,roster=coord.items,org_peer_access._roster_projection
+
+        def sample(label,name,keys,wanted,paths=None):
+            recorded=[]
+            def observe(db,now,applicant,after,limit,*,scope,ids=None):
+                work,sql,rows=[],[],[]
+                def project(db,actors=None):
+                    value=roster(db,actors)
+                    rows.append((None if actors is None else set(actors),len(value[0])))
+                    return value
+                with measured(db,work=work,sql=sql),patch.object(org_peer_access,"_roster_projection",side_effect=project):
+                    value=list(items(db,now,applicant,after,limit,scope=scope,ids=ids))
+                assert_read_only(sql)
+                recorded.append((value,rows,sum(work)))
+                return value
+            with patch.object(coord,"items",side_effect=observe):
+                stamps=agent_messages.event_stamps(clients[name].agent,self.p.exchange,keys)
+            self.assertEqual(set(stamps),wanted)
+            self.assertEqual(len(recorded),1)
+            value,rows,work=recorded[0]
+            self.assertEqual({e["id"] for e in value},wanted)
+            if paths is not None:
+                self.assertEqual(rows,[(path,len(path)) for path in paths])
+            print("COORD_LEASE_REPLAY_SCOPE",label,name,len(value),rows,work,flush=True)
+            return stamps,value,work
+
+        same_events=events[:12]
+        varied=events[11:]
+        wanted={name:{key for key,pair in zip(varied,pairs[11:]) if name in pair} for name in clients}
+        def controls(label):
+            repeated=[sample(label+"-same",name,same_events,set(same_events),[same])
+                      for name in ("bob","dan")]
+            different=[sample(label+"-varied",name,varied,wanted[name],expected[name]) for name in clients]
+            return repeated+different
+
+        small=controls("small")
+        with self.p.db() as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            actors=[f"unrelated-replay-{i:05d}" for i in range(4096)]
+            db.executemany(org_roster._INSERT,((actor,"coordinator","studio","staff",
+                f"Unrelated replay worker {i}","Reviewer","Global","","",self.p.now) for i,actor in enumerate(actors)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((self.p.batch,actor,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+                  self.p.now+3600,self.p.now) for i,actor in enumerate(actors)))
+            db.execute("ANALYZE org_members,org_arrivals")
+        dense=controls("dense")
+        for before,after in zip(small,dense):
+            self.assertEqual(before[:2],after[:2])
+            self.assertLessEqual(after[2],2*before[2]+128)
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Changed current author' WHERE id=%s",(ids["bob"],))
+        for name in clients:
+            remaining={events[14]} if name in ("ada","dan") else set()
+            result=sample("changed-author",name,varied,remaining)
+            if remaining:
+                self.assertEqual(result[0][events[14]],small[2+list(clients).index(name)][0][events[14]])
+
     def test_reservation_limits_expire_and_cannot_be_reused(self):
         self.key = self.post(self.bob,need(exclusive=True))
         self.act(self.ada,"offer",self.dan)

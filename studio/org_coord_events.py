@@ -61,7 +61,7 @@ def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=
     return key
 
 
-def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False, _channel_memo=None):
+def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False, _channel_memo=None, _lease_memo=None):
     # New producers register their own visibility rule rather than allowing
     # all readers to see a generic event. Unknown types fail closed.
     if payload["expires"] and payload["expires"] <= now:
@@ -75,7 +75,7 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=Fals
         return org_attendance.event_visible(db,now,applicant,payload,pin,scope=scope)
     if payload["type"]=="work.lease":
         from . import org_peer_tasks
-        return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
+        return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope,_memo=_lease_memo)
     if payload["type"]=="card.response":
         from . import org_interactive
         return org_interactive.event_visible(db,now,applicant,payload,pin,scope=scope,committed=committed)
@@ -125,6 +125,8 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
     # recipient/stay facts share this read transaction and audience frontier.
     # Normal replay can seek past unbounded rejected history; do not retain it.
     channel_memo={} if ids is not None else None
+    # Only the last identical reporting pair, for this read snapshot.
+    lease_memo=[]
     for row in _candidates(db,now,applicant,after,limit,ids):
         payload = json.loads(row["payload"])
         # Work leases and interactive result permissions are epoch-bound.
@@ -135,7 +137,7 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         # Ordinary channel facts need only the recipient's current seat.
         # Cross-member grants and native card audiences still use the full
         # current authority, lazily, once for this exact replay transaction.
-        cross_member=scope.enabled and payload["type"] in ("channel.invited","work.lease","card.response")
+        cross_member=scope.enabled and payload["type"] in ("channel.invited","card.response")
         if cross_member and expanded is None:
             expanded=org_peer_access.Scope(db,now,scope.actor,read_only=True)
         selected=expanded if cross_member else scope
@@ -143,7 +145,7 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         # invitation and cross-member work/card authority stay fully fresh.
         memo=channel_memo if payload["type"] in ("channel.membership","channel.agreement") else None
         if not visible(db,now,applicant,row["id"],payload,row["pin"],
-                       scope=selected,committed=True,_channel_memo=memo):
+                       scope=selected,committed=True,_channel_memo=memo,_lease_memo=lease_memo):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
                    name=row["member_id"],thread=payload["object"],title="Channel update" if payload["type"].startswith("channel.") else "Coordination update",
@@ -200,6 +202,13 @@ def recipients(db, now, event, placed):
         from . import org_roster
         lineage = org_roster.active_lineages(db,{row["member"] for row in rows})
         scope = org_peer_access.Scope(db,now,None,owner=True,_lineage=lineage.values())
+    elif payload["type"]=="work.lease":
+        from . import org_peer_tasks, org_roster
+        source=org_peer_tasks._lease_source(db,payload)
+        if not source:
+            return
+        lineage=org_roster.active_lineages(db,{source["author"],source["actor"]})
+        scope=org_peer_access.Scope(db,now,None,owner=True,_lineage=lineage.values())
     else:
         scope = org_peer_access.Scope(db,now,None,owner=True)
     if not (scope.enabled or payload["type"].startswith(("channel.","meet."))):

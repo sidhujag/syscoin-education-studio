@@ -17,14 +17,19 @@ def settled(proposal):
     """One entry per settled native request. A missing effect means it failed."""
     if not isinstance(proposal,dict) or not proposal.get("own_requests"):
         return {}
-    committed={effect["name"]:effect for effect in proposal.get(FIELD,())}
-    pending=proposal.get("own_pending_effect",{}).get("name")
-    return {item["name"]:committed.get(item["name"]) for item in proposal["own_requests"]
-            if item["name"]!=pending}
+    committed={effect["key"]:effect for effect in proposal.get(FIELD,())}
+    pending=proposal.get("own_pending_effect")
+    waiting=digest(pending["call"]) if pending else None
+    return {index:committed.get(item["key"]) for index,item in enumerate(proposal["own_requests"])
+            if item["key"]!=waiting}
 
 
 def outcomes(proposal):
-    return {name:dict(ok=effect is not None) for name,effect in settled(proposal).items()}
+    grouped={}
+    for index,effect in settled(proposal).items():
+        grouped.setdefault(proposal["own_requests"][index]["name"],[]).append(effect is not None)
+    return {name:dict(ok=all(flags),results=flags) if len(flags)>1 else dict(ok=flags[0])
+            for name,flags in grouped.items()}
 
 
 def for_step(db, usage):
@@ -36,17 +41,21 @@ def for_step(db, usage):
     return {}
 
 
-def settle_position(db,proposal,name,at):
-    """Order a local result when it settles, including a rejected staged edit."""
+def settle_position(db,proposal,call,at,*,deferred=True):
+    """Preserve batch order. A deferred edit receives its position at settlement."""
     from .agent_store import observation_position
-    position=observation_position(db)
-    for attempt in proposal.get("own_requests",()):
-        if attempt["name"]==name:
-            attempt.update(position=position,at=at)
-    return position
+    if not proposal.get("own_requests"):
+        return observation_position(db)
+    key=digest(call)
+    for attempt in proposal["own_requests"]:
+        if attempt["key"]==key:
+            if deferred:
+                attempt.update(position=observation_position(db),at=at)
+            return attempt["position"]
+    raise ValueError("Unknown local function call.")
 
 
-def record(db, actor, request, call, name, result, *, at, source, origins):
+def record(db, actor, request, call, name, result, *, at, source, origins, deferred=False):
     """Record an effect in the same writer as its action. Return False on exact replay."""
     if (source not in SOURCES or type(at) is not int or not isinstance(origins,dict)
             or not isinstance(name,str) or not isinstance(result,dict)):
@@ -68,7 +77,7 @@ def record(db, actor, request, call, name, result, *, at, source, origins):
             if prior["name"]!=name or prior["result"]!=result or prior["source"]!=source:
                 raise AlreadyHandled("This local tool call was already handled.")
             return False
-    position=settle_position(db,proposal,name,at)
+    position=settle_position(db,proposal,call,at,deferred=deferred)
     effects.append(dict(key=key,name=name,result=result,at=at,source=source,origins=origins,position=position))
     db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                (encode(proposal),actor,request))

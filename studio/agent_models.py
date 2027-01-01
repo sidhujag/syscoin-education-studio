@@ -121,15 +121,28 @@ def _issue(reason, counts=None):
 
 
 
+class _Validation(tuple):
+    """Rejected names with the input call order for a second validation."""
+    def __new__(cls,names,attempts):
+        result=super().__new__(cls,names)
+        result.attempts=attempts
+        return result
+
+
 class NativeTurn(NamedTuple):
     text: str
     call: dict | tuple | None = None
-    rejected: tuple[str, ...] = ()  # Names only. Invalid arguments must never reach execution.
+    rejected: tuple[str, ...] = ()  # Never expose rejected arguments.
+
+    @property
+    def attempts(self):
+        return self.rejected.attempts if isinstance(self.rejected,_Validation) else ()
 
 
 # These actual actor-local functions are independently optional. They never
 # authorize a second external/tool effect, and must be offered for this turn.
-_LOCAL_RESULT_FUNCTIONS=frozenset(("schedule_reminder","cancel_reminder","write_notepad"))
+REPEATABLE=frozenset(("schedule_reminder","cancel_reminder"))
+_LOCAL_RESULT_FUNCTIONS=REPEATABLE.union(("write_notepad",))
 _OPTIONAL_LOCAL_FUNCTIONS=_LOCAL_RESULT_FUNCTIONS.union(("remember_reflection","manage_observations"))
 
 
@@ -144,8 +157,7 @@ def native_turn(text, call, functions, *, rejected=()):
         raise ValueError("Empty or oversized model turn.")
     calls=[] if call is None else list(call) if isinstance(call,(list,tuple)) else [call]
     offered={tool["name"]:tool["parameters"] for tool in functions}
-    # On a second validation the rejected arguments are gone. Only accept
-    # distinct names from this same optional offer, including across siblings.
+    from .agent_store import digest
     if not isinstance(rejected,tuple) or any(not isinstance(name,str) or name not in offered
             or name not in _OPTIONAL_LOCAL_FUNCTIONS for name in rejected):
         raise ValueError("Invalid rejected function.")
@@ -158,9 +170,17 @@ def native_turn(text, call, functions, *, rejected=()):
         if not isinstance(call["name"],str) or call["name"] not in offered:
             raise ValueError("Function not offered.")
         ids.append(call["id"]);names.append(call["name"])
-    if (len(set(ids))!=len(ids) or len(set(names))!=len(names)
+    if (len(set(ids))!=len(ids) or any(n>1 and name not in REPEATABLE for name,n in Counter(names).items())
             or sum(name not in _OPTIONAL_LOCAL_FUNCTIONS for name in names)>1):
-        raise ValueError("Only one actual operation and distinct offered optional local actions can share a turn.")
+        raise ValueError("Only offered repeatable calls may share a name. Use distinct call IDs.")
+    if isinstance(rejected,_Validation):
+        attempts=rejected.attempts
+        if Counter(n for n,_ in attempts)!=Counter(n for n in names if n in _LOCAL_RESULT_FUNCTIONS):
+            raise ValueError("Changed local request list.")
+    else:
+        if len(set(rejected))!=len(rejected):
+            raise ValueError("Invalid rejected function.")
+        attempts=tuple((c["name"],digest(c["id"])) for c in calls if c["name"] in _LOCAL_RESULT_FUNCTIONS)
     valid=[];rejected=list(rejected)
     for call in calls:
         args=call["arguments"]
@@ -182,7 +202,7 @@ def native_turn(text, call, functions, *, rejected=()):
     # Adapters exclude provider-typed reasoning before normalizing this
     # authored text and these explicit calls. Literal markup is just data.
     _json([text,result]).encode("utf-8")
-    return NativeTurn(text,result,tuple(rejected))
+    return NativeTurn(text,result,_Validation(rejected,attempts))
 
 
 def _wire_schema(schema):

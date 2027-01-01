@@ -744,9 +744,9 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
         ok=True
         if row["receipt"] is not None:
             settled=agent_local_effects.settled(json.loads(row["receipt"]))
-            if item["name"] not in settled:
+            if row["ordinal"] not in settled:
                 continue  # Still pending its original work checkpoint.
-            effect=settled[item["name"]]
+            effect=settled[row["ordinal"]]
             ok=effect is not None
             item=effect if ok else dict(item,origins={},result=dict(ok=False))
         elif isinstance(item,dict) and item.get("result")==dict(ok=False):

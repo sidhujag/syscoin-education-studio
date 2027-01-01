@@ -124,10 +124,10 @@ def settle_edit(db,actor,request):
         if chosen["name"]!=NAME:
             raise ValueError("The working note changed.")
         result=write(db,actor,chosen["arguments"],now=at,expected=chosen["before"])
-        agent_local_effects.record(db,actor,request,chosen["call"],NAME,result,at=at,source="work",origins={})
+        agent_local_effects.record(db,actor,request,chosen["call"],NAME,result,at=at,source="work",origins={},deferred=True)
     except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
         db.execute("ROLLBACK TO settle_notepad")
-        agent_local_effects.settle_position(db,proposal,NAME,at)
+        agent_local_effects.settle_position(db,proposal,chosen["call"],at)
         db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                    (encode(proposal) if proposal else None,actor,request))
     finally:

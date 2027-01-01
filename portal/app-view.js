@@ -50,7 +50,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}
   const live=()=>phase!=="closed"&&frame.isConnected&&active();
   const send=body=>frame.contentWindow?.postMessage({jsonrpc:"2.0",...body},"*");
   const notify=(method,params)=>send({method,params});
-  const visibility=()=>notify(sandbox+"visibility",{paused:paused()});
+  const visibility=(enter=false)=>notify(sandbox+"visibility",{paused:paused(),...(enter&&{enter})});
   const size=()=>({containerDimensions:{width:frame.clientWidth,height:frame.clientHeight}});
   const observer=new ResizeObserver(()=>{
     if(phase==="ready"&&live())notify("ui/notifications/host-context-changed",size());
@@ -359,12 +359,11 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
       summary.remove();
       context.textContent=before;
       slot.inert=false;
-      updateView(false);
-      // Return to the app document, including its nested frame. The relay
-      // rechecks focus so a later choice in the chat still wins.
+      // Enter the mounted frame first. The relay must still own focus
+      // when it resumes the form, or a newer choice wins.
       const frame=slot.querySelector("iframe");
       if(frame)restoreControlFocus(frame,false);
-      frame?.contentWindow?.postMessage({jsonrpc:"2.0",method:sandbox+"focus"},"*");
+      view?.visibility(true);
     }));
     main.append(summary);
   }

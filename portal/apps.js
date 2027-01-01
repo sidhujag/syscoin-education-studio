@@ -2124,7 +2124,8 @@ export function createApps(host){
       // still requires the separate deliberate Open on its source detail.
       const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative}));
+        ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative,
+          referenceIdentity:result.querySelector(".ap-find-reference")?.textContent}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
       const counts=hit.kind==="tool"&&hit.release?line(hit.version&&"Revision "+hit.version,releaseUsage(hit)):
@@ -2221,8 +2222,8 @@ export function createApps(host){
     remember();
     current().focus=direct.dataset.returnKey;
     Object.assign(current(),position);
-    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref})=>
-      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref}));
+    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref,referenceIdentity})=>
+      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref,referenceIdentity}));
     const closed=serial+1;
     return launcher=>{
       // Closing the old panel advances its generation once. A newer
@@ -2406,8 +2407,13 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
-        node("p","ap-reading",item.body));
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title));
+      // The exact published reference already distinguished this choice in
+      // Find. Keep that visible context with its matching read-only detail.
+      if(v.referenceIdentity){
+        const mark=node("bdi","ap-kind ap-match-reference",v.referenceIdentity);mark.dir="ltr";main.append(mark);
+      }
+      main.append(node("p","ap-reading",item.body));
       if(item.release)main.append(hint(line(item.release,reviewProgress(item)||releaseUsage(item))));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));

@@ -271,20 +271,23 @@ def _project(board,entry,*,actions=True):
             extra.update(acceptance)
         if status in ("working","submitted"):
             progress,source=reports.get(member,(participation.unknown_progress(),None))
-            help_id=work.get(member,{}).get("help_id") if row["step"]=="update" else None
+            # Keep the same request across updates to unrelated status fields.
+            help_key="own_help_id" if member==scope.actor else "help_id"
+            help_id=work.get(member,{}).get(help_key) if row["step"]=="update" else None
             if "progress" in row.keys() and row["progress"] is not None:
                 report=json.loads(row["progress"])
                 # Repeating the same requested help doesn't create a new
                 # manager notice merely because the actor updated other fields.
                 if participation.reported_help(report)!=participation.reported_help(progress):
-                    help_id=row["id"] if participation.reported_help(report) and scope.oversees(member) else None
+                    help_id=row["id"] if participation.reported_help(report) and (
+                        member==scope.actor or scope.oversees(member)) else None
                 progress,source=report,dict(id=row["id"],at=row["at"])
                 reports[member]=progress,source
             extra["progress"]=progress
             if source:
                 extra["progress_source"]=source
             if help_id and status=="working":
-                extra["help_id"]=help_id
+                extra[help_key]=help_id
         work[member] = dict(member=member,name=scope.seat(member).name,state=status,
                             body=row["body"],at=row["at"],output=row["output"],**extra)
         touch(member,row)

@@ -3334,10 +3334,11 @@ function drawBriefing(next){
     const stamp=node("small","",row.created_at?elapsed(row.created_at):"New");
     if(row.created_at)stamp.dataset.workConversationAt=row.created_at;
     btn.append(copy,stamp);
+    const pairTitle=row.thread.startsWith("pair:")?privateRows.get(row.thread).title:null;
     selectableButton(btn,e=>{
       if(!historyOpen())return;
       if(conversation()===row.thread){
-        if(row.thread.startsWith("pair:"))chat.markPair(row.thread,identity);
+        if(pairTitle!==null)chat.markPair(row.thread,identity,pairTitle);
         closeHistory();return;
       }
       const reason=switchReason();

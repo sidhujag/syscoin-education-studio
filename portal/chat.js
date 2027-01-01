@@ -1358,12 +1358,20 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(identity)active.marker={title,identity};
     identifyContact(title&&active.marker?.identity||"");
   }
-  function markPair(thread,identity=""){
-    // History can revise its visible collision mark without reopening the
-    // exact current paired reader. Never transfer it to another visit.
-    if(active?.pairMarker?.thread!==thread||active.pairMarker.identity===identity)return;
-    active.pairMarker={thread,identity};
-    identifyContact(identity);
+  function markPair(thread,identity="",title){
+    // History can revise the visible title and collision mark without reopening
+    // the exact current paired reader. Never transfer them to another visit.
+    if(active?.pairMarker?.thread!==thread)return;
+    if(title!==undefined&&active.title!==title){
+      active.title=title;
+      if($("person").textContent!==title)text("person",title);
+      const initials=avatarInitials(title);
+      if($("chat-avatar").textContent!==initials)text("chat-avatar",initials);
+    }
+    if(active.pairMarker.identity!==identity){
+      active.pairMarker={thread,identity};
+      identifyContact(identity);
+    }
   }
   function channelIdentity(title,identity){
     if(!active?.group)return;

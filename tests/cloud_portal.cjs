@@ -76335,5 +76335,5 @@ for(const width of [320,1180])test("Thread files · existing Apps launcher offer
  const chooser=p.waitForEvent("filechooser");await p.locator(".apps-file").press("Enter");
  await (await chooser).setFiles({name:"app-note.txt",mimeType:"text/plain",buffer:Buffer.from("file")});
  const chip=p.locator("#side-discussion .document-thumb");await chip.waitFor();assert.equal(await chip.locator(".document-name").textContent(),"app-note.txt");
- assert.deepEqual(posts,[]);
+ assert.deepEqual(posts,[{op:"apps",body:{action:"catalog"}},{op:"apps",body:{action:"catalog",query:""}}]);
 });

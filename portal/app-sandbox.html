@@ -22,7 +22,13 @@ if(window.origin==="null"&&parent!==window){
     let held=false,candidate,pending=0;
     document.addEventListener("focusout",e=>{
       if(held||e.relatedTarget)return;
-      candidate={control:e.target};
+      const exit=candidate={control:e.target};
+      // If focusout finished inside the still-focused document, the field
+      // was left before any dock change. During native focus transfer a
+      // microtask can also run mid-dispatch, before the window loses focus.
+      queueMicrotask(()=>{
+        if(candidate===exit&&!exit.away&&e.eventPhase===Event.NONE&&document.hasFocus())candidate=null;
+      });
       ++pending;
       parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-departed"},"*");
     },true);

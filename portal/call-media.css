@@ -77,8 +77,8 @@
 }
 /* A short presentation tile can be only 12px high. Keep its whole
    ordinary caption inside the picture instead of clipping the label. */
-@container chat (max-width:540px) and (max-height:194px){
-  #detail:not(.keyboard) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
+@container chat (max-width:540px) and (max-height:280px){
+  #detail:not(.keyboard) #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
     bottom:0;left:0;padding:0;line-height:1
   }
 }

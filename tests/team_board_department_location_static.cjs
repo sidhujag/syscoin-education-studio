@@ -35,10 +35,10 @@ async function reader(){
   ["empty",{name:"Indigo",sector:""}],["null",{name:"Jordan",sector:null}]
  ]);
  for(const [id,member] of people){member.id=id;member.role??="Reader";}
- const names={former:"Former label"};
+ const names={former:"Former label",pending:"\u2800",next:"\u115f",printed:"李华",literal:"pending","studio-a":"\u2800"};
  const node=(tag,cls,value)=>({tag,cls,value,children:[],prepend(...nodes){this.children.unshift(...nodes);}});
  const projection=Function("person","contact","names","departmentName","departmentKeyMark","identitySuffixes","line","visibleName","memberDisplayName","node","item",
-  helper+"\n"+block+"\nlet sector;const meta={append:el=>sector=el};"+locationBlock+`
+  helper+"\nnames=boardLabels(names,person,contact);\n"+block+"\nlet sector;const meta={append:el=>sector=el};"+locationBlock+`
   return {assigned,owners,total,departments,location,title:sector?.title||"",caption:sector?.value||"",
    prefixes:sector?.children.map(({tag,cls,value})=>({tag,cls,value}))||[]};`);
  const show=item=>{
@@ -246,4 +246,12 @@ test("A department's first painted character survives blank padding without chan
   assert.equal(result.caption,value);
   assert.deepEqual(result.prefixes,[]);
  }
+});
+
+test("Board names remain readable before roster entries arrive",async()=>{
+ const show=await reader();
+ for(const [assignees,expected] of [
+  [["literal","pending"],["pending · literal","pending"]],[["pending"],["pending"]],[["pending","studio-a"],["pending","Alex"]],
+  [["studio-a","next"],["Alex","next"]],[["printed","unknown"],["李华","Former member"]]
+ ])assert.deepEqual(show({assignees}).owners,expected);
 });

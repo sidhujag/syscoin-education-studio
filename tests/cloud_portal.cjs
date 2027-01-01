@@ -26813,10 +26813,37 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     await p.waitForSelector("#directory-work .task-page");
     if(cold){await p.click("#task-directory summary");await p.waitForSelector("#task-directory:not([open])");}
     assert.doesNotMatch(await p.textContent("#activity"),/tested Android|Check the release build|Team chats will appear/);
+    // A wide empty panel is compact; the narrow layout reserves the full
+    // loading aperture. Neither may move the existing reader or shell.
+    const shell=()=>p.evaluate(()=>{
+      const panel=document.querySelector("#briefing>.panel"),items=document.querySelector("#initiatives"),
+        empty=items.querySelector(":scope>.empty"),community=document.querySelector("#community"),r=panel.getBoundingClientRect(),c=community.getBoundingClientRect();
+      const style=empty&&getComputedStyle(empty),range=document.createRange();
+      if(empty)range.selectNodeContents(empty);
+      const glyphs=empty?[...range.getClientRects()].filter(g=>g.width>0&&g.height>0):[];
+      return {frame:[r.left,r.top,r.width],height:r.height,items:items.getBoundingClientRect().height,
+        scroll:[scrollX,scrollY],overflow:document.documentElement.scrollWidth-innerWidth,
+        community:[community.hidden,c.width,c.height,c.top,innerHeight],
+        empty:empty?{text:empty.textContent,height:empty.getBoundingClientRect().height,
+          natural:parseFloat(style.lineHeight)+["paddingTop","paddingBottom","borderTopWidth","borderBottomWidth"].reduce((n,k)=>n+parseFloat(style[k]),0),
+          glyphs:glyphs.map(g=>[g.width,g.height])}:null};
+    });
+    const desktop=width===1180,beforeEmpty=desktop?await shell():null,focus=desktop?await p.evaluateHandle(()=>document.activeElement):null;
+    if(desktop){assert.deepEqual(await footprint(),shape);assert.deepEqual(beforeEmpty.community.slice(0,3),[true,0,0]);assert.equal(beforeEmpty.empty,null);}
     clear.resolve({retired:[],items:[],threads:[]});
     await p.waitForSelector("#initiatives .empty");
     assert.deepEqual(await positions(),ready);
-    assert.deepEqual(await footprint(),shape);
+    if(desktop){
+      const end=await shell(),actual=await footprint();
+      assert.deepEqual(end.frame,beforeEmpty.frame);assert.deepEqual(end.scroll,beforeEmpty.scroll);
+      assert.ok(await p.evaluate(el=>document.activeElement===el,focus));await focus.dispose();
+      assert.equal(end.overflow,0);assert.deepEqual(actual.left,shape.left);
+      assert.equal(end.empty.text,"Team initiatives will appear here.");assert.equal(end.empty.glyphs.length,1);
+      assert.ok(end.empty.natural>0&&end.empty.natural<beforeEmpty.items);
+      assert.ok(Math.abs(end.empty.height-end.empty.natural)<1&&Math.abs(end.items-end.empty.natural)<1,JSON.stringify(end));
+      assert.deepEqual(actual.panels,[Math.round(beforeEmpty.height-beforeEmpty.items+end.empty.natural)]);
+      assert.ok(!end.community[0]&&end.community[1]>0&&end.community[2]>0&&end.community[3]>=end.community[4],JSON.stringify(end.community));
+    }else assert.deepEqual(await footprint(),shape);
     assert.equal(reads.filter(op=>op==="briefing").length,2);
     assert.deepEqual(posts,[]);
   });

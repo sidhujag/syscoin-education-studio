@@ -141,7 +141,7 @@ def visible(key,pin,verified):
     return shared({key:pin}).items()<=verified.items()
 
 
-def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
+def private_pin(db,agent,approved,ident,*,authored=False,origins=None,record=None):
     """Reopen a local result and its sources in the same private snapshot."""
     from . import agent_recall
     reads={}
@@ -155,7 +155,13 @@ def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
     active=[]
     retained=[]
     for row in evidence:
-        if row["body"].get("withheld") or attention.stale(row["body"]):
+        body=row["body"]
+        if body.get("withheld"):
+            return None
+        # A correction is part of the original's history. It cannot support
+        # current context or a conclusion that cites the superseded source.
+        if attention.stale(body) and (row["id"]!=ident or not record or
+                any(record.get(k)!=body.get(k) for k in ("superseded","superseded_sources"))):
             return None
         proof=(row["id"],row["body_stamp"])
         # A retained local receipt has the same lifetime whether opened by
@@ -178,7 +184,7 @@ def recall_pin(db,agent,approved,item):
     kind=item["source"]
     if kind not in PRIVATE and kind not in attention.SOURCES:
         return agent_recall.record_pin(db,item["id"],agent)
-    pin=private_pin(db,agent,approved,item["id"])
+    pin=private_pin(db,agent,approved,item["id"],record=item)
     # A current source of the same kind can belong to a different account.
     # Keep a retained proof whenever this particular receipt is inactive.
     if pin and kind in attention.SOURCES and not pin.retained:
@@ -220,9 +226,12 @@ def _personal(db,agent,approved,exclude,origins,skipped):
                     skipped[key]=pin.stamp
                     continue
                 admitted+=1
-                yield dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
-                           text=view["topic"]+"\n"+view["thought"],tentative=True,
-                           provenance=view["provenance"]),pin
+                record=dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
+                            text=view["topic"]+"\n"+view["thought"],tentative=True,
+                            provenance=view["provenance"])
+                if "recalled_provenance" in view:
+                    record["recalled_provenance"]=view["recalled_provenance"]
+                yield record,pin
 
 
 def projected_ids(cards, *, complete_only=False):
@@ -412,8 +421,10 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     origins={}
     skipped={}
     excluded=set(prompt_ids).union(exclude or ())
-    for record,pin in _personal(db,agent,approved,excluded,origins,skipped):
-        rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
+    # Private adapters already return newest first within each source.
+    # Preserve their order on same-second ties without ordering opaque IDs.
+    for index,(record,pin) in enumerate(_personal(db,agent,approved,excluded,origins,skipped)):
+        rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],local_order=-index,
                          observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
     # observations even when none of its rows can enter the current prompt.

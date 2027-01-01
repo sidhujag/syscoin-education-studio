@@ -86,3 +86,25 @@ class RecentUnpresented(TestCase):
             self.assertFalse(omitted)
             self.assertFalse(expected & presented)
             self.assertEqual(pins,{key:agent_recall.record_pin(db,key,self.agent) for key in expected})
+
+    def test_same_second_thoughts_use_recorded_order_and_keep_recalled_sources(self):
+        with self.agent.store(write=True) as db:
+            pin = agent_recall.record_pin(db, self.seed, self.agent)
+            # Opaque IDs deliberately sort in the opposite order to receipt time.
+            for key in ("z", "a"):
+                self.assertTrue(agent_memory._remember(db, key, "personal",
+                    dict(topic="Booking", insight=f"Observation {key}.", summary="", importance=1,
+                         origins=dict(local_records={self.seed:pin}), parents=[]), self.clock.return_value))
+        current = Agent(self.agent.path)
+        with current.store() as db:
+            rows, partial = agent_context.recent(db, current, ("reflection",), limit=1)
+            self.assertTrue(partial)
+            self.assertEqual([row["id"] for row in rows], ["reflection:a"])
+            records, pins, omitted = agent_reflection._recent(db, ROUTE)
+            self.assertFalse(omitted)
+            self.assertEqual([row["id"] for row in records], ["reflection:z", "reflection:a"])
+            for row in records:
+                exact = agent_recall.exact_record(db, row["id"], current)
+                self.assertEqual(row.get("recalled_provenance"), exact["recalled_provenance"])
+                self.assertEqual(pins[row["id"]], agent_recall.record_pin(db, row["id"], current))
+                self.assertNotIn("Original fictional evidence.", str(row))

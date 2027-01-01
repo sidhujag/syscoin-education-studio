@@ -346,7 +346,8 @@ def _item(source,scope,key,original,observed,*,pinned=None):
 
 
 def _chronological(item):
-    return (item["body"]["at"],item["observed"],item["source"],item["source_id"],item["id"])
+    order=item.get("local_order",item["source_id"])
+    return (item["body"]["at"],item["observed"],item["source"],order,item["id"])
 
 
 def _source_items(db,agent,binding,source,**options):

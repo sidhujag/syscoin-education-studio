@@ -200,7 +200,7 @@ lets the selected private generator choose a first step. Built-in statistical
 models run normally. The command grants no new access. Any peer work still
 requires separate personal approval.
 
-`--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. Leave this option off for manual mail only.
+For manual Studio replies on a named slot, omit both `--mail` and `--mail-tools`. Either option can use an approved paid model and send a signed reply to the sender or original group. [`--mail-tools`](agent-arrival.md#optional-studio-reads-for-private-owner-messages) also allows scoped lookups for owner messages. If you remove it, remove `--apps` too.
 
 A scheduled poll checks personal goals before taking a Studio turn. Within
 that turn the worker normally checks mail first. After three completed replies,

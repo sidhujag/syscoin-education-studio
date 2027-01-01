@@ -230,6 +230,25 @@ class OperatorWorker(_Commands):
         other = dict(self.env, AGENT_DATA_DIR=str(operator_directory(self)))
         self.assertEqual(self.process("agent-00", env=other, code=1), {"states": ["check slot"]})
         self.assertFalse(list(Path(other["AGENT_DATA_DIR"]).iterdir()))
-        expected = {self.fleet.slot("agent-%02d" % i).file for i in range(42)}
+        names = ["agent-%02d" % i for i in range(42)]
+        expected = {self.fleet.slot(name).file for name in names}
+        # Current Linux workers retain an empty actor-local advisory inode
+        # for cross-process execution liveness, not a stored activity flag.
+        import stat, struct
+        from studio import agent_activity
+        if (sys.platform == "linux" and struct.calcsize("P") == 8
+                and os.uname().machine in ("x86_64", "aarch64")):
+            for name in names:
+                slot = self.fleet.slot(name)
+                person = Agent(slot)
+                marker = slot.file.with_name(slot.file.name + "." +
+                    agent_store.digest([person.actor, person.identity]) + ".active")
+                self.assertEqual(agent_activity.agent_key(person), marker)
+                info = marker.lstat()
+                self.assertTrue(stat.S_ISREG(info.st_mode))
+                self.assertEqual((stat.S_IMODE(info.st_mode), info.st_uid, info.st_size),
+                                 (0o600, os.geteuid(), 0))
+                self.assertIs(agent_activity._ofd(marker), False)
+                expected.add(marker)
         self.assertEqual(set(self.fleet.directory.iterdir()), expected)
         self.assertEqual(self.process("agent-00"), {"states": ["idle"]})

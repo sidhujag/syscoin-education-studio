@@ -1,5 +1,7 @@
-// Native disclosure marker, preset open/closed, fictional label only.
+// Native disclosure marker on the actual direct-panel heading, preset open/closed.
 // No actual settings, app data, navigation, activation or requests.
+// The generic Reference label can wrap onto a marker-only line in Chromium,
+// unlike the source-produced Portraits heading at the hosted 400px case.
 const {before,after,test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium,webkit}=require('playwright-core');
 const css=fs.readFileSync(path.join(__dirname,'../portal/style.css'),'utf8'),rule='#settings>details.panel>summary:dir(rtl)::marker{font-size:min(1em,calc(var(--inset) * 1.5 - 2px))}',old=css.replace('@media(max-width:470px){'+rule+'}','');
@@ -10,7 +12,7 @@ async function sample(p,theme,w,scale,dir,open,ref){
  // Keep the exact panel width and computed marker size in the wider
  // viewport so clipping can be separated from a change in native shape.
  const extra=ref?'summary::marker{font-size:'+ref.markerFont+'!important}':'';
- await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+theme+'\n'+extra+'</style><main class="shell" '+(ref?'style="width:'+ref.mainWidth+'px;max-width:none;padding-top:'+ref.mainPadding+';margin-left:'+ref.mainLeft+'px;margin-right:auto"':'')+'><section id="settings"><details class="panel" '+(open?'open':'')+' '+(ref?'style="--inset:'+ref.inset+'px"':'')+'><summary>Reference</summary><p>Fictional note</p></details></section></main><style id="mask"></style>');
+ await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+theme+'\n'+extra+'</style><main class="shell" '+(ref?'style="width:'+ref.mainWidth+'px;max-width:none;padding-top:'+ref.mainPadding+';margin-left:'+ref.mainLeft+'px;margin-right:auto"':'')+'><section id="settings"><details class="panel" '+(open?'open':'')+' '+(ref?'style="--inset:'+ref.inset+'px"':'')+'><summary>Portraits</summary><p>Fictional note</p></details></section></main><style id="mask"></style>');
  const g=await p.evaluate(async scale=>{
   const e=document.querySelector('summary'),r=x=>x.getBoundingClientRect(),s=getComputedStyle(e);
   e.style.fontSize=parseFloat(s.fontSize)*scale+'px';await document.fonts.ready;e.focus({preventScroll:true});await new Promise(ok=>requestAnimationFrame(ok));
@@ -29,7 +31,7 @@ async function sample(p,theme,w,scale,dir,open,ref){
 const cases=[];for(const w of [320,390,640])for(const scale of [1,3])for(const dir of ['ltr','rtl'])for(const open of [false,true])cases.push([w,scale,dir,open]);for(const w of [389,391,400,410,411,420,470,471])for(const open of [false,true])cases.push([w,3,'rtl',open]);for(const [w,scale,dir,open] of cases)test('Native disclosure marker contained '+[w,scale,dir,open].join(' '),async t=>{
  const p=await browser.newPage({offline:true,serviceWorkers:'block',reducedMotion:'reduce'});t.after(()=>p.close());const requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort()});
  const result=await sample(p,css,w,scale,dir,open),ref=await sample(p,css,w,scale,dir,open,result.g);
- assert.equal(result.g.text,'Reference');assert.equal(result.g.open,open);assert.ok(result.g.focus&&result.g.doc<=1&&result.g.glyphs.every(x=>x.full&&x.hit));
+ assert.equal(result.g.text,'Portraits');assert.equal(result.g.open,open);assert.ok(result.g.focus&&result.g.doc<=1&&result.g.glyphs.every(x=>x.full&&x.hit));
  assert.equal(result.g.markerPosition,ref.g.markerPosition);assert.equal(result.g.markerFont,ref.g.markerFont);assert.ok(result.mask.n>0,'native marker visible');assert.equal(result.mask.out,0,'marker inside summary');
  assert.equal(result.mask.n,ref.mask.n,'all native marker pixels present');assert.deepEqual(result.mask.shape,ref.mask.shape,'exact same-origin marker shape');
  if(scale===1||dir==='ltr'||w>470){const base=await sample(p,old,w,scale,dir,open);assert.deepEqual(result,base,'ordinary or unaffected layout unchanged');}

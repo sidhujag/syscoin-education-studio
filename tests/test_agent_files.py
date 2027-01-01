@@ -182,6 +182,8 @@ class Files(TestCase):
         strict_schema.check(tool["parameters"])
         self.assertEqual(set(tool["parameters"]["required"]),set(values))
         self.assertIn("search",tool["parameters"]["properties"]["action"]["enum"])
+        self.assertIn("literal case-insensitive, no provider",tool["description"])
+        self.assertNotIn("semantic",tool["parameters"]["properties"]["action"]["enum"])
         self.assertFalse(packet["store"])
         self.assertEqual(turn.call["arguments"],values)
         self.assertEqual(turn.call["arguments"]["offset"],0)

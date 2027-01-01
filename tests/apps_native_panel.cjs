@@ -1979,6 +1979,45 @@ for(const width of [320,1180])for(const [kind,status] of [["tool","untested"],["
   assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),await p.evaluate(()=>fx.detail));
   assert.equal((await calls(p,"call")).length,2);await check(p,"knowledge-evidence-"+kind+"-"+status+"-"+width);
 });
+for(const [kind,state,left,expected,status="reference",count=0] of [
+  ["Tool","pending",2,"Tool · Awaiting independent check · Next review by Ada · 2 approvals left"],
+  ["Skill","checked",1,"Skill · Awaiting approval · Next review by Ada · 1 approval left"],
+  ["Other app","checked",1,""],
+  ["Skill","approved",0,"Skill · Independent check passed · Approved · Other operator groups: 0 checked · 0 used","untested"],
+  ["Skill","approved",0,"Skill · Used by another operator · Approved · Other operator groups: 1 checked · 1 used","proven",1],
+  ["Tool","approved",0,"Tool · Disputed · Other operator groups: 1 checked · 1 used","contested",1]
+])test("Private reference without a body keeps review labels scoped to Knowledge · "+kind+(state==="approved"?" · "+status:""),async t=>{
+  const p=await mount(t,320,568),key="peer:52:3";
+  const approved=state==="approved";
+  const data={key,release:key,kind:"tool",title:"Project checklist",summary:"",body:"",citation:"",
+    state,status,published:approved,reviewer:approved?"":"member-a",reviewer_name:approved?"":"Ada",reviews_left:left,
+    checks:count,uses:count};
+  if(kind!=="Tool")data.skill=true;
+  await p.evaluate(({data,kind})=>{
+    const {app,read}=fx;
+    if(kind!=="Other app"){app.id="studio.knowledge";app.name="Tools & skills";}
+    read.name="open_reference";read.title="Open a reference";
+    read.inputSchema={type:"object",properties:{query:{type:"string"}},required:["query"]};
+    fx.tools=[{...read,name:"search",title:"Search Knowledge"},read];
+    fx.hook=d=>d.action==="call"?{item:{app:app.id,revision:app.revision,request_id:d.request_id,
+      native:true,present:false,effect:"read",tool:d.tool,version:read.version,state:"succeeded",
+      updated:1800000000,summary:data.title+" · "+data.status,data}}:undefined;
+    fx.open();
+  },{data,kind});
+  await text(p,"Open a reference").click();
+  await p.getByLabel("Query",{exact:true}).fill(key);await click(p,"View privately");
+  const result=p.locator(".ap-result");await result.waitFor();
+  const hints=expected?[expected]:[];
+  if(approved)hints.push("Description and source are unavailable to share.");
+  assert.deepEqual(await result.locator(".ap-hint").allTextContents(),hints);
+  assert.equal(await result.locator("button,a,.ap-article").count(),0);
+  const field=name=>result.locator("dt").filter({hasText:new RegExp("^"+name+"$")}).evaluate(e=>e.nextElementSibling.textContent);
+  assert.equal(await field("State"),state);assert.equal(await field("Status"),status);
+  assert.equal(await field("Kind"),"tool");assert.equal(await field("Published"),approved?"Yes":"No");
+  await text(p,"View JSON").click();
+  assert.deepEqual(JSON.parse(await result.locator(".ap-json pre").textContent()),data);
+  assert.deepEqual((await calls(p,"call")).map(d=>[d.tool,d.arguments]),[["open_reference",{query:key}]]);
+});
 test("An ordinary native Knowledge note remains a reference without an evidence verdict",async t=>{
   const p=await mount(t,320,568),data={title:"Public instructions",summary:"Read the checklist.",body:"Read the checklist.",
     kind:"note",key:"knowledge:2",scope:"Studio",status:"reference",published:false,

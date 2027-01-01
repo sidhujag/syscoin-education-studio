@@ -41,13 +41,15 @@ def describe(kind, methods, fields, actions):
                       output_type=dict(type="string", enum=list(types)),
                       tests=dict(type="array", items=case))
     fields["text"] = dict(anyOf=[string, program])
+    action = "author or revise" if methods else "author"
+    guidance = ("Choose a new name." if not methods else
+                "For revise:N retain the name and types of use:N. Prior tests must still pass.")
     return (f" For an unmet local calculation on {kind} input choose author to create a private tool."
-            " For author or revise, text is an object with a short name, purpose, source"
+            f" For {action}, text is an object with a short name, purpose, source"
             " and 2 to 6 distinct typed tests. Write a self-contained WebAssembly text module"
             " with no imports. Export memory (1 page, max 1) and run(i32 byte_length)->i32."
             " Read at byte 0. Write at byte 32768, return byte count. Raw UTF-8 for strings,"
-            " JSON for all other types. No permissions. For revise:N retain the name and types"
-            " of use:N. Prior tests must still pass. No action has been executed.")
+            f" JSON for all other types. No permissions. {guidance} No action has been executed.")
 
 
 def _proposal(kind, implementation):

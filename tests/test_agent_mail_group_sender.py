@@ -18,6 +18,7 @@ class GroupSender(TestCase):
             self.enterContext(patch(target,side_effect=AssertionError('Offline only')))
     def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received.",local_effect=False,reply_options=None):
         a=Agent.create(self.root/('worker'+str(len(list(self.root.iterdir())))),'Reader')
+        self.worker_path=a.path
         signer=wire.Ed25519PrivateKey.generate(); workspace=wire._public(signer); ref='c'*32; member='reader'; origin='https://studio.invalid:443'
         if structured and memory_enabled:a.memory(enabled=True)
         note=a.remember('Private Cypress check record.') if history else None
@@ -165,10 +166,8 @@ class GroupSender(TestCase):
         from studio import agent_context, agent_recall
         for kind,source in [('message','direct'),('group','group')]:
             with self.subTest(kind=kind):
-                before=set(self.root.iterdir())
                 self.run_mail(True,kind=kind,senders=[PEERS[0]['id']],local_effect=True,reply_options=options)
-                path,=set(self.root.iterdir())-before
-                a=Agent(path)
+                a=Agent(self.worker_path)
                 with a.store() as db:
                     rows,_=agent_context.recent(db,a,('work',))
                     effects=[agent_context.payload(row) for row in rows if row['body'].get('source_kind')=='tool_result']

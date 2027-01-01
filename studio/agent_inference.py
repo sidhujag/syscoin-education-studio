@@ -1421,6 +1421,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     text, proposal, reflection = "", None, None
     native_effect = False
     reminder_calls = ()
+    reminder_names = set()
     note_call = None
     delay = 0
     try:
@@ -1561,8 +1562,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 answer=models.NativeTurn(answer)
             if not isinstance(answer,models.NativeTurn):
                 raise ValueError("Expected a completed native tool or text turn.")
+            rejected=answer.rejected
             answer=models.native_turn(answer.text,answer.call,functions)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
+            # Keep the intent across adapter validation, revalidation and local filtering.
+            reminder_names={*rejected,*answer.rejected,*(c["name"] for c in calls)}.intersection(agent_reminders.FUNCTIONS)
             # Refuse a protected credential in just the optional local effect.
             # Independent valid prose and other offered actions still settle.
             safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
@@ -1650,7 +1654,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
                 if note_call and contains_key(note_call["arguments"],current_keys):
                     note_call=None
-        reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
+        reminder_ready=(state=="completed" and bool(reminder_names) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
         # A completed provider turn is not necessarily a usable goal result.
         # A valid offered operation can continue without prose; changing a
@@ -1701,15 +1705,30 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # This is an actually committed local operation, not a reflection
             # derived from all prior ambient material. Its durable occurrence
             # remains factual after unrelated note edits or context aging.
+            # A signed reply needs every requested reminder to have succeeded.
+            reply=local_effect_source in ("direct","group") and not native_effect
+            missing=reminder_names if reply else set()
             for call in reminder_calls:
+                settled=None
                 db.execute("SAVEPOINT local_reminder")
                 try:
-                    agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
+                    settled=agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
                         call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={},offered_at=now)
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:
                     db.execute("RELEASE local_reminder")
+                if settled:
+                    missing.discard(call["name"])
+                elif len(calls)==1 and (call["name"]=="cancel_reminder" or call["arguments"]["at"]>now):
+                    # The only actionable request in a private turn also needs a result.
+                    missing.add(call["name"])
+            if missing and state=="completed" and text:
+                reason=("The reminder was not scheduled." if "schedule_reminder" in missing
+                        else "The reminder was not canceled.")
+                state="failed"
+                db.execute("""UPDATE agent_model_runs SET state=?,reason=?,text=''
+                    WHERE actor=? AND request_id=?""",(state,reason,actor,request_id))
         if updated.rowcount and state == "completed":
             app_lookup = bool(frame and personal and request_id.startswith("mail-choose:") and
                               proposal and selection.get("action") == "apps")

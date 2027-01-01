@@ -152,6 +152,85 @@ class Reminders(TestCase):
             self.assertEqual(self.provider.call_count,3)
             self.assertFalse(self.pending())
 
+    def test_refused_local_reminder_never_confirms_or_retries_on_replay(self):
+        self.approve()
+        start=1800000000
+        with patch.object(agent_local,"now",return_value=start):
+            with self.a.store(write=True) as db:
+                # Refuse the local result after the goal and its deadline were written.
+                db.execute("""CREATE TRIGGER refuse_effect BEFORE UPDATE OF proposed ON agent_model_runs
+                    WHEN json_type(NEW.proposed,'$.own_effects')='array'
+                    BEGIN SELECT RAISE(ABORT,'local write refused'); END""")
+            def attempt(call):
+                goal=self.a.goal("Review this request")
+                self.provider.return_value=agent_models.NativeTurn("Confirmed.",call),(30,8)
+                result=self.a.run(goal=goal)
+                self.assertEqual(result["state"],"failed")
+                self.assertNotIn("Confirmed.",str(result))
+                replay=Agent(self.path).run(goal=goal)
+                self.assertEqual((replay["state"],replay["reason"]),("failed",result["reason"]))
+            attempt(self.call(start+120))
+            self.assertFalse(self.pending())
+            with self.a.store(write=True) as db:
+                db.execute("DROP TRIGGER refuse_effect")
+            self.a.goal("Check a different request")
+            self.assertEqual(self.a.run()["state"],"completed")
+            timer,=self.pending()
+            attempt(dict(id="withdraw",name="cancel_reminder",arguments=dict(id="missing")))
+            self.assertEqual(self.pending(),[timer])
+            self.assertEqual(self.provider.call_count,3)
+
+    def test_invalid_timer_cannot_confirm_a_direct_or_group_reply(self):
+        # Plain reply goals use the message source even without a tool-assisted turn.
+        goals=[self.a.goal("Check a later request") for _ in range(2)]
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now):
+            for source,goal in zip(("direct","group"),goals):
+                self.provider.return_value=agent_models.NativeTurn("Done.",self.call(now-1)),(30,8)
+                result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
+                self.assertEqual(result["state"],"failed")
+                self.assertNotIn("Done.",str(result))
+                self.assertFalse(self.pending())
+
+    def test_rejected_timer_blocks_only_the_reply_and_keeps_valid_siblings(self):
+        goals=[self.a.goal("Review evidence") for _ in range(3)]
+        self.approve()
+        self.a.memory(enabled=True)
+        bad=dict(id="timer",name="schedule_reminder",arguments=dict(at=1800000060))
+        note=dict(id="note",name="write_notepad",arguments=dict(text="Reviewed independently."))
+        def complete(route,prompt,**kw):
+            return agent_models.native_turn("Done.",calls,kw["functions"]),(30,8)
+        self.provider.side_effect=complete
+        with patch.object(agent_local,"now",return_value=1800000000):
+            for goal,(source,calls) in zip(goals,(("direct",(bad,note)),("group",()),("work",(bad,)))):
+                result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
+                if source=="direct":
+                    self.assertEqual(result["state"],"failed")
+                    self.assertNotIn("Done.",str(result))
+                else:
+                    self.assertEqual((result["state"],result["text"]),("completed","Done."))
+        self.assertFalse(self.pending())
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
+                             "Reviewed independently.")
+
+    def test_failed_optional_timer_keeps_independent_private_answer_and_note(self):
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        note=dict(id="memo",name="write_notepad",arguments=dict(text="Keep the evidence."))
+        self.a.goal("Review evidence")
+        self.provider.return_value=agent_models.NativeTurn("Reviewed.",(self.call(now+60),note)),(30,8)
+        with patch.object(agent_local,"now",return_value=now),patch.object(agent_reminders,"schedule",return_value=None):
+            result=self.a.run()
+        self.assertEqual((result["state"],result.get("text")),("completed","Reviewed."))
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
+                             "Keep the evidence.")
+            self.assertEqual(db.execute("SELECT count(*) FROM checkpoints WHERE goal=?",(result["goal"],)).fetchone()[0],1)
+        self.assertFalse(self.pending())
+
     def test_explicit_cancel_only_pending_and_other_work_unchanged(self):
         self.approve()
         now=1800000000
@@ -540,6 +619,7 @@ class Reminders(TestCase):
                     agent_models._generated_native(llama,"llama",tools))
             for turn in parsed:
                 self.assertEqual(turn.text,message)
+                self.assertEqual(turn.rejected,() if valid else ("schedule_reminder",))
                 self.assertEqual(turn.call,dict(id="native-id",name="schedule_reminder",arguments=args) if valid else None)
         self.assertFalse(self.pending())
         self.assertEqual(self.provider.call_count,0)

@@ -124,6 +124,7 @@ def _issue(reason, counts=None):
 class NativeTurn(NamedTuple):
     text: str
     call: dict | tuple | None = None
+    rejected: tuple[str, ...] = ()  # Names only. Invalid arguments must never reach execution.
 
 
 # These actual actor-local functions are independently optional. They never
@@ -154,7 +155,7 @@ def native_turn(text, call, functions):
     if (len(set(ids))!=len(ids) or len(set(names))!=len(names)
             or sum(name not in _OPTIONAL_LOCAL_FUNCTIONS for name in names)>1):
         raise ValueError("Only one actual operation and distinct offered optional local actions can share a turn.")
-    valid=[]
+    valid=[];rejected=[]
     for call in calls:
         args=call["arguments"]
         try:
@@ -165,7 +166,8 @@ def native_turn(text, call, functions):
             json.dumps(args,ensure_ascii=False,allow_nan=False).encode("utf-8")
         except (KeyError,TypeError,ValueError,RecursionError):
             if call["name"] in _OPTIONAL_LOCAL_FUNCTIONS:
-                continue  # Invalid optional local action cannot mutate or cancel independent valid work.
+                rejected.append(call["name"])
+                continue  # Preserve independent calls and prose.
             raise
         valid.append(dict(call,arguments=args))
     if not valid and not text.strip():
@@ -174,7 +176,7 @@ def native_turn(text, call, functions):
     # Adapters exclude provider-typed reasoning before normalizing this
     # authored text and these explicit calls. Literal markup is just data.
     _json([text,result]).encode("utf-8")
-    return NativeTurn(text,result)
+    return NativeTurn(text,result,tuple(rejected))
 
 
 def _openai_native(output, functions):

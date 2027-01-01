@@ -459,6 +459,9 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if automatic:
             from . import agent_memory
             agent_memory.maintain(db, now)
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
+                from . import agent_assignment
+                agent_assignment.recover_retired(db,agent,now)
             pending = next_goal(db, now, decide=True, advance=True)
             if not pending:
                 return dict(state="idle", reason="Add a goal or inspect held work.")

@@ -220,8 +220,31 @@ class Notepad(TestCase):
         self.write("Newly created")
         self.assertIn("error",edit("stale-create","Other creation"))
         self.assertEqual(self.page()["items"][0]["text"],"Newly created")
+        with patch.object(agent_live.Grant,"observer_current",return_value=False):
+            self.assertIsNone(grant.local_notepad("denied",json.dumps(dict(text="Not admitted"))))
+        self.assertEqual(self.page()["items"][0]["text"],"Newly created")
+        expected=[("unseen",False),("stale-restore-True",False),("stale-restore-False",False),
+                  ("stale",False),("clear",False),("replace",True),("delete",True),
+                  ("stale-empty",False),("stale-create",False)]
         effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
-        self.assertEqual(len(effects),2)
+        self.assertEqual(len(effects),len(expected))
+        by_id={r["id"]:r for r in effects}
+        self.assertEqual(set(by_id),{f"effect:call:{i}" for i in range(len(expected))})
+        for i,(_,ok) in enumerate(expected):
+            row=by_id[f"effect:call:{i}"]
+            self.assertEqual((row["ok"],row["source_context"],row["audience"]),(ok,"meet","agent_private"))
+        with self.agent.store() as db:
+            raw=json.loads(db.execute("SELECT proposed FROM agent_model_runs WHERE request_id='call'").fetchone()[0])
+            ledger=raw["own_effects"]
+            self.assertEqual([(r["key"],r["source"],r["name"],r["result"]) for r in ledger],
+                [(digest(call),"meet",agent_notepad.NAME,dict(id=agent_notepad.ID,updated=True) if ok else dict(ok=False))
+                 for call,ok in expected])
+            portable=json.dumps(ai.export_state(db,self.agent.actor))
+        for body in ("Blind replacement","Stale replacement","Stale creation","Other creation",
+                     "Deliberate replacement","Not admitted"):
+            self.assertNotIn(body,json.dumps(effects))
+            self.assertNotIn(body,json.dumps(raw))
+            self.assertNotIn(body,portable)
 
     def test_edit_during_inference_survives_ordinary_and_staged_writes(self):
         def response(route,prompt,**kwargs):

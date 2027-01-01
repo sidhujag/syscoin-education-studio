@@ -133,6 +133,10 @@ def _contact_roster(db, *, actor=None, ids=None):
     return roster,readers,siblings,head
 
 
+def _contact_descriptor(row):
+    return {k:row[k] for k in ("id","name","role","rank","sector","joined_at") if k in row}
+
+
 def _contact_view(snapshot, actor):
     """Project the generic reporting, peer and lead relationship rules once."""
     roster,readers,siblings,head=snapshot
@@ -166,7 +170,7 @@ def _contact_view(snapshot, actor):
     for key,relation in contacts.items():
         row=roster[key]
         parent=row["parent_id"]
-        item={k:row[k] for k in ("id","name","role","rank","sector","joined_at") if k in row}
+        item=_contact_descriptor(row)
         item["relation"]=("manager" if key==who["parent_id"] else "direct report" if parent==actor
                           else "coordinator" if key==head else relation)
         if parent and (parent==actor or parent in contacts):

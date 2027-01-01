@@ -14,6 +14,7 @@ class Element extends EventTarget{
   }});}
   get isConnected(){return !!(this.attached||this.parent?.isConnected);}
   get parentElement(){return this.parent??null;}
+  get firstChild(){return this.children[0]??null;}
   get firstElementChild(){return this.children.find(child=>child instanceof Element)??null;}
   get textContent(){return this.children.map(n=>n instanceof Element?n.textContent:n).join("");}
   set textContent(v){this.replaceChildren(String(v));}
@@ -624,7 +625,7 @@ for(const departed of [false,true])test("Shared category completion after confir
   second.resolve(page([item(21,{media:[file("new")]})]));await reading;
   assert.equal(panel["aria-busy"],"false");assert.equal(document.activeElement,tab);
   assert.equal(f.find(".shelf-status"),status);assert.equal(status.role,"status");
-  assert.equal(status.textContent,departed?"":"1 media item on this page.");
+  assert.equal(status.textContent,departed?"":"1 attachment on this page.");
   assert.equal(status.classList.contains("sr"),!departed);
   assert.equal(f.find("article").dataset.event,21);assert.equal(f.calls.length,4);
 });
@@ -701,4 +702,48 @@ test("Inert document metadata requires an exact safe filename and digest",async(
    assert.equal(validMedia({...file,...patch}),false);
  }
  assert.equal(isDocument({...file,mime:"image/png"}),false);
+});
+
+const statusDocument=(id)=>({id,mime:"application/json",size:13,filename:id+".json",sha256:"a".repeat(64)});
+for(const [label,files,expected] of [
+  ["document only",[statusDocument("doc")],"1 attachment on this page."],
+  ["mixed",[statusDocument("doc"),file("photo")],"2 attachments on this page."],
+  ["two documents",[statusDocument("doc1"),statusDocument("doc2")],"2 attachments on this page."]
+])test("Shared file status · "+label,async t=>{
+  const f=await fixture(t);f.read=()=>page([]);await f.open();
+  f.read=()=>page([],"links");await f.tab("links");
+  const tab=f.all(".shelf-tab").find(el=>el.dataset.category==="media");
+  document.hasFocus=()=>true;tab.getAttribute=key=>tab[key];
+  f.read=()=>page([item(21,{media:files})]);
+  await tab.onclick({isTrusted:true,currentTarget:tab});
+  const status=f.find(".shelf-status");
+  assert.equal(f.all("article").length,files.length);
+  assert.equal(status.role,"status");assert.equal(status.textContent,expected);
+  assert.ok(status.classList.contains("sr"));assert.equal(document.activeElement,tab);
+  assert.ok(f.calls.every(c=>c.op==="thread_files"));assert.deepEqual(f.saved,[]);assert.deepEqual(f.jumps,[]);
+});
+
+for(const category of ["media","links"])test("Shared file status · "+category+" loading and recovery",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const f=await fixture(t);
+  if(category==="links"){f.read=()=>page([]);await f.open();}
+  const pending=Promise.withResolvers();f.read=()=>pending.promise;
+  const reading=category==="media"?f.open():f.tab("links");
+  const status=f.find(".shelf-status"),label=category==="media"?"files and media":"links";
+  const statuses=[status.textContent];
+  t.mock.timers.tick(2000);
+  statuses.push(status.textContent);
+  pending.reject(Error("Synthetic refusal"));await reading;
+  statuses.push(status.textContent);
+  assert.equal(f.find(".shelf-retry").hidden,false);
+  const recovery=Promise.withResolvers();f.read=()=>recovery.promise;
+  const checking=f.shelf.refresh(true);
+  statuses.push(status.textContent);
+  t.mock.timers.tick(2000);
+  statuses.push(status.textContent);
+  recovery.resolve(page([],category));await checking;
+  statuses.push(status.textContent);
+  assert.equal(f.find(".shelf-retry").hidden,true);
+  assert.ok(f.calls.every(c=>c.op==="thread_files"));assert.deepEqual(f.saved,[]);assert.deepEqual(f.jumps,[]);
+  assert.deepEqual(statuses,["Loading…","Still loading "+label+"…","Couldn’t load "+label+".","Checking "+label+"…","Still checking "+label+"…",category==="media"?"No files or media yet.":"No links yet."]);
 });

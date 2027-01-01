@@ -2262,7 +2262,7 @@ function requestHistory(fresh=false){
     });
   }else refresh();
 }
-function showConversation(row,fresh=false,cursor=null,pairIdentity=""){
+function showConversation(row,fresh=false,cursor=null,privateIdentity=""){
   returnHistory=null;
   const [kind,id]=row.thread.split(":");
   // A pending People return belongs to this exact channel visit, not to
@@ -2272,9 +2272,9 @@ function showConversation(row,fresh=false,cursor=null,pairIdentity=""){
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=cursor;pendingPost=null;
-  chat.begin({title:kind==="group"?row.title||"":threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",groupId:kind==="group"?id:null,person:kind==="group",
+  chat.begin({title:kind==="group"?row.title||"":threadTitle(row),sub:kind==="group"?"Channel":kind==="pair"?"Between agents · Read only":"Direct conversation · Read only",groupId:kind==="group"?id:null,person:kind==="group",
     channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:"",
-    pairMarker:kind==="pair"?{thread:row.thread,identity:pairIdentity}:null});
+    privateMarker:kind==="group"?null:{thread:row.thread,identity:privateIdentity||row.identity||""}});
   tools.begin();
   text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Channel":"Read only");
@@ -3332,7 +3332,7 @@ function drawBriefing(next){
   const returned=revealChats&&focusHistory&&document.activeElement===$("history-close");
   if(returned)maxChats=Math.max(maxChats,filtered.findIndex(row=>row.thread===focusHistory)+1);
   const presented=filtered.slice(0,maxChats).map(row=>{
-    const channel=channels.get(row.thread),identity=channel?labels.get(channel.id):row.thread.startsWith("pair:")?privateMarks.get(row.thread):undefined;
+    const channel=channels.get(row.thread),identity=channel?labels.get(channel.id):privateMarks.get(row.thread);
     return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):
       line(privateRows.get(row.thread).title,privateMarks.get(row.thread))};
   });
@@ -3422,11 +3422,11 @@ function drawBriefing(next){
     const stamp=node("small","",row.created_at?elapsed(row.created_at):"New");
     if(row.created_at)stamp.dataset.workConversationAt=row.created_at;
     btn.append(copy,stamp);
-    const pairTitle=row.thread.startsWith("pair:")?privateRows.get(row.thread).title:null;
+    const privateTitle=privateRows.get(row.thread)?.title;
     selectableButton(btn,e=>{
       if(!historyOpen())return;
       if(conversation()===row.thread){
-        if(pairTitle!==null)chat.markPair(row.thread,identity,pairTitle);
+        if(privateTitle!==undefined)chat.markPrivate(row.thread,identity,privateTitle);
         closeHistory();return;
       }
       const reason=switchReason();

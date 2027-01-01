@@ -3734,6 +3734,7 @@ for(const width of [320,1180])test("Provider operation required blank values pre
    },required:["blank","ordinary","note"]};fx.open();
  });
  const blank=p.getByLabel("Explicit blank",{exact:true}),ordinary=p.getByLabel("Blank by default",{exact:true}),note=p.getByLabel("Required note",{exact:true});
+ for(const field of [blank,ordinary])await field.locator("..").getByText("Blank sends empty text",{exact:true}).waitFor();
  const run=byName(p,"Run privately");await run.waitFor();
  await run.press("Enter");assert.deepEqual(await calls(p,"call"),[]);
  await note.fill("x");await run.press("Enter");assert.deepEqual(await calls(p,"call"),[]);
@@ -3744,4 +3745,41 @@ for(const width of [320,1180])test("Provider operation required blank values pre
  await run.press("Enter");
  await p.getByText("Only you in Studio").waitFor();
  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{blank:"",ordinary:"",note:"OK"}]);assert.deepEqual(await calls(p,"share"),[]);
+});
+
+for(const width of [320,1180])test("Provider operation blank text rejected by pattern can be corrected · "+width,async t=>{
+ const p=await mount(t,width,640);
+ await p.evaluate(()=>{
+   fx.tool.inputSchema={type:"object",additionalProperties:false,properties:{
+     build:{type:"string",title:"Build",pattern:"^.+$"},days:{type:"integer",title:"Days"}
+   },required:["build"]};
+   // Schema rejection returns a failed receipt without a summary or data.
+   fx.hook=d=>{
+     if(d.action!=="call")return;
+     const {app,revision,tool,version,request_id,arguments:args}=d;
+     const valid=typeof args.build==="string"&&new RegExp(fx.tool.inputSchema.properties.build.pattern).test(args.build);
+     const item={app,revision,tool,version,request_id,state:valid?"succeeded":"failed",updated:1800000000+fx.records.size};
+     if(valid)Object.assign(item,{summary:"Build "+args.build+" passed.",data:null,present:true});
+     fx.records.set(request_id,item);return {item};
+   };
+   fx.open();
+ });
+ const build=p.getByLabel("Build",{exact:true}),days=p.getByLabel("Days",{exact:true}),run=byName(p,"Run privately");
+ const hint=build.locator("..").getByText("Blank sends empty text",{exact:true});
+ await hint.waitFor();assert.ok(await build.evaluate(e=>!e.required&&e.validity.valid));
+ await days.fill("14");await run.press("Enter");
+ await p.getByText("Failed",{exact:true}).waitFor();
+ await p.getByText("The app couldn’t finish this request. Go back to check your inputs.",{exact:true}).waitFor();
+ assert.equal(await build.count(),0);assert.equal(await byName(p,"Check receipt").count(),0);
+ assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{build:"",days:14}]);
+ await byName(p,"Back").press("Enter");await hint.waitFor();
+ assert.ok(await build.isEditable()&&await days.isEditable()&&await run.isEnabled());
+ assert.equal(await build.inputValue(),"");assert.equal(await days.inputValue(),"14");
+ await build.fill("735");await run.press("Enter");
+ await p.getByText("Build 735 passed.",{exact:true}).waitFor();
+ await p.getByText("Only you in Studio",{exact:true}).waitFor();
+ const attempts=await calls(p,"call");
+ assert.deepEqual(attempts.map(d=>d.arguments),[{build:"",days:14},{build:"735",days:14}]);
+ assert.ok(attempts.every(d=>d.request_id));assert.notEqual(attempts[0].request_id,attempts[1].request_id);
+ assert.deepEqual(await calls(p,"receipt"),[]);assert.deepEqual(await calls(p,"share"),[]);
 });

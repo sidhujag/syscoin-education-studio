@@ -28990,6 +28990,45 @@ for(const width of [320,1180])test("Private video · human camera and screen sha
   }
 });
 
+for(const keep of ["camera","screen"])
+test("Private video · a stopped mix waits for the sender before reporting "+keep+" sharing",async t=>{
+  const {p,share,posts}=await screenCall(t,{mode:"camera"});
+  const camera=p.locator("#share-camera");
+  await camera.click();await p.waitForFunction(()=>probe.video()===probe.cameras[0]);
+  await share.click();await p.waitForSelector(".call-preview canvas");
+  await p.evaluate(keep=>{
+    probe.oldMix=probe.video();
+    probe.only=keep==="camera"?probe.cameras[0]:probe.tracks[0];
+    const sender=probe.peer.getSenders().find(s=>s.track===probe.oldMix);
+    const replace=sender.replaceTrack.bind(sender);
+    sender.replaceTrack=async track=>{
+      if(track===probe.only)await new Promise(done=>probe.finishSwitch=done);
+      return replace(track);
+    };
+  },keep);
+  await (keep==="camera"?share:camera).click();
+  await p.waitForFunction(()=>!!probe.finishSwitch);
+  const sample=()=>p.evaluate(()=>{
+    const count=probe.sent.length;
+    probe.emit("session.resumed");
+    return {state:probe.video()?.readyState,single:probe.video()===probe.only,
+      status:document.getElementById("screen-status").textContent,
+      notices:probe.sent.slice(count).map(raw=>JSON.parse(raw))};
+  });
+  const gap=await sample();
+  await p.evaluate(()=>probe.finishSwitch());
+  await p.waitForFunction(()=>probe.video()===probe.only&&document.getElementById("screen-status").textContent.includes("Sharing with"));
+  const active=await sample();
+  assert.equal(gap.state,"ended");assert.equal(gap.single,false);
+  assert.doesNotMatch(gap.status,/sharing (?:your camera )?with|Mute only stops audio/i);
+  assert.deepEqual(gap.notices,[{type:"session.input_video",active:false}]);
+  assert.equal(active.state,"live");assert.equal(active.single,true);
+  assert.deepEqual(active.notices,[{type:"session.input_video",active:true}]);
+  assert.equal(await p.isHidden(".call-preview"),keep==="screen");
+  await p.click("#hangup");
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+});
+
 test("Private video · camera without display picker, denial, manual retry and browser stop",async t=>{
   const {p,share,posts}=await screenCall(t,{mode:"camera only"});
   const camera=p.locator("#share-camera");

@@ -11,7 +11,7 @@ function media(name){
   const track={name,muted:false,readyState:"live",stop(){this.readyState="ended";}};
   return {track,getTracks:()=>[track],getVideoTracks:()=>[track]};
 }
-function fixture(){
+function fixture(events={readyState:"closed"}){
   const dom={},observers=new Set(),timers=new Set(),players=[],canvases=[];
   const controls={camera:media("camera"),screen:media("screen"),visible:true,accept:null,wait:null};
   function node(tag){
@@ -56,7 +56,7 @@ function fixture(){
     if(track&&!track.canvas&&controls.single)await controls.single.promise;
     this.track=track;
   }};
-  const call=share({display,member:{name:"Test"},events:{readyState:"closed"}},preview);
+  const call=share({display,member:{name:"Test"},events},preview);
   call.connected(true);
   async function flush(){
     for(let i=0;i<4;i++){
@@ -399,5 +399,117 @@ test("a settled camera mirror fails, "+phase+", retry "+retry,async()=>{
     assert.equal(f.preview.hidden,true);
     assert.match(f.status.textContent,/Camera preview unavailable.*Still sharing your camera/);
   }
+  await f.close();
+});
+
+// A local camera mirror can outlive the outgoing canvas. A resumed session
+// must see the sender's current state, including a gap between replacements.
+function observedSharing(){
+  const notices=[];
+  const f=fixture({readyState:"open",send(raw){notices.push(JSON.parse(raw));}});
+  function resume(active){
+    const start=notices.length;
+    f.call.resume();
+    assert.deepEqual(notices.slice(start),[{type:"session.input_video",active}]);
+  }
+  function pending(){
+    assert.equal(f.display.track.readyState,"ended");
+    assert.doesNotMatch(f.status.textContent,/sharing (?:your camera )?with|Mute only stops audio/i);
+    resume(false);
+  }
+  return {...f,notices,resume,pending};
+}
+for(const keep of ["screen","camera"])for(const outcome of ["accept","decline"])
+test("return to "+keep+" alone, delayed "+outcome+" follows the accepted sender",async()=>{
+  const f=observedSharing(),stop=keep==="camera"?"screen":"camera";
+  await f.toggle("camera");await f.toggle("screen");
+  const canvas=f.dual(),track=f.controls[keep].track;
+  const gate=f.controls.single=Promise.withResolvers(),before=f.notices.length;
+  await f.toggle(stop);
+  assert.ok(!canvas.isConnected);assert.equal(f.preview.hidden,keep==="screen");
+  if(keep==="camera")assert.equal(f.preview.children[0].srcObject,f.controls.camera);
+  f.pending();
+  track.muted=true;track.onmute();f.pending();
+  track.muted=false;track.onunmute();f.pending();
+  assert.ok(f.notices.slice(before).every(e=>!e.active));
+  f.controls.single=null;
+  if(outcome==="accept")gate.resolve();else gate.reject(Error("declined"));
+  await f.flush();
+  if(outcome==="accept"){
+    assert.equal(f.display.track,track);assert.equal(track.readyState,"live");f.resume(true);
+    assert.match(f.status.textContent,/Sharing with Test/);
+    track.muted=true;track.onmute();f.resume(false);assert.match(f.status.textContent,/paused/);
+    track.muted=false;track.onunmute();f.resume(true);
+  }else{
+    assert.equal(f.display.track,null);assert.equal(track.readyState,"ended");f.resume(false);
+    assert.equal(f.preview.hidden,true);assert.equal(f.preview.children.length,0);
+    assert.match(f.status.textContent,/Couldn’t share/);
+    f.controls[keep]=media(keep);await f.toggle(keep);f.resume(true);
+  }
+  assert.doesNotMatch(f.status.textContent,/Starting|paused|Couldn’t share/);
+  await f.close();
+});
+
+for(const renew of ["camera","screen"])for(const outcome of ["accept","decline"])
+test("rapid "+renew+" restart while a single sender awaits "+outcome,async()=>{
+  const f=observedSharing(),keep=renew==="camera"?"screen":"camera";
+  await f.toggle("camera");await f.toggle("screen");f.dual();
+  const gate=f.controls.single=Promise.withResolvers();
+  await f.toggle(renew);f.pending();
+  f.controls[renew]=media(renew);await f.toggle(renew);
+  const retired=f.controls[renew].track,late=retired.onunmute;
+  const stopping=f.toggle(renew);
+  f.controls[renew]=media(renew);
+  const restarting=f.toggle(renew);
+  await Promise.all([stopping,restarting]);late();await f.flush();
+  assert.equal(retired.readyState,"ended");f.pending();
+  const next=f.controls.accept=Promise.withResolvers();f.controls.single=null;
+  if(outcome==="accept")gate.resolve();else gate.reject(Error("obsolete switch refused"));
+  await f.flush();
+  // The surviving source is live before the new composite is accepted.
+  assert.equal(f.display.track,f.controls[keep].track);f.resume(true);
+  assert.match(f.status.textContent,/Sharing with Test/);
+  assert.match(f.status.textContent,new RegExp("Starting "+renew));
+  assert.doesNotMatch(f.status.textContent,new RegExp("Starting "+keep));
+  assert.equal(f.preview.hidden,keep==="screen");
+  if(keep==="camera")assert.equal(f.preview.children[0].srcObject,f.controls.camera);
+  next.resolve();await f.flush();f.dual();f.resume(true);
+  assert.doesNotMatch(f.status.textContent,/Starting|paused|declined/);
+  await f.close();
+});
+
+test("a failed local mirror cannot report camera sharing until replacement succeeds",async()=>{
+  const f=observedSharing();await f.toggle("camera");
+  const old=f.preview.children[0];await f.toggle("screen");f.dual();
+  const gate=f.controls.single=Promise.withResolvers();
+  await f.toggle("screen");
+  f.controls.refuseMirror=true;
+  old.error={code:3};old.onerror();await f.flush();
+  assert.equal(f.preview.hidden,true);f.pending();
+  gate.resolve();await f.flush();
+  assert.equal(f.display.track,f.controls.camera.track);f.resume(true);
+  assert.match(f.status.textContent,/Camera preview unavailable.*Still sharing your camera with Test/);
+  await f.close();
+});
+
+for(const keep of ["camera","screen"])
+test("a retired "+keep+" replacement resolves while its successor is still waiting",async()=>{
+  const f=observedSharing();
+  await f.toggle("camera");await f.toggle("screen");f.dual();
+  const gate=f.controls.single=Promise.withResolvers(),old=f.controls[keep].track;
+  await f.toggle(keep==="camera"?"screen":"camera");
+  const stopping=f.toggle(keep);
+  const fresh=f.controls[keep]=media(keep);
+  await Promise.all([stopping,f.toggle(keep)]);
+  assert.equal(old.readyState,"ended");assert.equal(f.preview.hidden,true);
+  const next=f.controls.single=Promise.withResolvers();
+  gate.resolve();await f.flush();
+  assert.equal(f.display.track,old);f.pending();
+  assert.equal(f.preview.hidden,true);
+  next.resolve();await f.flush();
+  assert.equal(f.display.track,fresh.track);f.resume(true);
+  assert.match(f.status.textContent,/Sharing with Test/);
+  assert.equal(f.preview.hidden,keep==="screen");
+  if(keep==="camera")assert.equal(f.preview.children[0].srcObject,fresh);
   await f.close();
 });

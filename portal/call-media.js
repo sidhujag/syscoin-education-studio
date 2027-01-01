@@ -259,6 +259,14 @@ function sharing({display,member,events,screenNote},preview){
   const picked={screen:null,camera:null};
   let online=false,closed=false,lastNotice="",note="",mix,version=0,queue=Promise.resolve();
 
+  // A local track can outlive its outgoing canvas. Until the sender accepts
+  // the replacement, that track is only a preview.
+  function sending(source){
+    const track=display?.track;
+    return source?.track&&source.track.readyState!=="ended"&&track&&track.readyState!=="ended"&&
+      (track===source.track||track===mix?.track);
+  }
+
   function show(){
     if(closed)return;
     const enabled=online&&!!display;
@@ -273,23 +281,23 @@ function sharing({display,member,events,screenNote},preview){
       if(kind==="screen")callButton(control,active?"Stop sharing":"Share screen",active?"sharing":"screen");
       else callButton(control,active?"Stop camera":"Share camera",active?"camera":"cameraOff");
     }
-    const live=Object.values(picked).filter(s=>s?.attached);
+    const live=Object.values(picked).filter(sending);
     const paused=live.some(s=>s.track.muted);
     const dual=live.length===2,solo=picked.camera;
-    const missing=!dual&&solo?.attached&&!solo.preview&&!solo.track.muted;
+    const missing=!dual&&sending(solo)&&!solo.preview&&!solo.track.muted;
     if(solo?.preview)solo.preview.video.hidden=dual;
     preview.setAttribute("aria-label",dual?"Your shared screen and camera":"Your camera");
     preview.hidden=dual?live.every(s=>s.track.muted):!solo?.preview||solo.track.muted;
     const label=missing?"Camera preview unavailable. Still sharing your camera with ":"Sharing with ";
     const state=live.length?label+member.name+" · Mute only stops audio.":"";
-    const pending=Object.entries(picked).filter(([,s])=>s?.track&&!s.attached).map(([kind])=>kind);
+    const pending=Object.entries(picked).filter(([,s])=>s?.track&&!sending(s)).map(([kind])=>kind);
     const starting=pending.length?"Starting "+pending.join(" and ")+"…":"";
     status.textContent=screenNote||[note,starting,paused?"Video paused by the browser. It will resume when available.":"",state]
       .filter(Boolean).join(" ");
   }
   function notice(force=false){
     if(closed||events.readyState!=="open")return;
-    const live=s=>s?.attached&&!s.track.muted;
+    const live=s=>sending(s)&&!s.track.muted;
     const video=live(picked.camera),displayed=live(picked.screen);
     if(!video&&!displayed&&!lastNotice)return;
     const content=video&&displayed?"The caller is sharing a screen on the left and a camera on the right.":
@@ -318,7 +326,6 @@ function sharing({display,member,events,screenNote},preview){
   }
   function attached(...sources){
     for(const source of sources)if(source?.track){
-      source.attached=true;
       // Keep the mirror connected across screen changes.
       if(!source.preview)source.showPreview?.();
     }
@@ -327,7 +334,7 @@ function sharing({display,member,events,screenNote},preview){
   }
   function sync(added){
     const current=++version;
-    show();
+    notice();show();
     queue=queue.then(async()=>{
       if(current!==version)return;
       const {camera,screen}=picked;
@@ -341,7 +348,7 @@ function sharing({display,member,events,screenNote},preview){
             await display.replaceTrack(survivor.track);
             if(current!==version)return;
           }
-          if(!survivor.attached)attached(survivor);
+          attached(survivor);
           // A later failure of the local mirror must not stop this camera.
           camera.triedMix=true;
           // Use the two live share controls as source monitors. The full
@@ -450,7 +457,7 @@ function sharing({display,member,events,screenNote},preview){
       track.onended=()=>end("");
       track.onmute=track.onunmute=()=>{
         if(picked[kind]!==source)return;
-        mix?.changed?.();show();if(source.attached)notice();
+        mix?.changed?.();notice();show();
       };
       if(camera)source.showPreview=()=>{
         const view=source.preview=player(preview,source);

@@ -130,6 +130,58 @@ async function fixture(t,name=id=>"Name "+id){
   return f;
 }
 
+test("Chat attachments offer photos and videos before and after preview access changes",async t=>{
+  const {mediaDraft,validMedia}=await import("../portal/media.js"),f=await fixture(t);
+  const html=require("node:fs").readFileSync(require.resolve("../portal/index.html"),"utf8");
+  const picker=html.match(/<input\b[^>]*\bid="files"[^>]*>/)[0],button=html.match(/<button\b[^>]*\bid="attach"[^>]*>/)[0];
+  const input=f.get("files"),attach=f.get("attach");
+  input.accept=picker.match(/accept="([^"]*)"/)[1];
+  attach.ariaLabel=button.match(/aria-label="([^"]*)"/)[1];
+  attach.title=button.match(/title="([^"]*)"/)[1];
+  const check=()=>{
+    assert.deepEqual(input.accept.split(",").sort(),["image/gif","image/jpeg","image/png","image/webp","video/mp4","video/quicktime","video/webm"]);
+    assert.equal(attach.ariaLabel,"Attach photos or videos for preview");
+    assert.equal(attach.title,"Add photos or videos · Previews only");
+  };
+  check();
+  let refusal;
+  const draft=mediaDraft({locked:()=>false,feedback:reason=>{refusal=reason;return {getClientRects:()=>[]};}});
+  for(const mode of ["previews","none","channel"]){
+    draft.setMode(mode);check();
+    assert.equal(input.disabled,mode==="none");
+    refusal=null;
+    input.files=[{type:"audio/wav",size:3}];input.onchange();
+    assert.deepEqual(draft.list(),[]);
+    if(mode==="none")assert.equal(refusal,null);
+    else assert.match(refusal,/visual previews only/);
+  }
+  for(const mime of ["audio/wav","audio/mpeg","audio/mp4","audio/webm","audio/ogg"])
+    assert.ok(validMedia(file("saved",mime)));
+});
+
+for(const [mode,type] of [["previews","video/mp4"],["channel","video/webm"]])
+test("Video without dimensions keeps the failed attachment and caption · "+mode,async t=>{
+  const {mediaDraft}=await import("../portal/media.js"),f=await fixture(t);
+  const input=f.get("files"),caption=f.get("draft"),send=f.get("send"),create=document.createElement;
+  send.append(f.get("failed-file"));send.getClientRects=()=>[];
+  f.get("attachments").append(f.get("file-previews"));
+  f.get("preview-access").append(new Element("span"));
+  document.createElementNS=(_,tag)=>Object.assign(new Element(tag),{cloneNode:()=>new Element(tag)});
+  const video=Object.assign(create("video"),{videoWidth:0,videoHeight:0});
+  document.createElement=tag=>tag==="video"?video:create(tag);
+  let error;
+  const draft=mediaDraft({api:f.api,locked:()=>false,feedback(){},previewError:reason=>{error=reason;}});
+  draft.setMode(mode);caption.value="Keep this caption.";
+  input.files=[{type,name:"Clip",size:3}];input.onchange();
+  const [entry]=draft.list();
+  video.onloadeddata();await entry.prepared;
+  assert.ok(entry.failed&&video.unloaded);assert.equal(draft.list()[0],entry);
+  assert.equal(caption.value,"Keep this caption.");assert.equal(f.get("post")["aria-disabled"],"true");
+  assert.equal(await draft.upload([entry],()=>true),false);assert.deepEqual(f.calls,[]);
+  const message=error;draft.reset();
+  assert.equal(message,"Your browser can’t preview this file.");
+});
+
 test("Explicit filter reads, sparse cursor pages, original message and keyboard navigation",async t=>{
   const f=await fixture(t),thread="pair:red:blue";
   const pages=[page([],"media",75,thread),page([item(55,{media:[file("a")]})],"media",0,thread),

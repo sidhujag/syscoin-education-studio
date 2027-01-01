@@ -129,7 +129,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a,#assembly-team{min-height:44px}
- #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#peers .learn-item>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
  #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item{padding-block-start:0}

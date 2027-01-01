@@ -1603,6 +1603,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-update{padding:11px 0;border-top:1px solid var(--hair)}
 .task-update small{display:block;font-size:12px}
 .task-update p{margin:6px 0 0}
+/* Reserve its outward focus ring without painting over the assessment above. */
+#team-task .task-update > a.citation[data-work-control^="detail:source:"]{display:inline-block;max-inline-size:100%;margin-block-start:6px}
 .task-target{background:#203d32;border-inline-start:3px solid var(--mint);padding-inline:10px;border-radius:0;border-start-end-radius:8px;border-end-end-radius:8px}
 #directory-work .task-page:has(.task-title){max-width:750px;margin:12px auto}
 #team-task[open]{display:flex;flex-direction:column;padding:0;width:min(94vw,760px);height:min(88dvh,860px);

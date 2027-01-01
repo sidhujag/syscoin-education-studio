@@ -1139,8 +1139,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     if request_id.startswith("mail-memory:") != (mail_turn is not None):
         raise ValueError("Choose the original private mail turn.")
     if mail_turn is not None:
-        from .agent_mail_context import _Mail, _memory_request
-        if (not agent_outcomes.mail_stamp(mail_turn) or not isinstance(personal,_Mail)
+        from .agent_mail_context import MailDecision, _memory_request
+        if (not agent_outcomes.mail_stamp(mail_turn) or not isinstance(personal,MailDecision)
                 or not personal.history_parent or request_id!=_memory_request(mail_turn,personal.history_parent)
                 or goal or check_id or kind!="ordinary" or context!="private" or not callable(before_send)):
             raise ValueError("Choose the original private mail turn.")
@@ -1603,10 +1603,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME))
                 answer=models.NativeTurn(answer.text,remaining or None)
             from .agent_decisions import native_calls
-            actual,_ = native_calls(answer)
+            actual,reflection=native_calls(answer)
             continuation=None
-            if personal is not None and (reminder_calls or note_call) and not answer.call and not answer.text.strip():
-                continuation=personal.native_local_result(answer)
+            if personal is not None and (reminder_calls or note_call) and not actual and not answer.text.strip():
+                continuation=personal.native_local_result(reflection)
             native_effect = bool(continuation or actual and actual["name"] != "prefer_next_model")
             if personal is not None:
                 answer,selection,reflection=continuation or personal.native_unpack(answer)
@@ -1874,7 +1874,7 @@ def export_state(db, actor):
                     row["text"]=""
                     request=row["request_id"]
                     if proposal.get("mail_compacted") is True:
-                        row["proposed"]=_json(public) if (agent_outcomes.mail_operation_pointer(request,public)
+                        row["proposed"]=_json(public) if (agent_outcomes.mail_operation_pointer(request,public,row["mail_turn"])
                             or request.startswith("mail-choose:") and public=={"status_only":True}) else None
                     else:
                         # A private own body is intentionally absent from a

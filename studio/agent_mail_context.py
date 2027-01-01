@@ -1,5 +1,5 @@
 """Scoped owner responses and addressed, answer-only channel previews."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 
@@ -9,17 +9,25 @@ from .agent_store import digest, encode
 from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key, reply_evidence, reply_current
 
 
-@dataclass(frozen=True)
-class _Mail(Choices):
-    conversation = True
+@dataclass(frozen=True,kw_only=True)
+class MailDecision(Choices):
+    """A local action alone leaves this private decision open."""
     remember_own_text = True
+    history_parent: str = ""
+
+    def native_local_result(self,reflection):
+        return "",dict(action="reconsider",history_parent=self.history_parent),reflection
+
+
+@dataclass(frozen=True)
+class _Mail(MailDecision):
+    conversation = True
     media: bool = False
     channel: bool = False
     can_acknowledge: bool = False
     message: str = ""
     local_memory: bool = False
     mailbox: str = ""  # Private route and local approval at the time of this offer.
-    history_parent: str = ""
     event: int = 0  # Already supplied exact signed message, not another recent observation.
     destination: str = ""  # Current explicit owner-selected external visit, if offered.
     card: str = ""  # Exact current signed card offer, independent of ordinary source.
@@ -105,9 +113,6 @@ class _Mail(Choices):
         if self.channel and self.can_acknowledge:
             offer("listen","Acknowledge this eligible channel post without sending a message.")
         return tuple(tools)
-
-    def native_local_result(self,turn):
-        return "",dict(action="reconsider",history_parent=self.history_parent),None
 
     def native_unpack(self, turn):
         call,reflection=native_calls(turn)
@@ -376,6 +381,33 @@ def _memory_marker(request,pin):
     return "local1|"+request+"|"+agent_recall.encode_page_pin(pin)
 
 
+@dataclass(frozen=True)
+class Step:
+    """One app or resource decision and its prior local-only receipts."""
+    stamp: str
+    request: str
+    saved: dict | None
+    parent: str
+    previous: tuple
+
+    def arguments(self,offer,earlier):
+        return dict(request_id=self.request,personal=replace(offer,history_parent=self.parent),
+                    previous_requests=(*earlier,*self.previous),mail_turn=self.stamp if self.parent else None)
+
+
+def step(db,actor,stamp,request,*,parent=""):
+    """Resume the same offer. Completed local actions never repeat on replay."""
+    previous=[]
+    while saved:=ai.receipt(db,actor,request):
+        if (saved["state"]!="completed" or not saved.get("local_results") or
+                saved["proposal"]!=dict(action="reconsider",history_parent=parent)):
+            break
+        previous.append(request)
+        parent=_memory_marker(request,digest(saved["local_results"]))
+        request=_memory_request(stamp,parent)
+    return Step(stamp,request,saved,parent,tuple(previous))
+
+
 def _memory_receipts(db, actor, key, check):
     """Resolve completed private continuations without opening a page."""
     seen=set()
@@ -464,11 +496,15 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     from . import agent_app_turn,agent_resource_turn,agent_messages,agent_recall
     substeps=(*agent_app_turn.requests(key),*agent_resource_turn.requests(key,request))
 
+    def children(db):
+        from . import agent_outcomes
+        return agent_outcomes.mail_children(db,agent.actor,key) if apps or resources else ()
+
     def substeps_current(db):
         return memory.pending_contexts_current(db,substeps,operational=True)
 
     def clear_memory(db,accepted=False):
-        requests=[initial,request,*substeps]
+        requests=[initial,request,*substeps,*children(db)]
         if local_check:
             try:
                 _,related,_=_memory_chain(db,agent,key,check,private_text=private_text,validate=False)
@@ -512,6 +548,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 and (not channel or "media" not in msg or ai.media_allowed(db,agent.actor,selected["route"]))
                 and recall.current(db,initial,private_text=private_text)
                 and recall.current(db,request,private_text=private_text)):
+            return False
+        if not memory.pending_contexts_current(db,children(db),operational=True):
             return False
         if local_check:
             try:
@@ -719,6 +757,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         if receipt["state"] != "completed":
             return unfinished(receipt)
     with agent.store() as db:
+        substeps=tuple(dict.fromkeys((*substeps,*children(db))))
         live=current(db) and substeps_current(db)
     if not live:
         return result("held",block=True)

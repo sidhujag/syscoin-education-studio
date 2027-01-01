@@ -346,8 +346,9 @@ def _cost(row):
     return price, price if price is not None else estimate, row["elapsed_ms"]
 
 
-def mail_operation_pointer(request, proposal):
-    return (request.startswith(("mail-answer:","mail-tool:")) and isinstance(proposal,dict)
+def mail_operation_pointer(request, proposal, stamp=None):
+    return ((request.startswith(("mail-answer:","mail-tool:")) or mail_link(request,stamp))
+            and isinstance(proposal,dict)
             and set(proposal)=={"operation"} and isinstance(proposal["operation"],str)
             and bool(re.fullmatch(r"action-[0-9a-f]{64}",proposal["operation"])))
 
@@ -373,9 +374,9 @@ def _mail_compacted(row, root):
         retained = isinstance(proposal.get("own_context"),dict) or (
             not row["text"] and ("own_requests" in proposal or "own_effects" in proposal))
         return retained and "own_pending_effect" not in proposal and (
-            not public or mail_operation_pointer(row["request_id"],public)
+            not public or mail_operation_pointer(row["request_id"],public,row["mail_turn"])
             or row["request_id"]==root and public=={"status_only":True})
-    return not row["text"] and mail_operation_pointer(row["request_id"],proposal)
+    return not row["text"] and mail_operation_pointer(row["request_id"],proposal,row["mail_turn"])
 
 
 def _mail_turns(rows):

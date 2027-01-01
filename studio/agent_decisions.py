@@ -99,7 +99,7 @@ class Choices:
             native_function("stop_goal","Stop this local goal; give the reason without performing another operation.",
                             {"reason":dict(type="string")}))
 
-    def native_local_result(self,turn):
+    def native_local_result(self,reflection):
         """Continue a tool-only reply only when this decision has an approved next step."""
         return None
 

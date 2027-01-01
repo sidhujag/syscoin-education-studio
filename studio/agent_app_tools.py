@@ -4,7 +4,8 @@ import json
 from urllib.parse import urlsplit
 
 from . import agent_store, client_dialogue, client_json, model
-from .agent_decisions import Choices, native_calls, native_function
+from .agent_decisions import native_calls, native_function
+from .agent_mail_context import MailDecision
 from .agent_store import digest, encode
 from .client_dialogue import mail_text
 
@@ -120,9 +121,7 @@ def arguments(text, schema):
 
 
 @dataclass(frozen=True)
-class Offer(Choices):
-    remember_own_text=True
-
+class Offer(MailDecision):
     guide: str = ""
     schema: dict | None = None
     evidence: dict | None = None

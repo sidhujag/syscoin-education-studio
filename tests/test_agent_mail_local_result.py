@@ -46,6 +46,28 @@ class MailLocalResult(TestCase):
         self.assertNotIn("Private scratch",str(f.requests))
         self.assertNotIn("previous_local_results",str(f.requests))
 
+    def test_reflection_does_not_end_a_local_result_turn(self):
+        f=setup_fixture(self,owner.OwnerUnified())
+        f.agent.continuation(dict(route=owner.ROUTE,effort="low",steps=4,budget_micros=0))
+        def model(route,prompt,**kw):
+            if f.model.call_count==1:
+                fields=dict(topic="Calibration",insight="Check the calibration record before quoting it.",
+                            summary="",importance="normal",feeling="",performance=None,replaces=0,used=[])
+                props=next(t["parameters"]["properties"] for t in kw["functions"] if t["name"]=="remember_reflection")
+                thought=dict(id="idea",name="remember_reflection",arguments={k:fields[k] for k in props})
+                return agent_models.NativeTurn("",(self.timer(False),thought)),(30,8)
+            self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=False)))
+            return agent_models.NativeTurn("I could not schedule that."),(30,8)
+        f.model.side_effect=model
+        self.assertEqual(mail.idle(f.agent,f.send,mail_tools=True),"ready")
+        self.assertFalse(f.delivered)
+        self.assertEqual(mail.idle(Agent(f.agent.path),f.send,mail_tools=True),"completed")
+        self.assertEqual(f.model.call_count,2)
+        self.assertEqual([m["text"] for m in f.delivered],["I could not schedule that."])
+        self.assertNotIn("calibration record",str(f.requests))
+        self.assertTrue(any("calibration record" in row["insight"]
+                            for row in Agent(f.agent.path).reflections("Calibration")))
+
     def test_group_result_waits_for_peer_capacity_without_replaying_the_action(self):
         f=setup_fixture(self,group.LocalHistoryAccounting())
         f.ask()

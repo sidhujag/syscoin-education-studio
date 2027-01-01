@@ -148,20 +148,21 @@ def _settled(db, stamp):
         return True
     if first["state"] != "completed":
         return _source_refused(first)
-    request = "mail-answer:" + stamp
-    answer = agent_inference.receipt(db, actor, request)
+    from . import agent_mail_context, agent_resource_turn
+    selection=agent_mail_context.step(db,actor,stamp,"mail-answer:"+stamp)
+    answer=selection.saved
     if not answer:
         return True
     if answer["state"] != "completed":
         return _source_refused(answer)
     if (answer["proposal"] or {}).get("lookup") == {"action":"resources"}:
-        request = "mail-tool:" + stamp
-        answer = agent_inference.receipt(db, actor, request)
+        selection=agent_mail_context.step(db,actor,stamp,"mail-tool:"+stamp)
+        answer=selection.saved
         if not answer or answer["state"] != "completed":
             return False
     if (answer["proposal"] or {}).get("action") == "use":
         # A completed choice is not evidence the ensuing action settled.
-        report = agent_inference.receipt(db, actor, "mail-result-" + agent_store.digest(request))
+        report=agent_resource_turn.report_step(db,actor,selection).saved
         return bool(report and report["state"] == "completed")
     return True
 

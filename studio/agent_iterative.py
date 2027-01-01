@@ -331,7 +331,7 @@ def single_terminal(db, actor, row, root):
     return (receipt.get("standing") is True and receipt.get("usage_ref")==root
             and all(receipt.get(k)==run[k] for k in ("route","effort"))
             and value.get("action")=="answer" and value.get("text")==run["text"]
-            and {k:v for k,v in value.items() if k!="text"}=={k:v for k,v in json.loads(run["proposed"] or "{}").items() if k!="own_effects"})
+            and {k:v for k,v in value.items() if k!="text"}=={k:v for k,v in json.loads(run["proposed"] or "{}").items() if k not in ("own_effects","own_requests")})
 
 
 def remaining(db, actor, goal):
@@ -1208,6 +1208,12 @@ class Iterative(agent_local.Personal):
             prompt["public_visual_routes"]=[name for name in routes if agent_public_scope.visuals_allowed(db,self.agent.actor,name)]
         if previous is not None:
             prompt["previous_decision"] = previous
+        if not public and row["step"]:
+            from . import agent_local_effects
+            last=db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND phase='iterate'
+                ORDER BY step DESC LIMIT 1""",(self.goal,)).fetchone()
+            if last and (results:=agent_local_effects.for_step(db,json.loads(last[0]).get("usage_ref"))):
+                prompt["previous_local_results"]=results
         if local_pin:
             bodies=[i["body"] for i in local_page["items"]] if local_page else []
             # A possible external reply still uses the isolated original

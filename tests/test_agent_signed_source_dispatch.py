@@ -267,6 +267,33 @@ class SourceDispatch(TestCase):
         self.http.request.assert_called_once()
         self.assertFalse(self.delivered)
 
+    def test_independent_group_answer_survives_rejected_timer(self):
+        self.group=True
+        self._independent_answer()
+
+    def test_independent_direct_answer_survives_rejected_timer(self):
+        self._independent_answer()
+
+    def _independent_answer(self):
+        from studio import agent_reminders
+        self.previews=[]
+        self.a.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=2000000))
+        answer="The west entrance is open."
+        def reply():
+            doc=openai_reply(self.http,dict(action="answer",text=answer))
+            doc["output"].append(dict(type="function_call",call_id="later",
+                name="schedule_reminder",arguments='{"at":1}',status="completed"))
+            return http.reply(doc)
+        self.http.getresponse.side_effect=reply
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual([x["body"] for x in self.delivered],[answer])
+        self.http.request.assert_called_once()
+        with self.a.store() as db:
+            request,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            self.assertEqual(ai.receipt(db,self.a.actor,request)["local_results"],
+                             {"schedule_reminder":dict(ok=False)})
+            self.assertFalse(agent_reminders.pending(db))
+
     def test_ordinary_failed_choice_remains_held(self):
         self.previews = []
         self.choice = dict(action="invalid",text="Unusable output.")

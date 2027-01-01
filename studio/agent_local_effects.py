@@ -9,6 +9,24 @@ FIELD="own_effects"
 LIVE_SOURCES=("private_call","meet")
 SOURCES=("work","direct","group",*LIVE_SOURCES)
 
+def outcomes(proposal):
+    """One request per function per native turn. Only committed effects count."""
+    if not isinstance(proposal,dict) or not proposal.get("own_requests"):
+        return {}
+    committed={effect["name"] for effect in proposal.get(FIELD,())}
+    pending=proposal.get("own_pending_effect",{}).get("name")
+    return {name:dict(ok=name in committed) for name in proposal["own_requests"] if name!=pending}
+
+
+def for_step(db, usage):
+    """Reopen this worker's private status, without copying it into a checkpoint."""
+    if usage and (row:=db.execute("""SELECT proposed FROM agent_model_runs
+            WHERE actor=(SELECT actor FROM person) AND usage_ref=? AND scope='private'
+            AND kind='ordinary'""",(usage,)).fetchone()):
+        return outcomes(json.loads(row[0] or "null"))
+    return {}
+
+
 def record(db, actor, request, call, name, result, *, at, source, origins):
     """Record one exact completed local effect in the same writer as its action."""
     if (source not in SOURCES or type(at) is not int or not isinstance(origins,dict)

@@ -197,6 +197,7 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False,step=N
         proposal = json.loads(run["proposed"] or "null")
         if isinstance(proposal,dict):
             proposal.pop("own_effects",None)
+            proposal.pop("own_requests",None)
         if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
                 or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
                 or run["objective"] != client_expenses.objective_id(row["objective"])
@@ -395,6 +396,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     proposal=json.loads(run["proposed"] or "null")
     if not isinstance(proposal,dict):
         return
+    proposal.pop("own_requests",None)
     proposal.pop("own_effects",None)  # Actor-local observed facts are not checkpoint arguments.
     action=proposal.get("action")
     authored=proposal.get("assistant_text")

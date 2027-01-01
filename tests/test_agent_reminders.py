@@ -152,7 +152,7 @@ class Reminders(TestCase):
             self.assertEqual(self.provider.call_count,3)
             self.assertFalse(self.pending())
 
-    def test_refused_local_reminder_never_confirms_or_retries_on_replay(self):
+    def test_refused_local_reminder_stays_failed_on_replay(self):
         self.approve()
         start=1800000000
         with patch.object(agent_local,"now",return_value=start):
@@ -165,22 +165,22 @@ class Reminders(TestCase):
                 goal=self.a.goal("Review this request")
                 self.provider.return_value=agent_models.NativeTurn("Confirmed.",call),(30,8)
                 result=self.a.run(goal=goal)
-                self.assertEqual(result["state"],"failed")
-                self.assertNotIn("Confirmed.",str(result))
-                replay=Agent(self.path).run(goal=goal)
-                self.assertEqual((replay["state"],replay["reason"]),("failed",result["reason"]))
+                self.assertEqual(result["local_results"],{call["name"]:dict(ok=False)})
+                self.assertEqual(Agent(self.path).run(goal=goal),result)
             attempt(self.call(start+120))
             self.assertFalse(self.pending())
             with self.a.store(write=True) as db:
                 db.execute("DROP TRIGGER refuse_effect")
             self.a.goal("Check a different request")
-            self.assertEqual(self.a.run()["state"],"completed")
+            result=self.a.run()
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=True)))
             timer,=self.pending()
             attempt(dict(id="withdraw",name="cancel_reminder",arguments=dict(id="missing")))
             self.assertEqual(self.pending(),[timer])
             self.assertEqual(self.provider.call_count,3)
 
-    def test_invalid_timer_cannot_confirm_a_direct_or_group_reply(self):
+    def test_expired_timer_has_an_independent_failed_result(self):
         # Plain reply goals use the message source even without a tool-assisted turn.
         goals=[self.a.goal("Check a later request") for _ in range(2)]
         self.approve()
@@ -189,31 +189,77 @@ class Reminders(TestCase):
             for source,goal in zip(("direct","group"),goals):
                 self.provider.return_value=agent_models.NativeTurn("Done.",self.call(now-1)),(30,8)
                 result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
-                self.assertEqual(result["state"],"failed")
-                self.assertNotIn("Done.",str(result))
+                self.assertEqual((result["state"],result["text"]),("completed","Done."))
+                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False)))
                 self.assertFalse(self.pending())
 
-    def test_rejected_timer_blocks_only_the_reply_and_keeps_valid_siblings(self):
-        goals=[self.a.goal("Review evidence") for _ in range(3)]
+    def test_independent_answer_and_note_survive_rejected_timer_across_sources(self):
+        goals=[self.a.goal("When does the library open?") for _ in range(3)]
         self.approve()
         self.a.memory(enabled=True)
-        bad=dict(id="timer",name="schedule_reminder",arguments=dict(at=1800000060))
-        note=dict(id="note",name="write_notepad",arguments=dict(text="Reviewed independently."))
+        answer="La bibliothèque ouvre à neuf heures. 九時開館。"
+        now=1800000000
+        malformed=dict(id="timer",name="schedule_reminder",arguments=dict(at=now+60))
         def complete(route,prompt,**kw):
-            return agent_models.native_turn("Done.",calls,kw["functions"]),(30,8)
+            return agent_models.native_turn(answer,(malformed,note),kw["functions"]),(30,8)
         self.provider.side_effect=complete
-        with patch.object(agent_local,"now",return_value=1800000000):
-            for goal,(source,calls) in zip(goals,(("direct",(bad,note)),("group",()),("work",(bad,)))):
+        with patch.object(agent_local,"now",return_value=now):
+            for goal,source in zip(goals,("direct","group","work")):
+                note=dict(id="note",name="write_notepad",arguments=dict(text="Verified "+source))
                 result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
-                if source=="direct":
-                    self.assertEqual(result["state"],"failed")
-                    self.assertNotIn("Done.",str(result))
-                else:
-                    self.assertEqual((result["state"],result["text"]),("completed","Done."))
+                self.assertEqual((result["state"],result["text"]),("completed",answer))
+                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+                self.assertEqual(Agent(self.path).run(goal=goal),result)
+                with self.a.store() as db:
+                    self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
+                                     "Verified "+source)
+        self.assertEqual(self.provider.call_count,3)
         self.assertFalse(self.pending())
-        with self.a.store() as db:
-            self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
-                             "Reviewed independently.")
+
+    def test_ordinary_decision_returns_the_same_local_result_after_restart(self):
+        goal=self.a.goal("When does the library open?")
+        self.approve()
+        self.provider.return_value=agent_models.NativeTurn("At nine.",self.call(1)),(30,8)
+        result=self.a.run(goal=goal,decide=True,route=A)
+        self.assertEqual((result["state"],result["text"]),("completed","At nine."))
+        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False)))
+        cold=Agent(self.path)
+        self.assertEqual(cold.run(goal=goal,decide=True),result)
+        self.assertEqual(cold.run(goal=goal),result)
+        self.provider.assert_called_once()
+        self.assertFalse(self.pending())
+
+    def test_requested_reconsideration_sees_the_actual_local_outcome(self):
+        self.approve()
+        now=1800000000
+        retry=dict(id="choice",name="work_tool",arguments=dict(choice="reconsider",text="Check outcome.",next="keep"))
+        with patch.object(agent_local,"now",return_value=now):
+            for valid in (False,True):
+                goal=self.a.goal("Check the next opening")
+                call=self.call(now+60 if valid else now-1)
+                self.provider.return_value=agent_models.NativeTurn("",(retry,call)),(30,8)
+                self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+                self.provider.return_value=self.response("answer","Reviewed.")
+                final=Agent(self.path).run(goal=goal,steps=1)
+                prompt=json.loads(self.provider.call_args.args[1])
+                self.assertEqual(prompt["previous_local_results"],{"schedule_reminder":dict(ok=valid)})
+                self.assertEqual(len(self.pending()),int(valid))
+                self.assertEqual(final["text"],"Reviewed.")
+                self.assertEqual(Agent(self.path).run(goal=goal),final)
+        self.assertEqual(self.provider.call_count,4)
+
+    def test_reconsideration_cannot_bypass_exhausted_call_allowance(self):
+        self.grant(A,calls=1)
+        self.approve()
+        goal=self.a.goal("Check the next opening")
+        retry=dict(id="choice",name="work_tool",arguments=dict(choice="reconsider",text="",next="keep"))
+        self.provider.return_value=agent_models.NativeTurn("",(retry,self.call(1))),(30,8)
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        again=Agent(self.path).run(goal=goal,steps=1)
+        self.assertIn(again["state"],("ready","held"))
+        self.assertIn("allowance",again["reason"])
+        self.provider.assert_called_once()
+        self.assertFalse(self.pending())
 
     def test_failed_optional_timer_keeps_independent_private_answer_and_note(self):
         self.approve()

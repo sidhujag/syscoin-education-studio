@@ -87,13 +87,21 @@ def require_completion(answer, reflected, *, effect=False):
         raise _Wait("help", "No usable work result. Review the original response before continuing.")
 
 
+def _with_local_results(db, result):
+    """Report the exact private outcome on first delivery and cold replay."""
+    from . import agent_local_effects
+    if outcomes:=agent_local_effects.for_step(db,result.get("receipt",{}).get("usage_ref")):
+        return dict(result,local_results=outcomes)
+    return result
+
+
 def _completed(db, row):
     """Build the same result from the committed plan on first delivery and replay."""
     result = dict(state="completed", goal=row["id"], text=row["result"])
     for phase, value, receipt in db.execute("""SELECT phase,value,receipt FROM checkpoints
             WHERE goal=? AND step<? AND phase!='failed' ORDER BY step DESC""", (row["id"], row["step"])):
         if phase == "decision":
-            choice = dict(json.loads(value), receipt=json.loads(receipt))
+            choice = _with_local_results(db,dict(json.loads(value),receipt=json.loads(receipt)))
             if choice["state"] == "completed":
                 return choice
             result["decision"] = choice
@@ -102,7 +110,7 @@ def _completed(db, row):
             result["receipt"] = json.loads(receipt)
         if phase not in ("tool", "summarize"):
             break
-    return result
+    return _with_local_results(db,result)
 
 
 def latest_decision(db, goal):
@@ -168,6 +176,7 @@ def question_id(db, agent, row):
 
 
 def question_result(db, agent, row, result):
+    result = _with_local_results(db,result)
     if key:=question_id(db,agent,row):
         return dict(result,question_id=key)
     return result

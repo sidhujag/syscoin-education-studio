@@ -75500,3 +75500,88 @@ test("Pass592 History exact surviving native passage reconstruction "+[width,bac
   assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
  }
 });
+
+// Pass603: the latest review's exact reviewer can change while the task,
+// outcome, timestamp and summary are unchanged. The synthetic current
+// roster contains both distinct reviewers; the caption must distinguish
+// their visible identities without qualifying an unambiguous or absent ID.
+for(const width of [320,1180])for(const mode of ["collision","unique","missing","retired"])
+test(`Pass603 Profile current reviewer attribution ${width} ${mode}`,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const members=handlers.snapshot().members,first=members.find(m=>m.id==="coordinator"),subject=members.find(m=>m.id==="eng");
+ assert.ok(first&&subject);
+ const initialName=mode==="unique"?"Fictional initial reviewer":"Fictional shared reviewer";
+ const secondName=mode==="unique"?"Fictional next reviewer":initialName;
+ first.name=initialName;first.role="Reviewer";
+ const second={id:"reviewer-lead",name:secondName,role:"Reviewer",sector:first.sector,manager_id:first.id,working:false};
+ members.push(second);subject.manager_id=second.id;
+ const conversations=handlers.conversations;
+ handlers.conversations=(...args)=>({...conversations(...args),recent:[subject.id,first.id,second.id]});
+ const retired=[{id:"retired-reviewer-one",name:"Fictional former reviewer"},{id:"retired-reviewer-two",name:"Fictional former reviewer"}];
+ if(mode==="retired"){
+   const briefing=handlers.briefing;handlers.briefing=(...args)=>({...briefing(...args),retired});
+ }
+ const reviewerIds=mode==="missing"?["unlisted-reviewer-one","unlisted-reviewer-two"]:
+   mode==="retired"?retired.map(row=>row.id):[first.id,second.id];
+ const fixtureRoster=members.filter(row=>reviewerIds.includes(row.id)).map(({id,name,role,sector})=>({id,name,role,sector}));
+ if(mode==="collision")assert.deepEqual(fixtureRoster,[{id:first.id,name:initialName,role:"Reviewer",sector:first.sector},
+   {id:second.id,name:initialName,role:"Reviewer",sector:first.sector}]);
+ if(mode==="missing"||mode==="retired")assert.deepEqual(fixtureRoster,[]);
+ const latest={key:"peer:31",title:"Fictional reviewed task",outcome:"approved",at:now-80,reviewer:reviewerIds[0]};
+ let summary={work:{approved:1,latest},reputation:1},standingReads=[];
+ const accepted=member=>{standingReads.push({member,reviewer:summary.work.latest.reviewer});return {member,as_of:now,...summary};};
+ handlers["member-standing"]=accepted;
+ const taskReads=[],worklog=handlers.worklog;
+ handlers.worklog=(...args)=>{const key=args[3].get("item");if(key)taskReads.push(key);return worklog(...args);};
+ await start();
+ // Read the live synthetic roster rail only. Both exact current member
+ // rows are present under their own IDs, and the identical display names
+ // are generated in the same authorized snapshot as the review.
+ const contacts=[];
+ for(const id of [first.id,second.id]){
+   const row=p.locator(`#rail-dms [data-thread="dm:${id}"]`);await row.waitFor();
+   contacts.push({id,text:await row.innerText()});
+ }
+ assert.ok(contacts[0].text.includes(initialName)&&contacts[1].text.includes(secondName),JSON.stringify(contacts));
+ await p.locator("#rail-dms [data-thread='dm:eng']").click();
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),review=panel.locator("button[data-key='peer:31']");
+ await review.waitFor();
+ const old=await review.elementHandle(),sample=async()=>({text:await review.innerText(),ax:await review.ariaSnapshot(),key:await review.getAttribute("data-key"),
+   approved:await panel.getByText("1 approved",{exact:true}).count(),adopters:await panel.getByText("1 guide adopter",{exact:true}).count()});
+ const before=await sample();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve({member:subject.id,as_of:now,...summary}));
+ handlers["member-standing"]=member=>{started.resolve(member);return held.promise;};
+ const tick=p.clock.fastForward(13000);assert.equal(await started.promise,subject.id);
+ summary={...summary,work:{...summary.work,latest:{...latest,reviewer:reviewerIds[1]}}};
+ handlers["member-standing"]=accepted;held.resolve(accepted(subject.id));await tick;
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const after=await sample(),oldConnected=await old.evaluate(e=>e.isConnected),same=await old.evaluate(e=>e===document.querySelector("#profile-standing button[data-key='peer:31']"));
+ console.log("PASS603_PROFILE_REVIEWER",JSON.stringify({width,mode,fixtureRoster,contacts,reviewerIds,before,after,oldConnected,same,standingReads}));
+ assert.deepEqual(standingReads,reviewerIds.map(reviewer=>({member:subject.id,reviewer})));
+ assert.deepEqual(taskReads,[]);assert.deepEqual(posts,[]);
+ for(const value of [before,after]){
+   assert.equal(value.key,latest.key);assert.equal(value.approved,1);assert.equal(value.adopters,1);
+   assert.ok(value.text.includes(latest.title)&&value.text.includes(latest.key));
+ }
+ if(mode==="collision"){
+   for(const [i,value] of [before,after].entries())for(const field of [value.text,value.ax]){
+     assert.ok(field.includes(initialName)&&field.includes(reviewerIds[i])&&!field.includes(reviewerIds[1-i]),JSON.stringify({i,field}));
+   }
+   assert.notEqual(before.text,after.text);assert.notEqual(before.ax,after.ax);assert.ok(!oldConnected&&!same);
+ }else if(mode==="unique"){
+   for(const [i,value] of [before,after].entries())for(const field of [value.text,value.ax]){
+     assert.ok(field.includes(i?secondName:initialName)&&reviewerIds.every(id=>!field.includes(id)),JSON.stringify({i,field}));
+   }
+   assert.notEqual(before.text,after.text);assert.ok(!oldConnected&&!same);
+ }else{
+   // This Profile entry route has no authorized retained briefing read.
+   // Even a retired fixture entry must not disclose its unused name or ID.
+   const neutral="Former member";
+   for(const value of [before,after])for(const field of [value.text,value.ax]){
+     assert.ok(field.includes(neutral)&&[...reviewerIds,first.id,second.id].every(id=>!field.includes(id)),JSON.stringify(field));
+   }
+   assert.equal(before.text,after.text);assert.equal(before.ax,after.ax);assert.ok(oldConnected&&same);
+ }
+});

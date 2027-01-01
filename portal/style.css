@@ -1468,6 +1468,8 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .profile-task{display:contents}
 #profile-assignment{margin-top:8px;white-space:pre-line;unicode-bidi:plaintext;color:var(--fg)}
 #profile-assignment:empty{display:none}
+/* Keep the review focus indicator off the preceding standing caption. */
+#profile-standing > button[data-key]:focus-visible{outline-offset:-2px}
 #chat-side #profile-work{min-height:44px;line-height:1.25;scroll-margin-block:6px;margin:13px 0 8px;padding:8px 12px;font-size:13px;color:var(--mint);width:100%}
 #detail.view-only #chat-main,#detail.view-only .side-head{display:none}
 /* A wrapped public identity may consume much of a short viewport. Scroll

@@ -27,7 +27,12 @@ if(window.origin==="null"&&parent!==window){
       parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-departed"},"*");
     },true);
     document.addEventListener("focusin",()=>{candidate=null;},true);
-    addEventListener("blur",()=>{if(candidate)candidate.away=true;});
+    addEventListener("blur",()=>{
+      // A return to the frame background followed by another departure
+      // must not bring a previously abandoned control back.
+      if(candidate?.away)candidate=null;
+      else if(candidate)candidate.away=true;
+    });
     function restore(){
       if(!candidate?.authorized||!candidate.away||!document.hasFocus())return;
       const {control}=candidate;
@@ -51,17 +56,16 @@ if(window.origin==="null"&&parent!==window){
       const {method,params}=e.data;
       if(method==="ui/notifications/sandbox-visibility")apply(params?.paused===true);
       if(method==="ui/notifications/sandbox-departed"&&pending){
-        if(--pending===0&&candidate)candidate.docked=params?.docking===true;
+        if(--pending===0&&candidate)candidate.leftFrame=params?.leftFrame===true;
       }
-      if(method==="ui/notifications/sandbox-focus"&&!held&&candidate?.docked){
+      if(method==="ui/notifications/sandbox-focus"&&!held&&candidate?.leftFrame){
         candidate.authorized=true;
         restore();
       }
     });
   }
-  let view,docking=false;
+  let view;
   function pause(paused){
-    docking=false;
     view.inert=paused;
     view.hidden=paused;
   }
@@ -74,9 +78,7 @@ if(window.origin==="null"&&parent!==window){
         pause(packet.params?.paused===true);
         view.contentWindow.postMessage(packet,"*");
       }
-      if(view&&!view.inert&&packet.method==="ui/notifications/sandbox-docking")docking=true;
       if(view&&packet.method==="ui/notifications/sandbox-focus"){
-        docking=false;
         if(!view.inert&&document.hasFocus()){
           view.contentWindow.focus();
           view.contentWindow.postMessage(packet,"*");
@@ -94,8 +96,13 @@ if(window.origin==="null"&&parent!==window){
       }else if(view&&!reserved)view.contentWindow.postMessage(packet,"*");
     }else if(view&&e.source===view.contentWindow&&e.origin==="null"){
       if(!reserved)parent.postMessage(packet,host);
-      else if(packet.method==="ui/notifications/sandbox-departed")
-        view.contentWindow.postMessage({jsonrpc:"2.0",method:packet.method,params:{docking}},"*");
+      else if(packet.method==="ui/notifications/sandbox-departed"){
+        // Blurring a field within the app leaves the iframe active. Moving
+        // focus out of the frame clears it. Compare here, without ordering
+        // messages from two independent windows. Only the host can restore.
+        const leftFrame=document.activeElement!==view;
+        view.contentWindow.postMessage({jsonrpc:"2.0",method:packet.method,params:{leftFrame}},"*");
+      }
     }
   });
   parent.postMessage({jsonrpc:"2.0",method:ready,params:{}},host);

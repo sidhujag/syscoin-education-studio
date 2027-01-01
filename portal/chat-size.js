@@ -153,8 +153,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // saved row hasn't moved within the log, a newer scroll away from the
     // bottom is the reader's position, even when the old offset no longer
     // fits. A clamp alone would have left the reader at the new bottom.
-    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<limit&&
-       Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
+    const anchorShifted=row&&Math.abs(rect.top-edge+box.scrollTop-(offset+top))>.5;
+    if(row&&!anchorShifted&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<limit)return save();
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.
@@ -162,7 +162,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // shrinks. Only End asks for the new bottom in that case.
     const returning=box.scrollTop===previousLimit&&motion.pendingKey==="End";
     const moved=box.scrollTop!==top&&!clamped&&
-      (motion.snapshot()||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
+      (motion.snapshot(anchorShifted)||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
     // A refresh can close a menu and then grow its message. Keep the
     // returned trigger in view through that reflow. On an actual pane
     // resize, a reader following the tail still follows it after Escape.

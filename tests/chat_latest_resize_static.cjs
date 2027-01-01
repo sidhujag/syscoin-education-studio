@@ -220,3 +220,22 @@ test("A reported "+input+" move before scrollend settles even with an earlier ge
   assert.equal(box.scrollTop,parked-12);assert.equal(box.children[0].getBoundingClientRect().top,offset);
   box.resize([760,557,3071+growth,box.scrollTop],12);assert.equal(box.scrollTop,parked);
 });
+
+for(const travel of [-16,16])for(const mode of ["wheel","touch before travel","touch after travel"])
+test("A report between gestures uses the position at "+mode+" "+travel,async t=>{
+  const box=await log(t,[760,557,3071,2027-travel*4],20+travel*4);
+  box.emit("keydown",{key:travel<0?"PageUp":"PageDown"});
+  box.scrollTop=2027-travel;box.emit("scroll");
+  if(mode!=="touch before travel")box.scrollTop=2027;
+  if(mode==="wheel")box.emit("wheel",{deltaY:travel});
+  else{
+    box.emit("touchstart",{touches:[{clientY:100}]});
+    box.scrollTop=2027;box.emit("touchmove",{touches:[{clientY:100-travel}]});
+    box.emit("touchend",{touches:[]});
+  }
+  box.emit("scroll");box.emit("scrollend");
+  const settled=mode==="touch before travel";
+  if(settled)box.grow(travel);
+  box.resize([560,399,3071,2027+travel],settled?-travel:0);
+  assert.equal(box.scrollTop,settled?2027:2027+travel);
+});

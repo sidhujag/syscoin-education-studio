@@ -502,15 +502,15 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     }
     viewport=y;
   };
-  const begin=(e,dir,from=viewport)=>{
-    const row=focused();
+  const begin=(e,dir,origin)=>{
+    const row=focused(),from=origin?.scroll??viewport;
     if(!e.isTrusted||!dir||!row||!accepts(e,row,dir,from,lastScroll))return;
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
-    // With a previous gesture in flight, only movement after this
-    // input can establish that the new gesture has also finished.
-    const start=motion===row||intent?.row===row?y:from;
+    // During overlapping gestures, distinguish the last scroll sample
+    // from the position at contact, before the finger started moving.
+    const start=motion===row||intent?.row===row?(origin?.contact??y):from;
     intent={row,dir,y:from,start,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
@@ -535,11 +535,11 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   const startTouch=e=>{
     if(e.isTrusted)stopParkRestore();
     const row=focused();
-    touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:coordinate(e),scroll:viewport}:null;
+    touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:coordinate(e),scroll:viewport,contact:position()}:null;
   };
   const moveTouch=e=>{
     if(!e.isTrusted||!touch||e.touches.length!==1||focused()!==touch.row){touch=null;return;}
-    const y=coordinate(e);begin(e,Math.sign(touch.y-y),touch.scroll);touch.y=y;touch.scroll=position();
+    const y=coordinate(e);begin(e,Math.sign(touch.y-y),touch);touch.y=y;touch.scroll=touch.contact=position();
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;
@@ -551,17 +551,25 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
   const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
-  const rebase=()=>{lastScroll=null;if(touch)touch.scroll=viewport;};
+  const rebase=()=>{lastScroll=null;if(touch)touch.scroll=touch.contact=viewport;};
   // A response may reflow the page. Confirm real input before rendering,
   // then discard its transient intent without erasing the focus lifetime.
-  const snapshot=()=>{const row=currentMotion();intent=null;rebase();return row;};
+  const snapshot=(anchorShifted=false)=>{
+    // A scroll reported at the start of a new gesture may belong to
+    // the old one. Its next sample alone cannot override a row reflow.
+    if(anchorShifted&&intent?.overlap)intent=motion=null;
+    const row=currentMotion();intent=null;rebase();return row;
+  };
   return {focused:currentMotion,snapshot,
     // A previous scroll can end after the next input. Its last movement
     // may already have been visible when that input arrived.
     settle(){
       motion=null;viewport=position();rebase();
-      if(intent?.start===viewport&&!intent.reported)intent.y=viewport;
-      else intent=null;
+      if(intent?.start!==viewport||intent.reported&&intent.y===viewport)intent=null;
+      else{
+        intent.overlap=intent.reported;
+        intent.y=viewport;
+      }
     },
     get pendingKey(){confirm();return intent?.input?.key;},
     // Transfer a parked reading visit synchronously to its exact replacement.

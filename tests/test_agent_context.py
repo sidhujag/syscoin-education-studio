@@ -41,6 +41,10 @@ class AgentContextTests(TestCase):
             self.assertNotIn(excerpt["id"],final)
             self.assertEqual(final.count(agent_context.HISTORY_HINT),int(gap))
             self.assertEqual(pins.renderer_view(cached,current=lambda row:False)[0],"")
+            # A direct copy covers the row while a separate gap can remain.
+            only_hint,_,proof,_=pins.renderer_view(cached,exclude=set(pins))
+            self.assertEqual(only_hint,("\n"+agent_context.HISTORY_HINT) if gap else "")
+            self.assertFalse(proof)
 
     def test_native_excerpt_hint_belongs_to_the_first_excerpt_frame_group(self):
         rows=[observation(i,excerpt=i>1)["body"] for i in (1,2,3)]

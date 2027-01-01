@@ -307,3 +307,31 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         self.assertIn("withdrawn",self.reads[-1])
         self.assertFalse(self.relay._can_deliver())
         self.assertIsNone(self.relay._context_tail)
+
+    async def test_gap_notice_fits_first_frame_and_survives_resumption(self):
+        from studio.agent_context import HISTORY_HINT
+        for key in range(100,122):
+            row=dict(id=key,kind="message",name="Owner",sender="owner",thread="dm:member",
+                     title="Delivery",text="Earlier.",at=key,superseded_by=key+1)
+            self.items.append(attention._item("studio_chat",("work","ref","member"),key,row,key))
+        self.obstacle="outage"
+        await self.relay.refresh_context()
+        first,=self.frames
+        self.assertTrue(first["content"].startswith("\n"+HISTORY_HINT))
+        self.assertIn("source-labelled context",first["content"])
+        self.assertFalse(self.relay.context_seen)
+        self.assertEqual(await self.refresh(),self.reads[0])
+        # A second arrival in the same partial window needs no second notice.
+        self.add_observation()
+        text=await self.refresh()
+        self.assertEqual(text.count(HISTORY_HINT),1)
+        self.assertEqual(text.count("Newer observation."),1)
+        # A complete window ends the gap. The next empty partial page gets
+        # one standalone warning even though all its sources are filtered.
+        stale=self.items[2:24]
+        del self.items[2:24]
+        await self.relay.refresh_context()
+        self.items.extend(stale)
+        text=await self.refresh()
+        self.assertEqual(text.count(HISTORY_HINT),2)
+        self.assertEqual(self.frames[-1]["content"],"\n"+HISTORY_HINT)

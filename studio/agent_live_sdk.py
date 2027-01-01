@@ -348,6 +348,7 @@ class _Relay:
         self._native_task=None
         self._native_call=None
         self.context_seen={}
+        self._history_gap=False
         self._self_status_seen=agent_context.IDLE_ACTIVITY
         self._chat_inputs=set()
         self._direct_tail=None
@@ -2083,9 +2084,18 @@ class _Relay:
         if context:
             window={ident:stamp for ident,stamp in seen.items()
                     if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
-            await self._append_context(tuple(seen.native_parts(context)),window,families)
+            if seen.omitted and self._history_gap:
+                seen.header=agent_call_memory._observation_header((),False)
+            await self._append_context(tuple(seen.native_parts(context)),window,families,gap=seen.omitted)
+        elif not tail and not seen.incomplete:
+            # Native sessions already have earlier appends. Mark an empty
+            # gap once, without sending a made-up record or replaying a poll.
+            if not seen.omitted:
+                self._history_gap=False
+            elif not self._history_gap:
+                await self._append_context((("\n"+agent_context.HISTORY_HINT,{},()),),{},set(),gap=True)
 
-    async def _append_context(self,parts,window,families,resuming=None,*,private=None):
+    async def _append_context(self,parts,window,families,resuming=None,*,private=None,gap=False):
         # Recheck the whole bounded append at the existing final local
         # admission, after any awaited signed proof, not per token or split
         # substring. A sibling credential may have changed while we waited.
@@ -2144,11 +2154,15 @@ class _Relay:
             # body that never reached a frame stays eligible on the next read.
             previous={key:self.context_seen[key] for key in updates if key in self.context_seen}
             self.context_seen.update(updates)
+            previous_gap=self._history_gap
+            if not index and resuming is None:
+                self._history_gap=gap
             if await self.live.send(dict(type="session.thinking.append",delegation_id=None,
                     event_id="hint-"+secrets.token_hex(16),content=part)) is False:
                 for key in updates:
                     self.context_seen.pop(key,None)
                 self.context_seen.update(previous)
+                self._history_gap=previous_gap
                 return
 
     async def pump(self,receive):

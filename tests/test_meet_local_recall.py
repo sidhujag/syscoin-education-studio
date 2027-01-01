@@ -141,6 +141,34 @@ class Recall(TestCase):
         with self.subTest(view="text"):
             self.assertEqual([item["id"] for item in text], [earlier, goal])
 
+    def test_empty_filtered_window_warns_once_without_inventing_a_source(self):
+        from dataclasses import replace
+        from tests.anam_local import MEDIA
+        async def check(renderer):
+            grant=replace(self.grant,_media_json=json.dumps(MEDIA)) if renderer else self.grant
+            frames=[]
+            async def send(frame):
+                self.assertEqual(frame["type"],"session.thinking.append")
+                frames.append(frame["content"])
+            live=NS(send=send)
+            relay=agent_live_sdk._Relay(grant,live,None,{"local_recall"},"fixture")
+            for gap,expected in ((False,0),(True,1),(True,1),(False,1),(True,2)):
+                with patch.object(agent_context,"recent",return_value=([],gap)):
+                    await relay.refresh_context()
+                    if renderer:
+                        _,_,admit=live.private_input_context("",set())
+                        self.assertEqual(admit()[0].count(agent_context.HISTORY_HINT),int(gap))
+                        self.assertFalse(frames)
+                    else:
+                        self.assertEqual("".join(frames).count(agent_context.HISTORY_HINT),expected)
+                self.assertFalse(relay.context_seen)
+            if renderer:
+                self.agent.memory(enabled=False)
+                self.assertNotIn(agent_context.HISTORY_HINT,admit()[0])
+        for renderer in (False,True):
+            with self.subTest(renderer=renderer):
+                asyncio.run(check(renderer))
+
     def test_meet_without_memory_refreshes_own_current_work(self):
         import time
         self.agent.memory(enabled=False)

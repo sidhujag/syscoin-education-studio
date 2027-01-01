@@ -282,7 +282,7 @@ class LocalHistoryAccounting(TestCase):
         self.assertIn(self.wake(),("failed","held"))
         with self.a.store() as db:
             last = db.execute("SELECT state,reason,cost FROM agent_model_runs ORDER BY rowid DESC LIMIT 1").fetchone()
-            self.assertEqual(tuple(last),("failed",agent_outcomes.CONTEXT_WITHDRAWN,10))
+            self.assertEqual(tuple(last),("failed",agent_outcomes.CONTEXT_CHANGED,10))
         self.assertEqual(len(self.calls),5)
         self.assertFalse(self.delivered)
         self.assertEqual(self.stats(),{ROUTES[0]:(2,0,5,50,1,0)})

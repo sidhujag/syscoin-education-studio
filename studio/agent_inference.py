@@ -1640,7 +1640,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if state == "completed" and not _grant_current(db, row):
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db,direct=direct):
-            state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+            state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_CHANGED, "", None
         if state=="completed" and (memory_route or local_tools):
             # A sibling route may have been granted while this paid turn ran.
             current_keys=_disclosure_keys(db,row,keys)

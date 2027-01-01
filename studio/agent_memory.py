@@ -1973,7 +1973,7 @@ def work_receipt(db, goal, step, task, request, receipt):
             return receipt
         if not context_current(db, data):
             from . import agent_local, agent_outcomes
-            raise agent_local._Wait("held", agent_outcomes.CONTEXT_WITHDRAWN)
+            raise agent_local._Wait("held", agent_outcomes.CONTEXT_CHANGED)
         recent = data.get("local_records", {})
         # _exposure appends the recent window after the explicit cards. Keep
         # its direct pins for this receipt, and only carry its leaves forward.

@@ -3628,7 +3628,7 @@ function profileAssignment(task){
       const identity=node("span");
       identity.dataset.assignmentMarker="";
       const exact=node("bdi");exact.append(key);identity.append(exact);
-      line.append(age,identity,"\n",task.title);
+      line.append(age,identity," ",task.title);
     }else{
       update(line.firstChild,age);
       update(marker.lastChild.firstChild,key);

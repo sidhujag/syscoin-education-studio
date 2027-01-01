@@ -194,7 +194,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
         nonlocal collecting
         collecting = not fresh
     outcome = agent_shared.use(agent,transport,entry,proposal["purpose"],args,operation,current=current,owner=True,
-        on_receipt=collected,
+        on_receipt=collected,receipt_current=lambda db:current(db,receipt_only=True),
         before_submit=lambda db:agent_memory.pending_context_current(db,request,operational=True))
     if not fresh and outcome.get("receipt_only"):
         return dict(state=outcome["state"],receipt_only=True)

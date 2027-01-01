@@ -305,7 +305,7 @@ def _launch_report(job, arguments, data):
 
 
 def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None,
-        on_receipt=None):
+        on_receipt=None, receipt_current=None):
     """One authorized action or its receipt. Keep recovery signals out of the evidence."""
     try:
         source, method = capability(entry)
@@ -359,6 +359,10 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
         job = item.get("id")
         with agent.store(write=True) as db:
             if not current(db):
+                # Preserve only the signed job ID. A later receipt must still match it.
+                if (kind in ("host","service") and receipt_current and receipt_current(db)
+                        and pin_job(db,operation,job)):
+                    return dict(state="waiting",receipt_only=bool(collecting))
                 return dict(state="held")
             if kind in ("host","service","cpu") and not pin_job(db,operation,job):
                 return dict(state="held")

@@ -646,6 +646,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                     WHERE reference=? AND event=? AND stamp=? AND evidence=? AND NOT blocked""",
                     (code, *selector)).rowcount:
                     clear_memory(db)
+                    if disposition:
+                        return dict(state=state,event=event,receipt_only=True)
         return dict(state=state,event=event)
 
     def unfinished(receipt, *, block=False):

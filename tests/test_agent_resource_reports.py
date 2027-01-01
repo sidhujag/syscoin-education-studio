@@ -304,3 +304,40 @@ class ServiceReceipts(_Fixture):
             self.assertEqual(tuple(db.execute("SELECT job,misses FROM agent_shared_calls").fetchone()),(None,3))
         self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
         self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))
+
+    def test_first_job_stays_bound_if_progress_changes_in_flight(self):
+        from studio import agent_messages
+        read=self.service(dict(id=7,state="queued"),dict(id=8,state="withheld"))
+        def send(packet):
+            reply=read(packet)
+            if packet["action"]=="resource" and packet["data"]["action"]=="request":
+                Agent(self.f.agent.path).goal("New unrelated private task.")
+            return reply
+        self.assertEqual([self.wake(send),self.wake(send)],["waiting","held"])
+        with Agent(self.f.agent.path).store() as db:
+            self.assertEqual(db.execute("SELECT job FROM agent_shared_calls").fetchone()[0],7)
+        self.assertFalse(agent_messages.poll(Agent(self.f.agent.path),send,operator=True).get("unfinished_replies"))
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+
+    def test_progress_changes_during_late_result_read(self):
+        from studio import agent_messages
+        read=self.service(None,None,None,dict(id=7,state="queued"),dict(id=7,state="withheld"),calls=3)
+        self.assertEqual([self.wake(read) for _ in range(3)],["waiting","waiting","unknown"])
+        def send(packet):
+            reply=read(packet)
+            if not self.f.delivered and packet["action"]=="resource" and packet["data"]["action"]=="result":
+                Agent(self.f.agent.path).goal("New unrelated private task.")
+            return reply
+        poll=self.other_mail(send)
+        self.assertEqual([self.wake(poll),self.wake(poll)],["held","inactive"])
+        self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))
+        page=agent_messages.poll(Agent(self.f.agent.path),poll,operator=True)
+        self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])
+
+    def test_stale_settlement_lands_before_a_sibling_without_taking_its_turn(self):
+        read=self.service(None,dict(id=7,state="withheld"),calls=3)
+        self.assertEqual(self.wake(read),"waiting")
+        Agent(self.f.agent.path).goal("New unrelated private task.")
+        poll=self.other_mail(read)
+        self.assertEqual(self.wake(poll),"inactive")
+        self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))

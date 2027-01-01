@@ -357,7 +357,7 @@ class MailProgress(TestCase):
         f=self.f
         self._group_budget(120)
         # Leave 90 micros for this scan without changing the approved grant.
-        self.model.return_value=agent_models.NativeTurn("Received."),cloud_usage.Usage((5,3),{},cost_micros=30)
+        self.model.return_value="Received.",cloud_usage.Usage((5,3),{},cost_micros=30)
         f.owner(body="Check yesterday's delivery.")
         self.assertEqual(self.wake()["state"],"delivered")
         charge,=f.runs()

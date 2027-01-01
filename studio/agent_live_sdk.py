@@ -2059,6 +2059,9 @@ class _Relay:
         # A prepared renderer window itself is never a presented input.
         if renderer:
             self.context_seen={key:seen[key] for key in seen if key in seen.presented}
+            # A notice alone has no observations to reuse on the first poll.
+            if not context:
+                self._opening_until=0
             self.renderer_context=seen.renderer_view(context)
             if not getattr(self.live,"private_input_context",None):
                 self.live.private_input_context=self.current_renderer_context

@@ -3519,8 +3519,7 @@ function profileAssignment(task){
   else if(line.firstChild){
     for(const [i,text] of line.childNodes.entries()){
       if(text.data===parts[i])continue;
-      const selection=profileSelection(line);
-      if(selection?.getRangeAt(0).intersectsNode(text))selection.removeAllRanges();
+      prepareProfileFieldChange(text);
       if(task)text.data=parts[i];
     }
     if(!task)line.replaceChildren();
@@ -3636,6 +3635,38 @@ function profileSelection(box){
   return selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
     reader.contains(selection.focusNode)?selection:null;
 }
+// A boundary inside a changed field can still select only adjacent prose.
+// Move that empty contribution to the safe outer boundary before the
+// field changes; the surviving passage and native direction stay intact.
+function prepareProfileFieldChange(field){
+  const selection=profileSelection(field),range=selection?.getRangeAt(0);
+  if(!range)return;
+  if(range.intersectsNode(field)){
+    const part=range.cloneRange();
+    if(!field.contains(part.startContainer))part.setStartBefore(field);
+    if(!field.contains(part.endContainer))part.setEndAfter(field);
+    if(part.toString()){selection.removeAllRanges();return;}
+  }
+  const start=field.contains(range.startContainer),end=field.contains(range.endContainer);
+  // Native selection can already be normalized to the exact sibling
+  // boundary after a previous change. It still needs a post-write restore.
+  const parent=field.parentNode,adjacent=parent&&(
+    range.startContainer===parent&&parent.childNodes[range.startOffset-1]===field||
+    range.endContainer===parent&&parent.childNodes[range.endOffset]===field);
+  if(!start&&!end&&!adjacent)return;
+  const backward=selection.anchorNode===range.endContainer&&selection.anchorOffset===range.endOffset;
+  const next=range.cloneRange();
+  if(start)next.setStartAfter(field);
+  if(end)next.setEndBefore(field);
+  // Directly mutating the live Range can reverse a backward Selection.
+  // Keep its original anchor/focus direction while moving only the empty edge.
+  const restore=()=>{
+    if(backward)selection.setBaseAndExtent(next.endContainer,next.endOffset,next.startContainer,next.startOffset);
+    else selection.setBaseAndExtent(next.startContainer,next.startOffset,next.endContainer,next.endOffset);
+  };
+  if(start||end)restore();
+  return restore;
+}
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
   const same=profileDescriptionMember===person.id&&box.lastChild===profileActivity;
@@ -3650,12 +3681,16 @@ function drawMemberDescription(person){
   // Keep the role and activity mounted independently. A new reporting line
   // changes an existing selection only when it crosses the insertion point.
   const selection=same?profileSelection(box):null,range=selection?.getRangeAt(0);
-  if(range&&(box.firstChild.data!==role&&range.intersectsNode(box.firstChild)||
-     profileActivity.textContent!==suffix&&range.intersectsNode(profileActivity)||
-     prior&&!keep&&range.intersectsNode(reportingLine)||
-     keep&&range.intersectsNode(prior)&&prior.textContent!==memberDisplayName(label)||
-     !prior&&manager&&range.intersectsNode(box.firstChild)&&range.intersectsNode(profileActivity)))
-    selection.removeAllRanges();
+  if(range){
+    if(!prior&&manager&&range.intersectsNode(box.firstChild)&&range.intersectsNode(profileActivity))
+      selection.removeAllRanges();
+    else{
+      if(box.firstChild.data!==role)prepareProfileFieldChange(box.firstChild);
+      if(profileActivity.textContent!==suffix)prepareProfileFieldChange(profileActivity);
+      if(prior&&!keep)prepareProfileFieldChange(reportingLine);
+      else if(keep&&prior.textContent!==memberDisplayName(label))prepareProfileFieldChange(prior);
+    }
+  }
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
   if(!same)box.replaceChildren(role,profileActivity);
   else if(box.firstChild.data!==role)box.firstChild.data=role;
@@ -3713,16 +3748,20 @@ function drawReports(id){
   const owned=existing.get(focused?.dataset.report)===focused;
   const reveal=owned&&focused.matches(":focus-visible")&&elementPlacement(focused)?.full&&!channelMotion.focused();
   const desired=reports.length?[box.querySelector("h3")||node("h3","","Direct reports"),...reports.map(person=>{
-    let b=existing.get(person.id);
+    const label=rosterContact(person);
+    let b=existing.get(person.id),restore;
     if(!b){
       b=node("button","sub");b.type="button";b.dataset.report=person.id;b.dataset.from=id;
-    }
-    setMemberName(b,rosterContact(person));
+    }else if(b.textContent!==memberDisplayName(label))restore=prepareProfileFieldChange(b);
+    setMemberName(b,label);restore?.();
     b.onclick=e=>openRelatedMember(id,person.id,person.name,false,!e.detail);
     return b;
   })]:[];
   const keep=new Set(desired);
-  for(const child of [...box.children])if(!keep.has(child))child.remove();
+  for(const child of [...box.children])if(!keep.has(child)){
+    prepareProfileFieldChange(child);
+    child.remove();
+  }
   // Reorder around keyboard focus rather than detaching its exact contact.
   let anchor=null;
   for(let i=desired.length-1;i>=0;i--){
@@ -3981,9 +4020,12 @@ function drawMessages(list,auth=session){
   // exact current title attached while unrelated reads update the history.
   const reportKey=owner()&&!thread&&last?.id!=null?
     JSON.stringify([session.email,selected,last.id,last.title,last.kind,last.created_at]):null;
-  if(reportKey&&recentReportKeys.get(title)===reportKey)
-    statusText(title.previousElementSibling,"Latest report · "+elapsed(last.created_at));
-  else{
+  if(reportKey&&recentReportKeys.get(title)===reportKey){
+    const heading=title.previousElementSibling,label="Latest report · "+elapsed(last.created_at);
+    if(heading.textContent!==label)prepareProfileFieldChange(heading.firstChild);
+    statusText(heading,label);
+  }else{
+    if(title)for(const child of recent.children)prepareProfileFieldChange(child);
     recent.replaceChildren();
     if(last){
       const heading=node("h3","","Latest report · "+elapsed(last.created_at)),body=node("p","",last.title);

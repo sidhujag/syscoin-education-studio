@@ -3615,6 +3615,64 @@ test("Profile selection across fields on manager rename and withdrawal · "+role
   assert.equal(await p.evaluate(()=>document.activeElement.id),exit);assert.deepEqual(posts,[]);
 });
 
+for(const [role,width] of [["viewer",320],["owner",1180]])for(const backward of [false,true])
+test("Profile selection across fields on report change · "+role+" "+(backward?"backward":"forward"),async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role,width});
+  const owner=role==="owner",exit=owner?"side-close":"close";
+  const snapshot=handlers.snapshot(),members=snapshot.members;
+  const person=members.find(m=>m.id==="eng"),report=members.find(m=>m.manager_id===person.id);
+  person.working=false;handlers.snapshot=()=>snapshot;
+  const latest={id:90,title:"Review record one",created_at:now-75,kind:"progress"};
+  if(owner)handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"Private message",created_at:now-20}],reports:[latest]});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  if(owner){
+    await p.waitForSelector("#messages article");await p.fill("#draft","Private unsaved reply");
+    await p.locator("#profile-toggle").press("Enter");
+  }
+  const end=owner?"#recent > p":"#reports h3";
+  await p.locator(end).waitFor();await p.locator("#"+exit).focus();
+  const refresh=async()=>{
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")===(owner?"messages":"snapshot")&&r.ok());
+    await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(75);
+  };
+  const select=target=>p.evaluate(({target,backward})=>{
+    const first=document.querySelector("#description").firstChild,last=document.querySelector(target).firstChild,s=getSelection();
+    if(backward)s.setBaseAndExtent(last,last.length-1,first,1);
+    else s.setBaseAndExtent(first,1,last,last.length-1);
+    window.reportPassage=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()];
+    return !s.isCollapsed&&s.getRangeAt(0).intersectsNode(last);
+  },{target,backward});
+  const same=()=>p.evaluate(()=>{
+    const s=getSelection();
+    return [s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()].every((v,i)=>v===window.reportPassage[i]);
+  });
+  assert.ok(await select(end));await refresh();assert.ok(await same());
+  if(owner){latest.id++;latest.title="Review record two";}
+  else members.splice(members.indexOf(report),1);
+  await refresh();
+  if(owner)await p.locator(end).filter({hasText:latest.title}).waitFor();
+  else await p.locator(end).waitFor({state:"detached"});
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed&&!getSelection().toString()));
+  assert.ok(await select("#description"));
+  if(owner)latest.id++;else members.push(report);
+  await refresh();assert.ok(await same());
+  if(owner){
+    // Ending before the first report child selects none of the report text.
+    assert.ok(await p.evaluate(backward=>{
+      const start=document.querySelector("#reports h3").firstChild,end=document.querySelector("#recent"),s=getSelection();
+      if(backward)s.setBaseAndExtent(end,0,start,1);
+      else s.setBaseAndExtent(start,1,end,0);
+      window.reportPassage=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()];
+      return !!s.toString()&&[...end.children].every(child=>!s.getRangeAt(0).intersectsNode(child));
+    },backward));
+    latest.kind="update";await refresh();assert.ok(await same());
+  }
+  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+  if(owner)assert.equal(await p.inputValue("#draft"),"Private unsaved reply");
+  assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
@@ -72370,4 +72428,122 @@ for(const width of [1180,1320])for(const mode of ["preceding","following","follo
    if(mode==="preceding")assert.notEqual(before.safeText,before.text,"leading structural newline cannot be normalized");
    assert.ok(!after.attached);assert.equal(after.text,"");
  }
+});
+
+// A native range can end or start in a changed clock caption without
+// selecting any of that caption's text. Keep the actual copied passage.
+for(const [surface,role,width] of [["assignment","owner",1180],["description","viewer",320]])
+for(const backward of [false,true])test("Profile passive clock boundary preserves only adjacent selected text · "+surface+" "+(backward?"backward":"forward"),async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role,width});
+  const snapshot=handlers.snapshot(),person=snapshot.members.find(m=>m.id==="eng");
+  person.working=false;delete person.live;delete person.activity_status;
+  person.assignment={key:"peer:71",title:"Fictional release notes",active:true,at:now-58};
+  handlers.snapshot=()=>snapshot;
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  const owner=role==="owner",exit=owner?"side-close":"close";
+  if(owner){
+    await p.waitForSelector("#messages article");
+    await p.fill("#draft","Fictional unsent reply");
+    await p.locator("#profile-toggle").press("Enter");
+  }
+  const caption=p.locator(surface==="assignment"?"#profile-assignment":"#description .profile-activity");
+  await caption.filter({hasText:"Just now"}).waitFor();await p.locator("#"+exit).focus();
+  const select=contributes=>p.evaluate(({surface,backward,contributes})=>{
+    const box=document.querySelector(surface==="assignment"?"#profile-assignment":"#description"),
+      age=surface==="assignment"?box.firstChild:box.querySelector(".profile-activity").firstChild,
+      stable=surface==="assignment"?box.lastChild:box.firstChild,s=getSelection();
+    const first=surface==="assignment"?age:stable,last=surface==="assignment"?stable:age,
+      start=surface==="assignment"?age.length-(contributes?3:0):0,
+      end=surface==="assignment"?stable.length:(contributes?3:0);
+    if(backward)s.setBaseAndExtent(last,end,first,start);
+    else s.setBaseAndExtent(first,start,last,end);
+    const range=s.getRangeAt(0),clipped=range.cloneRange();
+    if(!age.contains(clipped.startContainer))clipped.setStart(age,0);
+    if(!age.contains(clipped.endContainer))clipped.setEnd(age,age.length);
+    window.profileBoundary={stable,text:s.toString(),offset:surface==="assignment"?stable.length:0,backward,
+      stableAnchor:backward===(surface==="assignment")};
+    return {text:s.toString(),ageContribution:clipped.toString(),intersects:range.intersectsNode(age),
+      stableConnected:stable.isConnected};
+  },{surface,backward,contributes});
+  const state=()=>p.evaluate(()=>{
+    const s=getSelection(),old=window.profileBoundary;
+    return {text:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,stable:old.stable.isConnected,
+      sameStableEndpoint:old.stableAnchor?s.anchorNode===old.stable&&s.anchorOffset===old.offset:
+        s.focusNode===old.stable&&s.focusOffset===old.offset,
+      focus:document.activeElement.id};
+  });
+  const refresh=async seconds=>{
+    snapshot.now+=seconds;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.ok());
+    await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(75);
+  };
+  const before=await select(false);
+  assert.ok(before.text&&before.intersects&&before.stableConnected,JSON.stringify(before));
+  assert.equal(before.ageContribution,"");
+  if(surface==="assignment")assert.equal(before.text,person.assignment.title);
+  await refresh(5);await caption.filter({hasText:"1m ago"}).waitFor();
+  const after=await state();console.log("PROFILE_CLOCK_BOUNDARY",JSON.stringify({surface,backward,before,after}));
+  assert.deepEqual(after,{text:before.text,range:1,collapsed:false,stable:true,sameStableEndpoint:true,focus:exit});
+  // A truly selected part of the changed clock still retires the passage.
+  const changed=await select(true);
+  assert.ok(changed.text&&changed.intersects&&changed.ageContribution,JSON.stringify(changed));
+  await refresh(65);await caption.filter({hasText:"2m ago"}).waitFor();
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed&&!getSelection().toString()));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+  if(owner)assert.equal(await p.inputValue("#draft"),"Fictional unsent reply");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const edge of ["start","end"])for(const backward of [false,true])
+test("Profile direct report rename preserves exact adjacent boundary · "+width+" "+edge+" "+(backward?"backward":"forward"),async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"owner",width});
+ const snapshot=handlers.snapshot(),person=snapshot.members.find(m=>m.id==="eng"),report=snapshot.members.find(m=>m.manager_id===person.id);
+ person.working=false;handlers.snapshot=()=>snapshot;
+ const latest={id:90,title:"Review record one",created_at:now-75,kind:"progress"};
+ handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"Private message",created_at:now-20}],reports:[latest]});
+ await open();await p.locator("#team-people").press("Enter");await p.locator('#people [data-member="eng"]').press("Enter");
+ await p.waitForSelector("#messages article");await p.fill("#draft","Private unsaved reply");await p.locator("#profile-toggle").press("Enter");
+ const selector='#reports [data-report="'+report.id+'"]';
+ const field=p.locator(selector);
+ await field.waitFor();await p.locator("#recent > p").waitFor();await p.locator("#side-close").focus();
+ const initial=await p.evaluate(({selector,edge,backward})=>{
+   const field=document.querySelector(selector),walker=document.createTreeWalker(field,NodeFilter.SHOW_TEXT),texts=[];
+   while(walker.nextNode())texts.push(walker.currentNode);
+   const left=edge==="start"?texts.at(-1):document.querySelector("#description").firstChild;
+   const right=edge==="start"?document.querySelector("#recent > p").firstChild:texts[0];
+   const start=edge==="start"?left.length:1,end=edge==="start"?right.length:0,s=getSelection();
+   if(backward)s.setBaseAndExtent(right,end,left,start);else s.setBaseAndExtent(left,start,right,end);
+   const range=s.getRangeAt(0),part=range.cloneRange();
+   if(!field.contains(part.startContainer))part.setStartBefore(field);
+   if(!field.contains(part.endContainer))part.setEndAfter(field);
+   window.directReportBoundary={field,parent:field.parentNode,slot:[...field.parentNode.childNodes].indexOf(field),
+     stable:edge==="start"?right:left,offset:edge==="start"?end:start,backward,edge,text:s.toString()};
+   return {text:s.toString(),contribution:part.toString(),intersects:range.intersectsNode(field)};
+ },{selector,edge,backward});
+ assert.ok(initial.text&&initial.intersects,JSON.stringify(initial));assert.equal(initial.contribution,"");
+ for(const repeat of [1,2]){
+ const changed=report.name+" Updated "+repeat;report.name=changed;
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.ok());
+ await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(75);
+ await field.filter({hasText:changed}).waitFor();
+ const observed=await p.evaluate(()=>{
+   const s=getSelection(),o=window.directReportBoundary,range=s.getRangeAt(0),
+     part=range.cloneRange();
+   let contribution="";
+   if(range.intersectsNode(o.field)){
+     if(!o.field.contains(part.startContainer))part.setStartBefore(o.field);
+     if(!o.field.contains(part.endContainer))part.setEndAfter(o.field);
+     contribution=part.toString();
+   }
+   return {text:s.toString(),collapsed:s.isCollapsed,field:o.field.isConnected,stable:o.stable.isConnected,
+     contribution,
+     exactStable:o.edge==="start"?range.endContainer===o.stable&&range.endOffset===o.offset:range.startContainer===o.stable&&range.startOffset===o.offset,
+     direction:o.backward?s.anchorNode===range.endContainer&&s.anchorOffset===range.endOffset:s.anchorNode===range.startContainer&&s.anchorOffset===range.startOffset,
+     focus:document.activeElement.id};
+ });
+ console.log("DIRECT_REPORT_BOUNDARY",JSON.stringify({width,edge,backward,repeat,initial,observed}));
+ assert.deepEqual(observed,{text:initial.text,collapsed:false,field:true,stable:true,contribution:"",exactStable:true,direction:true,focus:"side-close"});
+ }
+ assert.equal(await p.inputValue("#draft"),"Private unsaved reply");assert.ok(!reads.includes("worklog"));assert.deepEqual(posts,[]);
 });

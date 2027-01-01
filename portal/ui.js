@@ -631,7 +631,11 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     if(relocating||!active()||ready)return;
     // Scroll and visual viewport events can expose several intermediate
     // pane sizes before the window resize listener moves a docked panel.
-    if(moved&&(width!==innerWidth||height!==innerHeight))beforeResize??=prior.position;
+    if(moved&&(width!==innerWidth||height!==innerHeight)){
+      beforeResize??=prior.position;
+      const chosen=Math.min(beforeResize,limit());
+      if(position()!==chosen){port.scrollTop=chosen;reader.reset();}
+    }
     if(readingPosition!==undefined&&position()!==readingPosition){
       port.scrollTop=readingPosition;
       reader.reset();

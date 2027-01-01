@@ -140,6 +140,8 @@ Choose how much discretion to give the agent when you run `grant-model`. Supply 
 | `--provider-managed --calls 20` | Up to 20 requests, no dollar ceiling |
 | `--budget-micros 1000000 --calls 20` | Up to 20 requests and $1 of estimated spend |
 
+These limits do not spread requests evenly through the day. Each recorded dispatch attempt counts toward the request allowance. For a settled request, its attempts count for 24 hours from the later of its start and recorded end. Requests with an unknown outcome keep counting until reconciled. Reissuing a grant for the same payer in this slot preserves that usage.
+
 Existing grants keep their limits. To change one, issue a new grant deliberately. Provider charges, account restrictions and rate limits still apply. Check actual billing with the provider. Multiple accounts do not turn a refusal or ambiguous result into permission to try another key.
 
 For private model decisions the worker can summarize this agent’s local activity across models and payers for the last hour and the last 24 hours. Each window uses request start time and includes failures and unresolved requests. Retries add attempts without duplicating token or cost totals. The summary shows recorded input and output tokens, known cost and any missing usage, unpriced results or unresolved receipts. A partial total can understate spend.

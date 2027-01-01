@@ -71779,3 +71779,63 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+
+for(const width of [320,1180])test("Work passive dates and absolute tooltips follow current local zone at "+width,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone transition requires Chromium CDP");return;}
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.worklog;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const old=Math.floor(Date.UTC(2026,11,3,1,15)/1000),recent=now-30;
+ handlers.worklog=(...args)=>{
+   const data=base(...args);
+   if(data.card)return {...data,card:{...data.card,updated:old},links:{items:[]},
+     events:[{id:701,actor:"eng",kind:"update",at:recent,body:"Recent fictional note"},{id:700,actor:"eng",kind:"update",at:old,body:"Old fictional note"}]};
+   return {...data,items:[{...data.items[0],updated:old},{...data.items[0],key:"peer:32",title:"Recent fictional task",updated:recent}]};
+ };
+ await p.setViewportSize({width,height:760});await open();await p.click("#workspace-work");
+ const root=p.locator("#directory-work"),cards=root.locator(".task-card");
+ await cards.nth(1).waitFor();await pauseAfterSetup(p);
+ const stamps=root.locator("time[data-task-time]");
+ const capture=()=>stamps.evaluateAll(es=>es.map(e=>{
+   const date=new Date(Number(e.dataset.taskTime)*1000);
+   return {instant:e.dateTime,text:e.textContent,title:e.title,expectedTitle:date.toLocaleString(),
+     expectedText:date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}),
+     at:Number(e.dataset.taskTime)};
+ }));
+ const assertClock=(rows)=>{for(const row of rows){
+   assert.equal(row.instant,new Date(row.at*1000).toISOString());
+   assert.equal(row.title,row.expectedTitle);
+   assert.equal(row.text,row.at===old?row.expectedText:"Just now");
+ }};
+ async function exercise(phase,focus,zone){
+   const original=await stamps.elementHandles();await focus.focus();
+   const focused=await focus.elementHandle(),before=await capture();assertClock(before);
+   const n=reads.filter(op=>op==="worklog").length;
+   await root.evaluate(el=>{
+     window.clockWrites=[];window.workClockObserver?.disconnect();
+     window.workClockObserver=new MutationObserver(entries=>{for(const m of entries)
+       if(m.target.matches("time[data-task-time]"))clockWrites.push({at:m.target.dataset.taskTime,name:m.attributeName});});
+     workClockObserver.observe(el,{subtree:true,attributes:true,attributeFilter:["title","datetime"]});
+   });
+   await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:zone});
+   await currentWorklogTick(p);const after=await capture();
+   const changes=await p.evaluate(()=>clockWrites.slice());
+   console.log("WORK_LOCAL_CLOCK",JSON.stringify({width,phase,zone,before,after,changes}));
+   assert.ok(after.every((row,i)=>row.expectedTitle!==before[i].expectedTitle));
+   assert.ok(after.some((row,i)=>row.at===old&&row.expectedText!==before[i].expectedText));
+   assertClock(after);
+   assert.ok(await focused.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.ok((await Promise.all(original.map(e=>e.evaluate(el=>el.isConnected)))).every(Boolean));
+   assert.equal(changes.filter(m=>m.name==="title").length,after.length);
+   assert.equal(changes.filter(m=>m.name==="datetime").length,0);
+   await p.evaluate(()=>clockWrites=[]);
+   await currentWorklogTick(p);assert.deepEqual(await capture(),after);
+   assert.deepEqual(await p.evaluate(()=>clockWrites),[]);
+   assert.equal(reads.filter(op=>op==="worklog").length,n+2);
+ }
+ await exercise("list",cards.first(),"America/New_York");
+ await cards.first().press("Enter");await root.locator(".task-title").waitFor();
+ await stamps.nth(2).waitFor();
+ const target=root.locator(".task-refresh");await exercise("detail",target,"UTC");
+ assert.deepEqual(posts,[]);
+});

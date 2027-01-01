@@ -4,24 +4,25 @@ const fs=require("node:fs"),path=require("node:path");
 
 const source=fs.readFileSync(path.join(__dirname,"../portal/worklog.js"),"utf8");
 const relative=source.slice(source.indexOf("function relativeTime("),source.indexOf("function time("));
-const options=source.match(/^const taskDateOptions=.*$/m)?.[0]||"";
+const options=source.slice(source.indexOf("const taskDateOptions="),source.indexOf("function relativeTime("));
 const start=source.indexOf("if(mark===signature&&previous===page){");
 const end=source.indexOf("let box=node(",start);
 assert.ok(start>=0&&end>start&&relative.includes("toLocaleDateString"));
 const loop=source.slice(start,end);
-const build=Intl=>Function("Intl",options+"\n"+relative+"\nreturn {relativeTime,refresh(root,observed){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl);
+const build=Intl=>Function("Intl",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl);
 const expected=(at,now)=>{
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
     s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
 };
 function fixture(values,now){
-  let writes=0,queries=0;
+  let writes=0,queries=0,titleWrites=0;
   const rows=values.map(at=>{
-    let label=expected(Number(at),now);
-    return {dataset:{taskTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;}};
+    let label=expected(Number(at),now),title=new Date(Number(at)*1000).toLocaleString();
+    return {dataset:{taskTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;},
+      get title(){return title;},set title(value){titleWrites++;title=value;}};
   });
-  return {rows,get writes(){return writes;},get queries(){return queries;},
+  return {rows,get writes(){return writes;},get queries(){return queries;},get titleWrites(){return titleWrites;},
     root:{querySelectorAll(selector){assert.equal(selector,"time[data-task-time]");queries++;return rows;}}};
 }
 const defaultLocale=Intl.DateTimeFormat().resolvedOptions().locale;
@@ -31,13 +32,15 @@ test("Quiet task clock batches old date formatting, without rewriting current la
   const helpers=build({DateTimeFormat:function(...args){constructions++;return new Native(...args);}});
   const now=Date.UTC(2026,10,2,3,4)/1000,old=Array.from({length:48},(_,i)=>now-86400*(8+i));
   const stamps=fixture(old,now),recent=fixture([now,now-59,now-60,now-3600,now-86400,now-604799],now);
+  helpers.captureFormat();constructions=0;
   Date.prototype.toLocaleDateString=function(...args){oldPath++;return nativeDate.apply(this,args);};
   try{
-    helpers.refresh(recent.root,now);assert.equal(constructions,0);assert.equal(oldPath,0);
-    helpers.refresh(stamps.root,now);assert.deepEqual([constructions,oldPath],[1,0]);
-    helpers.refresh(stamps.root,now+30);assert.equal(constructions,2);assert.equal(oldPath,0);
-    helpers.refresh(stamps.root,NaN);assert.equal(constructions,2);assert.equal(stamps.queries,2);
+    helpers.refresh(recent.root,now);assert.equal(constructions,1);assert.equal(oldPath,0);
+    helpers.refresh(stamps.root,now);assert.deepEqual([constructions,oldPath],[3,0]);
+    helpers.refresh(stamps.root,now+30);assert.equal(constructions,5);assert.equal(oldPath,0);
+    helpers.refresh(stamps.root,NaN);assert.equal(constructions,5);assert.equal(stamps.queries,2);
     assert.equal(recent.writes,0);assert.equal(stamps.writes,0);
+    assert.equal(recent.titleWrites,0);assert.equal(stamps.titleWrites,0);
   }finally{Date.prototype.toLocaleDateString=nativeDate;}
   assert.deepEqual(stamps.rows.map(row=>row.textContent),old.map(at=>expected(at,now)));
 });
@@ -63,5 +66,27 @@ test("Clock dates retain native locale and time zone, exact thresholds and inval
     const crossing=now-604799,stamp=fixture([crossing],now);
     helpers.refresh(stamp.root,now+1);
     assert.equal(stamp.rows[0].textContent,expected(crossing,now+1));assert.equal(stamp.writes,1);
+  }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
+});
+
+test("A Work clock-only refresh keeps visible dates and precise tooltip times in the same current timezone",()=>{
+  const prior=process.env.TZ,helpers=build(Intl);
+  const now=Date.UTC(2026,11,31,0,0)/1000;
+  const values=[Date.UTC(2026,11,3,1,15)/1000,now-120];
+  try{
+    process.env.TZ="UTC";helpers.captureFormat();
+    const stamps=fixture(values,now);
+    const original=stamps.rows.map(row=>row.title);
+    process.env.TZ="America/New_York";helpers.refresh(stamps.root,now);
+    assert.deepEqual(stamps.rows.map(row=>row.textContent),values.map(at=>expected(at,now)));
+    assert.deepEqual(stamps.rows.map(row=>row.title),values.map(at=>new Date(at*1000).toLocaleString()));
+    assert.notDeepEqual(stamps.rows.map(row=>row.title),original);
+    assert.equal(stamps.writes,1,"Only the historical calendar date changes");
+    assert.equal(stamps.titleWrites,2,"Both exact timestamps change");
+    helpers.refresh(stamps.root,now);
+    assert.equal(stamps.writes,1);assert.equal(stamps.titleWrites,2);
+    process.env.TZ="UTC";helpers.refresh(stamps.root,now);
+    assert.deepEqual(stamps.rows.map(row=>row.title),original);
+    assert.equal(stamps.writes,2);assert.equal(stamps.titleWrites,4);
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });

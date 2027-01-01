@@ -30,7 +30,7 @@ function build(Intl,team,authoredDisplayName){
       identitySuffixes,line,button,status,paginator,sectionHeading,discussionTitle,citation,
       operatorGroupEvidence,selection,member,responsibleMembers,controls,pathIcon,authoredDisplayName}=deps;
     ${fragments}
-    let page;
+    let page,clockFormat;
     return function render(data,nextPage){
       page=nextPage;
       const {now:observed}=data,m=null,contacts=null;
@@ -85,9 +85,9 @@ function expectedDetail(data){
 }
 test("Actual changed task pages share a lazy local date formatter across every rendered timestamp",async()=>{
   const {authoredDisplayName}=await import("../portal/ui.js");
-  let constructions=0,nativeFallbacks=0;
+  let constructions=0,clocks=0,nativeFallbacks=0;
   const Native=Intl.DateTimeFormat,original=Date.prototype.toLocaleDateString;
-  const instrumented={DateTimeFormat:function(...args){constructions++;return new Native(...args);}};
+  const instrumented={DateTimeFormat:function(...args){if(args[1]?.hour)clocks++;else constructions++;return new Native(...args);}};
   const render=build(instrumented,true,authoredDisplayName),renderRail=build(instrumented,false,authoredDisplayName);
   const priorZone=process.env.TZ;
   const ages=[0,59,60,3599,3600,86399,86400,604799,604800,...Array.from({length:31},(_,i)=>86400*(8+i))];
@@ -100,13 +100,13 @@ test("Actual changed task pages share a lazy local date formatter across every r
   Object.assign(titled.items[0],{key:"case:1",title:"\u200b"});
   Object.assign(titled.items[1],{key:"project:2",title:"Release notes"});
   const draw=(data,page,wanted,wantConstructs,renderPage=render)=>{
-    const exact=wanted.map(at=>expectedTime(at,data.now)),before=constructions,oldPath=nativeFallbacks;
+    const exact=wanted.map(at=>expectedTime(at,data.now)),before=constructions,oldClock=clocks,oldPath=nativeFallbacks;
     timestamps=[];
     Date.prototype.toLocaleDateString=function(...args){nativeFallbacks++;return original.apply(this,args);};
     try{renderPage(data,page);}finally{Date.prototype.toLocaleDateString=original;}
     assert.deepEqual(timestamps.map(t=>[t.dataset.taskTime,t.textContent,t.title,t.dateTime]),exact);
-    assert.deepEqual({formatters:constructions-before,oldPath:nativeFallbacks-oldPath},
-      {formatters:wantConstructs,oldPath:0});
+    assert.deepEqual({formatters:constructions-before,clocks:clocks-oldClock,oldPath:nativeFallbacks-oldPath},
+      {formatters:wantConstructs,clocks:1,oldPath:0});
   };
   try{
     // Fresh render captures the current local date in each zone.

@@ -1970,6 +1970,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
   #rail-search{height:max(40px,2.25em);line-height:1.2}
+  /* Keep the full exit label beside the compact home icon when a single
+     line no longer fits. The existing smaller threshold still hides it. */
+  #detail .rail-head #rail-close{flex-shrink:1;min-width:44px;min-height:44px;height:auto;white-space:normal}
  }
  /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){

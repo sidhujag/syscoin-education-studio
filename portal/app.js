@@ -61,7 +61,7 @@ function parkPlain(){
 function restorePlain(key){
   const saved=plainDrafts.get(key);
   if(!saved||key!==conversation()||messageCursor||!owner()||retired||draftTouched)return null;
-  // A reply, attachment or follow-up can start a new draft without an
+  // A reply or attachment can start a new draft without an
   // input event. Keep the earlier copy for the next visit in that case.
   if(pendingPost||!chat.restorePlain(saved.draft)){draftTouched=true;return null;}
   forgetPlain(key);
@@ -2330,8 +2330,13 @@ function refreshChannelActions(){
   syncChannelActions();
   tools.historyChanged();
 }
+function disablePost(disabled){
+  const button=$("post");
+  if(disabled&&document.activeElement===button)focusMessages();
+  button.disabled=disabled;
+}
 function setChannelPost(allowed){
-  $("post").disabled=busy||!allowed;
+  disablePost(busy||!allowed);
   // A hidden composer keeps its draft, never an open choice from the old page.
   if($("send").hidden)chat.closePickers();
   // A later read can reopen the composer, but only an explicit send may
@@ -2801,6 +2806,7 @@ function drawAudience(list,readAt){
     audienceReview.remove();
     $("group-status").hidden=true;
     setChannelPost(false);
+    if(document.activeElement===$("audience"))focusMessages();
     $("audience").hidden=true;
     $("manage-group").hidden=true;
     text("description","Refreshing channel members…");
@@ -2824,7 +2830,10 @@ function drawAudience(list,readAt){
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
-  $("send").hidden=!recipients.length&&!chat.hasDraft();
+  const hideComposer=!recipients.length&&!chat.hasDraft();
+  if((hideComposer&&$("send").contains(document.activeElement))||
+     (!recipients.length&&document.activeElement===$("audience")))focusMessages();
+  $("send").hidden=hideComposer;
   const returnToDraft=document.activeElement===$("audience");
   $("audience").hidden=!review||!recipients.length;
   setChannelPost(recipients.length&&!review&&!channelRestricted(next));
@@ -3996,14 +4005,14 @@ function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
 }
 function setFormer(value){
   if(value){
-    // The former-member style hides composer buttons before the chat draw.
-    if(document.activeElement===$("follow-up")&&$("detail").open)focusMessages();
     apps?.leave();
+    // The read-only draft stays available for copying. Its controls disappear.
+    if(document.activeElement?.closest("#send")&&document.activeElement!==$("draft"))focusMessages();
   }
   $("detail").classList.toggle("former",value);
   $("former-note").hidden=!value;
   $("draft").readOnly=value;
-  $("post").disabled=busy||value;
+  disablePost(busy||value);
   if(value){
     chat.closePickers();
     guidance.reset();inspection.reset();portraits.show(null);
@@ -4708,14 +4717,14 @@ $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
 };
 async function change(fn,chatOnly=false){
   if(busy||retired)return;
-  busy=true;version++;notice();$("post").disabled=true;
+  busy=true;version++;notice();disablePost(true);
   if(config)drawSettings(config);
   try{await fn();}
   catch(e){chatOnly=false;const msg=e.status?e.message:"No confirmation received. Refresh to check before retrying.";
     if(selected)text("receipt",msg);else notice(msg);}
   finally{
     busy=false;
-    if(!thread&&selected)$("post").disabled=$("draft").readOnly;
+    if(!thread&&selected)disablePost($("draft").readOnly);
     if(!retired){
       rail.recheck();
       refreshComposer();
@@ -4771,12 +4780,13 @@ $("send").onsubmit=e=>{
     if(retired||selected!==member||pendingPost&&pendingPost!==request)return false;
     if(request.uncertain){
       pendingPost=request;
-      if(thread&&checkingDelivery(audience)){$("post").disabled=true;refresh();}
+      if(thread&&checkingDelivery(audience)){disablePost(true);refresh();}
     }
     if(!thread||(!waitingRoster&&$("audience").hidden&&!checkingDelivery(audience)))
       workReceipt(workKind(recipients),request.uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.");
     return true;
   });
+  if($("post").matches(":focus-visible"))chat.focusComposer();
   change(async()=>{
     let saved;
     draft.sending();

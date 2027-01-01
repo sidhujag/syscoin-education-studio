@@ -172,6 +172,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
   let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus,composing=false;
+  let searchNotice=false;
   // The owner search route accepts 240 Unicode codepoints, including copied citations.
   const searchText=()=>trimUnicodeWhitespace(search.value);
   function searchProblem(){
@@ -346,6 +347,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(selected)resetDetail(independentInline);
     present(b,null);
     if(!key||selected)target=null;
+    status.classList.remove("sr");
     status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
     if(!b){
       // Returning from a task may re-read the reference after it has left
@@ -384,6 +386,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     failedReturn?.();
     clearTimeout(timer);timer=null;read?.abort();read=null;resultFocus.cancel();
     resetDetail();list.replaceChildren();
+    searchNotice=false;status.classList.remove("sr");
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
   }
   function close(focus=true,replace=false){
@@ -561,6 +564,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
               const restoreFocus=detail.contains(focused)||focused===back||card?.closest(".kb-entry")?.contains(focused);
               const independentInline=activeRow&&!card?.closest(".kb-entry")?.contains(activeRow.control);
               resetDetail(independentInline);target=null;present(card,null);
+              status.classList.remove("sr");
               status.textContent="This reference is no longer available.";
               if(restoreFocus){
                 const refresh=$("knowledge-refresh");
@@ -851,8 +855,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(relocating)return;
       pagingFocus=false;status.removeEventListener("blur",releasePaging);
     };
+    // Only an explicit edit whose search field still owns focus can
+    // announce a successful nonempty query. A later reader wins.
+    let announceSearch=!append&&!saved&&!retryFrom&&!!timer&&searchNotice&&document.activeElement===search;
+    const releaseSearch=()=>{announceSearch=false;};
     if(!append){reset();scroll.scrollTop=0;}
+    status.classList.remove("sr");
     const request=read=new AbortController(),params={};
+    if(announceSearch)search.addEventListener("blur",releaseSearch,{once:true,signal:request.signal});
     const term=searchText();
     if(term)params.search=term;
     if(kind)params.kind=kind;
@@ -1021,6 +1031,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.textContent=list.childElementCount?(readingStatus?(append?
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
+      if(list.childElementCount&&term&&announceSearch&&document.activeElement===search&&searchText()===term){
+        // The visible summary already shows this count. Finish the same
+        // polite status without adding another visible row or live region.
+        status.classList.add("sr");
+        status.textContent=total+(total===1?" result.":" results.");
+      }
       if(handoff){
         const next=returnIssues&&!issues.hidden?issues:cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search;
         if(retained){
@@ -1091,7 +1107,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     }finally{
       if(request===read){read=null;resultFocus.cancel();}
-      reader?.close();status.removeEventListener("blur",releasePaging);
+      reader?.close();status.removeEventListener("blur",releasePaging);search.removeEventListener("blur",releaseSearch);
       stopRefresh();
       if(readerTransfer?.move===moveReader)readerTransfer=null;
       scroll.removeEventListener("scrollend",settled);
@@ -1167,9 +1183,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(composing||event?.isComposing)return;
     const problem=searchProblem();
     status.textContent=problem||"Searching…";
-    if(!problem)timer=setTimeout(()=>load(),150);
+    if(!problem){searchNotice=document.activeElement===search;timer=setTimeout(()=>load(),150);}
   }
   search.oninput=editSearch;
+  search.addEventListener("blur",()=>{searchNotice=false;});
   search.addEventListener("compositionstart",()=>{composing=true;clearTimeout(timer);timer=null;});
   search.addEventListener("compositionend",()=>{composing=false;editSearch();});
   const firstResult=()=>list.querySelector("[data-item]");

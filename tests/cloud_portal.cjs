@@ -71874,3 +71874,86 @@ for(const change of ["zone","locale","title-only","unchanged","before-boundary",
    }
  }
 });
+
+for(const width of [1180,1320])for(const mode of ["preceding","following","following backward","nonzero"])test("Knowledge exact zero-contribution neighboring selection boundary "+width+" "+mode,async t=>{
+ const {p,handlers,open,user,posts}=await portal(t,{width});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference",status:"local",
+   summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+ const current={...note,summary:"Current metadata",checks:1,uses:2};
+ current[mode==="preceding"?"body":"example"]="Unselected adjacent replacement";
+ const again={...current,summary:"Subsequent current metadata",example:"Another unselected adjacent replacement"};
+ const reply=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>reply.resolve({item:current}));
+ let n=0;
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+   if(++n===1)return {item:note};
+   if(n===2){started.resolve();return reply.promise;}return {item:again};
+ };
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+ await row.locator(".kb-card").press("Enter");await detail.locator(".kb-example").waitFor();
+ await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;await detail.focus();
+ const selected=detail.locator(mode==="preceding"?".kb-example":".kb-text"),original=await selected.elementHandle();
+ const before=await detail.evaluate((d,mode)=>{
+   const body=d.querySelector(".kb-text"),example=d.querySelector(".kb-example"),a=body.firstChild,b=example.firstChild,s=getSelection();
+   const backward=mode==="preceding"||mode==="following backward";
+   function choose(){if(mode==="preceding")s.setBaseAndExtent(b,8,a,a.length);
+     else if(backward)s.setBaseAndExtent(b,0,a,a.length-7);
+     else s.setBaseAndExtent(a,a.length-7,b,mode==="nonzero"?1:0);}
+   choose();
+   const r=s.getRangeAt(0),part=r.cloneRange();
+   if(mode==="preceding")part.setEndAfter(body);else part.setStartBefore(example);
+   const value={text:s.toString(),range:r.toString(),neighborContribution:part.toString(),anchor:s.anchorOffset,focus:s.focusOffset};
+   // Probe whether moving only the empty edge to the adjacent direct-child
+   // boundary keeps the exact native selection string, including whitespace.
+   const safe=r.cloneRange();
+   if(mode==="preceding")safe.setStartBefore(example);else safe.setEndAfter(body);
+   if(backward)s.setBaseAndExtent(safe.endContainer,safe.endOffset,safe.startContainer,safe.startOffset);
+   else s.setBaseAndExtent(safe.startContainer,safe.startOffset,safe.endContainer,safe.endOffset);
+   value.safeText=s.toString();value.safeRange=safe.toString();
+   choose();
+   return value;
+ },mode);
+ assert.equal(before.neighborContribution,mode==="nonzero"?"D":"");
+ assert.equal(before.range,mode==="preceding"?"Distinct":mode==="nonzero"?"passageD":"passage");
+ reply.resolve({item:current});
+ await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const capture=()=>original.evaluate(e=>{
+   const s=getSelection(),r=s.rangeCount?s.getRangeAt(0):null;
+   return {attached:e.isConnected,text:s.toString(),range:r?.toString()??"",active:document.activeElement.id,
+     startIsBody:r?.startContainer===e.firstChild,endIsCurrentExample:r?.endContainer===document.querySelector("#knowledge-detail .kb-example"),
+     anchor:s.anchorOffset,focus:s.focusOffset,backward:r&&s.anchorNode===r.endContainer&&s.anchorOffset===r.endOffset};
+ });
+ const after=await capture();
+ console.log("KNOWLEDGE_ZERO_BOUNDARY",JSON.stringify({width,mode,before,after}));
+ assert.equal(after.active,"knowledge-detail");assert.deepEqual(posts,[]);assert.equal(n,2);
+ const shouldRetain=mode==="following"||mode==="following backward";
+ if(shouldRetain){
+   assert.equal(before.safeText,before.text,"safe remap must preserve exact whitespace");
+   assert.ok(after.attached);assert.equal(after.text,before.text);assert.equal(after.range,before.range);
+   assert.equal(after.backward,mode==="following backward");
+   assert.ok(after.startIsBody&&after.endIsCurrentExample);
+   assert.deepEqual([after.anchor,after.focus],mode==="following backward"?[0,before.focus]:[before.anchor,0]);
+   const previousExample=await detail.locator(".kb-example").elementHandle();
+   const evidence=row.getByRole("button",{name:"Evidence",exact:true});
+   await evidence.evaluate(e=>{e.click();e.click();});
+   await row.getByText(again.summary,{exact:true}).waitFor({state:"attached"});
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const repeated=await capture();
+   assert.equal(n,3);assert.ok(!await previousExample.evaluate(e=>e.isConnected));
+   console.log("KNOWLEDGE_ZERO_BOUNDARY_REPEATED",JSON.stringify({width,mode,repeated}));
+   assert.deepEqual(repeated,after);
+   await evidence.evaluate(e=>{e.click();e.click();});
+   await row.getByText(again.summary,{exact:true}).waitFor({state:"attached"});
+   await row.locator(".kb-inline .kb-evidence").waitFor({state:"attached"});
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   assert.equal(n,4);assert.deepEqual(await capture(),after);assert.deepEqual(posts,[]);
+ }else{
+   if(mode==="preceding")assert.notEqual(before.safeText,before.text,"leading structural newline cannot be normalized");
+   assert.ok(!after.attached);assert.equal(after.text,"");
+ }
+});

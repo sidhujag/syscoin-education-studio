@@ -399,6 +399,9 @@ export function validMedia(file){
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
+// The latest local recording action owns automatic playback across Chats,
+// threads and Shared. Older valid reads may still mount a paused player.
+let recordingIntent=0;
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
@@ -540,6 +543,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       // Keep the focused launcher available to the keyboard during its
       // original read, but never let a repeated activation start another.
       const guard=opening=new AbortController(),prior=document.activeElement;
+      const intent=video||audio?++recordingIntent:0;
       pending.add(guard);guard.signal.addEventListener("abort",()=>pending.delete(guard),{once:true});
       // A late thumbnail can grow below the log edge in the very frame
       // that the original arrives, before the resize observer runs.
@@ -607,13 +611,16 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
             if(focused)button.focus({preventScroll:true});
           },{once:true});
           player.controls=true;player.playsInline=true;player.src=url;
+          const choose=e=>{if(e.isTrusted&&valid()&&frame.contains(player))++recordingIntent;};
+          player.addEventListener("pointerdown",choose);
+          player.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter")choose(e);});
           const recording=readOnly?recordingName:attachment;
           player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");
           const focused=document.activeElement===button,placed=focused&&elementPlacement(button);
           const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);
           if(focused)player.focus({preventScroll:!reveal});
-          player.play().catch(()=>{});
+          if(intent===recordingIntent)player.play().catch(()=>{});
         }else{
           // A complete response can still contain an unreadable image.
           // Check it before taking focus. Only an explicit retry reads again.

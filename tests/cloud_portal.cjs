@@ -71779,3 +71779,96 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+
+for(const width of [320,1180])for(const order of ["older Shared","older Chat"])
+test("Shared exact retained byline follows current read order "+width+" "+order,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,width);await pauseAfterSetup(p);
+ const current=handlers.messages,nowName="Samuel retained",source={id:81,member_id:"eng",created_at:now-468,links:["https://guide.invalid/"]};
+ const first=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>first.resolve());
+ let hold=true,named=false;
+ handlers.messages=async(...args)=>{
+   const data=current(...args),result= named?{...data,names:{eng:nowName}}:data;
+   if(order==="older Chat"&&hold){hold=false;started.resolve();await first.promise;}
+   return result;
+ };
+ handlers.thread_files=async(thread,_before,_job,q)=>{
+   const category=q.get("category"),items=category==="links"?[{...source,...(named?{byline:nowName}:{})}]:[];
+   if(category==="links"&&order==="older Shared"&&hold){hold=false;started.resolve();await first.promise;}
+   return {thread,category,before:0,items};
+ };
+ const open=async()=>{await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");};
+ if(order==="older Shared"){
+   await open();await started.promise;named=true;
+   await p.clock.fastForward(16000);
+   await p.waitForFunction(name=>document.querySelector('#messages [data-message="81"] .message-byline strong')?.textContent===name,nowName);
+   first.resolve();
+ }else{
+   await p.clock.fastForward(16000);await started.promise;named=true;
+   await open();await p.locator("#side-shared .shelf-jump").waitFor();
+   first.resolve();
+   await p.waitForTimeout(100);
+ }
+ const jump=p.locator("#side-shared .shelf-jump");await jump.waitFor();
+ assert.match(await jump.getAttribute("aria-label"),/message #81 · Samuel retained ·/);
+ const exact=await jump.elementHandle();await jump.focus();
+ await p.clock.fastForward(16000);
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement&&e.ariaLabel.includes("Samuel retained")));
+ assert.deepEqual(posts,[]);await kept();
+});
+
+for(const [old,mode] of [["chat","success"],["shared","success"],["chat","failure"],["chat","removal"],["chat","native action"]])
+test("Shared latest recording intent fences delayed "+old+" "+mode,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,1180);await pauseAfterSetup(p);
+ // A long fictional silent PCM clip avoids an ending before the late read.
+ const wav=Buffer.alloc(44+16000*8);silence().buffer.copy(wav,0,0,44);
+ wav.writeUInt32LE(wav.length-8,4);wav.writeUInt32LE(wav.length-44,40);
+ const media=id=>({id,mime:"audio/wav",size:wav.length}),oldId="fixture-old-"+old,newId="fixture-new-"+old;
+ const chatId=old==="chat"?oldId:newId,shelfId=old==="shared"?oldId:newId;
+ const messages=handlers.messages;
+ let removed=false;
+ handlers.messages=(...args)=>{const data=messages(...args);return {...data,items:data.items.map(m=>m.id===81&&!removed?{...m,media:[media(chatId)]}:m)};};
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,items:q.get("category")==="media"?[{id:80,member_id:"eng",created_at:now-120,media:[media(shelfId)]}]:[]});
+ const waiting=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>waiting.resolve());
+ handlers.media=async body=>{
+   assert.equal(body.part,0);assert.equal(body.event_id,body.id===chatId?81:80);
+   if(body.id===oldId){started.resolve();await waiting.promise;if(mode==="failure")return {status:503,error:"Fictional interrupted recording"};}
+   else assert.equal(body.id,newId);
+   return {data:wav.toString("base64")};
+ };
+ await p.clock.fastForward(16000);
+ await p.locator('#messages [data-message="81"] .preview').waitFor();
+ await p.click("#open-shared");
+ const chat=p.locator('#messages [data-message="81"] .chat-file'),shared=p.locator("#side-shared .shelf-entry");
+ await shared.locator(".preview").waitFor();
+ const older=old==="chat"?chat:shared,newer=old==="chat"?shared:chat;
+ await p.evaluate(()=>{window.recordingPlays=[];document.addEventListener("play",e=>{
+   if(e.target.matches("audio"))recordingPlays.push(e.target.closest("#side-shared")?"shared":"chat");
+ },true);});
+ if(mode==="native action"){
+   await newer.locator(".preview").press("Enter");await newer.locator("audio").waitFor();
+   await p.waitForFunction(()=>recordingPlays.length===1);
+   await newer.locator("audio").evaluate(e=>e.pause());
+   await older.locator(".preview").press("Enter");await started.promise;
+   // Real native controls: Play from the existing focused player, not a
+   // scripted play() call. The observed second play is mandatory.
+   const player=newer.locator("audio");
+   await player.focus();await p.keyboard.press("Space");
+   await p.waitForFunction(()=>recordingPlays.length===2);
+ }else{
+   await older.locator(".preview").press("Enter");await started.promise;
+   await newer.locator(".preview").press("Enter");await newer.locator("audio").waitFor();
+   await p.waitForFunction(()=>recordingPlays.length===1);
+ }
+ const exact=await newer.locator("audio").elementHandle(),focus=await p.evaluateHandle(()=>document.activeElement);
+ if(mode==="removal"){
+   removed=true;await p.clock.fastForward(16000);await chat.waitFor({state:"detached"});
+ }
+ waiting.resolve();
+ if(mode==="failure")await older.locator(".preview").getByText("Try again",{exact:true}).waitFor();
+ else if(mode==="removal")await p.waitForTimeout(100);
+ else {await older.locator("audio").waitFor();assert.ok(await older.locator("audio").evaluate(e=>e.paused));}
+ const played=await p.evaluate(()=>recordingPlays.slice());
+ assert.deepEqual(played,Array(mode==="native action"?2:1).fill(old==="chat"?"shared":"chat"));
+ assert.ok(await exact.evaluate(e=>e.isConnected));assert.ok(await focus.evaluate(e=>e===document.activeElement));
+ assert.ok(posts.every(r=>r.op==="media"));await kept();
+});

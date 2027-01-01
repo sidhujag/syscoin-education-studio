@@ -2216,10 +2216,13 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(document.activeElement===document.body&&article.contains(active))active.focus({preventScroll:true});
     }
   }
-  function updateSide(list){
+  function updateSide(list,readAt){
     discussion.update(list);
     if(panel==="work")work.refresh();
-    if(panel==="shared"&&Date.now()-mediaRefresh>12000&&gallery.refresh(true))mediaRefresh=Date.now();
+    if(panel==="shared"&&inside()){
+      gallery.observe(list,readAt);
+      if(Date.now()-mediaRefresh>12000&&gallery.refresh(true))mediaRefresh=Date.now();
+    }
   }
   function hide(temporary=false){
     clearStanding();

@@ -104,6 +104,10 @@ class Renewal(TestCase):
             self.clock.return_value += 86400
             self.assertEqual([self.step(), self.step()], ["waiting", "waiting"])
             model.assert_called_once()
+            self.assertEqual(work.report(self.f.a, "study")["waiting"], "Watching for new methods.")
+            with self.f.a.store() as db:
+                progress = db.execute("SELECT progress FROM peer_studies WHERE operation='study'").fetchone()[0]
+                self.assertNotIn("retry_at", json.loads(progress))
             self.records.append(self.need)
             self.assertEqual([self.step(), self.step()], ["ready", "completed"])
             self.assertEqual(model.call_count, 2)
@@ -137,12 +141,16 @@ class Renewal(TestCase):
         done = work.report(self.f.a, "study")
         self.assertEqual((done["passed"], done["model_calls"], done["cost_micros"]), (1, 1, 23))
 
-    def _renew_with_local_option(self, allow_paid):
+    def _grant_local_option(self):
         f = self.f
         with f.a.store(write=True) as db:
             payer = db.execute("SELECT payer FROM agent_model_grants WHERE actor=? AND route=?",
                                (f.a.actor, fixtures.ROUTES[0])).fetchone()[0]
             ai.grant(db, f.a.actor, route="llama:tree", private=True, payer=payer, calls=1, efforts=["low"])
+
+    def _renew_with_local_option(self, allow_paid):
+        f = self.f
+        self._grant_local_option()
         operation = "study"
         if not allow_paid:
             work.stop(f.a, operation)
@@ -167,3 +175,72 @@ class Renewal(TestCase):
 
     def test_unfunded_quote_does_not_disqualify_a_local_study(self):
         self._renew_with_local_option(False)
+
+    def test_grant_revocation_during_final_board_sync_invalidates_the_decision(self):
+        f = self.f
+        f.a.prefer(fixtures.ROUTES[0])
+        ask = agent_models.NativeTurn("", dict(id="ask", name="study_operation", arguments=dict(choice="ask")))
+        usage = cloud_usage.Usage((15, 5), {}, cost_micros=23)
+        send = self.send
+
+        def sync(packet):
+            reply = send(packet)
+            if model.called:
+                with f.a.store(write=True) as db:
+                    ai.revoke(db, f.a.actor, fixtures.ROUTES[0])
+            return reply
+
+        sync.studio_origin = send.studio_origin
+        self.send = sync
+        with patch.object(agent_models, "complete", return_value=(ask, usage)) as model:
+            self.assertEqual([self.step(), self.step()], ["held", "idle"])
+            model.assert_called_once()
+        report = work.report(f.a, "study")
+        self.assertEqual((report["posted"], report["model_calls"], report["cost_micros"]), (0, 1, 23))
+
+    def test_capacity_lost_after_quote_still_uses_the_original_policy(self):
+        f = self.f
+        f.ask(steps=1)
+        f.a.prefer(fixtures.ROUTES[0], effort="low", policy="economy")
+        infer = ai.infer
+
+        def reserve(*args, **kwargs):
+            with patch.object(ai, "infer", infer):
+                self.assertEqual(f.wake(), "delivered")
+                return infer(*args, **kwargs)
+
+        with patch.object(ai, "infer", side_effect=reserve):
+            self.assertEqual(self.step(), "waiting")
+        self._grant_local_option()
+        self.clock.return_value += 86400
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("ash"), (15, 5))) as model:
+            self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[0], "llama:tree")
+        self.assertEqual(work.report(f.a, "study")["cost_micros"], 0)
+
+    def test_stale_quote_cannot_consume_another_models_answer(self):
+        self.f.a.prefer(fixtures.ROUTES[0], effort="low", policy="economy")
+        infer = ai.infer
+
+        def overlap(*args, **kwargs):
+            self._grant_local_option()
+            with patch.object(ai, "infer", infer):
+                self.assertEqual(self.step(), "ready")
+            return infer(*args, **kwargs)
+
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("ash"), (15, 5))) as model:
+            with patch.object(ai, "infer", side_effect=overlap):
+                self.assertEqual(self.step(), "busy")
+            self.assertEqual(self.step(), "completed")
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[0], "llama:tree")
+        done = work.report(self.f.a, "study")
+        self.assertEqual((done["passed"], done["model_calls"], done["cost_micros"]), (1, 1, 0))
+
+    def test_current_quote_still_surfaces_a_validation_error(self):
+        self.f.a.prefer(fixtures.ROUTES[0])
+        with patch.object(ai, "infer", side_effect=ValueError("Invalid input.")):
+            with self.assertRaisesRegex(ValueError, "Invalid input"):
+                self.step()
+        self.assertEqual(work.report(self.f.a, "study")["model_calls"], 0)

@@ -238,12 +238,14 @@ class Study:
                               before_retry=self.before_retry) if self.spec["share"] else None
         self.now = agent_local.now()
         self.public = {}
+        self.can_apply = None
 
     def current(self, db):
         if (not db.execute("""SELECT 1 FROM person,peer_studies WHERE NOT paused AND epoch=?
                               AND operation=? AND version=? AND state IN ('ready','waiting')""",
                            (self.epoch,self.operation,self.version)).fetchone()
-                or self.client and self.binding["link"]!=_link(db)):
+                or self.client and self.binding["link"]!=_link(db)
+                or self.can_apply and not self.can_apply(db)):
             raise _Changed()
         return True
 

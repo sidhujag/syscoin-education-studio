@@ -9,7 +9,7 @@ const start=source.indexOf("if(mark===signature&&previous===page){");
 const end=source.indexOf("let box=node(",start);
 assert.ok(start>=0&&end>start&&relative.includes("toLocaleDateString"));
 const loop=source.slice(start,end);
-const build=Intl=>Function("Intl",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl);
+const build=Intl=>Function("Intl",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl);
 const expected=(at,now)=>{
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -88,5 +88,30 @@ test("A Work clock-only refresh keeps visible dates and precise tooltip times in
     process.env.TZ="UTC";helpers.refresh(stamps.root,now);
     assert.deepEqual(stamps.rows.map(row=>row.title),original);
     assert.equal(stamps.writes,2);assert.equal(stamps.titleWrites,4);
+  }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
+});
+
+test("A linked discussion refresh without an observed clock updates absolute message stamps only on a local format change",()=>{
+  const prior=process.env.TZ,helpers=build(Intl);
+  const values=[Date.UTC(2026,11,3,1,15)/1000,Date.UTC(2026,11,3,7,20)/1000];
+  let writes=0,queries=0;
+  try{
+    process.env.TZ="UTC";helpers.captureFormat();
+    const rows=values.map(at=>{
+      let label=new Date(at*1000).toLocaleString();
+      return {dataset:{discussionTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;}};
+    });
+    const root={querySelectorAll(selector){assert.equal(selector,"[data-discussion-time]");queries++;return rows;}};
+    const original=rows.map(row=>row.textContent);
+    helpers.refresh(root,undefined,true);
+    assert.equal(queries,0);assert.equal(writes,0);
+    process.env.TZ="America/New_York";helpers.refresh(root,undefined,true);
+    assert.deepEqual(rows.map(row=>row.textContent),values.map(at=>new Date(at*1000).toLocaleString()));
+    assert.equal(queries,1);assert.equal(writes,2);
+    helpers.refresh(root,undefined,true);
+    assert.equal(queries,1);assert.equal(writes,2);
+    process.env.TZ="UTC";helpers.refresh(root,undefined,true);
+    assert.deepEqual(rows.map(row=>row.textContent),original);
+    assert.equal(queries,2);assert.equal(writes,4);
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });

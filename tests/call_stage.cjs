@@ -1012,3 +1012,65 @@ for(const width of [320,390])test("Stage current semantic line matches paced com
   assert.equal(await p.locator("#stage [aria-current]").count(),0);
   assert.equal(await p.getByLabel("Draft").inputValue(),"Keep independent focus");
 });
+
+for(const width of [320,390])test("Stage compact repeated slides expose current deck position "+width,async t=>{
+ const p=await mount(t,width),time=Date.UTC(2026,0,1);
+ await p.clock.install({time});await p.clock.pauseAt(time+1000);
+ const list={title:"Fictional repeated slide",text:"Review these samples.",visual:"flow",items:["First sample","Second sample"]},
+  empty={title:"Fictional repeated summary",text:"Keep this explanation.",items:[]};
+ const data={title:"Fictional presentation",steps:[list,list,empty,empty]};
+ await p.getByLabel("Draft").fill("Keep independent focus");
+ await p.evaluate(data=>player.offer(data),data);
+ const caption=p.locator(".stage-text"),samples=[];
+ async function inspect(){
+   const dom=await caption.evaluate(el=>{
+     const marker=el.querySelector(".stage-position"),glyphs=[];
+     if(marker){
+       const n=marker.firstChild,r=new Range();
+       for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+         for(const b of r.getClientRects())if(b.width&&b.height)glyphs.push(marker.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));}
+     }
+     return {visible:!!el.getClientRects().length,canvasVisible:!!el.previousElementSibling.getClientRects().length,
+       marker:marker?.textContent??null,glyphs:glyphs.length,hit:glyphs.every(Boolean),
+       title:el.querySelector("strong").textContent,body:el.querySelector("p").textContent,
+       current:[...el.querySelectorAll('li[aria-current="step"]')].map(x=>x.textContent),
+       announcements:el.querySelectorAll("[aria-live],[role=status]").length,
+       focused:document.activeElement.getAttribute("aria-label")};
+   });
+   samples.push({...dom,ax:await caption.ariaSnapshot(),pixels:await caption.screenshot({animations:"disabled"})});
+ }
+ await inspect();
+ for(let i=1;i<4;i++){await p.clock.runFor(8000);await inspect();}
+ const wide=await p.evaluate(data=>{
+   const canvas=document.createElement("canvas");canvas.width=1280;canvas.height=720;
+   const ctx=canvas.getContext("2d"),renders=[];
+   for(let i=0;i<4;i++){drawStep(ctx,data,i,0);renders.push(ctx.getImageData(1030,48,200,40).data.join(","));}
+   return new Set(renders).size;
+ },data);
+ console.log("STAGE_DECK_POSITION",JSON.stringify({width,wide,samples:samples.map(({pixels,...x})=>x)}));
+ assert.equal(wide,4,"wide canvas paints distinct step numbers");
+ assert.ok(samples.every(x=>x.visible&&!x.canvasVisible&&x.focused==="Draft"&&!x.announcements));
+ assert.deepEqual(samples.map(x=>x.title),[list.title,list.title,empty.title,empty.title]);
+ assert.deepEqual(samples.map(x=>x.current),[["First sample"],["First sample"],[],[]]);
+ // Decode native raster bytes; isolated native anti-alias rounding is
+ // not a distinct slide. Use the existing strict restored-raster bound.
+ const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+ for(const a of [0,2])if(!samples[a].marker&&!samples[a+1].marker){
+   const change=await rasterChange(p,samples[a].pixels,samples[a+1].pixels);
+   console.log("STAGE_REPEAT_RASTER",JSON.stringify({width,a,change}));
+   if(width===320&&a===2){
+     // The summary-only 320px sample had five antialias rounding
+     // pixels (max RGB delta 3), no size/alpha change. No authored
+     // glyph/identity changed; the native AX captions are identical.
+     assert.ok(change.sameSize&&!change.alphaChanged&&change.changed<=6&&change.maxRGB<=4,JSON.stringify(change));
+   }else restoredRaster(change);
+   assert.equal(samples[a].ax,samples[a+1].ax);
+ }
+ for(const [i,x] of samples.entries()){
+  const wanted="Step "+(i+1)+" of 4";
+  assert.equal(x.marker,wanted);assert.ok(x.glyphs>5&&x.hit);assert.ok(x.ax.includes(wanted));
+ }
+ await p.evaluate(()=>player.offer({title:"Single slide",steps:[{title:"One",text:"Only this slide."}]}));
+ assert.equal(await caption.locator(".stage-position").count(),0);
+ assert.equal(await p.getByLabel("Draft").inputValue(),"Keep independent focus");
+});

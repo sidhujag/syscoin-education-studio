@@ -74513,3 +74513,74 @@ test("Profile standing accepted passive caption "+width+" "+mode,async t=>{
  if(hasReview){await review.waitFor();assert.deepEqual(await review.locator("bdi").allTextContents(),[latest.title,latest.key]);assert.equal(await review.getAttribute("data-key"),latest.key);assert.match(caption,/1 approved/);assert.doesNotMatch(caption,/No current reviews/);assert.match(await p.locator("#profile-assignment").innerText(),mode==="same assignment"?/Check the wallet upgrade/:/Fictional retained assignment/);await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await review.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));}else{assert.equal(await review.count(),0);if(mode==="joined zero")assert.match(caption,/No current reviews or verified reuse\./);else{assert.match(caption,/1 awaiting review/);assert.doesNotMatch(caption,/No current reviews/);}}
  console.log("PROFILE_STANDING_CAPTION",JSON.stringify({width,mode,caption,assignment:await p.locator("#profile-assignment").innerText(),focused:hasReview?await review.evaluate(e=>e===document.activeElement):null}));assert.deepEqual(posts,[]);assert.ok(!reads.includes("media")&&!reads.includes("worklog"));
 });
+
+for(const width of [390,1180])for(const mode of ["same title different keys","same key","different titles"])test("Member standing · current assignment and visible review identity "+mode+" at "+width,async t=>{
+  const {p,user,handlers,start,posts}=await chatDesk(t,width);
+  user.standing=true;
+  const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title="Fictional review caption";
+  actor.independent=true;
+  actor.assignment={key:mode==="same key"?"peer:31":"peer:32",title,at:now-55,active:true};
+  const reviewedTitle=mode==="different titles"?"Fictional other review":title;
+  const pending=Promise.withResolvers(),requested=Promise.withResolvers();
+  handlers["member-standing"]=member=>{
+    assert.equal(member,"eng");requested.resolve();
+    return pending.promise;
+  };
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");await p.waitForSelector("#messages article");
+  await p.click("#profile-toggle");await requested.promise;
+  const assignment=p.locator("#profile-assignment"),standing=p.locator("#profile-standing");
+  await p.waitForFunction(title=>document.getElementById("profile-assignment").childNodes[1]?.data===title,title);
+  const textIdentity=await assignment.evaluateHandle(el=>el.childNodes[1]);
+  await assignment.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const point=await assignment.evaluate(e=>{const q=new Range(),n=e.childNodes[1];q.setStart(n,0);q.setEnd(n,9);const r=q.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});assert.ok(point.hit);await p.mouse.dblclick(point.x,point.y);assert.equal(await p.evaluate(()=>getSelection().toString()),"Fictional");
+  const selection=await assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.childNodes[1]&&s.focusNode===e.childNodes[1]};});assert.ok(selection.same);
+
+  pending.resolve({member:"eng",as_of:now,joined_at:now-3*86400,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,
+    latest:{title:reviewedTitle,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}});
+  const review=standing.locator(":scope > button[data-key='peer:31']");await review.waitFor();
+  assert.deepEqual(await review.locator(":scope > bdi").allTextContents(),[reviewedTitle,"peer:31"]);
+  const markers=assignment.locator(":scope > [data-assignment-marker] > bdi");
+  assert.deepEqual(await markers.allTextContents(),mode==="same title different keys"?["peer:32"]:[]);
+  assert.equal(await textIdentity.evaluate((n)=>n===document.querySelector("#profile-assignment").childNodes[1]&&n.isConnected),true);
+  assert.deepEqual(await assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.childNodes[1]&&s.focusNode===e.childNodes[1]};}),selection);
+  assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [390,1180])test("Member standing · visible identity review-before-assignment and retirement at "+width,async t=>{
+ const {p,user,handlers,start,posts,reads}=await chatDesk(t,width);user.standing=true;
+ const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title="Fictional review caption",assignmentData={key:"peer:31",title,at:now-55,active:true};actor.independent=true;actor.assignment=assignmentData;
+ const accepted={member:"eng",as_of:now,joined_at:now-3*86400,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,latest:{title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}};let refuse=false,hold=null,n=0;
+ handlers["member-standing"]=member=>{assert.equal(member,"eng");n++;return hold?hold.promise:refuse?{status:503,error:"Fictional review read unavailable"}:accepted;};t.after(()=>hold?.resolve(accepted));
+ await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");
+ const assignment=p.locator("#profile-assignment"),standing=p.locator("#profile-standing"),review=standing.locator(":scope > button[data-key='peer:31']"),marker=assignment.locator(":scope > [data-assignment-marker] > bdi");
+ await review.waitFor();assert.equal(await marker.count(),0);const old=await assignment.evaluateHandle(e=>e.childNodes[1]);await assignment.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ async function select(){const point=await assignment.evaluate(e=>{const q=new Range(),n=e.childNodes[1];q.setStart(n,0);q.setEnd(n,9);const r=q.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});assert.ok(point.hit);await p.mouse.dblclick(point.x,point.y);assert.equal(await p.evaluate(()=>getSelection().toString()),"Fictional");return await selection();}
+ const selection=()=>assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.childNodes[1]&&s.focusNode===e.childNodes[1]};});const chosen=await select();assert.ok(chosen.same);
+ async function pulse(){await p.clock.fastForward(5200);await p.waitForTimeout(120);}
+ actor.assignment={...assignmentData,key:"peer:32"};await pulse();await marker.waitFor();assert.deepEqual(await marker.allTextContents(),["peer:32"]);assert.equal(await old.evaluate(n=>n===document.querySelector("#profile-assignment").childNodes[1]),true);assert.deepEqual(await selection(),chosen);assert.equal(await review.getAttribute("data-key"),"peer:31");
+ actor.assignment={...actor.assignment,title:"Fictional different assignment"};await pulse();await p.waitForFunction(()=>document.getElementById("profile-assignment").childNodes[1]?.data==="Fictional different assignment");assert.equal(await marker.count(),0);assert.equal(await p.evaluate(()=>getSelection().toString()),"");
+ actor.assignment={...actor.assignment,title};await pulse();await marker.waitFor();await assignment.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));const newer=await select();assert.ok(newer.same);
+ const close=p.locator("#side-close");await close.focus();const currentFocus=await close.elementHandle();refuse=true;await p.clock.fastForward(18000);await standing.getByRole("button",{name:"Retry reviews",exact:true}).waitFor();assert.equal(await marker.count(),0);assert.ok(await currentFocus.evaluate(e=>e===document.activeElement));assert.equal(await assignment.evaluate(e=>e.childNodes[1].data),title);
+ // Local close/reopen of read-only Profile: a new outstanding read shows
+ // checking, never a marker derived from retired prior accepted content.
+ await close.press("Enter");hold=Promise.withResolvers();refuse=false;await p.locator("#profile-toggle").press("Enter");await standing.getByText("Checking…",{exact:true}).waitFor();assert.equal(await marker.count(),0);hold.resolve(accepted);hold=null;await marker.waitFor();assert.deepEqual(await marker.allTextContents(),["peer:32"]);
+ actor.assignment=null;await pulse();await p.waitForFunction(()=>document.getElementById("profile-assignment").textContent==="");assert.equal(await marker.count(),0);assert.equal(await review.getAttribute("data-key"),"peer:31");assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");assert.deepEqual(posts,[]);assert.ok(!reads.includes("worklog")&&!reads.includes("media"));console.log("PR1952_REVIEW_FIRST",JSON.stringify({width,reads:n,chosen,newer,finalAssignment:await assignment.textContent(),finalReview:await review.textContent()}));
+});
+
+for(const [width,height,scale] of [[240,320,3],[320,360,2],[390,400,3]])
+test("Member standing · collision marker compact native reader "+[width,height,scale].join(" "),async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});user.standing=true;
+ const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title="Fictional review caption";actor.independent=true;actor.assignment={key:"peer:32",title,at:now-55,active:true};
+ const accepted={member:"eng",as_of:now,joined_at:now-3600,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,latest:{title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}};handlers["member-standing"]=member=>{assert.equal(member,"eng");return accepted;};
+ await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce",forcedColors:"active",colorScheme:"dark"});await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");
+ const profile=p.locator("#person-more"),assignment=p.locator("#profile-assignment"),review=p.locator("#profile-standing > button[data-key='peer:31']"),marker=assignment.locator(":scope > [data-assignment-marker] > bdi");await review.waitFor();assert.deepEqual(await marker.allTextContents(),["peer:32"]);assert.deepEqual(await review.locator("bdi").allTextContents(),[title,"peer:31"]);
+ await p.evaluate(()=>document.documentElement.dir="rtl");await p.locator("#detail").evaluate((root,scale)=>{const els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),orig=els.map(e=>parseFloat(getComputedStyle(e).fontSize)),sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));const path=e=>{if(e===root)return "#detail";const x=[];for(let n=e;n!==root;n=n.parentElement)x.unshift(":nth-child("+(Array.from(n.parentElement.children).indexOf(n)+1)+")");return "#detail > "+x.join(" > ");};for(const [i,e] of els.entries())sheet.insertRule(path(e)+"{font-size:"+orig[i]*scale+"px!important;line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}",sheet.cssRules.length);},scale);
+ await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await review.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.waitForTimeout(180);
+ const sample=()=>profile.evaluate(async root=>{const {elementPlacement}=await import("/ui.js"),e=root.querySelector("#profile-standing > button[data-key]"),assignment=root.querySelector("#profile-assignment"),nodes=[assignment.childNodes[1],assignment.querySelector("[data-assignment-marker] bdi").firstChild,...[...e.querySelectorAll(":scope > bdi")].map(b=>b.firstChild)],p=elementPlacement(root),rr=root.getBoundingClientRect(),a=p?.clip||{left:0,right:innerWidth,top:0,bottom:innerHeight},clip={left:Math.max(a.left,rr.left),right:Math.min(a.right,rr.right),top:Math.max(a.top,rr.top),bottom:Math.min(a.bottom,rr.bottom)},q=new Range();const labels=nodes.map(n=>{const l=n.parentElement,glyphs=[];for(const m of n.data.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect();glyphs.push({char:m[0],font:getComputedStyle(l).fontSize,rect:g.toJSON(),hit:g.width>0&&g.height>0&&g.left>=clip.left-.5&&g.right<=clip.right+.5&&g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&l.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}return {text:n.data,glyphs};});return {focus:e===document.activeElement&&e.matches(":focus-visible"),key:e.dataset.key,outline:getComputedStyle(e).outlineStyle,port:{scroll:root.scrollTop,max:root.scrollHeight-root.clientHeight,aperture:root.clientHeight},clip,horizontal:[document.documentElement.scrollWidth-innerWidth,root.scrollWidth-root.clientWidth,assignment.scrollWidth-assignment.clientWidth,e.scrollWidth-e.clientWidth],labels};});
+ const first=await sample(),seen=first.labels.map(()=>new Set());let last=first;function record(a){assert.ok(a.focus&&a.key==="peer:31"&&a.horizontal.every(x=>x<=1));assert.deepEqual(a.labels.map(l=>l.text),[title,"peer:32",title,"peer:31"]);a.labels.forEach((l,j)=>l.glyphs.forEach((g,i)=>{assert.equal(g.font,first.labels[j].glyphs[i].font);if(g.hit)seen[j].add(i)}));}record(first);
+ await p.keyboard.press("Home");await p.waitForTimeout(180);last=await sample();record(last);for(let i=0;i<20&&seen.some((x,j)=>x.size<last.labels[j].glyphs.length);i++){await p.keyboard.press("ArrowDown");await p.waitForTimeout(90);last=await sample();record(last);}
+ const keyboard=seen.map(x=>x.size),alignment=[];
+ for(let j=0;j<last.labels.length;j++)for(let i=0;i<last.labels[j].glyphs.length;i++){if(seen[j].has(i))continue;const c=last.clip,x=(c.left+c.right)/2,y=(c.top+c.bottom)/2,g=last.labels[j].glyphs[i].rect,delta=Math.round(g.y+g.height/2-y);assert.ok(c.bottom>c.top&&c.right>c.left);await p.mouse.move(x,y);await p.mouse.wheel(0,delta);await p.waitForTimeout(160);last=await sample();record(last);alignment.push({j,i,delta,hit:seen[j].has(i)});}
+ console.log("PR1952_COMPACT",JSON.stringify({width,height,scale,keyboard,coverage:seen.map(x=>x.size),expected:last.labels.map(l=>l.glyphs.length),aperture:last.port.aperture,horizontal:last.horizontal,outline:last.outline,alignment}));assert.ok(last.outline!=="none"&&seen.every((x,j)=>x.size===last.labels[j].glyphs.length));assert.deepEqual(posts,[]);assert.ok(!reads.includes("worklog")&&!reads.includes("media"));
+});

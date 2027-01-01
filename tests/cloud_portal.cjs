@@ -61349,6 +61349,50 @@ for(const width of [320,1180])test("Chat keyboard · the draft stays readable af
  await p.keyboard.press("Enter");
  assert.equal(await draft.inputValue(),text);assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const dm of [true,false])
+test("Chat keyboard · "+(dm?"Emoji disappears after a member leaves":"Send becomes unavailable on a membership change")+" at "+width,async t=>{
+ const {p,posts,handlers,open,enter,state}=dm?await portal(t,{width}):await channelFixture(t,width);
+ if(dm){
+   handlers.messages=member=>({member,items:[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}]});
+   await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+ }else await enter();
+ const text="Who will run that check?";
+ await p.fill("#draft",text);await p.keyboard.press("Tab");
+ if(!dm)await p.keyboard.press("Tab");
+ await p.waitForSelector(dm?"#emoji:focus":"#post:focus");
+ if(dm){
+   const roster=handlers.snapshot().members;
+   roster.splice(roster.findIndex(m=>m.id==="eng"),1);
+ }else{state.group.members=["eng"];state.group.revision++;}
+ await p.clock.fastForward(5200);await p.waitForSelector(dm?"#former-note":"#audience");
+ if(dm)assert.ok(await p.isHidden("#emoji"));
+ assert.ok(await p.isDisabled("#post"));
+ assert.equal(await p.inputValue("#draft"),text);assert.deepEqual(posts,[]);
+ const focus=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+ assert.ok((dm?["messages","draft"]:["messages","draft","audience"]).includes(focus),focus);
+ assert.ok(await p.isVisible("#"+focus+":focus"));
+});
+
+test("Chat keyboard · focus through passive refresh · Review members waits for the roster",async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,1180);
+ const text="Who will run that check?";
+ await enter();await p.fill("#draft",text);
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.ok(await p.isVisible("#draft:focus"));
+ for(let i=0;i<8&&!await p.isVisible("#audience:focus");i++)await p.keyboard.press("Shift+Tab");
+ assert.ok(await p.isVisible("#audience:focus"));
+ state.group.members.push("new-member");state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#description:has-text('Refreshing channel members')");
+ assert.ok(await p.isHidden("#audience"));assert.ok(await p.isVisible("#messages:focus"));
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),text);
+ await p.focus("#draft");
+ handlers.snapshot().members.push({id:"new-member",name:"Mina",role:"Tester",sector:"engineering",manager_id:"eng"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.equal(await p.inputValue("#draft:focus"),text);assert.ok(await p.isDisabled("#post"));
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chat reader · a new message preserves a deliberate scroll at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width,wheel:true});
  const items=Array.from({length:28},(_,i)=>({id:i+1,member_id:"eng",body:"Fictional earlier note "+(i+1)+" "+("Read this earlier message. ".repeat(3)),created_at:now-50+i}));

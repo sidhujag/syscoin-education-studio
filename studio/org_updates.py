@@ -84,6 +84,10 @@ def install(db):
                 prior = "json_build_array(OLD.member,OLD.state,OLD.sponsor,OLD.batch,OLD.identity)::text"
             elif name == "peer_entries" and event == "UPDATE":
                 prior = "OLD.state"
+            elif name == "coord_audience" and event == "INSERT":
+                # Immutable coordination events install their whole audience
+                # in this transaction. Save the exact applicant with the event.
+                prior = "NEW.applicant::text"
             capture.append(f"""IF TG_OP='{event}' THEN
                 INSERT INTO pg_temp.studio_changes(source,ref,prior)
                 VALUES('{name}',to_jsonb({ref}),{prior});
@@ -201,6 +205,18 @@ def _chat_targets(db, now, keys, sharing):
     if not (sharing["explicit"] or sharing["enabled"]):
         return ()
     return tuple(dict.fromkeys(actor for key in keys for actor in _chat(db,now,key)))
+
+
+def _coord_targets(db):
+    # Read only the final insertion journal, not every current placement or
+    # the retained audience archive. No recipient is authorized by this list.
+    rows = list(db.execute("""SELECT c.prior,a.member FROM pg_temp.studio_changes c
+        LEFT JOIN LATERAL (SELECT member FROM org_arrivals
+            WHERE id=c.prior::bigint LIMIT 1) a ON TRUE
+        WHERE c.source='coord_audience'"""))
+    if any(prior is None for prior,_ in rows):
+        return None
+    return tuple(dict.fromkeys(actor for _,actor in rows if actor))
 
 
 def _group_state(db, now, rooms, placed):
@@ -429,7 +445,7 @@ def collect(db, watched):
     changes = _changed(db, watched)
     # Capture the original meaningful journal classes before the existing
     # defaultdict reads insert empty categories or group markers are filtered.
-    chat_only = changes.keys() <= {"chat_log","people_channels"}
+    chat_only = changes.keys() <= {"chat_log","people_channels","coord_audience"}
     # Administrative channel state is visible to current members. Private
     # supervisor check markers are not a group refresh (nor a new message).
     if keys := changes.get("group_actions"):
@@ -483,7 +499,11 @@ def collect(db, watched):
                 members[person] = "chat"
     sharing = org_shared_work.access(db)
     chat = _chat_targets(db,now,changes["chat_log"],sharing) if chat_only else None
-    placed = _placed(db,actors=chat) if chat is not None else _placed(db)
+    audience = _coord_targets(db) if chat is not None and changes["coord_audience"] else ()
+    # Callback candidates only bound the placement seek. The original
+    # receiver's current source/pin check below still decides each hint.
+    candidates = tuple(dict.fromkeys((*chat,*audience))) if chat is not None and audience is not None else None
+    placed = _placed(db,actors=candidates) if candidates is not None else _placed(db)
     if not placed:
         return owner, members
 

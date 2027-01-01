@@ -357,7 +357,9 @@ class Live(TestCase):
         with self.assertRaises(ValueError):
             private.dispatch()
         self.agent.memory(core=[note])
-        with patch.object(live.agent_memory, "settings", side_effect=AssertionError("private read")):
+        from studio import agent_notepad
+        with (patch.object(live.agent_memory, "settings", side_effect=AssertionError("private read")),
+              patch.object(agent_notepad, "stamp", side_effect=AssertionError("read note at admission"))):
             meet = self.open("Meet")
             self.assertTrue(meet.current())
         self.assertEqual((meet.context, meet.instructions), ("meet", ""))

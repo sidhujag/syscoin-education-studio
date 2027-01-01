@@ -175,6 +175,13 @@ def revision(db):
         return db.execute("SELECT revision FROM agent_mind").fetchone()[0]
 
 
+def note_revision(db):
+    """The edit counter is available without loading a profile or any notes."""
+    if _present(db):
+        return db.execute("SELECT note_revision FROM agent_mind").fetchone()[0]
+    return 0
+
+
 def _work_reflection_links(db,key,expected):
     """Recover historical dependencies of an exact retained private work record."""
     # The audit answer can survive its withdrawn memory source. Verify the

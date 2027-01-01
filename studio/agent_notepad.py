@@ -75,8 +75,12 @@ def write(db, actor, value, *, now, expected=_UNSET):
 
 
 def _stamp(db,row):
-    revision=db.execute("SELECT note_revision FROM agent_mind").fetchone()[0]
-    return digest([revision,list(row) if row else None])
+    return digest([agent_memory.note_revision(db),list(row) if row else None])
+
+
+def empty_stamp(db):
+    """Permit creation only if the note is still empty and has not changed."""
+    return _stamp(db,None)
 
 
 def stamp(db,*,empty_only=False):

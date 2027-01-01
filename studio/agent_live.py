@@ -847,7 +847,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                     media_id or client_live.MODEL, record["expires"]))
         from . import agent_notepad,agent_reminders
         # A new call may start an empty pad, but cannot replace unseen text.
-        initial=agent_notepad.stamp(db,empty_only=True) if agent_memory.settings(db) else None
+        initial=agent_notepad.empty_stamp(db)
         reminder_generation=""
         reminder_tools=()
         if approved:=agent_reminders.approval(db,agent.actor):

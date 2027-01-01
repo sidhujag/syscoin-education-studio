@@ -66,7 +66,7 @@ class Opening(IsolatedAsyncioTestCase):
         self.assertIsNone(relay._context_read)
         grant.settle.assert_called_once_with({"seconds":1}, final=True)
 
-    async def check_opening(self, first="opening", *, pending=False, hinted=False, expired=False):
+    async def check_opening(self, first="opening", *, pending=False, hinted=False, expired=False, omitted=False):
         release = Event()
         reads = []
 
@@ -77,6 +77,7 @@ class Opening(IsolatedAsyncioTestCase):
                     release.wait(3)
                 if isinstance(first, Exception):
                     raise first
+                seen.omitted = omitted
                 return first
             return "updated"
 
@@ -85,6 +86,9 @@ class Opening(IsolatedAsyncioTestCase):
         relay = agent_live_sdk._Relay(grant, SimpleNamespace(), None, set(), "sid", worker=object())
         await relay.prime_context()
         self.assertEqual(relay._opening_context.done(), not pending)
+        if omitted and not first and not pending:
+            from studio.agent_context import HISTORY_HINT
+            self.assertEqual(relay.renderer_context[0], "\n"+HISTORY_HINT)
         if expired:
             relay._opening_until = asyncio.get_running_loop().time() - 1
         hint, wake = asyncio.Event(), asyncio.Event()
@@ -129,3 +133,7 @@ class Opening(IsolatedAsyncioTestCase):
     async def test_empty_or_failed_opening_retries(self):
         await self.check_opening("")
         await self.check_opening(OSError())
+
+    async def test_gap_notice_alone_cannot_skip_the_first_update(self):
+        await self.check_opening("", omitted=True)
+        await self.check_opening("", omitted=True, pending=True)

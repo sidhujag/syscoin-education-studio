@@ -3692,3 +3692,34 @@ test("Catalog ordinary native no row selection control "+width+" "+mode,async t=
  assert.equal(calls.filter(d=>d.action==="catalog").length,count+2);
  console.log("CATALOG_ORDINARY_NATIVE_CONTROL",JSON.stringify({width,mode,before,bookmark,after,calls}));
 });
+
+for(const width of [360,1180])for(const id of ["updates","search"])
+test("Catalog selection belongs to an app even when its ID names a panel control "+width+" "+id,async t=>{
+  const {p,panel,directory,pick,button,state,calls}=await mount(t,width,760,false,true,6000);
+  const app={...state.app,id,name:"Project planner"};
+  const extra={...state.app,id:"library",name:"Project library"};
+  const items=[app];
+  state.hook=d=>d.action==="catalog"?{items,next:null,pins:[],discover:true}:null;
+  await directory();
+  const current=pick(app.name);
+  await current.focus();
+  const before=await current.evaluate(row=>{
+    const text=row.querySelector("strong").firstChild,s=getSelection();
+    s.setBaseAndExtent(text,text.length,text,8);
+    return s.toString();
+  });
+  assert.equal(before,"planner");
+  items.push(extra);state.appRevision++;
+  await p.clock.fastForward(16000);
+  await pick(extra.name).waitFor();
+  assert.deepEqual(await current.evaluate(row=>{
+    const s=getSelection();return [document.activeElement===row,row.contains(s.anchorNode),row.contains(s.focusNode),s.toString()];
+  }),[true,true,true,before]);
+  await p.keyboard.press("Enter");
+  await panel.locator(".ap-operation-row").first().waitFor();
+  assert.deepEqual(calls.filter(d=>d.action==="tools").map(d=>[d.app,d.revision]),[[app.id,app.revision]]);
+  await button("Back").click();
+  await current.waitFor();
+  assert.ok(await current.evaluate(row=>document.activeElement===row));
+  assert.ok(calls.every(d=>["catalog","tools"].includes(d.action)));
+});

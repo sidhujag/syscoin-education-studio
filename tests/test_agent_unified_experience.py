@@ -340,7 +340,7 @@ class UnifiedExperience(TestCase):
                 result=cold.run(goal=goal)
                 if incomplete:
                     self.assertEqual(result["state"],"held")
-                    self.assertIn("original private reminder source changed",result["reason"])
+                    self.assertIn("An earlier input to this goal can no longer be verified",result["reason"])
                 else:
                     self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
                 model.assert_not_called()

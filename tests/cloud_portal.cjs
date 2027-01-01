@@ -8179,46 +8179,39 @@ test("An ordinary delayed save cannot overwrite another chat or send its next dr
   assert.equal(posts[0].body.member_id,"coordinator");
 });
 
-for(const width of [320,1170])test("Chat suggestions are cached, editable, and never send themselves at "+width,async t=>{
+for(const width of [320,1170])test("Chat keyboard · Tab leaves the draft untouched and Enter sends the edit at "+width,async t=>{
   const {p,open,handlers,posts}=await portal(t,{width});
   const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
-  const offer="Who will run that check, and what still needs to pass before the release?";
   let requests=0;
   handlers.messages=member=>{
     requests++;
-    return {member,items,follow_up:items.length===1?offer:""};
+    return {member,items};
   };
   handlers.message=body=>{
     items.push({id:5,member_id:"owner",body:body.body,created_at:now});
     return {event_id:5};
   };
-  await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
-  const draft=p.locator("#draft"),button=p.locator("#follow-up");
-  assert.equal(await button.textContent(),offer);
-  assert.equal(await button.evaluate(b=>b.scrollHeight<=b.clientHeight),true);
-  const initial=requests;
+  await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+  const draft=p.locator("#draft"),initial=requests;
   await draft.click();
   assert.equal(await draft.inputValue(),"");
   await draft.fill("My question");
-  assert.equal(await button.isVisible(),false);
   await draft.fill("");
-  assert.equal(await button.isVisible(),true);
-  await draft.press("Tab");
-  assert.equal(await draft.inputValue(),offer);
-  await draft.fill("");
-  assert.equal(await button.isVisible(),true);
+  await p.keyboard.press("Tab");
+  await chatTargets(p,["#draft","#emoji:focus","#post"]);
+  assert.equal(await draft.inputValue(),"");
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
   assert.equal(requests,initial);
-  await button.click();
-  assert.equal(await draft.inputValue(),offer);
-  assert.equal(await draft.evaluate(el=>document.activeElement===el),true);
-  await draft.fill("What still needs to pass?");
+  await p.keyboard.type("What still needs to pass?");
   await p.clock.fastForward(3600);
   assert.equal(await draft.inputValue(),"What still needs to pass?");
   assert.equal(posts.length,0);
-  await draft.press("Enter");await p.waitForSelector('#messages [data-message="5"]');
+  await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="5"]');
   assert.equal(posts.length,1);
+  assert.equal(posts[0].op,"message");
   assert.equal(posts[0].body.body,"What still needs to pass?");
-  assert.equal(await button.isVisible(),false);
+  assert.equal(await draft.inputValue(),"");
 });
 
 for(const [width,kind] of [[320,"owner_update"],[1170,"owner_update"],[320,"progress"],[1170,"owner"]])
@@ -14928,7 +14921,10 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   const reviewed=panel.getByRole("button",{name:/Approved by Aster · 4m ago/});
   await reviewed.waitFor();
   assert.equal(await reviewed.getAttribute("title"),"Open task · "+title);
-  assert.equal((await p.innerText("#person-more")).split(title).length,2);
+  assert.equal(await p.locator("#profile-assignment").evaluate(e=>e.lastChild.data),title);
+  assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");
+  assert.equal(await reviewed.getAttribute("data-key"),"peer:31");
+  assert.deepEqual(await reviewed.locator(":scope > bdi").allTextContents(),[title,"peer:31"]);
   assert.match(await panel.innerText(),/1 approved · 1 awaiting review/);
   assert.match(await panel.innerText(),/2 contributions · 2 checked and 1 used by other operators/);
   assert.match(await panel.innerText(),/Joined · 3d ago/);
@@ -44875,18 +44871,20 @@ test("Short channel thread · keep both exits, tools and drafts with "+action,as
   assert.deepEqual(posts,[]);
 });
 
-test("Chats · touch suggestion and quote cancellation leave the draft editable",async t=>{
-  const {p,start,channel,handlers,posts}=await chatDesk(t,320),read=handlers.conversation;
-  handlers.conversation=(...args)=>({...read(...args),follow_up:"What changed?"});
+test("Chats · touch draft and quote cancellation leave the draft editable",async t=>{
+  const {p,start,channel,posts}=await chatDesk(t,320);
   await p.setViewportSize({width:320,height:180});await start();await p.locator(channel).press("Enter");
-  await p.waitForSelector("#follow-up");
-  const question=await composerTarget(p,"#follow-up");
-  await p.touchscreen.tap(question.x,question.y);assert.equal(await p.inputValue("#draft"),"What changed?");
+  await p.waitForSelector('#messages [data-message="44"]');
+  const draft=await composerTarget(p,"#draft");
+  await p.touchscreen.tap(draft.x,draft.y);await p.keyboard.type("What changed?");
+  assert.equal(await p.inputValue("#draft:focus"),"What changed?");
   await chooseMessageAction(p,44,"Quote in chat");
   await composerTarget(p,"#quote button");await p.setViewportSize({width:320,height:640});
   const cancel=await composerTarget(p,"#quote button");
   await p.touchscreen.tap(cancel.x,cancel.y);assert.ok(await p.isHidden("#quote"));
-  assert.equal(await p.inputValue("#draft"),"What changed?");assert.deepEqual(posts,[]);
+  assert.equal(await p.inputValue("#draft:focus"),"What changed?");
+  await p.keyboard.press("ControlOrMeta+A");await p.keyboard.type("What changed since yesterday?");
+  assert.equal(await p.inputValue("#draft"),"What changed since yesterday?");assert.deepEqual(posts,[]);
 });
 
 test("Chats · a new channel's automatic Profile starts in view after editing another draft",async t=>{
@@ -45378,7 +45376,7 @@ test("Profile assignment · long labels, task target and private drafts across m
     await p.click("#profile-toggle");await action.waitFor();
     assert.equal(await action.getAttribute("aria-describedby"),"profile-assignment");
     assert.equal(await action.innerText(),task.active?"View assigned task":"View last task");
-    assert.ok((await summary.textContent()).endsWith("\n"+task.title));
+    assert.ok((await summary.textContent()).endsWith(" "+task.title));
     await p.focus("#side-close");
     for(let i=0;i<12&&!await p.locator("#profile-work:focus").count();i++)await nextAction(p);
     assert.ok(await action.evaluate(el=>{
@@ -61316,76 +61314,120 @@ for(const width of [320,1180])test("Workspace goal · exact stored Unicode direc
  assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
 });
 
-for(const width of [320,1180])for(const mode of ["retired","newer focus","unchanged"])test("Independent Chat suggestion passive focus · "+mode+" at "+width,async t=>{
+for(const width of [320,1180])for(const mode of ["incoming","newer focus","unchanged"])test("Chat keyboard · focus through passive refresh · "+mode+" at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width});
  const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
- const offer="Who will run that check?";
- handlers.messages=member=>({member,items,...(items.length===1?{follow_up:offer}:{})});
- await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
- const draft=p.locator("#draft"),question=p.locator("#follow-up");
- await draft.focus();await p.keyboard.press("Shift+Tab");
- assert.ok(await question.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.matches(":focus-visible")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
- if(mode==="newer focus")await draft.focus();
+ handlers.messages=member=>({member,items});
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+ const draft=p.locator("#draft");
+ await draft.focus();await p.keyboard.press("Tab");
+ await chatTargets(p,["#emoji:focus-visible"]);
+ if(mode==="newer focus")await p.keyboard.press("Shift+Tab");
  if(mode!=="unchanged"){
    items.push({id:5,member_id:"eng",body:"Another note arrived.",created_at:now});
    await p.clock.fastForward(4200);
-   await p.waitForSelector("#messages [data-message='5']");await question.waitFor({state:"hidden"});
+   await p.waitForSelector("#messages [data-message='5']");
  }else{
    const prior=await p.textContent("#sync");
    await p.clock.fastForward(5200);await p.waitForFunction(before=>document.getElementById("sync").textContent!==before,prior);
-   assert.ok(await question.isVisible());
  }
  const after=await p.evaluate(()=>({focus:document.activeElement.id||document.activeElement.tagName,raw:document.getElementById("draft").value}));
  assert.equal(after.raw,"");assert.deepEqual(posts,[]);
- assert.equal(after.focus,mode==="unchanged"?"follow-up":"draft",JSON.stringify(after));
+ assert.equal(after.focus,mode==="newer focus"?"draft":"emoji",JSON.stringify(after));
 });
 
-for(const width of [320,1180])test("Chat suggestion retired after member leaves at "+width,async t=>{
+for(const width of [320,1180])test("Chat keyboard · the draft stays readable after a member leaves at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width}),roster=handlers.snapshot().members;
  const items=[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}];
- handlers.messages=member=>({member,items,follow_up:"Who will run that check?"});
- await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
- const draft=p.locator("#draft"),question=p.locator("#follow-up");
- await draft.focus();await p.keyboard.press("Shift+Tab");assert.ok(await question.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ handlers.messages=member=>({member,items});
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+ const draft=p.locator("#draft"),text="Who will run that check?";
+ await draft.fill(text);await p.keyboard.press("Tab");await p.waitForSelector("#emoji:focus");
+ await p.keyboard.press("Shift+Tab");await p.waitForSelector("#draft:focus");
  roster.splice(roster.findIndex(m=>m.id==="eng"),1);
  await p.clock.fastForward(5200);await p.waitForSelector("#former-note");
  assert.ok(await draft.evaluate(el=>el.readOnly));
- await p.clock.fastForward(5200);await question.waitFor({state:"hidden"});
- assert.equal(await draft.inputValue(),"");assert.deepEqual(posts,[]);
- assert.equal(await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName),"messages");
+ await p.clock.fastForward(5200);assert.ok(await p.isDisabled("#post"));
+ assert.equal(await p.inputValue("#draft:focus"),text);
+ await p.keyboard.press("Enter");
+ assert.equal(await draft.inputValue(),text);assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])test("Chat suggestion retired during deliberate reader scroll at "+width,async t=>{
+for(const width of [320,1180])for(const dm of [true,false])
+test("Chat keyboard · "+(dm?"Emoji disappears after a member leaves":"Send becomes unavailable on a membership change")+" at "+width,async t=>{
+ const {p,posts,handlers,open,enter,state}=dm?await portal(t,{width}):await channelFixture(t,width);
+ if(dm){
+   handlers.messages=member=>({member,items:[{id:4,member_id:"eng",body:"One release check remains.",created_at:now}]});
+   await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="4"]');
+ }else await enter();
+ const text="Who will run that check?";
+ await p.fill("#draft",text);await p.keyboard.press("Tab");
+ if(!dm)await p.keyboard.press("Tab");
+ await p.waitForSelector(dm?"#emoji:focus":"#post:focus");
+ if(dm){
+   const roster=handlers.snapshot().members;
+   roster.splice(roster.findIndex(m=>m.id==="eng"),1);
+ }else{state.group.members=["eng"];state.group.revision++;}
+ await p.clock.fastForward(5200);await p.waitForSelector(dm?"#former-note":"#audience");
+ if(dm)assert.ok(await p.isHidden("#emoji"));
+ assert.ok(await p.isDisabled("#post"));
+ assert.equal(await p.inputValue("#draft"),text);assert.deepEqual(posts,[]);
+ const focus=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+ assert.ok((dm?["messages","draft"]:["messages","draft","audience"]).includes(focus),focus);
+ assert.ok(await p.isVisible("#"+focus+":focus"));
+});
+
+test("Chat keyboard · focus through passive refresh · Review members waits for the roster",async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,1180);
+ const text="Who will run that check?";
+ await enter();await p.fill("#draft",text);
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.ok(await p.isVisible("#draft:focus"));
+ for(let i=0;i<8&&!await p.isVisible("#audience:focus");i++)await p.keyboard.press("Shift+Tab");
+ assert.ok(await p.isVisible("#audience:focus"));
+ state.group.members.push("new-member");state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#description:has-text('Refreshing channel members')");
+ assert.ok(await p.isHidden("#audience"));assert.ok(await p.isVisible("#messages:focus"));
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),text);
+ await p.focus("#draft");
+ handlers.snapshot().members.push({id:"new-member",name:"Mina",role:"Tester",sector:"engineering",manager_id:"eng"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.equal(await p.inputValue("#draft:focus"),text);assert.ok(await p.isDisabled("#post"));
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chat reader · a new message preserves a deliberate scroll at "+width,async t=>{
  const {p,open,handlers,posts}=await portal(t,{width,wheel:true});
  const items=Array.from({length:28},(_,i)=>({id:i+1,member_id:"eng",body:"Fictional earlier note "+(i+1)+" "+("Read this earlier message. ".repeat(3)),created_at:now-50+i}));
- handlers.messages=member=>({member,items,...(items.length===28?{follow_up:"Who will run that check?"}:{})});
- await p.setViewportSize({width,height:420});await open();await p.click("#branches button");await p.waitForSelector("#follow-up");
- const draft=p.locator("#draft"),question=p.locator("#follow-up"),log=p.locator("#messages");
- await draft.focus();await p.keyboard.press("Shift+Tab");
- assert.ok(await question.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ handlers.messages=member=>({member,items});
+ await p.setViewportSize({width,height:420});await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="28"]');
+ const draft=p.locator("#draft"),log=p.locator("#messages");
+ await p.locator("#emoji").focus();await p.keyboard.press("Shift+Tab");
+ assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
  const initial=await log.evaluate(el=>el.scrollTop),bounds=await log.boundingBox();assert.ok(initial>300);
  // Capture the complete trusted native gesture in this exact port. Two
  // animation frames can precede WebKit's final wheel scroll delta.
  await log.evaluate(el=>{
-   window.suggestionWheel=[];window.suggestionScroll=[];window.suggestionEnds=[];
-   const sample=e=>({trusted:e.isTrusted,top:el.scrollTop,wheels:suggestionWheel.length,at:e.timeStamp});
-   el.addEventListener("wheel",e=>{if(e.isTrusted)suggestionWheel.push({...sample(e),delta:e.deltaY});},{capture:true,passive:true});
-   el.addEventListener("scroll",e=>suggestionScroll.push(sample(e)),{passive:true});
-   el.addEventListener("scrollend",e=>suggestionEnds.push(sample(e)),{passive:true});
+   window.chatReaderWheel=[];window.chatReaderScroll=[];window.chatReaderEnds=[];
+   const sample=e=>({trusted:e.isTrusted,top:el.scrollTop,wheels:chatReaderWheel.length,at:e.timeStamp});
+   el.addEventListener("wheel",e=>{if(e.isTrusted)chatReaderWheel.push({...sample(e),delta:e.deltaY});},{capture:true,passive:true});
+   el.addEventListener("scroll",e=>chatReaderScroll.push(sample(e)),{passive:true});
+   el.addEventListener("scrollend",e=>chatReaderEnds.push(sample(e)),{passive:true});
  });
  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(0,-300);
  await p.waitForFunction(expected=>{
-   const port=document.getElementById("messages"),end=suggestionEnds.at(-1),scroll=suggestionScroll.at(-1);
-   return suggestionWheel.length===1&&suggestionWheel[0].delta===-300&&end?.trusted&&end.wheels===1&&
+   const port=document.getElementById("messages"),end=chatReaderEnds.at(-1),scroll=chatReaderScroll.at(-1);
+   return chatReaderWheel.length===1&&chatReaderWheel[0].delta===-300&&end?.trusted&&end.wheels===1&&
      port.scrollTop===expected&&end.top===expected&&scroll?.trusted&&scroll.top===expected&&scroll.at<=end.at;
  },initial-300);
- assert.ok(await question.evaluate(el=>el===document.activeElement));
+ assert.ok(await draft.evaluate(el=>el===document.activeElement));
  const before=await log.evaluate(el=>({top:el.scrollTop,outer:document.getElementById("chat").scrollTop}));
  assert.equal(before.top,initial-300);
- console.log("CHAT_SUGGESTION_WHEEL_SETTLED",JSON.stringify({width,initial,before,trace:await p.evaluate(()=>({wheel:suggestionWheel,scroll:suggestionScroll,end:suggestionEnds}))}));
+ console.log("CHAT_READER_WHEEL_SETTLED",JSON.stringify({width,initial,before,trace:await p.evaluate(()=>({wheel:chatReaderWheel,scroll:chatReaderScroll,end:chatReaderEnds}))}));
  items.push({id:29,member_id:"eng",body:"Another unrelated note.",created_at:now});
- await p.clock.fastForward(5200);await p.waitForSelector("#messages [data-message='29']");await question.waitFor({state:"hidden"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#messages [data-message='29']");
  const after=await log.evaluate(el=>({focus:document.activeElement.id||document.activeElement.tagName,top:el.scrollTop,outer:document.getElementById("chat").scrollTop}));
- console.log("CHAT_SUGGESTION_AFTER",JSON.stringify({width,before,after,trace:await p.evaluate(()=>({wheel:suggestionWheel,scroll:suggestionScroll,end:suggestionEnds}))}));
+ console.log("CHAT_READER_AFTER",JSON.stringify({width,before,after,trace:await p.evaluate(()=>({wheel:chatReaderWheel,scroll:chatReaderScroll,end:chatReaderEnds}))}));
  assert.equal(after.top,before.top,JSON.stringify({before,after}));
  assert.ok(Math.abs(after.outer-before.outer)<=1,JSON.stringify({before,after}));
  assert.equal(await draft.inputValue(),"");assert.deepEqual(posts,[]);
@@ -73242,7 +73284,7 @@ for(const backward of [false,true])test("Profile passive clock boundary preserve
   const before=await select(false);
   assert.ok(before.text&&before.intersects&&before.stableConnected,JSON.stringify(before));
   assert.equal(before.ageContribution,"");
-  if(surface==="assignment")assert.equal(before.text,person.assignment.title);
+  if(surface==="assignment")assert.equal(before.text,person.assignment.key+" "+person.assignment.title);
   await refresh(5);await caption.filter({hasText:"1m ago"}).waitFor();
   const after=await state();console.log("PROFILE_CLOCK_BOUNDARY",JSON.stringify({surface,backward,before,after}));
   assert.deepEqual(after,{text:before.text,range:1,collapsed:false,stable:true,sameStableEndpoint:true,focus:exit});
@@ -74517,3 +74559,153 @@ test("Shared Links focus preserves adjacent URL and byline ink "+[width,height,s
  assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(categories.slice(0,2),["media","links"]);assert.ok(categories.slice(2).every(c=>c==="links"));assert.equal(reads.filter(op=>op==="media").length,0);assert.deepEqual(posts,[]);
 });
 
+
+// Read-only local standing projection: long title/key remains readable even
+// when the focused review button is taller than its short reader aperture.
+for(const [width,height,scale] of [[240,320,1],[320,360,1],[390,400,1],[240,320,3],[320,360,2],[390,400,3],[1180,800,1]])
+test("Profile standing review caption native reader "+[width,height,scale].join(" "),async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});user.standing=true;handlers.snapshot().members.find(m=>m.id==="eng").independent=true;
+ const title=scale===1?"Check the wallet upgrade":"Historical reading material: units m² and observations — revised notes",latest={title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"};
+ const accepted={member:"eng",as_of:now,joined_at:now-3*86400,work:{approved:1,changes:0,awaiting:1,contributions:2,checked:2,used:1,contested:0,adopters:1,latest}};
+ handlers["member-standing"]=member=>{assert.equal(member,"eng");return accepted;};
+ await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce",forcedColors:scale===1?"none":"active",colorScheme:"dark"});await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");const panel=p.locator("#profile-standing"),profile=p.locator("#person-more"),review=panel.locator("button[data-key]");await review.waitFor();assert.equal(await review.getAttribute("data-key"),latest.key);
+ assert.equal(await review.locator("bdi").first().textContent(),title);assert.equal(await review.locator("bdi").nth(1).textContent(),latest.key);assert.match(await review.textContent(),/Approved by Aster/);
+ if(scale!==1){await p.evaluate(()=>document.documentElement.dir="rtl");await p.locator("#detail").evaluate((root,scale)=>{const els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),orig=els.map(e=>parseFloat(getComputedStyle(e).fontSize)),sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));const path=e=>{if(e===root)return "#detail";const x=[];for(let n=e;n!==root;n=n.parentElement)x.unshift(":nth-child("+(Array.from(n.parentElement.children).indexOf(n)+1)+")");return "#detail > "+x.join(" > ");};for(const [i,e] of els.entries())sheet.insertRule(path(e)+"{font-size:"+orig[i]*scale+"px!important;line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}",sheet.cssRules.length);},scale);}
+ await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await review.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.waitForTimeout(180);
+ const sample=()=>review.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pl=elementPlacement(e),r=e.getBoundingClientRect(),c=pl?.clip||elementPlacement(e.closest("#person-more"))?.clip||{left:0,right:0,top:0,bottom:0},s=getComputedStyle(e),q=new Range(),w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];for(let n=w.nextNode();n;n=w.nextNode())for(const m of n.data.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect(),hit=document.elementFromPoint(g.x+g.width/2,g.y+g.height/2);glyphs.push({char:m[0],font:getComputedStyle(n.parentElement).fontSize,rect:g.toJSON(),hit:g.width>0&&g.height>0&&g.left>=c.left-.5&&g.right<=c.right+.5&&g.top>=c.top-.5&&g.bottom<=c.bottom+.5&&e.contains(hit)});}const root=e.closest("#person-more"),dialog=e.closest("#detail");return {caption:e.textContent,key:e.dataset.key,rect:r.toJSON(),clip:c,focus:e===document.activeElement&&e.matches(":focus-visible"),outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset],horizontal:[document.documentElement.scrollWidth-innerWidth,dialog.scrollWidth-dialog.clientWidth,root.scrollWidth-root.clientWidth,e.scrollWidth-e.clientWidth],port:{scroll:root.scrollTop,max:root.scrollHeight-root.clientHeight,client:root.clientHeight},outer:{scroll:dialog.scrollTop,max:dialog.scrollHeight-dialog.clientHeight,client:dialog.clientHeight},glyphs};});
+ const first=await sample(),seen=new Set();let last=first;function record(a){assert.ok(a.focus&&a.key===latest.key);a.glyphs.forEach((g,i)=>{assert.equal(g.font,first.glyphs[i].font);if(g.hit)seen.add(i)});}record(first);
+ await p.keyboard.press("Home");await p.waitForTimeout(180);last=await sample();record(last);for(let i=0;i<(scale===3?20:90)&&seen.size<last.glyphs.length;i++){await p.keyboard.press("ArrowDown");await p.waitForTimeout(100);last=await sample();record(last);}
+ const keyboardCoverage=seen.size,alignment=[];
+ for(let i=0;i<last.glyphs.length;i++){if(seen.has(i))continue;const target=await profile.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(e),r=e.getBoundingClientRect(),c=p?.clip||{left:0,right:innerWidth,top:0,bottom:innerHeight},l=Math.max(r.left,c.left),rr=Math.min(r.right,c.right),t=Math.max(r.top,c.top),b=Math.min(r.bottom,c.bottom),x=(l+rr)/2,y=(t+b)/2;return {l,rr,t,b,x,y,hit:e.contains(document.elementFromPoint(x,y)),scroll:e.scrollTop};});if(!target.hit||target.b<=target.t)break;
+ const g=last.glyphs[i].rect,delta=Math.round(g.y+g.height/2-target.y);await p.mouse.move(target.x,target.y);await p.mouse.wheel(0,delta);await p.waitForTimeout(160);last=await sample();record(last);alignment.push({i,delta,from:target.scroll,to:last.port.scroll,hit:seen.has(i)});}
+ console.log("PROFILE_STANDING_READER",JSON.stringify({width,height,scale,keyboardCoverage,coverage:seen.size,total:last.glyphs.length,aperture:last.port.client,horizontal:last.horizontal,outline:last.outline,alignment}));
+ assert.ok(last.horizontal.every(v=>v<=1)&&seen.size===last.glyphs.length,JSON.stringify({width,height,scale,horizontal:last.horizontal,coverage:seen.size,total:last.glyphs.length}));assert.ok(last.outline[0]!=="none");assert.deepEqual(posts,[]);assert.ok(!reads.includes("media")&&!reads.includes("worklog"));
+});
+
+for(const width of [320,1180])for(const mode of ["joined zero","joined positive","same assignment","different assignment"])
+test("Profile standing accepted passive caption "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});user.standing=true;const person=handlers.snapshot().members.find(m=>m.id==="eng");person.independent=true;
+ const nowTitle="Check the wallet upgrade",otherTitle="Fictional retained assignment",latest={title:nowTitle,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"},zero={approved:0,changes:0,awaiting:0,latest:null,contributions:0,checked:0,used:0,contested:0,adopters:0};
+ const hasReview=mode.endsWith("assignment");if(hasReview)person.assignment={key:mode==="same assignment"?"peer:31":"peer:32",title:mode==="same assignment"?nowTitle:otherTitle,at:now-120,active:true};
+ const accepted={member:"eng",as_of:now,joined_at:now-3600,reputation:0,work:hasReview?{...zero,approved:1,latest}:{...zero,awaiting:mode==="joined positive"?1:0}};
+ handlers["member-standing"]=member=>{assert.equal(member,"eng");return accepted;};
+ await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");const panel=p.locator("#profile-standing"),review=panel.locator("button[data-key]");await panel.getByText("Joined · ",{exact:false}).waitFor();
+ const caption=await panel.innerText();assert.match(caption,/Joined · 1h ago/);
+ if(hasReview){await review.waitFor();assert.deepEqual(await review.locator("bdi").allTextContents(),[latest.title,latest.key]);assert.equal(await review.getAttribute("data-key"),latest.key);assert.match(caption,/1 approved/);assert.doesNotMatch(caption,/No current reviews/);assert.match(await p.locator("#profile-assignment").innerText(),mode==="same assignment"?/Check the wallet upgrade/:/Fictional retained assignment/);await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await review.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));}else{assert.equal(await review.count(),0);if(mode==="joined zero")assert.match(caption,/No current reviews or verified reuse\./);else{assert.match(caption,/1 awaiting review/);assert.doesNotMatch(caption,/No current reviews/);}}
+ console.log("PROFILE_STANDING_CAPTION",JSON.stringify({width,mode,caption,assignment:await p.locator("#profile-assignment").innerText(),focused:hasReview?await review.evaluate(e=>e===document.activeElement):null}));assert.deepEqual(posts,[]);assert.ok(!reads.includes("media")&&!reads.includes("worklog"));
+});
+
+for(const width of [390,1180])for(const mode of ["same title different keys","same key","different titles","authored suffix spoof"])test("Member standing · current assignment and visible review identity "+mode+" at "+width,async t=>{
+  const {p,user,handlers,start,posts}=await chatDesk(t,width);
+  user.standing=true;
+  const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title=mode==="authored suffix spoof"?"Fictional review caption · peer:31":"Fictional review caption";
+  actor.independent=true;
+  actor.assignment={key:mode==="same key"?"peer:31":"peer:32",title,at:now-55,active:true};
+  const reviewedTitle=mode==="different titles"?"Fictional other review":mode==="authored suffix spoof"?"Fictional review caption":title;
+  const pending=Promise.withResolvers(),requested=Promise.withResolvers();
+  handlers["member-standing"]=member=>{
+    assert.equal(member,"eng");requested.resolve();
+    return pending.promise;
+  };
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");await p.waitForSelector("#messages article");
+  await p.click("#profile-toggle");await requested.promise;
+  const assignment=p.locator("#profile-assignment"),standing=p.locator("#profile-standing");
+  await p.waitForFunction(title=>document.getElementById("profile-assignment").lastChild?.data===title,title);
+  const textIdentity=await assignment.evaluateHandle(el=>el.lastChild);
+  await assignment.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const point=await assignment.evaluate(e=>{const q=new Range(),n=e.lastChild;q.setStart(n,0);q.setEnd(n,9);const r=q.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});assert.ok(point.hit);await p.mouse.dblclick(point.x,point.y);assert.equal(await p.evaluate(()=>getSelection().toString()),"Fictional");
+  const selection=await assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.lastChild&&s.focusNode===e.lastChild};});assert.ok(selection.same);
+
+  pending.resolve({member:"eng",as_of:now,joined_at:now-3*86400,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,
+    latest:{title:reviewedTitle,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}});
+  const review=standing.locator(":scope > button[data-key='peer:31']");await review.waitFor();
+  assert.deepEqual(await review.locator(":scope > bdi").allTextContents(),[reviewedTitle,"peer:31"]);
+  const markers=assignment.locator(":scope > [data-assignment-marker] > bdi");
+  assert.deepEqual(await markers.allTextContents(),[actor.assignment.key]);
+  assert.equal(await assignment.evaluate(e=>e.childNodes[1].matches("[data-assignment-marker]")&&e.childNodes[1].nextSibling.data===" "),true);
+  assert.equal(await textIdentity.evaluate((n)=>n===document.querySelector("#profile-assignment").lastChild&&n.isConnected),true);
+  assert.deepEqual(await assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.lastChild&&s.focusNode===e.lastChild};}),selection);
+  assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [390,1180])test("Member standing · visible identity review-before-assignment and retirement at "+width,async t=>{
+ const {p,user,handlers,start,posts,reads}=await chatDesk(t,width);user.standing=true;
+ const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title="Fictional review caption",assignmentData={key:"peer:31",title,at:now-55,active:true};actor.independent=true;actor.assignment=assignmentData;
+ const accepted={member:"eng",as_of:now,joined_at:now-3*86400,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,latest:{title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}};let refuse=false,hold=null,n=0;
+ handlers["member-standing"]=member=>{assert.equal(member,"eng");n++;return hold?hold.promise:refuse?{status:503,error:"Fictional review read unavailable"}:accepted;};t.after(()=>hold?.resolve(accepted));
+ await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");
+ const assignment=p.locator("#profile-assignment"),standing=p.locator("#profile-standing"),review=standing.locator(":scope > button[data-key='peer:31']"),marker=assignment.locator(":scope > [data-assignment-marker] > bdi");
+ await review.waitFor();assert.deepEqual(await marker.allTextContents(),["peer:31"]);const old=await assignment.evaluateHandle(e=>e.lastChild);await assignment.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ async function select(){const point=await assignment.evaluate(e=>{const q=new Range(),n=e.lastChild;q.setStart(n,0);q.setEnd(n,9);const r=q.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});assert.ok(point.hit);await p.mouse.dblclick(point.x,point.y);assert.equal(await p.evaluate(()=>getSelection().toString()),"Fictional");return await selection();}
+ const selection=()=>assignment.evaluate(e=>{const s=getSelection();return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,same:s.anchorNode===e.lastChild&&s.focusNode===e.lastChild};});const chosen=await select();assert.ok(chosen.same);
+ async function pulse(){await p.clock.fastForward(5200);await p.waitForTimeout(120);}
+ actor.assignment={...assignmentData,key:"peer:32"};await pulse();await p.waitForFunction(()=>document.querySelector("#profile-assignment [data-assignment-marker] bdi")?.textContent==="peer:32");assert.deepEqual(await marker.allTextContents(),["peer:32"]);assert.equal(await old.evaluate(n=>n===document.querySelector("#profile-assignment").lastChild),true);assert.deepEqual(await selection(),chosen);assert.equal(await review.getAttribute("data-key"),"peer:31");
+ actor.assignment={...actor.assignment,title:"Fictional different assignment"};await pulse();await p.waitForFunction(()=>document.getElementById("profile-assignment").lastChild?.data==="Fictional different assignment");assert.deepEqual(await marker.allTextContents(),["peer:32"]);assert.equal(await p.evaluate(()=>getSelection().toString()),"");
+ actor.assignment={...actor.assignment,title};await pulse();await p.waitForFunction(title=>document.getElementById("profile-assignment").lastChild?.data===title,title);await assignment.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));const newer=await select();assert.ok(newer.same);
+ const close=p.locator("#side-close");await close.focus();const currentFocus=await close.elementHandle();refuse=true;await p.clock.fastForward(18000);await standing.getByRole("button",{name:"Retry reviews",exact:true}).waitFor();assert.deepEqual(await marker.allTextContents(),["peer:32"]);assert.ok(await currentFocus.evaluate(e=>e===document.activeElement));assert.equal(await assignment.evaluate(e=>e.lastChild.data),title);
+ // Local close/reopen of read-only Profile: a new outstanding read shows
+ // checking, never a marker derived from retired prior accepted content.
+ await close.press("Enter");hold=Promise.withResolvers();refuse=false;await p.locator("#profile-toggle").press("Enter");await standing.getByText("Checking…",{exact:true}).waitFor();assert.deepEqual(await marker.allTextContents(),["peer:32"]);hold.resolve(accepted);hold=null;await review.waitFor();assert.deepEqual(await review.locator(":scope > bdi").allTextContents(),[title,"peer:31"]);assert.deepEqual(await marker.allTextContents(),["peer:32"]);
+ actor.assignment=null;await pulse();await p.waitForFunction(()=>document.getElementById("profile-assignment").textContent==="");assert.equal(await marker.count(),0);assert.equal(await review.getAttribute("data-key"),"peer:31");assert.equal(await p.getAttribute("#profile-work","aria-describedby"),"profile-assignment");assert.deepEqual(posts,[]);assert.ok(!reads.includes("worklog")&&!reads.includes("media"));console.log("PR1952_REVIEW_FIRST",JSON.stringify({width,reads:n,chosen,newer,finalAssignment:await assignment.textContent(),finalReview:await review.textContent()}));
+});
+
+for(const [width,height,scale] of [[240,320,3],[320,360,2],[390,400,3]])
+test("Member standing · collision marker compact native reader "+[width,height,scale].join(" "),async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});user.standing=true;
+ const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title="Fictional review caption";actor.independent=true;actor.assignment={key:"peer:32",title,at:now-55,active:true};
+ const accepted={member:"eng",as_of:now,joined_at:now-3600,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,latest:{title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}};handlers["member-standing"]=member=>{assert.equal(member,"eng");return accepted;};
+ await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce",forcedColors:"active",colorScheme:"dark"});await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");
+ const profile=p.locator("#person-more"),assignment=p.locator("#profile-assignment"),review=p.locator("#profile-standing > button[data-key='peer:31']"),marker=assignment.locator(":scope > [data-assignment-marker] > bdi");await review.waitFor();assert.deepEqual(await marker.allTextContents(),["peer:32"]);assert.deepEqual(await review.locator("bdi").allTextContents(),[title,"peer:31"]);
+ await p.evaluate(()=>document.documentElement.dir="rtl");await p.locator("#detail").evaluate((root,scale)=>{const els=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),orig=els.map(e=>parseFloat(getComputedStyle(e).fontSize)),sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));const path=e=>{if(e===root)return "#detail";const x=[];for(let n=e;n!==root;n=n.parentElement)x.unshift(":nth-child("+(Array.from(n.parentElement.children).indexOf(n)+1)+")");return "#detail > "+x.join(" > ");};for(const [i,e] of els.entries())sheet.insertRule(path(e)+"{font-size:"+orig[i]*scale+"px!important;line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}",sheet.cssRules.length);},scale);
+ await review.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");assert.ok(await review.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.waitForTimeout(180);
+ const sample=()=>profile.evaluate(async root=>{const {elementPlacement}=await import("/ui.js"),e=root.querySelector("#profile-standing > button[data-key]"),assignment=root.querySelector("#profile-assignment"),nodes=[assignment.lastChild,assignment.querySelector("[data-assignment-marker] bdi").firstChild,...[...e.querySelectorAll(":scope > bdi")].map(b=>b.firstChild)],p=elementPlacement(root),rr=root.getBoundingClientRect(),a=p?.clip||{left:0,right:innerWidth,top:0,bottom:innerHeight},clip={left:Math.max(a.left,rr.left),right:Math.min(a.right,rr.right),top:Math.max(a.top,rr.top),bottom:Math.min(a.bottom,rr.bottom)},q=new Range();const labels=nodes.map(n=>{const l=n.parentElement,glyphs=[];for(const m of n.data.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect();glyphs.push({char:m[0],font:getComputedStyle(l).fontSize,rect:g.toJSON(),hit:g.width>0&&g.height>0&&g.left>=clip.left-.5&&g.right<=clip.right+.5&&g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&l.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}return {text:n.data,glyphs};});return {focus:e===document.activeElement&&e.matches(":focus-visible"),key:e.dataset.key,outline:getComputedStyle(e).outlineStyle,port:{scroll:root.scrollTop,max:root.scrollHeight-root.clientHeight,aperture:root.clientHeight},clip,horizontal:[document.documentElement.scrollWidth-innerWidth,root.scrollWidth-root.clientWidth,assignment.scrollWidth-assignment.clientWidth,e.scrollWidth-e.clientWidth],labels};});
+ const first=await sample(),seen=first.labels.map(()=>new Set());let last=first;function record(a){assert.ok(a.focus&&a.key==="peer:31"&&a.horizontal.every(x=>x<=1));assert.deepEqual(a.labels.map(l=>l.text),[title,"peer:32",title,"peer:31"]);a.labels.forEach((l,j)=>l.glyphs.forEach((g,i)=>{assert.equal(g.font,first.labels[j].glyphs[i].font);if(g.hit)seen[j].add(i)}));}record(first);
+ await p.keyboard.press("Home");await p.waitForTimeout(180);last=await sample();record(last);for(let i=0;i<20&&seen.some((x,j)=>x.size<last.labels[j].glyphs.length);i++){await p.keyboard.press("ArrowDown");await p.waitForTimeout(90);last=await sample();record(last);}
+ const keyboard=seen.map(x=>x.size),alignment=[];
+ for(let j=0;j<last.labels.length;j++)for(let i=0;i<last.labels[j].glyphs.length;i++){if(seen[j].has(i))continue;const c=last.clip,x=(c.left+c.right)/2,y=(c.top+c.bottom)/2,g=last.labels[j].glyphs[i].rect,delta=Math.round(g.y+g.height/2-y);assert.ok(c.bottom>c.top&&c.right>c.left);await p.mouse.move(x,y);await p.mouse.wheel(0,delta);await p.waitForTimeout(160);last=await sample();record(last);alignment.push({j,i,delta,hit:seen[j].has(i)});}
+ console.log("PR1952_COMPACT",JSON.stringify({width,height,scale,keyboard,coverage:seen.map(x=>x.size),expected:last.labels.map(l=>l.glyphs.length),aperture:last.port.aperture,horizontal:last.horizontal,outline:last.outline,alignment}));assert.ok(last.outline!=="none"&&seen.every((x,j)=>x.size===last.labels[j].glyphs.length));assert.deepEqual(posts,[]);assert.ok(!reads.includes("worklog")&&!reads.includes("media"));
+});
+
+
+// Ordinary local assignment metadata only. The unchanged authored title is
+// selected from the terminal boundary of the old key; no actual operation.
+for(const width of [390,1180])for(const backward of [false,true])
+test("Member standing · exact assignment key terminal selection "+width+" "+(backward?"backward":"forward"),async t=>{
+ const {p,user,handlers,start,posts,reads}=await chatDesk(t,width);user.standing=true;
+ const actor=handlers.snapshot().members.find(m=>m.id==="eng"),title="Fictional same rendered assignment · peer:31";
+ actor.independent=true;actor.assignment={key:"peer:32",title,at:now-55,active:true};
+ const accepted={member:"eng",as_of:now,joined_at:now-3600,work:{approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0,latest:{title,key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"}}};
+ handlers["member-standing"]=()=>accepted;
+ await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");await p.locator("#profile-toggle").press("Enter");
+ const assignment=p.locator("#profile-assignment"),marker=assignment.locator("[data-assignment-marker] bdi");
+ await p.waitForFunction(()=>document.querySelector("#profile-assignment [data-assignment-marker] bdi")?.textContent==="peer:32");
+ await p.locator("#profile-standing > button[data-key='peer:31']").waitFor();
+ const before=await assignment.evaluate((el,backward)=>{
+   const key=el.querySelector("[data-assignment-marker] bdi").firstChild,title=el.lastChild,s=getSelection();
+   if(backward)s.setBaseAndExtent(title,title.length,key,key.length);else s.setBaseAndExtent(key,key.length,title,title.length);
+   const selected=s.toString();
+   window.assignmentTerminal={key,title,selected,backward};
+   return {selected,key:key.data,title:title.data};
+ },backward);
+ assert.ok(before.selected.includes(title));assert.ok(!before.selected.includes("peer:32"));
+ actor.assignment={...actor.assignment,key:"peer:33"};
+ await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#profile-assignment [data-assignment-marker] bdi")?.textContent==="peer:33");
+ const after=await assignment.evaluate(el=>{
+   const state=window.assignmentTerminal,key=el.querySelector("[data-assignment-marker] bdi").firstChild,s=getSelection();return {
+      sameKey:state.key===key,sameTitle:state.title===el.lastChild,selected:s.toString(),
+      titleEndpoint:state.backward?s.anchorNode===state.title&&s.anchorOffset===state.title.length:s.focusNode===state.title&&s.focusOffset===state.title.length,
+      backward:s.anchorNode===s.getRangeAt(0).endContainer&&s.anchorOffset===s.getRangeAt(0).endOffset
+   };
+ });
+ assert.deepEqual(after,{sameKey:true,sameTitle:true,selected:before.selected,titleEndpoint:true,backward});
+ await assignment.evaluate((el,backward)=>{const key=el.querySelector("[data-assignment-marker] bdi").firstChild,s=getSelection();
+   if(backward)s.setBaseAndExtent(key,key.length,key,0);else s.setBaseAndExtent(key,0,key,key.length);},backward);
+ assert.equal(await p.evaluate(()=>getSelection().toString()),"peer:33");
+ actor.assignment={...actor.assignment,key:"peer:34"};
+ await p.clock.fastForward(5200);await p.waitForFunction(()=>document.querySelector("#profile-assignment [data-assignment-marker] bdi")?.textContent==="peer:34");
+ assert.equal(await p.evaluate(()=>getSelection().toString()),"");
+ assert.equal(await assignment.evaluate(el=>el.querySelector("[data-assignment-marker] bdi").firstChild===window.assignmentTerminal.key&&el.lastChild===window.assignmentTerminal.title),true);
+ assert.equal(await p.locator("#profile-standing > button[data-key='peer:31']").count(),1);
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("worklog")&&!reads.includes("media"));
+});

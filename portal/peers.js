@@ -157,7 +157,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
       return true;
     }
     clearTimeout(timer);
-    if(decision)showProgress(status,"Saving decision…","Still checking the decision…");
+    if(decision)showProgress(status,"Saving decision…","Still checking the decision…",{announce:false});
     else showProgress(status,"Loading receipts…","Still loading receipts…",{announce:false});
     if(owned){status.tabIndex=-1;status.focus({preventScroll:true});owned=document.activeElement===status;}
     body.replaceChildren();confirm.hidden=true;

@@ -3526,6 +3526,34 @@ test("Viewer profile retires a selection spanning a renamed manager and keeps an
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Profile report age follows the accepted snapshot at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{role:"owner",width});
+  const snapshot=handlers.snapshot(),report={id:92,title:"Release review",kind:"progress",created_at:snapshot.now-58};
+  handlers.snapshot=()=>snapshot;
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"Draft ready",created_at:now-20}],reports:[report]});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep my draft");await p.locator("#profile-toggle").press("Enter");
+  const heading=p.locator("#recent h3"),title=p.locator("#recent p");
+  await heading.filter({hasText:"Just now"}).waitFor();await p.locator("#side-close").focus();
+  const advance=async(seconds,field,expected)=>{
+    await field.evaluate(el=>{
+      const text=el.firstChild;getSelection().setBaseAndExtent(text,text.length,text,0);
+    });
+    const start=reads.length;
+    snapshot.now+=seconds;
+    await p.clock.fastForward(5300);await heading.filter({hasText:expected}).waitFor();
+    assert.equal(reads.slice(start).filter(op=>op==="snapshot").length,1);
+  };
+  await advance(5,heading,"1m ago");
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed));
+  await advance(65,title,"2m ago");
+  assert.ok(await title.evaluate(el=>getSelection().anchorNode===el.firstChild&&getSelection().anchorOffset===el.textContent.length));
+  assert.equal(await p.evaluate(()=>getSelection().toString()),report.title);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"side-close");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
+});
+
 test("Profile keeps a selected task title when only its age changes",async t=>{
   const {p,open,handlers,posts}=await portal(t);
   const snapshot=handlers.snapshot(),task={key:"peer:71",title:"Review release notes",active:true,at:now-58};
@@ -27607,11 +27635,13 @@ for(const width of [320,1180])test("Slow operations · a delayed DM receipt belo
   await pauseBeforeOpen(p,3);
   await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
   await p.fill("#draft","Check the build.");await p.press("#draft","Enter");await sent.promise;
+  const statusSamples=[await operationStatusObservation(p,"#receipt","pending")];
   await p.fill("#draft","Do not ship it.");
   await p.clock.fastForward(1900);
   assert.equal(await p.locator("#receipt .still-loading").count(),0);
   await p.clock.fastForward(101);
   await p.waitForSelector("#receipt .still-loading:has-text('Still sending')");
+  statusSamples.push(await operationStatusObservation(p,"#receipt","slow"));
   assert.equal(await p.inputValue("#draft"),"Do not ship it.");
   assert.ok(await p.locator("#post").isDisabled());
   delivery.resolve({event_id:79});await p.waitForSelector("#post:enabled");
@@ -27619,6 +27649,7 @@ for(const width of [320,1180])test("Slow operations · a delayed DM receipt belo
   assert.equal(await p.locator("#receipt .still-loading").count(),0);
   assert.equal(await p.inputValue("#draft"),"Do not ship it.");
   assert.deepEqual(posts.filter(r=>r.op==="message").map(r=>r.body.body),["Check the build."]);
+  statusSamples.push(await operationStatusObservation(p,"#receipt","settled"));console.log("OPERATION_NATIVE_STATUS",JSON.stringify(statusSamples));expectOperationStatus(statusSamples);
 });
 
 test("Slow operations · a thread read and its send have independent feedback",async t=>{
@@ -27633,18 +27664,23 @@ test("Slow operations · a thread read and its send have independent feedback",a
   await pauseBeforeOpen(p,3);
   await enter();await p.fill("#draft","Separate thought");await p.click("#messages .thread-summary");
   await p.waitForSelector(".discussion-status:has-text('Loading thread')");
+  const statusSamples=[await operationStatusObservation(p,".discussion-status","read pending")];
   await p.clock.fastForward(2001);
   await p.waitForSelector(".discussion-status .still-loading:has-text('thread')");
+  statusSamples.push(await operationStatusObservation(p,".discussion-status","read slow"));
   loading.resolve();await p.waitForSelector(".discussion-root");
   assert.equal(await p.locator(".discussion-status .still-loading").count(),0);
   await p.fill("#discussion-draft","Try both clients");await p.click("#discussion-send");
   await p.waitForSelector(".discussion-status:has-text('Sending')");
+  statusSamples.push(await operationStatusObservation(p,".discussion-status","send pending"));
   await p.clock.fastForward(2001);
   await p.waitForSelector(".discussion-status .still-loading:has-text('sending')");
+  statusSamples.push(await operationStatusObservation(p,".discussion-status","send slow"));
   saving.resolve();await p.waitForSelector(".discussion-list [data-message='13']");
   assert.equal(await p.locator(".discussion-status .still-loading").count(),0);
   assert.equal(await p.inputValue("#draft"),"Separate thought");
   assert.deepEqual(posts.filter(r=>r.op==="group-message").map(r=>r.body.reply_to),[4]);
+  statusSamples.push(await operationStatusObservation(p,".discussion-status","settled"));console.log("OPERATION_NATIVE_STATUS",JSON.stringify(statusSamples));expectOperationStatus(statusSamples);
 });
 
 test("Slow operations · closing peer work retires its indicator and result",async t=>{
@@ -32701,6 +32737,7 @@ for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("
  await focusReceipt(action);const before=await receiptFocus(action);assert.ok(before.focus&&before.full&&before.hit&&(width!==320||before.height>=44),JSON.stringify(before));
  const ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({status:503,error:"Synthetic decision receipt unavailable"}));f.decide=body=>{ready.resolve(body);return held.promise;};
  p.once("dialog",d=>d.accept("Review exact receipt."));await p.keyboard.press("Enter");const request=await ready.promise,pending=await receiptFocus(status);
+ const statusSamples=[await operationStatusObservation(p,"#uses-status","pending")];await p.clock.fastForward(2001);await status.locator(".still-loading").waitFor();statusSamples.push(await operationStatusObservation(p,"#uses-status","slow"));
  Object.assign(first,{allowed:false,blocked:true,reason:request.reason});
  held.resolve(mode==="confirmed"?{batch:page.batch,state:"active"}:{status:503,error:"Synthetic decision receipt unavailable"});
  await status.filter({hasText:mode==="confirmed"?"Decision recorded":"check the decision"}).waitFor();await p.waitForSelector("#uses-refresh:enabled");
@@ -32713,6 +32750,7 @@ for(const width of [320,1180])for(const mode of ["confirmed","uncertain"])test("
  if(mode==="confirmed")assert.ok(!await cards.locator("details").first().evaluate(el=>el.open));
  else{await cards.getByText(/Ren · Shared knowledge/).waitFor();await cards.locator("summary").first().click();await cards.getByRole("button",{name:"Restore · Shared knowledge · Ren · Receipt #14",exact:true}).waitFor();}
  assert.equal(posts.length,1);assert.deepEqual(queries,[null,null]);
+ statusSamples.push(await operationStatusObservation(p,"#uses-status","settled"));console.log("OPERATION_NATIVE_STATUS",JSON.stringify(statusSamples));expectOperationStatus(statusSamples);
 });
 
 for(const width of [320,1180])test("Shared resource keyboard · approval expiry retains safe focus at "+width,async t=>{
@@ -73091,3 +73129,27 @@ test("Pass291 Shared trusted category pointer completion "+width+" "+input+" "+(
  assert.deepEqual(await exactPassiveLiveRoots(p,selector),done);
  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
 });
+
+async function operationStatusObservation(p,selector,phase){
+ const rows=p.locator(selector+", "+selector+" [role=status]");
+ const actual=await rows.evaluateAll(els=>els.map(e=>({role:e.getAttribute("role"),explicitLive:e.getAttribute("aria-live"),hidden:!!e.closest("[hidden],dialog:not([open])"),text:e.innerText})));
+ for(let i=0;i<actual.length;i++)actual[i].semantic=await rows.nth(i).ariaSnapshot();
+ if(p.context().browser().browserType().name()==="chromium"){
+   const native=await exactPassiveLiveRoots(p,selector+", "+selector+" [role=status]");
+   for(let i=0;i<actual.length;i++)actual[i].native=native[i]?.native;
+ }
+ return {selector,phase,actual};
+}
+function expectOperationStatus(samples){
+ for(const sample of samples){
+   if(sample.phase==="settled"){
+     assert.equal(sample.actual.length,1,JSON.stringify(sample));
+     continue;
+   }
+   const exposed=sample.actual.filter(r=>!r.hidden);
+   assert.equal(exposed.length,1,JSON.stringify(sample));
+   const [one]=exposed;
+   assert.equal(one.role,"status");assert.ok(!one.explicitLive||one.explicitLive==="polite");assert.match(one.semantic,/status/);
+   if(one.native){assert.equal(one.native.role,"status");assert.equal(one.native.live,"polite");}
+ }
+}

@@ -3098,3 +3098,45 @@ for(const width of [320,1180])test("Find public reference exact collision-only l
  assert.notEqual(a.ax,b.ax);assert.equal(c.marker,null);
  assert.ok(calls.every(c=>["catalog","discover"].includes(c.action)));
 });
+
+for(const width of [320,1180])test("Find local identical public details retain already visible exact reference "+width,async t=>{
+ const {p,panel,directory,find,state,calls,button}=await mount(t,width,760);
+ const sample=state.rows.find(r=>r.kind==="method"),same="Fictional matching reference";
+ const refs=[101,102,103].map((n,i)=>({...sample,id:"method:"+n,reference:"method:"+n,
+   title:i===2?"Fictional distinct reference":same,description:"Same summary",status:"reference",byline:"Sam Ray"}));
+ state.rows.splice(0,state.rows.length,...refs);
+ state.knowledgeDetails=Object.fromEntries(refs.map(r=>[r.id,{body:"Same complete fictional reference body."}]));
+ await directory();await panel.getByLabel("Filter results").selectOption("knowledge");await find("release");
+ const rows=panel.locator(".ap-row");await rows.nth(2).waitFor();
+ const observed=[];
+ for(const [i,ref] of refs.entries()){
+   const row=rows.nth(i);await row.scrollIntoViewIfNeeded();
+   const marker=await row.locator(".ap-find-reference").allTextContents();
+   assert.deepEqual(marker,i<2?["Reference "+ref.id]:[]);
+   await row.press("Enter");
+   await panel.getByRole("heading",{name:ref.title,exact:true}).waitFor();
+   const detail=panel.locator(".ap-content"),prior=detail.locator(".ap-match-reference");
+   const data=await detail.evaluate(el=>{
+     const marker=el.querySelector(".ap-match-reference"),glyphs=[];
+     if(marker){const n=marker.firstChild,r=new Range();
+       for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+         for(const b of r.getClientRects())if(b.width&&b.height)glyphs.push(marker.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));}
+     }
+     return {text:el.innerText,marker:marker?.textContent??null,glyphs:glyphs.length,hit:glyphs.every(Boolean)};
+   });
+   observed.push({...data,ax:await detail.ariaSnapshot()});
+   await button("Back").press("Enter");await rows.nth(i).waitFor();
+   assert.equal(await rows.nth(i).getAttribute("data-return-key"),JSON.stringify([ref.kind,ref.id]));
+   assert.ok(await rows.nth(i).evaluate(el=>el===document.activeElement));
+ }
+ console.log("FIND_DETAIL_REFERENCE",JSON.stringify({width,observed,calls}));
+ const [a,b,c]=observed;
+ // Without a detail marker, the complete painted/accessible text of two
+ // independent records is identical even though the list distinguished them.
+ if(!a.marker&&!b.marker){assert.equal(a.text,b.text);assert.equal(a.ax,b.ax);}
+ assert.deepEqual(observed.map(x=>x.marker),["Reference method:101","Reference method:102",null]);
+ assert.ok([a,b].every(x=>x.glyphs>=17&&x.hit&&x.ax.includes(x.marker)));
+ assert.notEqual(a.text,b.text);assert.notEqual(a.ax,b.ax);assert.equal(c.marker,null);
+ assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),refs.map(r=>r.id));
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});

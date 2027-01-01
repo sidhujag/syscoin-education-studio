@@ -1518,7 +1518,7 @@ class IterativeMemory(TestCase):
         def choose(route,prompt,**kw):
             body=json.loads(prompt)
             n=self.provider.call_count
-            sources={v["source"]:k for k,v in body["methods"].items() if v["name"]=="shorten"}
+            sources=loops.method_inputs(body,"shorten")
             if n<=9:
                 action=sources["input" if n==1 else f"result:{2*n-3}"]
                 call=dict(id="shorten",name="work_tool",arguments=dict(choice=action,text="",next="keep"))

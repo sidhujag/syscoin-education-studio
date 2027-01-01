@@ -1362,6 +1362,15 @@ class Iterative(agent_local.Personal):
             return dict(name=v["tool"]["name"],source=v["source"],purpose=v["purpose"],contract=v["contract"])
         prompt.update(observations=observations,remaining_steps=remaining,
                       methods={k:describe(v) for k,v in choices.methods.items() if not v.get("authoring")})
+        # Describe each tested version once. Order use:N numerically so
+        # input and revision choices keep their descriptions on replay.
+        first={}
+        for key in sorted(prompt["methods"],key=lambda k:(len(k),k)):
+            if key.startswith("use:"):
+                method=prompt["methods"][key]
+                original=first.setdefault(_tool_version(choices.methods[key]["tool"]),key)
+                if original!=key:
+                    prompt["methods"][key]=dict(source=method["source"],same_method_as=original)
         if studio_records:
             # The result projection is local to this private inference and
             # never part of the transferable checkpoint.

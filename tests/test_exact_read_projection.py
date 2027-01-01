@@ -3,7 +3,7 @@ from base64 import b64decode
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_agent_chat, org_arrival_mail as mail
+from studio import agent_chat, org_agent_chat, org_arrival_mail as mail
 from tests import test_agent_channel_media as channel, test_arrival_context as owner
 from tests import test_arrival_media as uploads, test_agent_mail_media as worker
 from tests.borrowed_fixture import setup_fixture
@@ -87,11 +87,41 @@ class ExactReadProjection(TestCase):
             self.assertRaises(ValueError,read,owner.WORK)
 
     def test_group_image_preview_and_recheck_exact_native_roster_work(self):
+        self._group_preview(native=False)
+
+    def test_signed_native_channel_preview_and_card_receipt(self):
+        self._group_preview(native=True)
+
+    def _group_preview(self, *, native):
         c=setup_fixture(self,channel.Channel())
         f=c.f
+        revision=1
+        if native:
+            # Agents create the room and accept membership. The owner shares
+            # a tagged preview through the same group_message path as above.
+            ada=agent_chat.Client(f.ada.agent,f.p.exchange)
+            bob=agent_chat.Client(f.bob.agent,f.p.exchange)
+            c.room=ada.create("Build previews",operation="preview-room")["group_id"]
+            contact,=ada.contacts(ids=[f.b])["items"]
+            invite=ada.invite(ada.get(c.room),contact,operation="preview-invite")
+            pending=next(i for i in bob.invitations()["items"] if i["id"]==invite["invitation"])
+            revision=bob.accept(pending,operation="preview-accept")["revision"]
         with f.p.db() as db:
-            self.assertFalse(org_agent_chat.native(db,c.room))
-        source=c.source()
+            self.assertEqual(bool(org_agent_chat.native(db,c.room)),native)
+        source=c.source(revision=revision)
+        def offer(key):
+            # The real exact reopen offers a card only in an agent channel.
+            # Neither source-only preview operation below needs a card.
+            with original_scope():
+                prior=f.call(f.bob,"poll",key)
+            current,work=measured(lambda:f.call(f.bob,"poll",key))
+            self.assertEqual(current,prior)
+            self.assertEqual(work[4],int(native))
+            item,=current["messages"]
+            self.assertEqual(item["group_id"],c.room)
+            self.assertEqual(bool(item.get("reply_card")),native)
+            return item.get("reply_card")
+        first=offer(source)
         def preview():
             return f.call(f.bob,"poll",dict(source,preview=0))
         def check():
@@ -117,3 +147,15 @@ class ExactReadProjection(TestCase):
         with full_question():
             self.assertEqual(f.call(f.bob,"poll",dict(fresh,preview=0)),expected)
             self.assertEqual(f.call(f.bob,"poll",dict(fresh,preview_check=True)),fresh)
+        self.assertEqual(b64decode(expected["preview"],validate=True),worker._VIDEO)
+        current=offer(fresh)
+        if native:
+            self.assertNotEqual(first,current)
+            card=dict(title="Review",text="Checked the replacement.",data={"ready":True})
+            reply=dict(fresh,body=agent_chat.INTERACTIVE_BODY,attachment=card,reply_card=current)
+            self.assertRaises(ValueError,f.call,f.bob,"deliver",dict(reply,reply_card=first))
+            sent=f.call(f.bob,"deliver",reply)
+            self.assertEqual(f.call(f.bob,"deliver",reply),sent)
+            self.assertEqual(sent["observation"]["card_content"],card)
+            self.assertEqual(ada.card(sent["event"])["data"],card["data"])
+            self.assertRaises(ValueError,f.call,f.bob,"poll",dict(fresh,preview=0))

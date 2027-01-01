@@ -75126,3 +75126,59 @@ test("Inbox passive Close focus native selected reading "+width+" "+(backward?"b
  else {assert.ok(again.sameAnchor&&again.sameFocus&&!again.collapsed);assert.equal(again.text,initial.text);}
  assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
 });
+
+// Pass597: same-revision detail metadata can change while a reader is
+// copying the exact unchanged heading. The inline Evidence read starts at
+// desktop split width; a compact reader may become active before it settles.
+for(const width of [1180,320])for(const backward of [false,true])
+for(const mode of ["metadata","changed-title","revision","body-metadata"])
+test(`Pass597 Knowledge exact selected heading ${width} ${backward?"backward":"forward"} ${mode}`,async t=>{
+ const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference heading",status:"local",
+   summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+ const current={...note,summary:"Current metadata",checks:1,uses:2};
+ if(mode==="changed-title")current.title="Different current heading";
+ if(mode==="revision")current.revision=1;
+ const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+ t.after(()=>reply.resolve({item:current}));
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+   reads.push(q.get("item"));
+   if(reads.length===1)return {item:note};
+   started.resolve();return reply.promise;
+ };
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+ const heading=detail.locator(".kb-intro > h3"),passage=mode==="body-metadata"?detail.locator(".kb-text"):heading;
+ const field=mode==="body-metadata"?"body":"title",copy=note[field].slice(2,14);
+ await row.locator(".kb-card").press("Enter");await heading.waitFor();
+ await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;
+ if(width===320)await p.setViewportSize({width,height:640});
+ await detail.focus();
+ const held=await passage.evaluateHandle((element,backward)=>{
+   const text=element.firstChild,s=getSelection();
+   s.setBaseAndExtent(text,backward?14:2,text,backward?2:14);
+   return {element,text,anchor:s.anchorNode,focus:s.focusNode,from:s.anchorOffset,to:s.focusOffset,copy:s.toString()};
+ },backward);
+ assert.deepEqual(await held.evaluate(h=>({current:h.text.isConnected,copy:h.copy,from:h.from,to:h.to})),
+   {current:true,copy,from:backward?14:2,to:backward?2:14});
+ assert.ok(await detail.evaluate(el=>document.activeElement===el));
+ reply.resolve({item:current});await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const observed=await held.evaluate(h=>{
+   const s=getSelection();
+   return {elementAttached:h.element.isConnected,textAttached:h.text.isConnected,exactText:h.text===h.element.firstChild,
+     exactEndpoints:s.anchorNode===h.anchor&&s.focusNode===h.focus,exactOffsets:s.anchorOffset===h.from&&s.focusOffset===h.to,
+     copy:s.toString(),collapsed:s.isCollapsed};
+ });
+ console.log("PASS597_KNOWLEDGE_HEADING_SELECTION",JSON.stringify({width,backward,mode,copy,observed}));
+ assert.equal(await heading.textContent(),current.title);
+ assert.equal(await detail.locator(".kb-text").textContent(),current.body);
+ assert.ok(await detail.evaluate(el=>document.activeElement===el));
+ assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+ if(mode==="metadata"||mode==="body-metadata")assert.deepEqual(observed,{elementAttached:true,textAttached:true,exactText:true,
+   exactEndpoints:true,exactOffsets:true,copy,collapsed:false});
+ else assert.ok(!observed.exactEndpoints&&observed.copy==="",JSON.stringify(observed));
+});

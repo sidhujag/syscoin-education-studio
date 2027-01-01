@@ -1720,9 +1720,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .mine .thread-summary{margin-left:auto}
 .thread-origin{border-inline-start:2px solid #54796a;padding:4px 12px}
 .thread-excerpt{font-size:15px;line-height:1.45}
-/* At a thread scroll boundary, keyboard scrolling can reach the inert page
+/* At a chat scroll boundary, keyboard scrolling can reach the inert page
    and leave the launcher offscreen when the dialog closes. */
-body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
+body:has(#detail:modal){overflow-y:hidden}
 /* The thread can scroll past a long edit warning or a reply result.
    Keep its exit outside that scroll, beside the title. */
 #side-discussion{display:grid;grid-template-rows:auto minmax(var(--thread-log-min,0px),1fr) auto auto;

@@ -19315,6 +19315,33 @@ for(const grip of ["corner","side"])test("Chat resize · wide touch device rotat
  const count=reads.length;await p.setViewportSize({width:568,height:320});await control.waitFor({state:"hidden"});await ownedResizeTarget(p,grip==="corner"?"#expand-chat":"#side-close");
  await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
+test("Chat resize · End at the reader boundary leaves the page behind the dialog in place",async t=>{
+  const {p,start,handlers,aster,posts}=await chatDesk(t,1180,{nativeClock:true,wheel:true});
+  handlers.snapshot().members[0].independent=true;
+  handlers.messages=member=>({member,items:Array.from({length:40},(_,i)=>({
+    id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)
+  }))});
+  await p.setViewportSize({width:1180,height:560});
+  await start();await p.click(aster);
+  const log=p.locator("#messages");
+  await log.locator('[data-message="40"]').waitFor();
+  // Provide scroll room behind the dialog without changing the reader.
+  await p.evaluate(()=>{document.body.style.minHeight="150dvh";});
+  await log.evaluate(async()=>{(await import("/ui.js")).focusChatReader();});
+  const sample=()=>log.evaluate(el=>({page:scrollY,limit:document.scrollingElement.scrollHeight-innerHeight,
+    gap:el.scrollHeight-el.clientHeight-el.scrollTop,focused:el===document.activeElement}));
+  const before=await sample();
+  assert.ok(before.focused&&before.gap<1&&before.limit>before.page,JSON.stringify(before));
+  await p.keyboard.press("End");
+  await wheelReader(p,log,-93);
+  const away=await sample();
+  assert.ok(away.focused&&away.gap>0&&away.page===before.page,JSON.stringify({before,away}));
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const el=document.querySelector("#messages");return el.scrollHeight-el.clientHeight-el.scrollTop<1;});
+  const back=await sample();
+  assert.ok(back.focused&&back.gap<1&&back.page===before.page,JSON.stringify({before,back}));
+  assert.deepEqual(posts,[]);
+});
 for(const mode of ["restore","short read","incoming","newer read","End"])
 test("Chat resize · native desktop log near the end "+mode,async t=>{
   const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});

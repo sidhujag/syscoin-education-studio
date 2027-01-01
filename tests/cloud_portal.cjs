@@ -72371,3 +72371,96 @@ for(const width of [1180,1320])for(const mode of ["preceding","following","follo
    assert.ok(!after.attached);assert.equal(after.text,"");
  }
 });
+
+// Preserve a deliberate read while native viewport resize reconciles the focused pending status.
+
+for(const width of [320,1180])for(const mode of ["loading","slow","retry","moved","moved newer"])test("Pending Chat resize status native · "+width+" "+mode,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width,wheel:true});
+  const initialHeight=mode.startsWith("moved")?320:width===320?420:680,changedHeight=mode.startsWith("moved")?400:width===320?500:600;
+  await p.setViewportSize({width,height:initialHeight});
+  handlers.snapshot().members.find(m=>m.id==="eng").independent=true;
+  const requests=[],started=Promise.withResolvers(),pending=Promise.withResolvers(),again=Promise.withResolvers();let count=0;
+  const page=(member,before)=>({member,media_previews:true,before:before?null:42,
+    items:[{id:before?12:42,member_id:member,body:"Signed private resize witness",created_at:now-15}]});
+  handlers.messages=(member,before)=>{
+    requests.push([member,before||null]);
+    if(!before)return page(member,before);
+    if(++count===1){started.resolve();return pending.promise;}
+    if(count===2)return again.promise;
+    throw Error("Unexpected extra read");
+  };
+  t.after(()=>{pending.resolve(page("eng",true));again.resolve(page("eng",true));});
+  await open();await p.locator('[data-member="eng"]').first().click();await p.waitForSelector('#messages [data-message="42"]');
+  const chat=p.locator("#chat"),log=p.locator("#messages"),draft=p.locator("#draft"),older=p.locator("#older"),pages=p.locator("#pages");
+  const status=log.locator(".chat-loading > span"),retry=log.getByRole("button",{name:"Retry",exact:true});
+  await chooseMessageAction(p,42,"Quote in chat");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await chat.evaluate(el=>{for(const [n,size] of [el,...el.querySelectorAll("*")].map(n=>[n,parseFloat(getComputedStyle(n).fontSize)]))n.style.setProperty("font-size",size*2+"px","important");});
+  const body="Private resize draft.\n"+"Distinct continued text.\n".repeat(12);
+  await draft.fill(body);await draft.focus();
+  for(let i=0;i<24&&!await older.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  assert.ok(await older.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el).full));
+  await p.keyboard.press("Enter");await started.promise;await status.waitFor();
+  const native=target=>target.evaluate(async el=>{
+    let frames=0,last="",stable=0;
+    while(frames++<120&&stable<5){await new Promise(requestAnimationFrame);const l=document.querySelector("#messages"),c=document.querySelector("#chat"),r=el.getBoundingClientRect(),key=[l.scrollTop,c.scrollTop,r.top,r.bottom,l.clientHeight,c.clientHeight].join();stable=key===last?stable+1:0;last=key;}
+    const {elementPlacement}=await import("/ui.js"),v=elementPlacement(el),l=document.querySelector("#messages"),c=document.querySelector("#chat");
+    return {stable:stable===5,focus:el===document.activeElement,full:!!v?.full,
+      hit:!!v&&el.contains(document.elementFromPoint(v.rect.x+v.rect.width/2,v.rect.y+v.rect.height/2)),
+      log:l.scrollTop,logMax:l.scrollHeight-l.clientHeight,chat:c.scrollTop,chatMax:c.scrollHeight-c.clientHeight,
+      rect:v?.rect.toJSON(),clip:v?.clip,role:el.getAttribute("role"),text:el.textContent};
+  });
+  if(mode==="slow"){await p.clock.fastForward(2100);await status.waitFor();assert.match(await status.innerText(),/Still loading/);}
+  let target=status;
+  if(mode==="retry"){pending.resolve({status:503,error:"Offline fixture read"});await retry.waitFor();target=retry;}
+  const prior=await native(target);
+  assert.ok(prior.stable&&prior.focus&&prior.full&&prior.hit,JSON.stringify(prior));
+  let chosen=prior;
+  if(mode.startsWith("moved")){
+    const b=await chat.boundingBox();
+    assert.ok(prior.chatMax>40,JSON.stringify(prior));
+    const dir=prior.chat<prior.chatMax/2?1:-1;
+    await p.mouse.move(b.x+5,b.y+b.height/2);await p.mouse.wheel(0,dir*900);
+    await p.waitForFunction(({before,dir})=>Math.sign(document.querySelector("#chat").scrollTop-before)===dir,{before:prior.chat,dir});
+    chosen=await native(target);assert.ok(chosen.stable&&chosen.focus&&chosen.chat!==prior.chat,JSON.stringify(chosen));
+  }
+  let edited=body;
+  const controls=()=>p.evaluate(async ()=>{
+    const {elementPlacement}=await import("/ui.js");
+    return Object.fromEntries(["#draft","#post",".thumb img","#attach"].map(selector=>{
+      const el=document.querySelector(selector),v=el&&elementPlacement(el);
+      return [selector,{full:!!v?.full,visible:!!v?.visible}];
+    }));
+  });
+  const chosenControls=await controls();
+  if(mode==="moved newer"){
+    await draft.click();await draft.evaluate(el=>el.setSelectionRange(el.value.length,el.value.length));
+    await p.keyboard.type(" Newer choice.");edited+=" Newer choice.";
+    target=draft;assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===el.value.length&&el.selectionEnd===el.value.length));
+  }
+  await resizeViewport(p,width,changedHeight);
+  const after=await native(target);
+  console.log("PENDING_CHAT_NATIVE",width,mode,JSON.stringify({prior,chosen,after}));
+  assert.ok(after.stable&&after.focus,JSON.stringify(after));
+  if(mode==="moved"){
+    const afterControls=await controls();
+    assert.equal(after.chat,Math.min(chosen.chat,after.chatMax),JSON.stringify({chosen,after,chosenControls,afterControls}));
+    if(width===320)for(const selector of ["#draft","#post"]){assert.ok(chosenControls[selector].full&&afterControls[selector].full,JSON.stringify({selector,chosenControls,afterControls}));}
+  }else if(mode==="moved newer"){
+    assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===el.value.length&&el.selectionEnd===el.value.length));
+  }
+  else {
+    assert.ok(after.full&&after.hit,JSON.stringify(after));
+    assert.equal(after.log,Math.min(prior.log,after.logMax),JSON.stringify({prior,after}));
+  }
+  if(mode==="retry"){
+    await p.keyboard.press("Enter");await status.waitFor();
+    const retryPending=await native(status);
+    assert.ok(retryPending.focus&&retryPending.full&&retryPending.hit,JSON.stringify(retryPending));
+    again.resolve(page("eng",true));
+  }else pending.resolve(page("eng",true));
+  await p.waitForSelector('#messages [data-message="12"]');
+  if(mode==="moved newer")assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===el.value.length&&el.selectionEnd===el.value.length));
+  else assert.ok(await pages.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),edited);assert.ok(await p.isVisible(".thumb img[src]"));assert.deepEqual(posts,[]);
+  assert.equal(count,mode==="retry"?2:1);
+});

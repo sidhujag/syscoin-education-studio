@@ -285,7 +285,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #settings>details.panel[open]>summary{padding-bottom:10px}
 #settings>details.panel>summary,#hosting>summary{font-size:19px;line-height:1.5;font-weight:500;cursor:pointer}
 #settings>details.panel>summary .pill{vertical-align:middle;margin-left:6px}
-@media(max-width:470px){#settings>details.panel>summary:dir(rtl)::marker{font-size:min(1em,calc(var(--inset) * 1.5))}}
+@media(max-width:470px){#settings>details.panel>summary:dir(rtl)::marker{font-size:min(1em,calc(var(--inset) * 1.5 - 2px))}}
 #agent-host .panel{padding:0;border:0}
 #agent-host>.columns{gap:clamp(24px,4vw,62px)}
 #agent-host #managed-card,#host-scope{margin:20px 0 0;padding-top:20px;border-top:1px solid var(--hair)}

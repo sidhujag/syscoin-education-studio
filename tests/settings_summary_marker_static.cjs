@@ -2,7 +2,7 @@
 // No actual settings, app data, navigation, activation or requests.
 const {before,after,test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium,webkit}=require('playwright-core');
-const css=fs.readFileSync(path.join(__dirname,'../portal/style.css'),'utf8'),rule='#settings>details.panel>summary:dir(rtl)::marker{font-size:min(1em,calc(var(--inset) * 1.5))}',old=css.replace('@media(max-width:470px){'+rule+'}','');
+const css=fs.readFileSync(path.join(__dirname,'../portal/style.css'),'utf8'),rule='#settings>details.panel>summary:dir(rtl)::marker{font-size:min(1em,calc(var(--inset) * 1.5 - 2px))}',old=css.replace('@media(max-width:470px){'+rule+'}','');
 const W=process.env.STUDIO_STATIC_WEBKIT==='1';let browser;
 before(async()=>browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 async function sample(p,theme,w,scale,dir,open,ref){
@@ -26,14 +26,12 @@ async function sample(p,theme,w,scale,dir,open,ref){
  },{images:[a,b].map(x=>x.toString('base64')),box:g.box});
  return {g,mask};
 }
-const cases=[];for(const w of [320,390,640])for(const scale of [1,3])for(const dir of ['ltr','rtl'])for(const open of [false,true])cases.push([w,scale,dir,open]);for(const w of [420,470,471])for(const open of [false,true])cases.push([w,3,'rtl',open]);for(const [w,scale,dir,open] of cases)test('Native disclosure marker contained '+[w,scale,dir,open].join(' '),async t=>{
+const cases=[];for(const w of [320,390,640])for(const scale of [1,3])for(const dir of ['ltr','rtl'])for(const open of [false,true])cases.push([w,scale,dir,open]);for(const w of [389,391,400,410,411,420,470,471])for(const open of [false,true])cases.push([w,3,'rtl',open]);for(const [w,scale,dir,open] of cases)test('Native disclosure marker contained '+[w,scale,dir,open].join(' '),async t=>{
  const p=await browser.newPage({offline:true,serviceWorkers:'block',reducedMotion:'reduce'});t.after(()=>p.close());const requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort()});
  const result=await sample(p,css,w,scale,dir,open),ref=await sample(p,css,w,scale,dir,open,result.g);
  assert.equal(result.g.text,'Reference');assert.equal(result.g.open,open);assert.ok(result.g.focus&&result.g.doc<=1&&result.g.glyphs.every(x=>x.full&&x.hit));
- assert.equal(result.g.markerPosition,ref.g.markerPosition);assert.equal(result.g.markerFont,ref.g.markerFont);assert.ok(result.mask.n>0,'native marker visible');assert.equal(result.mask.out,0,'marker inside summary');// A fractional raster origin can move edge antialiasing by a pixel.
- const extent=m=>[1+Math.max(...m.shape.map(x=>x[0])),1+Math.max(...m.shape.map(x=>x[1]))];
- assert.ok(Math.abs(result.mask.n-ref.mask.n)<=Math.max(4,ref.mask.n*.04),'full native marker paint');
- assert.ok(extent(result.mask).every((n,i)=>Math.abs(n-extent(ref.mask)[i])<=1),'full native marker extent');
+ assert.equal(result.g.markerPosition,ref.g.markerPosition);assert.equal(result.g.markerFont,ref.g.markerFont);assert.ok(result.mask.n>0,'native marker visible');assert.equal(result.mask.out,0,'marker inside summary');
+ assert.equal(result.mask.n,ref.mask.n,'all native marker pixels present');assert.deepEqual(result.mask.shape,ref.mask.shape,'exact same-origin marker shape');
  if(scale===1||dir==='ltr'||w>470){const base=await sample(p,old,w,scale,dir,open);assert.deepEqual(result,base,'ordinary or unaffected layout unchanged');}
  assert.deepEqual(requests,[]);
 });

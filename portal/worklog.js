@@ -2154,6 +2154,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const copy=body.parentElement;
       markQuote(copy,copy.parentElement.dataset.quote);
     }
+    return clipped.length>0;
   }
   function decoratePosts(container,items){
     distinguishQuotes(container,readers.get(container));

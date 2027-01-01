@@ -59,6 +59,27 @@ function departmentCaption(key){
   const text=departmentKeyMark(key);
   return {text,title:line("Department",text),blank:true};
 }
+// Reserve the current contact labels on this board. A new response can
+// include names for members the local roster has not received yet.
+function boardLabels(names,person,contact){
+  const ids=Object.keys(names);
+  const pending=ids.filter(id=>typeof names[id]==="string"&&!person(id)).map(id=>({id,name:names[id]}));
+  if(!pending.length)return names;
+  const reserved=[];
+  for(const id of ids){
+    const member=person(id);
+    if(member)reserved.push([id,contact(member,true)]);
+  }
+  const marks=identitySuffixes(pending,p=>p.name,p=>p.id,{reserved});
+  if(!marks.size)return names;
+  const labels={...names};
+  for(const [id,mark] of marks)labels[id]=line(visibleName(names[id])&&names[id],mark);
+  return labels;
+}
+function boardMemberName(names,id){
+  const name=Object.hasOwn(names,id)&&names[id];
+  return typeof name==="string"?name:"Former member";
+}
 function copy(tag,cls,value){
   const el=node(tag,cls,value);el.dir="auto";return el;
 }
@@ -266,7 +287,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     return b;
   }
   function card(item,names){
-    const who=id=>person(id)?contact(person(id),true):Object.hasOwn(names,id)?names[id]:"Former member";
+    const who=id=>person(id)?contact(person(id),true):boardMemberName(names,id);
     const assigned=item.assignees.filter(Boolean);
     const owners=assigned.map(who),total=item.assignee_count??owners.length;
     const members=assigned.map(person),people=members.filter(Boolean);
@@ -330,7 +351,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   function question(item,names){
     const lead=person(item.lead_id);
-    const label=lead?contact(lead,true):Object.hasOwn(names,item.lead_id)?names[item.lead_id]:"Former member";
+    const label=lead?contact(lead,true):boardMemberName(names,item.lead_id);
     const b=action("",()=>decision(item,()=>{
       if(!visible()||document.activeElement!==document.body)return;
       const same=[...questions.querySelectorAll(".board-decision")].find(el=>
@@ -430,7 +451,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const heading=node("h2","","Tools & skills");
     heading.id="team-tools-title";section.setAttribute("aria-labelledby",heading.id);
     bar.append(heading);
-    const name=id=>memberDisplayName(person(id)?contact(person(id),true):overview.names[id]||"Former member");
+    const name=id=>memberDisplayName(person(id)?contact(person(id),true):boardMemberName(overview.names,id));
     const list=node("div","tool-list");
     list.id="team-versions";list.hidden=!openTools;
     for(const key of keys){
@@ -648,7 +669,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   function draw(move){
     if(!visible()||!latest)return;
-    const {overview,extra}=latest;
+    const {overview:read,extra}=latest;
+    const overview={...read,names:boardLabels(read.names,person,contact)};
     maintain(()=>{
       drawTools(overview,extra);
       const group=overview.decisions;

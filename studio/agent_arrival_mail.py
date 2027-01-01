@@ -439,12 +439,34 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # earlier refusals too, without chasing a changing price forever.
             if verifying["source"] in confirmed:
                 return {"state": "held"}
-            data = dict(event=verifying["id"], source=verifying["source"])
-            latest = agent_arrival.call(agent, "poll", data, transport)
-            if latest["state"] != "placed" or not reply_current(verifying, latest["result"]["messages"]):
-                return {"state": "held"}
-            if verifying.get("reply_card") != latest["result"]["messages"][0].get("reply_card"):
-                return {"state": "held"}
+            if verifying["kind"] == "group":
+                # Reprice the current direct page, including late arrivals, as
+                # of the same signed read that confirmed the selected group.
+                latest = poll(agent, transport, mail_after=after, group_after=scope.get("group_after"),
+                              group_check=(inbox["messages"], verifying), observe=True)
+                direct = latest["result"]
+                if not direct["enabled"]:
+                    return {"state": "held"}
+                if direct.get("group_current") is not True:
+                    # A stale position can no longer justify skipping a page.
+                    # Leave a full direct page for the next ordinary scan.
+                    if not direct["messages"] and saved_position:
+                        with agent.store(write=True) as db:
+                            advance_mail(db, saved_position)
+                    return {"state": "held"}
+                fresh = {m["source"] for m in direct["messages"] if automatic_reply(m)}
+                if len(checked | declined.keys() | deferred.keys() | fresh) > 2 * _PAGE:
+                    return {"state": "held"}
+                checked.update(fresh)
+                prefix = max(prefix, len(fresh))
+                scope["groups_after"] = _direct_cursor(direct["messages"])
+            else:
+                data = dict(event=verifying["id"], source=verifying["source"])
+                latest = agent_arrival.call(agent, "poll", data, transport)
+                if latest["state"] != "placed" or not reply_current(verifying, latest["result"]["messages"]):
+                    return {"state": "held"}
+                if verifying.get("reply_card") != latest["result"]["messages"][0].get("reply_card"):
+                    return {"state": "held"}
             confirmed.append(verifying["source"])
             checked.update(declined)
             declined.clear()

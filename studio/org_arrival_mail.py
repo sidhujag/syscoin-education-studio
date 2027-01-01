@@ -11,7 +11,7 @@ from . import org_roster
 from . import org_chat, org_chat_sources, org_delivery, org_replies
 from . import org_store as store
 from .agent_store import digest, identifier
-from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, automatic_reply, mail_text as _text
+from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, _group_prefix, automatic_reply, mail_text as _text
 
 
 _REPLY = {"event", "body", "source"}
@@ -19,10 +19,14 @@ _LOOKUP = {"lookup", "check"}
 _RECALL = {"recall", "recall_check"}
 
 
+def _group_check(data):
+    return set(data) - {"mail_after","group_after"} == {"event","source","group_check"}
+
+
 def concurrent(action, data):
     """Only a bounded current inbox read or a plain explicit read receipt."""
     if action == "poll":
-        return set(data) in (set(), {"groups_after"}, {"mail_after"}, {"mail_after","groups_after"},
+        return _group_check(data) or set(data) in (set(), {"groups_after"}, {"mail_after"}, {"mail_after","groups_after"},
                              {"groups_after","group_after"}, {"mail_after","group_after"},
                              {"mail_after","groups_after","group_after"},
                              {"event","source"}, {"delivered", "checksum"},
@@ -436,7 +440,7 @@ def _page_stamp(db, now, actor, head, last, group):
 
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
               replay_after=None, replay_limit=0, scope=None, after=None, positions=None, source_only=False,
-              group_position=None, group_through=None):
+              group_position=None, group_through=None, check_groups=None):
     actor = who["id"]
     if scope is not None and (scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now
                               or replay_after is None and event is not None):
@@ -658,7 +662,17 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # As on a hosted turn, give private owner questions their own response.
     # A direct reply can cite one shared post. Never forward the thread
     # or the private request that may have prompted a colleague to ask.
-    if groups_after is not None:
+    if check_groups is not None:
+        # This is a direct poll. Check group order inside the same read, but
+        # keep the groups out of its response. A full page must advance first.
+        if not private:
+            return
+        yield from observed(direct)
+        if sum(map(automatic_reply, direct)) == limit:
+            return
+        direct = []
+        private = False
+    elif groups_after is not None:
         if not private or groups_after != _direct_cursor(direct):
             return
         # Keep the owner request unread and all private mail out of this result.
@@ -757,6 +771,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
 
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
+    if check_groups is not None:
+        check_groups.extend(groups)
+        return
     yield from observed(direct[:limit-len(groups)])
     yield from observed(groups)
 
@@ -1090,8 +1107,16 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if not applicant["sponsor"] and (media or not data["media_previews"]):
                 org_arrival_media.advertise(db, applicant, data["media_previews"])
             data = {k:v for k,v in data.items() if k != "media_previews"}
+        check_groups = None
+        if _group_check(data):
+            selected = store.integer(data["event"], 1, 2**63-1, "a message")
+            original, prefix = data["source"], data["group_check"]
+            if not all(isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v) for v in (original, prefix)):
+                raise ValueError("Check the selected group post.")
+            check_groups = []
+            data = {k:v for k,v in data.items() if k in ("mail_after", "group_after")}
         cursor = data.get("groups_after")
-        if (set(data)-{"groups_after", "mail_after", "group_after"} or set(data)=={"group_after"} or
+        if (set(data)-{"groups_after", "mail_after", "group_after"} or check_groups is None and set(data)=={"group_after"} or
                 "groups_after" in data and (not isinstance(cursor, str) or len(cursor) != 64)):
             raise ValueError("Check current messages before requesting group posts.")
         position = data.get("mail_after")
@@ -1156,7 +1181,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     if group==hint:
                         resume = visited
                 lanes = {}
-                inbox = current(groups_after=cursor, after=after, group_position=resume, positions=lanes)
+                if check_groups is None or not hint or resume:
+                    inbox = current(groups_after=cursor, after=after, group_position=resume, positions=lanes,
+                                    check_groups=check_groups)
         contacts=[]
         partial=False
         if cursor is None and candidates is None and not (after and after[0] in ("priority","group")):
@@ -1196,6 +1223,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 item["observation"]["name"]=names[item["sender"]]
         view = dict(enabled=bool(communication), messages=list(inbox), contacts=contacts)
         eligible = [m for m in inbox if automatic_reply(m)]
+        if check_groups is not None:
+            view["group_current"] = any(m["id"] == selected and m["source"] == original
+                                        and _group_prefix(check_groups, m) == prefix for m in check_groups)
         if len(eligible) == _PAGE:
             last = eligible[-1]
             mark = str(last["id"])

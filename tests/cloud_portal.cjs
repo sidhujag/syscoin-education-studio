@@ -26189,15 +26189,27 @@ async function filterPosition(control){
 for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],[320,240,2]])test("Knowledge filter keyboard · genuine Tab reveals the whole focused label at "+width+"x"+height+" text="+scale,async t=>{
   const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,width,height,scale);
   const notes=filter("writing"),guides=filter("guide");
+  const initialGuide=await filterPosition(guides),initialNote=await filterPosition(notes);
+  if(width===320&&scale===2)assert.ok(initialGuide.right>initialGuide.clipRight&&initialGuide.scroll===0,JSON.stringify(initialGuide));
+  // The compact filter label can grow without changing the strip's viewport.
+  // A focused LTR label must reveal just the actually clipped edge, if any.
+  const expectedReveal=before=>{
+    assert.ok(before.right-before.left<=before.clipRight-before.clipLeft,JSON.stringify(before));
+    const delta=before.left<before.clipLeft?Math.floor(before.left-before.clipLeft):
+      before.right>before.clipRight?Math.ceil(before.right-before.clipRight):0;
+    return Math.max(0,Math.min(before.max,before.scroll+delta));
+  };
+  await notes.focus();const note=await filterPosition(notes);
+  assert.ok(note.focus&&note.visible,JSON.stringify({initialNote,note}));
+  assert.equal(note.scroll,expectedReveal(initialNote),JSON.stringify({initialNote,note}));
+  assert.equal(note.resultScroll,initialNote.resultScroll);assert.equal(note.y,initialNote.y);
   const before=await filterPosition(guides);
-  if(width===320&&scale===2)assert.ok(before.right>before.clipRight&&before.scroll===0,JSON.stringify(before));
-  await notes.focus();const note=await filterPosition(notes);assert.ok(note.focus&&note.visible&&note.scroll===before.scroll,JSON.stringify(note));
+  assert.equal(before.scroll,note.scroll);
   await p.keyboard.press("Tab");
   const after=await filterPosition(guides);
   assert.ok(after.focus&&after.keyboard&&after.visible,JSON.stringify({before,note,after}));
   assert.equal(after.resultScroll,note.resultScroll);assert.equal(after.y,note.y);
-  if(before.right>before.clipRight)assert.ok(after.scroll>before.scroll,JSON.stringify({before,after}));
-  else assert.equal(after.scroll,before.scroll);
+  assert.equal(after.scroll,expectedReveal(before),JSON.stringify({before,after}));
   assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
   assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });

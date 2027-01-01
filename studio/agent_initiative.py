@@ -1254,6 +1254,12 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                         if reviewing and member.get("help_id"):
                             remaining.add(_activity(member["help_id"],team))
                         who=member["member"]
+                        # A stale response did not settle this invitation. Keep the
+                        # exact choice open without replaying a previous decision.
+                        if (decision=="stale" and not team and who==cfg["member"]
+                                and (ticket:=member.get("offer_id"))
+                                and action in (f"accept_{card['id']}",f"decline_{card['id']}")):
+                            remaining.add(_invitation("public",ticket,task["offers"],()))
                         if who not in task.get("offers",{}).get("changes",()):
                             continue
                         if (decision=="posted" and action in (f"approve_{card['id']}",f"changes_{card['id']}")

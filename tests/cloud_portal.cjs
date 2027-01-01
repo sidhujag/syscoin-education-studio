@@ -75500,3 +75500,41 @@ test("Pass592 History exact surviving native passage reconstruction "+[width,bac
   assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
  }
 });
+
+test("People · a failed roster refresh keeps the current filter visible without moving the strip",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role:"viewer",width:240});
+  const initial=handlers.snapshot();
+  handlers.snapshot=()=>initial;
+  await p.setViewportSize({width:240,height:760});await p.emulateMedia({reducedMotion:"reduce"});
+  await pauseBeforeOpen(p,0);await open();await p.mouse.move(0,0);
+  await p.evaluate(()=>{
+    document.documentElement.dir="rtl";
+    const size=parseFloat(getComputedStyle(document.querySelector("#filters button")).fontSize);
+    const sheet=Array.from(document.styleSheets).find(s=>s.href?.endsWith("/style.css"));
+    sheet.insertRule("#filters button{font-size:"+3*size+"px!important;line-height:1.5!important;letter-spacing:.12em!important;word-spacing:.16em!important}",sheet.cssRules.length);
+  });
+  await p.locator("#team-people").press("Enter");
+  for(const key of ["Tab","Tab","Space","Tab","Enter","Shift+Tab"])await p.keyboard.press(key);
+  const filter=p.locator('#filters button[data-group="studio"]');
+  async function sample(){
+    const state=await filter.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      return {focus:e===document.activeElement&&e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
+        strip:e.parentElement.scrollLeft,selected:e.parentElement.querySelector('[aria-pressed="true"]').dataset.group};
+    });
+    assert.ok(state.focus&&state.top>=0&&state.bottom<=760,JSON.stringify(state));
+    assert.equal(state.selected,"engineering");
+    return state.strip;
+  }
+  const before=await sample();
+  handlers.snapshot=()=>({status:503,error:"Synthetic interruption"});
+  await p.clock.fastForward(5200);
+  await p.locator("#workspace-notice").filter({hasText:/Connection interrupted/}).waitFor();
+  assert.equal(await sample(),before);
+  handlers.snapshot=()=>({...initial,version:initial.version+1,now:initial.now+10,
+    members:initial.members.map(m=>m.id==="eng"?{...m,name:"Robin Wells"}:m)});
+  await p.clock.fastForward(5200);
+  await p.locator("#people > .person[data-member=eng]").filter({hasText:"Robin Wells"}).waitFor();
+  assert.equal(await sample(),before);
+  assert.deepEqual(posts,[]);
+});

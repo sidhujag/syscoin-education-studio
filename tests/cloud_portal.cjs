@@ -74528,7 +74528,9 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dar
  if(scale!==1)await buttons.evaluateAll((els,scale)=>{const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));for(const [i,e] of els.entries()){e.style.setProperty("font-size",sizes[i]*scale+"px","important");e.style.setProperty("line-height","1.5","important");e.style.setProperty("letter-spacing",".12em","important");e.style.setProperty("word-spacing",".16em","important");}},scale);
  const footprint=await buttons.evaluateAll(els=>els.map(e=>({width:e.getBoundingClientRect().width,height:e.getBoundingClientRect().height})));
  await p.mouse.move(0,0);
- const shot=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide"});
+ // Use the established CSP-safe viewport capture on WebKit. Native Tab already
+ // settles this passive button paint; retain Chromium screenshot options.
+ const shot=()=>controlPixels(p,p,{animations:"disabled",caret:"hide"});
  const sample=selector=>p.locator(selector).evaluate(async e=>{const root=e.closest("#directory"),{elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),pl=elementPlacement(e),s=getComputedStyle(e);
   const rgb=v=>(v.match(/[\d.]+/g)||[]).map(Number),lum=x=>x.slice(0,3).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
   const bg=el=>{const layers=[];for(let n=el;n;n=n.parentElement){const c=rgb(getComputedStyle(n).backgroundColor);if(c.length<3)continue;layers.push(c);if((c[3]??1)===1)break;}let b=[255,255,255];for(const c of layers.reverse()){const a=c[3]??1;b=b.map((v,i)=>Math.round(c[i]*a+v*(1-a)));}return b;};

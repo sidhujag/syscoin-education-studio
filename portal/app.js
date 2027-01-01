@@ -3211,28 +3211,45 @@ function titleProjectPage(){
 // passive History reorder can leave both endpoint rows attached while a
 // replaced or moved row silently changes what is in the selected passage.
 function historyReadingGuard(list){
-  if(!document.hasFocus())return;
+  const owner=list.closest("dialog"),localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
+  if(!document.hasFocus()||!localFocus())return;
   const selection=document.getSelection(),inside=node=>node&&list.contains(node);
-  if(selection?.rangeCount!==1||selection.isCollapsed||!inside(selection.anchorNode)||!inside(selection.focusNode))return;
-  const snapshot=()=>{
-    const range=selection.getRangeAt(0),walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT),parts=[];
+  if(selection?.rangeCount!==1||!selection.toString()||!inside(selection.anchorNode)||!inside(selection.focusNode))return;
+  const snapshot=range=>{
+    const walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT),parts=[];
     for(let n=walker.nextNode();n;n=walker.nextNode())if(range.intersectsNode(n)){
       const start=range.startContainer===n?range.startOffset:0,end=range.endContainer===n?range.endOffset:n.length;
       if(end>start)parts.push([n,start,end,n.data.slice(start,end)]);
     }
-    return {anchor:selection.anchorNode,a:selection.anchorOffset,focus:selection.focusNode,f:selection.focusOffset,
-      copy:selection.toString(),parts};
+    const rows=[...list.children].filter(row=>row.contains(range.startContainer)||row.contains(range.endContainer)||parts.some(([n])=>row.contains(n)));
+    return {parts,rows};
   };
-  const before=snapshot(),oldRows=[...list.children].filter(row=>row.contains(before.anchor)||row.contains(before.focus)||inside(row)&&before.parts.some(([n])=>row.contains(n)));
+  const range=selection.getRangeAt(0),{startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
+  const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection,copy=selection.toString(),before=snapshot(range);
+  if(!before.parts.length)return;
   return ()=>{
-    if(!document.hasFocus()||document.getSelection()!==selection||selection.rangeCount!==1||selection.isCollapsed||
-       !inside(selection.anchorNode)||!inside(selection.focusNode))return;
-    // Newer selection outside the old passage is not owned by this draw.
-    const local=node=>node===list||oldRows.some(row=>row.contains(node));
-    if(!local(selection.anchorNode)||!local(selection.focusNode))return;
-    const after=snapshot();
-    if(before.anchor!==after.anchor||before.a!==after.a||before.focus!==after.focus||before.f!==after.f||before.copy!==after.copy||
-       before.parts.length!==after.parts.length||before.parts.some((part,i)=>part.some((value,j)=>value!==after.parts[i][j])))
+    if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
+    // A newer nonempty external selection is not owned by this draw. A
+    // collapsed native Range can still contain copied unrelated text.
+    if(selection.rangeCount&&selection.toString()){
+      if(!inside(selection.anchorNode)||!inside(selection.focusNode))return;
+      const local=node=>node===list||before.rows.some(row=>row.contains(node));
+      if(!selection.isCollapsed&&!local(selection.anchorNode)&&!local(selection.focusNode))return;
+    }
+    let same=false;
+    if(inside(start)&&inside(end))try{
+      const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
+      const after=snapshot(next);
+      same=!next.collapsed&&next.startContainer===start&&next.startOffset===from&&next.endContainer===end&&next.endOffset===to&&
+        before.rows.length===after.rows.length&&before.rows.every((row,i)=>row===after.rows[i])&&
+        before.parts.length===after.parts.length&&before.parts.every((part,i)=>part.every((value,j)=>value===after.parts[i][j]));
+    }catch{}
+    if(!same){selection.removeAllRanges();return;}
+    // Re-inserting an exact surviving row can collapse native endpoints.
+    // Reconstruct only the verified unchanged passage after focus repair.
+    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+      selection.setBaseAndExtent(anchor,a,focus,f);
+    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
       selection.removeAllRanges();
   };
 }
@@ -3339,6 +3356,8 @@ function drawBriefing(next){
   historyProjection=historyKey;
   const {dialog,focused,rect,bounds,visible,restoreHistoryFocus}=captureHistoryFocus();
   const keep=dialog.contains(focused)&&!revealChats,top=keep&&rect.top;
+  const list=$("conversations"),previous=[...list.children];
+  const retireReading=prior&&!revealChats&&(keep||focused===document.body)?historyReadingGuard(list):null;
   let hiddenFocus=false;
   for(const kind of ["stale","archived"]){
     const count=next[kind+"_groups"]||0,filter=$(kind+"-filter");
@@ -3348,8 +3367,6 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const list=$("conversations"),previous=[...list.children];
-  const retireReading=prior&&keep?historyReadingGuard(list):null;
   let retained=false;
   // A sibling's read must not interrupt a held current row or its native
   // text selection. Reconcile exact unique threads when a passive page
@@ -3454,7 +3471,6 @@ function drawBriefing(next){
     // arrives. The usual loading layout remains unchanged until settlement.
     list.append(...(rows.length?rows:[node("p","empty",empty)]));
   }else list.replaceChildren(...(rows.length?rows:[node("p","empty",empty)]));
-  retireReading?.();
   finishHistoryFilter(rows.length,empty);
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
@@ -3491,6 +3507,7 @@ function drawBriefing(next){
       next?.focus({preventScroll:true});next?.scrollIntoView({block:"nearest"});
     }
   }
+  retireReading?.();
 }
 for(const b of $("chat-filter").children)b.onclick=()=>{
   if(!historyOpen())return;

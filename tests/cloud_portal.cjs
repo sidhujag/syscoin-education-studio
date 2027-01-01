@@ -74475,3 +74475,71 @@ test("Pass509 normal header and reading control "+width,async t=>{
  await p.setViewportSize({width,height:640});await p.emulateMedia({reducedMotion:"reduce"});await open("/#activity");await p.locator("#open-knowledge").press("Enter");const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),card=box.locator('[data-item="note:17"]'),reader=box.locator("#knowledge-detail");await card.waitFor();await search.press("ArrowDown");assert.ok(await card.evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");await reader.locator(".kb-text").waitFor();
  const s=await box.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),h=e.querySelector("#knowledge-title"),c=e.querySelector(".kb-top"),r=e.querySelector("#knowledge-detail"),rect=h.getBoundingClientRect();return {heading:h.textContent,clip:getComputedStyle(h).clipPath,header:c.offsetHeight,headingHeight:rect.height,headingWidth:rect.width,readerHeight:r.clientHeight,readerFocus:r===document.activeElement,horizontal:e.scrollWidth-e.clientWidth,controls:["knowledge-back","knowledge-refresh","knowledge-close"].map(id=>{const b=document.getElementById(id),p=elementPlacement(b),r=p.rect;return {id,full:p.full,hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};})};});assert.equal(s.heading,"Knowledge");assert.equal(s.clip,"none");assert.ok(s.headingWidth>30&&s.headingHeight>0&&s.headingHeight<70&&s.header<=90&&s.readerHeight>300&&s.readerFocus&&s.horizontal<=1&&s.controls.every(c=>c.full&&c.hit),JSON.stringify(s));assert.equal(await box.getByRole("heading",{name:"Knowledge",exact:true}).count(),1);assert.deepEqual(posts,[]);assert.deepEqual(requests.filter(q=>q.item).map(q=>q.item),[item.key]);console.log("PASS509_NORMAL",JSON.stringify({width,s,requests}));
 });
+
+for(const width of [320,1180])test("Pass582 Community passive viewer affected-only projection "+width,async t=>{
+ const {p,projects,project,panel,summary,reads,posts}=await passiveCommunityRead(t,width);
+ const target=summary(5);await target.press("Enter");
+ const passage=panel.locator('[data-project="reading-5"] > .answer');await passage.waitFor();
+ await target.evaluate(e=>e.scrollIntoView({block:"start"}));
+ const selected=await passage.evaluate(el=>{getSelection().setBaseAndExtent(el.firstChild,0,el.firstChild,el.textContent.length);return getSelection().toString();});
+ assert.equal(selected,projects[5].brief);
+ await p.evaluate(({times})=>{
+   const create=document.createElement.bind(document),format=Date.prototype.toLocaleString,dates=new Set(times.map(t=>t*1000));
+   let allocated=[],formats=0,previous=[],scroll=0;
+   const rows=()=>[...document.querySelectorAll("#community-panel > [data-project]")];
+   document.createElement=function(...args){const el=create(...args);allocated.push(el);return el;};
+   Date.prototype.toLocaleString=function(...args){if(dates.has(this.getTime()))formats++;return format.apply(this,args);};
+   window.communityProjection={
+     reset(){allocated=[];formats=0;previous=rows();scroll=scrollY;},
+     result(){const roots=allocated.filter(el=>el.matches("details[data-project]")),current=rows();return {
+       roots:roots.length,elements:roots.reduce((total,el)=>total+1+el.querySelectorAll("*").length,0),formats,
+       retained:current.filter(el=>previous.includes(el)).length,
+       changed:current.filter(el=>!previous.includes(el)).map(el=>el.dataset.project),order:current.map(el=>el.dataset.project),
+       open:current.filter(el=>el.open).map(el=>el.dataset.project),scrollDelta:scrollY-scroll
+     };},
+     restore(){document.createElement=create;Date.prototype.toLocaleString=format;}
+   };
+ },{times:[projects[0].start,projects[0].initial_end,projects[0].end]});
+ const original=await passage.elementHandle(),focus=await target.elementHandle();
+ const sample=()=>p.evaluate(()=>communityProjection.result()),reset=()=>p.evaluate(()=>communityProjection.reset());
+ async function pulse(wait){await reset();const readsBefore=reads.filter(x=>x==="community").length;await passiveCommunityPulse(p);if(wait)await wait();
+   assert.equal(reads.filter(x=>x==="community").length,readsBefore+1);return sample();}
+ const expected=projects.map(p=>p.id);
+ const equal=await pulse();
+ projects[0]={...projects[0],brief:"Fictional revised reading notes"};
+ const changed=await pulse(()=>panel.getByText(projects[0].brief,{exact:true}).waitFor({state:"attached"}));
+ assert.deepEqual(changed.order,expected);assert.deepEqual(changed.changed,["reading-0"]);assert.equal(changed.retained,15);
+ assert.deepEqual(changed.open,["reading-5"]);assert.ok(Math.abs(changed.scrollDelta)<=1,JSON.stringify(changed));
+ assert.ok(await original.evaluate((el,text)=>el.isConnected&&getSelection().anchorNode===el.firstChild&&getSelection().toString()===text,selected));
+ assert.ok(await focus.evaluate(el=>el.isConnected&&el===document.activeElement));
+ // An arriving duplicate authored title affects one previous caption and
+ // its new sibling only. Retiring it removes that exact marker.
+ const arrival={...project(16),label:projects[0].label};projects.push(arrival);
+ const added=await pulse(()=>summary(16).waitFor({state:"attached"}));
+ assert.equal(added.retained,15);assert.deepEqual(added.changed,["reading-0","reading-16"]);
+ assert.match(await summary(0).textContent(),/Project reading-0/);assert.match(await summary(16).textContent(),/Project reading-16/);
+ projects.pop();
+ const retired=await pulse(()=>summary(16).waitFor({state:"detached"}));
+ assert.equal(retired.retained,15);assert.deepEqual(retired.changed,["reading-0"]);assert.equal(await summary(0).textContent(),projects[0].label);
+ assert.ok(await original.evaluate((el,text)=>el.isConnected&&getSelection().anchorNode===el.firstChild&&getSelection().toString()===text,selected));
+ assert.ok(await focus.evaluate(el=>el.isConnected&&el===document.activeElement));
+ let localized=null,afterFormat=null;
+ if(browser.browserType().name()==="chromium"){
+   const cdp=await p.context().newCDPSession(p),schedule=panel.locator('[data-project="reading-5"] > small'),old=await schedule.allTextContents();
+   await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Pacific/Auckland"});
+   localized=await pulse(async()=>{await p.waitForFunction(old=>{const rows=[...document.querySelectorAll('[data-project="reading-5"] > small')].map(el=>el.textContent);return JSON.stringify(rows)!==JSON.stringify(old);},old);});
+   assert.equal(localized.retained,16);assert.deepEqual(localized.changed,[]);
+   assert.ok(await original.evaluate((el,text)=>el.isConnected&&getSelection().anchorNode===el.firstChild&&getSelection().toString()===text,selected));
+   afterFormat=await pulse();await cdp.detach();
+ }
+ // Explicit manual Refresh intentionally is not the passive cache path.
+ const refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});await reset();
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");await refresh.press("Enter");await(await response).finished();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert&&document.activeElement===document.querySelector("[data-community-refresh]"));
+ const explicit=await sample();await p.evaluate(()=>communityProjection.restore());assert.equal(explicit.roots,16);assert.deepEqual(explicit.open,["reading-5"]);
+ console.log("PASS582_COMMUNITY_NATIVE "+JSON.stringify({width,equal,changed,added,retired,localized,afterFormat,explicit}));
+ assert.deepEqual([equal.roots,equal.formats,changed.roots,changed.elements,changed.formats],[0,0,1,6,3]);
+ assert.deepEqual([added.roots,added.elements,retired.roots,retired.elements],[2,14,1,6]);
+ if(localized)assert.deepEqual([localized.roots,localized.formats,afterFormat.roots,afterFormat.formats],[16,3,0,0]);
+ assert.deepEqual(posts,[]);assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});

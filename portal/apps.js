@@ -2464,11 +2464,13 @@ export function createApps(host){
           labels:(item,mark)=>[[mark,item.title].filter(Boolean).join(" "),[mark,item.title,item.note].filter(Boolean).join(" ")]
         });
         main.append(heading("Verified shared work"),...rows.map(item=>{
+          const referenceIdentity=marks.get(item.id);
           const entry=row(item.title,item.note,
-            ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
+            ()=>push({kind:"match",title:"Evidence",referenceIdentity,
+              ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
           entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
-          if(marks.has(item.id)){
-            const marker=node("bdi","ap-kind",marks.get(item.id));marker.dir="ltr";
+          if(referenceIdentity){
+            const marker=node("bdi","ap-kind",referenceIdentity);marker.dir="ltr";
             entry.querySelector(".ap-copy").prepend(marker);
           }
           return entry;

@@ -127,19 +127,40 @@ def attempt(receipt,index):
                 elapsed_ns=(receipt["elapsed_ms"] or 0)*1_000_000)
 
 
-def _hold(study, run, reason):
+def _hold(study, run, observed, reason, retry_at=0):
     # A second worker may have reserved this exact call during the board
     # read. Check under the same write lock that retires the decision.
     agent = study.agent
     with agent.store(write=True) as db:
+        if retry_at>study.now:
+            return study.defer(db,run["key"],retry_at,reason)
         study.current(db)
         receipt = ai.receipt(db,agent.actor,run["key"])
         if receipt:
             if receipt["state"]=="unknown":
                 return "unknown"
+            # This poll cannot invalidate a decision that was reserved
+            # after its board read began. Rejoin it with a fresh view.
+            if not observed or not observed.get("usage_ref"):
+                return "busy"
             study.progress["attempts"].append(attempt(receipt,run["case"]))
         study.progress.pop("choosing")
         return study.save(db,"held",reason)
+
+
+def _grants(db,actor,route,pref):
+    # Check both the configured grant and the selected alternative.
+    return dict(db.execute("""SELECT route,generation FROM agent_model_grants
+                              WHERE actor=? AND route IN (?,?)""",
+                           (actor,route,pref["route"] if pref else route)))
+
+
+def _authorized(db,actor,run):
+    return run["grants"]==_grants(db,actor,run["route"],run["preference"])
+
+
+def _waiting(study):
+    return "Watching for new methods." if study.client else "Waiting for new evidence."
 
 
 def step(study):
@@ -163,58 +184,89 @@ def step(study):
     remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
     index=remaining[0] if remaining else None
     menu=_menu(study,remaining,budget)
-    if not menu or run and (menu[2]!=run["stamp"] or run["epoch"]!=study.epoch):
-        return _hold(study,run,"Review the changed decision.") if run else study.exhausted()
+    if not menu or run and run["epoch"]!=study.epoch:
+        return _hold(study,run,receipt,"Review the changed decision.") if run else study.exhausted()
     actions,prompt,stamp,changes=menu
     if len(prompt.encode())>ai.PROMPT_BYTES:
         reason="Use a smaller case for this decision."
-        return _hold(study,run,reason) if run else study.finish("held",reason)
-    if not run and p.get("waiting_for")==changes:
+        return _hold(study,run,receipt,reason) if run else study.finish("held",reason)
+    # Only a worker that already saw the reservation may judge its result.
+    if receipt and stamp!=run["stamp"]:
+        return _hold(study,run,receipt,"Review the changed decision.")
+
+    waiting=p.get("waiting_for")==changes
+    if not receipt:
         with agent.store(write=True) as db:
+            if run and (current:=ai.receipt(db,agent.actor,run["key"])):
+                return "unknown" if current["state"]=="unknown" else "busy"
             study.current(db)
-            if db.execute("""SELECT 1 FROM peer_studies WHERE operation<>?
-                             AND state IN ('ready','waiting')""",(study.operation,)).fetchone():
-                return study.save(db,"waiting",p["waiting"])
-        return "waiting"
-    if not run:
-        with agent.store(write=True) as db:
-            study.current(db)
+            if waiting:
+                # Even an unchanged wait supersedes a concurrent board read
+                # or unreserved quote. Keep the grant if the offer returns.
+                return study.save(db,"waiting",_waiting(study))
+            # Until inference reserves a call, a quote is not a choice. Apply
+            # the same policy if capacity disappears before or after quoting.
+            if run and not _authorized(db,agent.actor,run):
+                p.pop("choosing")
+                return study.save(db,"held","Review the changed decision.")
+            pref=run["preference"] if run else ai.preference(db,agent.actor,study.goal)
             route=ai.choose(db,agent.actor,objective=study.goal,context="private",now=study.now,
-                            for_decision=True,input_bound=len(prompt.encode())+2048)
-            if (not route["available"] or not route["structured"]
-                    or not spec["allow_paid"] and not route["route"].startswith("llama:")):
+                            for_decision=True,input_bound=len(prompt.encode())+2048,preference_snapshot=pref)
+            delay=route.get("retry_at",0)>study.now
+            allowed=spec["allow_paid"] or route["route"].startswith("llama:")
+            # Only a priced option can dispatch. A flexible policy may still
+            # choose a local model when a payer's window reopens.
+            may_change=delay and pref and pref["policy"]!="fixed"
+            if (not allowed and not may_change or
+                    not delay and (not route["available"] or not route["structured"])):
+                p.pop("choosing",None)
                 return study.save(db,"held","Choose a compatible, approved personal model.")
-            generation=db.execute("SELECT generation FROM agent_model_grants WHERE route=? AND actor=?",
-                                  (route["route"],agent.actor)).fetchone()[0]
-            p["choosing"]=run=dict(case=index,stamp=stamp,key=study._id("choice",calls,stamp),
-                route=route["route"],effort=route["effort"],generation=generation,epoch=study.epoch)
+            # A later capacity wait cannot replace an existing grant with
+            # the payer's default. Only a funded selection has a new route.
+            if not run or not delay:
+                p["choosing"]=run=dict(route=route["route"],epoch=study.epoch,
+                    grants=_grants(db,agent.actor,route["route"],pref),
+                    preference=dict(pref) if pref else None)
+            run.update(case=index,stamp=stamp,key=study._id("choice",calls,stamp))
+            if delay:
+                return study.defer(db,run["key"],route["retry_at"],route["reason"])
+            run["effort"]=route["effort"]
             study.save(db)
         study.version+=1
 
     def approved(db, route):
-        return (study.current(db) and route==run["route"] and bool(db.execute(
-            "SELECT 1 FROM agent_model_grants WHERE actor=? AND route=? AND generation=?",
-            (agent.actor,route,run["generation"])).fetchone()))
+        return study.current(db) and route==run["route"] and _authorized(db,agent.actor,run)
 
     if not receipt:
         with agent_store.database(agent.path,detached=True) as db:
-            receipt=ai.infer(db,agent.actor,prompt,objective=study.goal,request_id=run["key"],
-                now=study.now,route=run["route"],effort=run["effort"],context="private",
-                personal=_Options(actions,{},{},0,0,stamp),before_send=approved)
+            try:
+                receipt=ai.infer(db,agent.actor,prompt,objective=study.goal,request_id=run["key"],
+                    now=study.now,route=run["route"],effort=run["effort"],context="private",
+                    personal=_Options(actions,{},{},0,0,stamp),before_send=approved)
+            except ValueError:
+                # A newer poll can reprice and reserve this decision before
+                # our quote reaches inference. Only a stale worker should yield.
+                with agent.store() as current:
+                    study.current(current)
+                raise
     if receipt["state"]=="unknown":
         return "unknown"
     if receipt["state"]=="held":
-        return _hold(study,run,receipt["reason"])
+        return _hold(study,run,receipt,receipt["reason"],receipt.get("retry_at",0) if not receipt.get("usage_ref") else 0)
     p.pop("choosing")
     a=attempt(receipt,index)
     with agent.store() as db:
         live=approved(db,run["route"])
     if live and study.client:
         current=_menu(study,remaining,budget)
-        live=current and current[2]==stamp
+        with agent.store() as db:
+            live=current and current[2]==stamp and approved(db,run["route"])
     p["attempts"].append(a)
     if not live or receipt["state"]!="completed" or a["choice"] not in actions and a["choice"] not in ("wait","reconsider"):
         return study.finish("held","This decision can no longer be applied.")
+    # Each action checks Study.current again in the transaction that saves
+    # its result. A later grant change must also invalidate that write.
+    study.can_apply=lambda db:_authorized(db,agent.actor,run)
     action=a["choice"]
     target=actions.get(action)
     p.pop("waiting_for",None)
@@ -237,7 +289,7 @@ def step(study):
         return study.finish()
     if action=="wait":
         p["waiting_for"]=changes
-        study.finish("waiting","Watching for new methods." if study.client else "Waiting for new evidence.")
+        study.finish("waiting",_waiting(study))
         return "waited"
     if action=="finish":
         return study.finish("completed")

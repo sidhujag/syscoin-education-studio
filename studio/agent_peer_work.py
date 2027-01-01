@@ -193,7 +193,7 @@ def report(agent, operation):
                 from . import agent_peer_choice
                 entry = agent_peer_choice.attempt(receipt,run["case"])
                 entry["state"] = receipt["state"]
-                if row["state"]=="ready" and receipt["state"]=="completed":
+                if row["state"] in ("ready","waiting") and receipt["state"]=="completed":
                     # Still recoverable. Count the call without prematurely
                     # treating the answer as an evaluated attempt.
                     applying.append(entry)
@@ -231,6 +231,7 @@ class Study:
         self.spec = json.loads(row["assignment"])
         self.binding = json.loads(row["binding"])
         self.progress = json.loads(row["progress"])
+        self.retry_at = self.progress.pop("retry_at",0)
         self.epoch = epoch
         self.goal = self.binding["goal"]
         self.key = _key(agent,row)
@@ -238,12 +239,14 @@ class Study:
                               before_retry=self.before_retry) if self.spec["share"] else None
         self.now = agent_local.now()
         self.public = {}
+        self.can_apply = None
 
     def current(self, db):
         if (not db.execute("""SELECT 1 FROM person,peer_studies WHERE NOT paused AND epoch=?
                               AND operation=? AND version=? AND state IN ('ready','waiting')""",
                            (self.epoch,self.operation,self.version)).fetchone()
-                or self.client and self.binding["link"]!=_link(db)):
+                or self.client and self.binding["link"]!=_link(db)
+                or self.can_apply and not self.can_apply(db)):
             raise _Changed()
         return True
 
@@ -282,6 +285,15 @@ class Study:
         db.execute("""UPDATE peer_studies SET progress=?,state=?,updated=?,version=version+1
                       WHERE operation=?""",(encode(self.progress),state,turn,self.operation))
         return state
+
+    def defer(self, db, request, retry_at, reason):
+        # A sibling may already have reserved this exact request after our
+        # quote. Leave its receipt and checkpoint to the normal recovery path.
+        self.current(db)
+        if receipt:=agent_inference.receipt(db,self.agent.actor,request):
+            return "unknown" if receipt["state"]=="unknown" else "busy"
+        self.progress["retry_at"]=retry_at
+        return self.save(db,"waiting",reason)
 
     def finish(self, state="ready", reason=""):
         with self.agent.store(write=True) as db:
@@ -465,6 +477,9 @@ class Study:
         if receipt["state"]=="unknown":
             return "unknown"
         if receipt["state"]!="completed":
+            if not receipt.get("usage_ref") and receipt.get("retry_at",0)>self.now:
+                with self.agent.store(write=True) as db:
+                    return self.defer(db,request,receipt["retry_at"],receipt["reason"])
             return self.finish("held","Check the local inference receipt and grants.")
         correct = receipt["text"]==self.spec["cases"][index]["output"]
         self.progress["attempts"].append(dict(kind="model",case=index,ok=correct,calls=1,
@@ -640,6 +655,10 @@ class Study:
 
     def step(self):
         p = self.progress
+        # Yield until the known expiry, without another board read or quote.
+        if self.retry_at>self.now:
+            _rotate(self.agent,self.operation,self.version)
+            return "waiting"
         if p["pending"]:
             return self.send()
         if self.spec.get("choose"):

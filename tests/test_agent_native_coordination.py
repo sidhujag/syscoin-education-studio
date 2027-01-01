@@ -92,8 +92,9 @@ class NativeCoordination(TestCase):
             summary="Compare actual artifact.",feeling="",performance=None,importance="normal")
         self.respond("",[("remember_reflection",note)])
         self.assertEqual(self.wake(),"ready")
-        self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(self.status()["last"],"local")
         self.assertEqual(self.b.sync()["records"],[])
+        self.assertEqual(self.wake(),"waiting")
         lesson,=a.reflections("ORCHID observer")
         self.assertEqual(lesson["insight"],note["insight"])
         with a.store() as db:

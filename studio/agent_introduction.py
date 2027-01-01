@@ -7,7 +7,7 @@ from unicodedata import normalize
 
 from . import agent_arrival as wire, agent_inference as ai, agent_local, agent_memory
 from . import agent_recall, agent_store
-from .agent_decisions import Choices, native_calls, native_function
+from .agent_decisions import Initiative, native_function
 from .agent_store import digest, encode, text
 
 
@@ -16,7 +16,7 @@ _OBJECTIVE = "studio-introduction"
 _LIMIT = 1024
 
 
-class _Offer(Choices):
+class _Offer(Initiative):
     remember_own_text = True
 
     def native_instructions(self):
@@ -50,11 +50,10 @@ Leave both empty to skip this memory template. Each is at most 1,200 UTF-8 bytes
             functions+=(native_function("read_public_guide","Look up a new public guide topic, without joining or disclosing private information.",{"query":words}),)
         return functions
 
-    def native_unpack(self, turn):
-        call, reflection=native_calls(turn)
+    def _choice(self, call, words, reflection):
         decision=dict(action="wait")
         if not call:
-            return turn.text,decision,reflection
+            return decision
         name,value=call["name"],call["arguments"]
         if name=="decline_invitation":
             decision=dict(action="decline")
@@ -72,7 +71,7 @@ Leave both empty to skip this memory template. Each is at most 1,200 UTF-8 bytes
                         decision[field]=idea
         else:
             raise ValueError("Choose an offered invitation operation.")
-        return turn.text,decision,reflection
+        return decision
 
 
 def _authority(db, child):
@@ -107,8 +106,8 @@ def _placed(child, seat, choice, guard):
     return "placed"
 
 
-def _decision(child, seat, approval, profile, welcome, reads, memory, guard):
-    """One attempt per public information state. Reopen by its original request ID."""
+def _decision(child, seat, approval, profile, welcome, step, reads, memory, guard):
+    """Guide reads and private operations share the original turn limit."""
     packet = dict(proposed_profile=profile, starter=welcome["starter"])
     # A valid Studio signature authenticates a reference card, not its contents.
     cards = [card for card in welcome["guides"] if agent_recall._safe("guide", *card.values())]
@@ -118,7 +117,7 @@ def _decision(child, seat, approval, profile, welcome, reads, memory, guard):
         if any(r["seen"] == seen for r in reads[1:]):
             packet["same_results"] = True
     prompt = encode(packet)
-    methods = dict(read=len(reads) < _TOPICS, memory=memory, seen=seen)
+    methods = dict(read=step < _TOPICS, memory=memory, seen=seen)
     offer = _Offer(methods, {}, {}, 0, 0, digest([approval, packet]))
     now = agent_local.now()
     instructions,schema,functions,_=ai._personal_contract(offer)
@@ -128,7 +127,7 @@ def _decision(child, seat, approval, profile, welcome, reads, memory, guard):
                           output_limit=_LIMIT)
         if not route["available"] or not route["structured"]:
             return dict(state="held")
-    key = _request(seat, len(reads))
+    key = _request(seat, step)
 
     def before(db, destination):
         if (destination != route["route"] or not guard(db) or wire._link(db)["state"]
@@ -185,21 +184,23 @@ def _advance(child, invitation, profile, transport, memory, current):
         return transport(packet)
     send.studio_origin = origin
 
-    reads = []
+    turns = []
     with child.store() as db:
         if not guard(db):
             return "held"
         saved = _saved(db, seat)
         for step in range(_TOPICS + 1):
             receipt = ai.receipt(db, child.actor, _request(seat, step))
-            if not receipt or (receipt["proposal"] or {}).get("action") != "read":
+            if not receipt or (receipt["proposal"] or {}).get("action") not in ("read", "reconsider"):
                 break
-            reads.append(receipt["proposal"])
+            turns.append(receipt["proposal"])
         linked = wire._link(db)["state"]
 
+    reads = [item for item in turns if item["action"] == "read"]
     if linked:
         state = wire._send(child, "status", {}, send, observe=True)["state"]
     else:
+        # Reopen the latest requested guide even if the last turn was local.
         query = reads[-1]["query"] if reads and not receipt else ""
         if query.casefold() in {r["query"].casefold() for r in reads[:-1]}:
             query = ""  # No repeated lookup. The final decision can only join or decline.
@@ -211,7 +212,7 @@ def _advance(child, invitation, profile, transport, memory, current):
             state = wire._send(child, "status", {}, send, observe=True)["state"]
     if state in ("expired", "declined", "left"):
         return state
-    if (saved and saved["approval"] != approval) or (not saved and (reads or receipt)):
+    if (saved and saved["approval"] != approval) or (not saved and (turns or receipt)):
         return "held"
     if state == "invited":
         expires = welcome["expires"]
@@ -221,13 +222,15 @@ def _advance(child, invitation, profile, transport, memory, current):
             with child.store() as db:
                 if agent_memory.settings(db) or not guard(db):
                     return "held"
-            receipt = _decision(child, seat, approval, profile, welcome, reads, memory, guard)
+            receipt = _decision(child, seat, approval, profile, welcome, len(turns), reads, memory, guard)
     if not receipt or receipt["state"] != "completed" or not receipt["proposal"]:
         return "unknown" if receipt and receipt["state"] == "unknown" else "held"
     choice = receipt["proposal"]
     if choice["action"] == "decline":
         return "declined"
-    if choice["action"] in ("read","wait"):
+    if choice["action"] == "reconsider" and len(turns) >= _TOPICS:
+        return "held"
+    if choice["action"] in ("read","wait","reconsider"):
         return "waiting"
     if state == "invited":
         intro = wire.profile(dict(profile, introduction=choice["introduction"]))["introduction"]

@@ -75027,3 +75027,65 @@ test("Pass592 History selected clock-only passage "+[width,backward,focusKind,mo
  if(mode==="changed age inside")assert.ok(after.collapsed&&after.copy==="",JSON.stringify(after));
  else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
 });
+
+// A newer event in an ordinary nonempty group with the same fixed creation
+// second can reorder the History page without changing any emitted field.
+// The newest sort ID is not in the projection. A repeated truncated preview
+// and unchanged unread count are valid ordinary displayed metadata.
+for(const width of [390,1180])for(const backward of [false,true])
+for(const mode of ["focus1","focus3","focus5","focus6","Close","changed then return","newer outside"])
+test("Pass592 History exact surviving native passage reconstruction "+[width,backward,mode].join(" "),async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});Object.assign(user,{briefing:true,conversations:false});
+ const row=(id,created_at)=>({thread:"group:"+id,preview:id===1?"Identical displayed preview ".repeat(6).slice(0,140):"Ordinary reading "+id,created_at,title:"Reference group "+id,
+  revision:1,unread:0,stale:false,archived:false,concluded:false});
+ const initial=[row(6,now-29),...[5,4,3,2,1].map(id=>row(id,now-30))];
+ let data={items:[],retired:[],threads:initial,more_threads:false,thread_page:1,more_projects:false,stale_groups:0,archived_groups:0};
+ handlers.briefing=()=>data;const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=()=>{throw Error("Unexpected conversation history read")};handlers.conversation=()=>{throw Error("Unexpected conversation read")};
+ await p.setViewportSize({width,height:640});await open("/#activity");await pauseAfterSetup(p);await enterHistory(p);
+ const list=p.locator("#conversations"),rowFor=id=>list.locator('[data-thread="group:'+id+'"]'),rows=list.locator(":scope > [data-thread]");await rowFor(1).waitFor();
+ assert.deepEqual(await rows.evaluateAll(els=>els.map(e=>e.dataset.thread)),initial.map(r=>r.thread));
+ const target=mode==="Close"?p.locator("#history-close"):rowFor(mode.startsWith("focus")?Number(mode.slice(5)):1);
+ await target.focus();const oldFocus=await target.elementHandle();assert.ok(oldFocus&&await oldFocus.evaluate(e=>e===document.activeElement));
+ const before=await list.evaluate((el,backward)=>{
+  const get=id=>el.querySelector('[data-thread="group:'+id+'"] .copy small').firstChild,start=get(5),end=get(3),s=getSelection();
+  if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+  const prior=[...el.children],selected=prior.slice(1,4),mutations=[];
+  window.pass592ExactPassage={prior,selected,start,end,anchor:s.anchorNode,a:s.anchorOffset,focus:s.focusNode,f:s.focusOffset,copy:s.toString(),mutations};
+  new MutationObserver(rs=>mutations.push(...rs)).observe(el,{childList:true});
+  return {copy:s.toString(),exact:s.anchorNode===(backward?end:start)&&s.focusNode===(backward?start:end),range:s.rangeCount,collapsed:s.isCollapsed};
+ },backward);
+ assert.ok(before.copy.includes("Reference group 4")&&before.copy.includes("Ordinary reading 3")&&before.exact&&before.range===1&&!before.collapsed,JSON.stringify(before));
+ assert.ok(await oldFocus.evaluate(e=>e===document.activeElement));
+ const count=reads.filter(op=>op==="briefing").length,expected=[initial[0],initial.at(-1),...initial.slice(1,-1)];
+ data={...data,threads:expected.map(r=>({...r}))};
+ let newestFocus=oldFocus,newer;
+ if(mode==="changed then return")data.threads=data.threads.map(r=>r.thread==="group:4"?{...r,preview:"Changed ordinary reading 4"}:r);
+ if(mode==="newer outside"){
+  const started=Promise.withResolvers(),pending=Promise.withResolvers();handlers.briefing=()=>{started.resolve();return pending.promise;};
+  const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="briefing"),tick=p.clock.fastForward(16000);await started.promise;
+  const close=p.locator("#history-close");await close.focus();newestFocus=await close.elementHandle();
+  newer=await p.evaluate(backward=>{const t=document.querySelector("#work-history-title").firstChild,s=getSelection();if(backward)s.setBaseAndExtent(t,t.length,t,0);else s.setBaseAndExtent(t,0,t,t.length);
+   window.pass592Newer={anchor:s.anchorNode,a:s.anchorOffset,focus:s.focusNode,f:s.focusOffset,copy:s.toString()};return s.toString();},backward);
+  assert.ok(newer&&await newestFocus.evaluate(e=>e===document.activeElement));pending.resolve(data);await tick;await (await response).finished();await p.clock.fastForward(100);handlers.briefing=()=>data;
+ }else await passiveBriefingTick(p);
+ const sample=()=>list.evaluate(el=>{const old=pass592ExactPassage,s=getSelection(),current=[...el.children],newer=window.pass592Newer,removed=old.mutations.flatMap(r=>[...r.removedNodes]),added=old.mutations.flatMap(r=>[...r.addedNodes]);return {
+  order:current.map(e=>e.dataset.thread),rows:old.prior.every(e=>e.isConnected&&current.includes(e)),selectedRows:old.selected.every(e=>e.isConnected&&current.includes(e)),
+  movedSelected:old.selected.filter(e=>removed.includes(e)&&added.includes(e)).map(e=>e.dataset.thread),texts:old.start.isConnected&&old.end.isConnected,
+  copy:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,exact:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,
+  newerExact:!!newer&&s.anchorNode===newer.anchor&&s.focusNode===newer.focus&&s.anchorOffset===newer.a&&s.focusOffset===newer.f};});
+ const after=await sample(),focusExact=await newestFocus.evaluate(e=>e.isConnected&&e===document.activeElement);
+ console.log("PASS592_HISTORY_RECONSTRUCT",JSON.stringify({width,backward,mode,before,after,focusExact}));
+ assert.deepEqual(after.order,expected.map(r=>r.thread));assert.ok(focusExact);assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="changed then return"){
+  assert.ok(after.collapsed&&after.copy===""&&!after.selectedRows,JSON.stringify(after));data={...data,threads:expected.map(r=>({...r}))};await passiveBriefingTick(p);
+  const returned=await sample();assert.ok(returned.collapsed&&returned.copy===""&&!returned.exact&&await newestFocus.evaluate(e=>e===document.activeElement),JSON.stringify(returned));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+2);
+ }else if(mode==="newer outside")assert.ok(after.rows&&after.newerExact&&!after.collapsed&&after.copy===newer,JSON.stringify(after));
+ else{
+  assert.ok(after.rows&&after.selectedRows&&after.texts,JSON.stringify(after));
+  if(mode==="focus1")assert.deepEqual(after.movedSelected,["group:5","group:4","group:3"]);else assert.deepEqual(after.movedSelected,[]);
+  assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
+ }
+});

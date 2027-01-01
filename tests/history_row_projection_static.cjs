@@ -19,6 +19,7 @@ async function fixture(){
   }
   prepend(value){this.own=value+this.own;}
   insertBefore(n,after){if(n===after)return n;if(n.parent)n.remove();const i=after?this.children.indexOf(after):this.children.length;assert.ok(i>=0);this.children.splice(i,0,n);n.parent=this;return n;}
+  closest(tag){return this.tagName===tag?this:this.parent?.closest(tag)||null;}
   get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
   get previousElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)-1]||null;}
   get firstChild(){return this.children[0];}
@@ -172,17 +173,26 @@ for(const size of [2,18])for(const mode of ["held survivor","filter focus"])test
 // in cloud_portal.cjs and uses the same accepted passive display projection.
 function readingFixture(backward){
  const text=data=>({data,length:data.length}),row=data=>{const n=text(data);return {n,contains:x=>x===n};};
- const a=row("First"),b=row("Middle"),c=row("Last"),other=row("Other"),outside=text("Outside"),list={children:[a,b,c,other],contains(n){return n===this||this.children.some(row=>row===n||row.contains(n));}};
+ const a=row("First"),b=row("Middle"),c=row("Last"),other=row("Other"),outside=text("Outside"),body={},list={children:[a,b,c,other],contains(n){return n===this||this.children.some(row=>row===n||row.contains(n));}};
+ const owner={contains:n=>n===owner||list.contains(n)};list.closest=()=>owner;
+ const order=()=>list.children.map(row=>row.n);
+ const makeRange=(start=null,from=0,end=null,to=0)=>({startContainer:start,startOffset:from,endContainer:end,endOffset:to,
+  get collapsed(){return this.startContainer===this.endContainer&&this.startOffset===this.endOffset||order().indexOf(this.startContainer)>order().indexOf(this.endContainer);},
+  setStart(n,o){this.startContainer=n;this.startOffset=o;},setEnd(n,o){this.endContainer=n;this.endOffset=o;},
+  intersectsNode(n){const nodes=order(),i=nodes.indexOf(n),first=nodes.indexOf(this.startContainer),last=nodes.indexOf(this.endContainer);return first>=0&&last>=first&&i>=first&&i<=last;}});
  let selected=[a.n,b.n,c.n],copy="irstMiddleLas",anchor=backward?c.n:a.n,focus=backward?a.n:c.n,aOffset=backward?3:1,fOffset=backward?1:3;
- const selection={rangeCount:1,isCollapsed:false,clears:0,get anchorNode(){return anchor},get focusNode(){return focus},get anchorOffset(){return aOffset},get focusOffset(){return fOffset},
+ const selection={rangeCount:1,isCollapsed:false,clears:0,restores:0,get anchorNode(){return anchor},get focusNode(){return focus},get anchorOffset(){return aOffset},get focusOffset(){return fOffset},
   getRangeAt(){return {startContainer:backward?focus:anchor,startOffset:backward?fOffset:aOffset,endContainer:backward?anchor:focus,endOffset:backward?aOffset:fOffset,intersectsNode:n=>selected.includes(n)};},
-  toString(){return copy},removeAllRanges(){this.clears++;this.rangeCount=0;this.isCollapsed=true;}};
- const document={hasFocus:()=>true,getSelection:()=>selection,createTreeWalker(){const nodes=list.children.map(r=>r.n);let i=0;return {nextNode:()=>nodes[i++]||null};}};
+  toString(){return copy},removeAllRanges(){this.clears++;this.rangeCount=0;this.isCollapsed=true;copy="";},
+  setBaseAndExtent(a,ao,f,fo){this.restores++;anchor=a;focus=f;aOffset=ao;fOffset=fo;const r=makeRange(backward?f:a,backward?fo:ao,backward?a:f,backward?ao:fo);selected=order().filter(n=>r.intersectsNode(n));copy=selected.map(n=>n.data.slice(n===r.startContainer?r.startOffset:0,n===r.endContainer?r.endOffset:n.length)).join("");this.isCollapsed=r.collapsed;this.rangeCount=1;}};
+ const document={body,activeElement:owner,hasFocus:()=>true,getSelection:()=>selection,createRange:()=>makeRange(),createTreeWalker(){const nodes=list.children.map(r=>r.n);let i=0;return {nextNode:()=>nodes[i++]||null};}};
  const capture=Function("document","NodeFilter",guardSource+";return historyReadingGuard;")(document,{SHOW_TEXT:4});
  return {a,b,c,other,outside,list,selection,capture,replaceMiddle(same){const fresh=row(same?"Middle":"New");list.children[1]=fresh;selected=[a.n,fresh.n,c.n];copy=same?copy:"irstNewLas";},
   reorder(){list.children=[a,c,b,other];selected=[a.n,c.n];copy="irstLas";},shift(){list.children=[other,a,b,c];},
   changedEndpoint(){list.children=[b,c,other];selected=[b.n,c.n];if(backward){focus=list;fOffset=0;}else{anchor=list;aOffset=0;}copy="MiddleLas";},
-  outsideRange(){anchor=outside;focus=outside;aOffset=0;fOffset=3;selected=[];copy="Out";},newerInside(){anchor=other.n;focus=other.n;aOffset=0;fOffset=3;selected=[other.n];copy="Oth";}};
+  outsideRange(){anchor=outside;focus=outside;aOffset=0;fOffset=3;selected=[];copy="Out";},newerInside(){anchor=other.n;focus=other.n;aOffset=0;fOffset=3;selected=[other.n];copy="Oth";},
+  collapse(nonempty){anchor=focus=other.n;aOffset=fOffset=0;selected=[];copy=nonempty?"Other":"";selection.isCollapsed=true;},
+  bodyFocus(){document.activeElement=body;},returnOriginal(){list.children=[a,b,c,other];}};
 }
 for(const backward of [false,true])for(const mode of ["interior changed","same words new interior","interior moved","changed endpoint","unchanged shift","outside","newer outside","newer inside"])
 test("Pass592 History selected contribution guard · "+backward+" · "+mode,()=>{
@@ -200,4 +210,13 @@ test("History equal projection samples selection only before its first changed a
  f.age("Later");f.draw(structuredClone(items));assert.equal(f.selectionQueries()-queries,1);assert.deepEqual(f.counts(),before);
  assert.deepEqual(f.list.children,rows);assert.ok(rows.every(row=>row.lastElementChild.textContent==="Later"));
  f.draw(structuredClone(items));assert.equal(f.selectionQueries()-queries,1);assert.deepEqual(f.counts(),before);
+});
+
+
+for(const backward of [false,true])for(const mode of ["exact collapsed after move","exact collapsed nonempty","invalid collapsed nonempty","invalid then exact return","body focus repair"])test("History exact native passage reconstruction · "+backward+" · "+mode,()=>{
+ const f=readingFixture(backward),s=f.selection,before=[s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()],settle=f.capture(f.list);
+ if(mode==="invalid collapsed nonempty"||mode==="invalid then exact return")f.replaceMiddle(false);else f.shift();
+ if(mode!=="invalid then exact return")f.collapse(mode.includes("nonempty"));if(mode==="body focus repair")f.bodyFocus();settle?.();
+ if(mode.startsWith("invalid")){assert.equal(s.toString(),"");assert.equal(s.clears,1);if(mode==="invalid then exact return"){f.returnOriginal();const second=f.capture(f.list);second?.();assert.equal(s.toString(),"");assert.equal(s.restores,0);}}
+ else{assert.deepEqual([s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()],before);assert.equal(s.isCollapsed,false);assert.equal(s.restores,1);}
 });

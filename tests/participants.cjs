@@ -3064,7 +3064,7 @@ test("Participant details · keep the selected "+mode+" across roster updates at
   assert.ok(await original.evaluate(focused));
   assert.equal(await pane.evaluate(el=>el.scrollTop),offset);
   await p.evaluate(async mode=>{
-    if(mode==="discussion")fixture.info.tasks[0].links.unshift({thread:"group:1",id:39});
+    if(mode==="discussion")fixture.info.tasks[0].links.unshift({thread:"group:1",id:41});
     else{
       fixture.info.members[0].role="Release editor";
       if(mode==="task member")fixture.info.tasks[0].workers.unshift("kai");
@@ -9429,4 +9429,78 @@ test("Public participant task directory native retained row allocation "+width,a
  assert.ok(await p.evaluate(()=>fixture.calls.every(x=>x.op==="channel-list"&&x.body==null)));assert.equal(await p.evaluate(()=>fixture.calls.length),2);
  console.log("PASS317_NATIVE_TASK_COLLISION",JSON.stringify({width,changed,collision}));
  assert.deepEqual(state.created,["div","strong","small","span","h3"],"Only existing profile and section heading are constructed");
+});
+
+for(const width of [320,1180])test("Public task discussion · native parked reader survives a sibling at "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:width===320?240:280,mouse:true}),side=p.locator(".ph-side"),pane=side.locator(".ph-content");
+ await p.evaluate(async()=>{const task=fixture.info.tasks[0];task.title="Review the fictional release notes and document the current educational planning checklist";task.workers.push("kai");task.links.push({thread:"group:1",id:39});await home.refresh();});
+ await menu(p,width);await p.locator('.ph-nav[data-anchor="tasks"]').press("Enter");
+ await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+ await nextAction(p);await nextAction(p);await nextAction(p);
+ const link=side.locator('[data-anchor="discussion:1:40"]'),original=await link.elementHandle();
+ const placed=()=>link.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),pl=elementPlacement(el),pane=el.parentElement;return {focus:el===document.activeElement&&el.matches(":focus-visible"),visible:pl.visible,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),offset:pane.scrollTop,page:scrollY};});
+ const initial=await placed();assert.ok(initial.focus&&initial.visible&&initial.hit,JSON.stringify(initial));
+ await pane.evaluate(el=>{window.discussionWheel=[];window.discussionEnd=[];el.addEventListener("wheel",e=>discussionWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});el.addEventListener("scrollend",e=>{if(e.target===el&&discussionWheel.some(([trusted,dy])=>trusted&&dy===-360))discussionEnd.push(el.scrollTop);});});
+ const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,Math.min((width===320?240:280)-10,b.y+b.height/2));await p.mouse.wheel(0,-360);
+ await p.waitForFunction(()=>discussionEnd.length>0);
+ const parked=await placed();assert.ok(parked.focus&&!parked.visible&&!parked.hit&&parked.offset<initial.offset,JSON.stringify({initial,parked}));
+ await p.evaluate(async()=>{fixture.calls.length=0;window.discussionReveals=[];
+   const originalBy=window.scrollBy,originalInto=Element.prototype.scrollIntoView,originalLocal=Element.prototype.scrollBy;
+   window.scrollBy=function(...args){discussionReveals.push("page");return originalBy.apply(this,args);};
+   Element.prototype.scrollIntoView=function(...args){discussionReveals.push("into");return originalInto.apply(this,args);};
+   Element.prototype.scrollBy=function(...args){discussionReveals.push("local");return originalLocal.apply(this,args);};
+   try{fixture.info.tasks[0].links.unshift({thread:"group:1",id:41});await home.refresh();}
+   finally{window.scrollBy=originalBy;Element.prototype.scrollIntoView=originalInto;Element.prototype.scrollBy=originalLocal;}
+ });
+ const current=await placed();assert.ok(current.focus&&!current.visible&&!current.hit,JSON.stringify({parked,current}));
+ assert.equal(current.offset,parked.offset);assert.equal(current.page,parked.page);assert.deepEqual(await p.evaluate(()=>discussionReveals),[]);
+ console.log("PARKED_DISCUSSION",JSON.stringify({width,initial,parked,current}));
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await side.locator(".ph-link").evaluateAll(rows=>rows.map(row=>row.dataset.anchor)),["discussion:1:41","discussion:1:40","discussion:1:39"]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ await noParticipantWrites(p);
+});
+for(const [width,height] of [[360,640],[820,640],[1180,760]])for(const mode of ["member removed from match","task added to match"])
+test("Pass333 Integrated mixed local member task result keyboard continuity "+[width,height,mode].join(" "),async t=>{
+ const memberCount=10,focusKey="task:peer:107";
+ const p=await mount(t,width,"UTC",{height,passiveDirectory:Array.from({length:memberCount},(_,i)=>"Review "+(i%2?"Beta":"Alpha")+" member "+i)});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{fixture.info.tasks=Array.from({length:8},(_,i)=>({key:"peer:"+(108-i),updated:1800000000,title:"Review "+(i%2?"Alpha":"Beta")+" note "+i,state:"open",workers:[],links:[]}));await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),members=list.locator("[data-anchor^=member]"),tasks=list.locator("[data-anchor^='task:']"),current=list.locator('[data-anchor="'+focusKey+'"]');
+ await search.focus();await p.keyboard.insertText("review");assert.equal(await members.count(),memberCount);assert.equal(await tasks.count(),8);
+ await p.evaluate(()=>window.pass333Rows=new Map([...document.querySelectorAll(".ph-list [data-anchor]")].map(e=>[e.dataset.anchor,e])));
+ await p.keyboard.insertText(" alpha");assert.equal(await members.count(),memberCount/2);assert.equal(await tasks.count(),4);
+ const narrow=await p.evaluate(()=>({kept:[...document.querySelectorAll(".ph-list [data-anchor]")].every(e=>pass333Rows.get(e.dataset.anchor)===e),order:[...document.querySelectorAll(".ph-list [data-anchor]")].map(e=>e.dataset.anchor),selection:[document.activeElement.selectionStart,document.activeElement.selectionEnd],input:document.activeElement.matches('input[type="search"]')}));
+ assert.deepEqual(narrow,{kept:true,order:[...Array.from({length:memberCount/2},(_,i)=>"member:reader-"+2*i),"task:peer:107","task:peer:105","task:peer:103","task:peer:101"],selection:[12,12],input:true});
+ for(let i=0;i<18&&!await current.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const sample=()=>current.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect;return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:at.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),label:e.textContent,same:e===pass333Rows.get(e.dataset.anchor)};});
+ await p.waitForTimeout(250);const geometry=()=>current.evaluate(async e=>{const {elementPlacement,fullyInReader,readerBounds}=await import("/ui.js"),p=e.closest(".ph-list"),at=elementPlacement(e);return {rect:at.rect.toJSON(),clip:at.clip,scroll:p.scrollTop,max:p.scrollHeight-p.clientHeight,reader:readerBounds(p),fullyInReader:fullyInReader(e,p)};});const before=await sample();const shapeBefore=await geometry();console.log("PASS333_PRE",JSON.stringify({width,height,mode,before,shapeBefore}));await p.evaluate(()=>{window.pass333Input=[];for(const type of ["wheel","touchmove","pointerdown","keydown","focusin"])document.querySelector(".ph-list").addEventListener(type,e=>{if(e.isTrusted)pass333Input.push({type,key:e.key||""});},true);});assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.same,JSON.stringify(before));assert.match(before.label,/No listed members/);
+ await p.evaluate(async mode=>{if(mode==="member removed from match")fixture.info.members[2].name="Review Beta member three";else fixture.info.tasks.unshift({key:"peer:109",title:"Review Alpha newly listed reference",updated:1800000000,state:"open",workers:[],links:[]});await home.refresh();},mode);
+ await p.waitForTimeout(250);const after=await sample();console.log("PASS333_GEOMETRY",JSON.stringify({width,height,mode,before,after,shapeBefore,shapeAfter:await geometry(),input:await p.evaluate(()=>pass333Input)}));assert.deepEqual(await p.evaluate(()=>pass333Input),[]);assert.deepEqual(after,before);assert.equal(await members.count(),mode==="member removed from match"?memberCount/2-1:memberCount/2);assert.equal(await tasks.count(),mode==="member removed from match"?4:5);
+ const expected=mode==="member removed from match"?"member:reader-"+(memberCount-2):"task:peer:109";
+ if(mode==="task added to match")assert.deepEqual(await tasks.evaluateAll(es=>es.map(e=>e.dataset.anchor)),["task:peer:109","task:peer:107","task:peer:105","task:peer:103","task:peer:101"]);
+ await p.keyboard.press("Shift+Tab");assert.ok(await list.locator('[data-anchor="'+expected+'"]').evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));if(mode==="task added to match"){const newest=list.locator('[data-anchor="task:peer:109"]');assert.match(await newest.textContent(),/Review Alpha newly listed reference/);assert.match(await newest.textContent(),/No listed members/);}await p.keyboard.press("Tab");await p.waitForTimeout(250);assert.deepEqual(await sample(),before);
+ for(let i=0;i<18&&!await search.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+ assert.ok(await search.evaluate(e=>e===document.activeElement));assert.equal(await search.inputValue(),"review alpha");await search.press("Control+a");await p.keyboard.press("Backspace");
+ assert.equal(await search.inputValue(),"");assert.equal(await tasks.count(),0);assert.equal(await members.count(),memberCount);assert.ok(await list.locator('[data-anchor="tasks"]').isVisible());
+ const calls=await p.evaluate(()=>fixture.calls.map(c=>({op:c.op,body:c.body??null})));assert.deepEqual(calls,[{op:"channel-list",body:null}]);
+ console.log("PASS333_MIXED_DIRECTORY",JSON.stringify({width,height,mode,narrow,before,after,expected,calls}));
+});
+
+for(const [width,height] of [[360,640],[820,640]])test("Pass333 mixed directory trusted parked task reader survives sibling insertion "+width,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const p=await mount(t,width,"UTC",{height,mouse:true,passiveDirectory:["Review Alpha member one","Review Beta member two"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{fixture.info.tasks=Array.from({length:24},(_,i)=>({key:"peer:"+(124-i),updated:1800000000,title:"Review "+(i%2?"Alpha":"Beta")+" note "+i,state:"open",workers:[],links:[]}));await home.refresh();fixture.calls.length=0;});
+ const search=p.getByRole("searchbox"),list=p.locator(".ph-list"),current=list.locator('[data-anchor="task:peer:121"]');
+ await search.focus();await p.keyboard.insertText("review alpha");
+ for(let i=0;i<10&&!await current.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ await current.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await p.waitForTimeout(250);assert.ok(await current.evaluate(async e=>e===document.activeElement&&(await import("/ui.js")).elementPlacement(e)?.full));
+ const exact=await current.elementHandle();
+ const g=()=>current.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect,port=e.closest(".ph-list");return {focus:e===document.activeElement,full:a.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clip:a.clip,scroll:port.scrollTop};});
+ const first=await g();await p.evaluate(()=>{window.trustedWheel=0;document.querySelector(".ph-list").addEventListener("wheel",event=>{if(event.isTrusted)trustedWheel++;});});
+ await wheelReader(p,list,600);const parked=await g();assert.ok(parked.focus&&!parked.full&&!parked.hit&&parked.bottom<parked.clip.top&&parked.scroll>first.scroll+200,JSON.stringify({first,parked}));
+ const marker=await list.evaluate(e=>{const b=e.getBoundingClientRect(),top=b.top+e.clientTop,bottom=top+e.clientHeight;return Array.from(e.querySelectorAll("[data-anchor^='task:']")).map(row=>({key:row.dataset.anchor,top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom})).find(r=>r.top>=top&&r.bottom<=bottom);});assert.ok(marker);
+ await p.evaluate(async()=>{fixture.info.tasks.unshift({key:"peer:125",title:"Review Alpha newly listed reference",updated:1800000000,state:"open",workers:[],links:[]});await home.refresh();});
+ await p.waitForTimeout(250);const after=await g(),currentMarker=await list.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))}));
+ assert.ok(await p.evaluate(()=>trustedWheel>0));assert.ok(await exact.evaluate(e=>e.isConnected&&document.activeElement===e));assert.ok(after.focus&&!after.full&&!after.hit&&after.bottom<after.clip.top);assert.ok(currentMarker.hit&&Math.abs(currentMarker.top-marker.top)<=1,JSON.stringify({marker,currentMarker}));assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ console.log("PASS333_TRUSTED_PARKED",JSON.stringify({width,height,first,parked,after,marker,currentMarker}));
 });

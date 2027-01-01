@@ -1922,12 +1922,21 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
-    // A native selection can span consecutive passive report rows. Keep
-    // only the exact unique current passage attached, never old actions or
-    // changed, reordered or newly intervening text.
-    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
-      [targets.profile,document.body,modal].includes(document.activeElement)?selection.getRangeAt(0):null;
     const previous=[...standing.children],fresh=[...next.children];
+    // The same absolute receipt time can age between polls. Compare
+    // every attribute and other visible field, with only that label current.
+    const reviewRows=previous.filter(row=>row.matches("button[data-key]")),nextReviewRows=fresh.filter(row=>row.matches("button[data-key]"));
+    const review=reviewRows[0],currentReview=nextReviewRows[0];
+    const comparable=review?.cloneNode(true),clock=comparable?.querySelector("time"),currentClock=currentReview?.querySelector("time");
+    if(clock&&currentClock)clock.textContent=currentClock.textContent;
+    const sameReview=reviewRows.length===1&&nextReviewRows.length===1&&review.dataset.key&&clock&&currentClock&&comparable.isEqualNode(currentReview);
+    const active=document.activeElement,close=modal.querySelector("#side-close");
+    // A native selection can span consecutive passive report rows. Local
+    // Close or the current reviewed task can retain focus while that passage
+    // is selected. Keep only its exact unique current rows, never changed,
+    // reordered or newly intervening text.
+    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      ([targets.profile,document.body,modal,close].includes(active)||(sameReview&&active===review))?selection.getRangeAt(0):null;
     const start=range?previous.findIndex(row=>row.contains(range.startContainer)):-1;
     const end=range?previous.findIndex(row=>row.contains(range.endContainer)):-1;
     const selected=start>=0&&end>=start?previous.slice(start,end+1):[];
@@ -1937,31 +1946,36 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       const same=fresh.filter(other=>other.isEqualNode(row));
       return same.length===1?fresh.indexOf(same[0]):-1;
     });
+    const keep=new Map();
+    // A selected passage wholly inside the same reviewed receipt also
+    // remains current. Its only mutable text is the relative clock label.
+    const ownReview=selected.length===1&&selected[0]===review&&sameReview&&
+      (active===review||active===close);
+    const retainedClock=sameReview?review.querySelector("time"):null,clockText=retainedClock?.firstChild;
+    const changedClock=retainedClock&&retainedClock.textContent!==currentClock.textContent;
+    const clockContributes=ownReview&&changedClock&&clockText&&range.intersectsNode(clockText)&&
+      (range.endContainer===clockText?range.endOffset:clockText.length)>(range.startContainer===clockText?range.startOffset:0);
     if(matches.length&&matches[0]>=0&&matches.every((at,i)=>at===matches[0]+i)){
-      const index=matches[0],keep=new Set(selected);
-      for(const row of previous)if(!keep.has(row))row.remove();
-      for(const [i,row] of fresh.entries())
-        if(i<index||i>=index+selected.length)standing.insertBefore(row,i<index?selected[0]:null);
-    }else{
+      selected.forEach((row,i)=>keep.set(matches[i],row));
+    }else if(start>=0&&end>=start&&(!ownReview||clockContributes)){
       // A native Range can otherwise migrate onto different replacement
       // facts. Retire only the invalid passage wholly owned by this report.
-      if(start>=0&&end>=start)selection.removeAllRanges();
-      // The single reviewed task opens only its exact key in the same
-      // current profile. An unrelated count must not cancel its held press.
-      // Keep it connected only for the exact same receipt.
-      const reviewRows=previous.filter(row=>row.matches("button[data-key]")),nextReviewRows=fresh.filter(row=>row.matches("button[data-key]"));
-      const review=reviewRows[0],currentReview=nextReviewRows[0];
-      const comparable=review?.cloneNode(true),clock=comparable?.querySelector("time"),currentClock=currentReview?.querySelector("time");
-      // The same absolute receipt time can age between polls. Compare
-      // every attribute and other visible field, with only that label current.
-      if(clock&&currentClock)clock.textContent=currentClock.textContent;
-      if(reviewRows.length===1&&nextReviewRows.length===1&&review.dataset.key&&clock&&currentClock&&comparable.isEqualNode(currentReview)){
-        const index=fresh.indexOf(currentReview),retainedClock=review.querySelector("time");
-        if(retainedClock.textContent!==currentClock.textContent)retainedClock.textContent=currentClock.textContent;
-        for(const row of previous)if(row!==review)row.remove();
-        for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?review:null);
-      }else standing.replaceChildren(next);
+      selection.removeAllRanges();
     }
+    // Keep the exact reviewed task connected as well as the selected
+    // passive passage, including while it owns the current focus.
+    if(sameReview&&(!keep.size||active===review)){
+      const index=fresh.indexOf(currentReview);
+      if(changedClock)retainedClock.textContent=currentClock.textContent;
+      keep.set(index,review);
+    }
+    if(keep.size){
+      const retained=[...keep.entries()].sort((a,b)=>a[0]-b[0]);
+      const held=new Set(keep.values());
+      for(const row of previous)if(!held.has(row))row.remove();
+      for(const [i,row] of fresh.entries())if(!keep.has(i))
+        standing.insertBefore(row,retained.find(([at])=>at>i)?.[1]||null);
+    }else standing.replaceChildren(next);
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))

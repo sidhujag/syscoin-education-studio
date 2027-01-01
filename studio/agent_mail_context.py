@@ -581,13 +581,16 @@ def _collect(agent,transport,msg,claim,authorized):
             item=client.result(grant=plan["grant"],operation=operation)
         if not isinstance(item,dict) or type(item.get("id")) is not int or item["id"]<1 or prior and item["id"]!=prior:
             return
-    state=item.get("state")
+    state=item.get("state") or "unknown"
     # Service and host receipts can confirm success without releasing the body.
     # An App may withhold even the disposition after permission changes.
     if kind in ("host","service") and state=="withheld":
         return "succeeded"
     if kind=="service" and state=="held":
         return "failed"  # Held before dispatch, as in org_requests.report.
+    # A reserved App request can still settle while its result is unconfirmed.
+    if kind=="app" and state=="unconfirmed":
+        return "waiting"
     # A late receipt may settle an unknown service charge. Pin the job
     # returned by the first poll after a lost acknowledgement.
     if state in ("queued","running","claimed","dispatch","pending") or (kind=="service" and state=="unknown"):
@@ -651,8 +654,11 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         state=receipt["state"]
         if not full and state=="failed" and receipt.get("reason")==model.OUTPUT_LIMIT_REACHED:
             return dict(result("held"),reason=receipt["reason"])
+        if state=="waiting" and receipt.get("receipt_only"):
+            return dict(result(state),receipt_only=True)
         if state=="held" and "usage_ref" in receipt and receipt["usage_ref"] is None:
-            held = dict(result(state),unspent=receipt.get("unspent", True))
+            held = dict(result(state),unspent=receipt.get("unspent", True),
+                        receipt_only=receipt.get("receipt_only", False))
             if full:
                 held.update(reason=model.OUTPUT_LIMIT_REACHED)
             return held
@@ -734,7 +740,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 try:
                     state=_collect(agent,transport,msg,claim,lambda db: pending(db)==claim)
                 except (agent_arrival.Superseded,OSError):
-                    return result("waiting")
+                    state="waiting"
                 except (KeyError,TypeError,ValueError):
                     state=None
                 if state in ("waiting","confirmed_wait"):

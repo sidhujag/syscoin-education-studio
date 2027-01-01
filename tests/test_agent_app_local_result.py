@@ -181,6 +181,48 @@ class AppLocalResult(TestCase):
         self.assertEqual(len(self.f.app_calls), 1)
         self.assertFalse(self.f.delivered)
 
+    def test_stale_app_can_settle_after_an_unconfirmed_receipt(self):
+        agent=self.f.agent
+        agent.goal("First private task.")
+        for _ in range(3):
+            self.assertEqual(self.wake(),"ready")
+        def lost(packet):
+            reply=self.send(packet)
+            if packet["action"]=="apps" and packet["data"]["action"] in ("call","receipt"):
+                raise TimeoutError()
+            return reply
+        with self.assertRaises(TimeoutError):
+            mail.idle(Agent(agent.path),lost,mail_tools=True,apps=True)
+        agent.goal("Unrelated private task.")
+        def pending(packet):
+            reply=self.send(packet)
+            if packet["action"]=="apps" and packet["data"]["action"]=="receipt":
+                signed=wire._verify(wire._public(self.f.signer),b"reply",reply)
+                item=signed["result"]["item"]
+                signed["result"]["item"]=dict({key:item[key] for key in
+                    ("app","revision","tool","version","request_id","updated")},state="unconfirmed")
+                return wire._signed(self.f.signer,b"reply",signed)
+            return reply
+        first=mail.idle(Agent(agent.path),pending,mail_tools=True,apps=True,distinguish_wait=True)
+        second=self.wake()
+        page=mail.poll(Agent(agent.path),self.send,operator=True)
+        self.assertEqual((self.f.model.call_count,len(self.f.app_calls),self.f.delivered),(3,1,[]))
+        self.assertEqual(self.actions.count("receipt"),3)
+        self.assertEqual((first,second),("waiting","held"))
+        self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])
+
+    def test_timed_out_receipt_waits_without_resubmitting_the_app(self):
+        self.pause("report")
+        def offline(packet):
+            reply=self.send(packet)
+            if packet["action"]=="apps" and packet["data"]["action"]=="receipt":
+                raise TimeoutError()
+            return reply
+        self.assertEqual(mail.idle(Agent(self.f.agent.path),offline,mail_tools=True,apps=True),"waiting")
+        self.assertEqual(self.f.model.call_count,4)
+        self.assertEqual(self.wake(),"completed")
+        self.check_reply()
+
     def test_report_reopens_same_receipt_and_recovers_lost_ack(self):
         self.pause("report")
         self.drop=True

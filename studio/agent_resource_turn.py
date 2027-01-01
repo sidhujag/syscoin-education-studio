@@ -197,7 +197,8 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
         on_receipt=collected,
         before_submit=lambda db:agent_memory.pending_context_current(db,request,operational=True))
     if outcome["state"] in ("queued","waiting"):
-        return dict(state="waiting", confirmed_wait=bool(collecting and outcome.get("job")))
+        return dict(state="waiting", confirmed_wait=bool(collecting and outcome.get("job")),
+                    receipt_only=not fresh and outcome.get("receipt_only",False))
     # A lost network reply stays on the same operation. Unknown financial
     # outcomes must never trigger a replacement session or a fresh request.
     if outcome["state"]=="unknown" and "job" not in outcome:
@@ -223,6 +224,6 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     result = _run(agent,choice,options,current,prompt,report,
                   _Report({},{},{},0,0,check),1024,frame=frame,message=message,previous_requests=(*previous,request))
     if result["state"] == "held":
-        # A new submission or an uncertain charge keeps its turn.
-        return dict(result, unspent=collecting and outcome["state"] != "unknown")
+        # A receipt check consumes no new action, but an unresolved charge cannot yield to study.
+        return dict(result, receipt_only=collecting, unspent=collecting and outcome["state"] != "unknown")
     return result

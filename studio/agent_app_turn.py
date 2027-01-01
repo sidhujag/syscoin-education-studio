@@ -261,6 +261,10 @@ class Turn:
                 result = self.client.receipt(app, request)
             except agent_arrival.Superseded:
                 raise
+            except OSError:
+                if self.dispatched:
+                    raise
+                return dict(state="waiting",receipt_only=True), None
             except ValueError:
                 result = dict(state="unknown")
         if result.get("state") != "succeeded":

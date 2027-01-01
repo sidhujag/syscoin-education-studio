@@ -168,11 +168,13 @@ class StaleReceipts(_Fixture):
 
 
 class ServiceReceipts(_Fixture):
-    def service(self, *replies, calls=2):
+    def service(self, *replies, calls=2, **terms):
         f=self.f
         f.agent.goal("First private task.")
         with f.agent.store(write=True) as db:
-            ai.grant(db,f.agent.actor,route=owner.ROUTE,private=True,calls=calls,payer="own")
+            ai.grant(db,f.agent.actor,route=owner.ROUTE,private=True,calls=calls,payer="own",**terms)
+        if terms:
+            f.agent.prefer(owner.ROUTE)
         f.begin_tool("resources")
         entry,binding=agent_shared._offer("calibrate","Calibration",dict(
             kind="service",grant="b"*64,grant_id=5,revision=2,target="lab"),server="Lab")
@@ -235,6 +237,13 @@ class ServiceReceipts(_Fixture):
         self.assertEqual(self.wake(read),"waiting")
         Agent(f.agent.path).goal("New unrelated private task.")
         self.assertEqual(self.wake(read),"waiting")
+        send=self.other_mail(read)
+        self.clock.return_value+=86400
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual((f.model.call_count,len(f.delivered)),(3,1))
+
+    def other_mail(self, read):
+        f=self.f
         other=dict(f.msg,id=26,source="f"*64,body="Another question.",observation=dict(f.msg["observation"],at=1800000026))
         f.rows.append(f.event(26,"message","dm:worker","owner","Owner","Rae",other["body"],event_subject="Calibration"))
         def send(packet):
@@ -250,6 +259,38 @@ class ServiceReceipts(_Fixture):
             return read(packet)
         f.model.side_effect=lambda *a,**kw:(agent_models.NativeTurn("Independent answer."),(30,10))
         self.assertEqual(self.wake(send),"completed")
-        self.clock.return_value+=86400
+        self.assertEqual(json.loads(f.model.call_args.args[1])["message"],other["body"])
+        return send
+
+    def test_live_unknown_charge_allows_an_affordable_sibling_before_settlement(self):
+        f=self.f
+        self.enterContext(patch.dict(os.environ,REPORT_KEY="synthetic-local-fixture-only"))
+        self.enterContext(patch.object(owner,"ROUTE","openai:fixture"))
+        read=self.service(None,dict(id=7,state="unknown"),dict(id=7,state="unknown"),
+                          dict(id=7,state="failed"),calls=10,key_env="REPORT_KEY",
+                          input_rate=250,output_rate=2000,budget_micros=30000)
+        self.assertEqual(self.wake(read),"waiting")
+        now=self.clock.return_value
+        with f.agent.store(write=True) as db:
+            used=ai._window(db,"own",now)[1]
+            # The original report needs the full reply allowance. A new DM can fit a shorter reply.
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,payer,started,ended,state,cost)
+                VALUES(?,'earlier','own',?,?,'completed',?)""",(f.agent.actor,now-86000,now-86000,30000-used-4000))
+        send=self.other_mail(read)
         self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
         self.assertEqual((f.model.call_count,len(f.delivered)),(3,1))
+
+    def test_receipt_timeout_and_blank_state_cannot_confirm_a_charge(self):
+        read=self.service(dict(id=7,state="queued"),None,dict(id=7,state=""),dict(id=7,state="failed"),calls=3)
+        self.assertEqual(self.wake(read),"waiting")
+        send=self.other_mail(read)
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))
+
+    def test_stale_receipt_timeout_allows_other_mail_before_recovery(self):
+        read=self.service(None,None,dict(id=7,state="failed"),calls=3)
+        self.assertEqual(self.wake(read),"waiting")
+        Agent(self.f.agent.path).goal("New unrelated private task.")
+        send=self.other_mail(read)
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))

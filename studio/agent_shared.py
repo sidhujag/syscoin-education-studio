@@ -249,7 +249,7 @@ def _disconnected(agent, row):
     # These are signed Studio requests with durable operation IDs on both
     # sides. This recovery path never resubmits an external provider call.
     if row["job"]:
-        return dict(state="waiting",job=row["job"])
+        return dict(state="waiting",job=row["job"],receipt_only=True)
     with agent.store(write=True) as db:
         db.execute("""UPDATE agent_shared_calls SET misses=misses+1
             WHERE operation=? AND checksum=? AND misses=? AND job IS NULL""",
@@ -337,7 +337,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             try:
                 item=_invoke(agent,transport,current,row,entry["method"],arguments,purpose,receipt_only=True)
             except (OSError,wire.Superseded):
-                return _disconnected(agent,row)
+                return dict(_disconnected(agent,row),receipt_only=True)
             except ValueError:
                 pass  # Missing/not available; never treat this as permission to start.
         collecting = row["job"] or item is not None
@@ -386,7 +386,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             return dict(state="held")
         if action == GUIDES:
             return dict(state="succeeded",reference=item["reference"],summary=_guide_text(item))
-        state = item["state"]
+        state = item.get("state") or "unknown"
         if action in (INVITE, PLAN):
             # Confirm the queue, never mailbox delivery or a future placement.
             return dict(state="succeeded",summary="Invitation queued." if action==INVITE else "Plan saved.")

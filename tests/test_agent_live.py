@@ -67,14 +67,14 @@ class Live(TestCase):
         call.settle({"session_id": token_hex(20)}, final=False)
         return call
 
-    def outside(self, ticket, *, state="ended", seconds=25, remote="session_confirmed", agent=None):
+    def outside(self, ticket, *, state="ended", seconds=25, remote="session_confirmed", agent=None, channel="Studio call"):
         agent = agent or self.agent
         member = wire.receipt(agent)["member"]
         with self.f.db() as db:
-            pin = org_voice_access.require(db, member, "test-build")
+            pin = org_voice_access.require(db, member, "test-build", meeting=channel=="Meet")
             row, = db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
-                                 remote,deployment,live_seconds) VALUES(%s,%s,'Studio call','ops',%s,%s,%s,1,%s,'test-build',%s) RETURNING id""",
-                             (ticket, member, self.now, self.now+1800, state, remote, seconds)).fetchone()
+                                 remote,deployment,live_seconds) VALUES(%s,%s,%s,'ops',%s,%s,%s,1,%s,'test-build',%s) RETURNING id""",
+                             (ticket, member, channel, self.now, self.now+1800, state, remote, seconds)).fetchone()
             org_voice_access.bind(db, row, pin, operator=True)
             from studio import org_appearance
             org_appearance.bind_call(db,row,member)
@@ -566,6 +566,74 @@ class Live(TestCase):
         with self.agent.store() as db:
             self.assertFalse(agent_reminders.pending(db))
             self.assertIsNone(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone())
+
+    def _admitted_local_failure(self, channel):
+        import json
+        from studio import agent_context, agent_notepad, agent_recall, agent_reminders
+        route="llama:local-reminder"
+        with self.agent.store(write=True) as db:
+            ai.grant(db,self.agent.actor,route=route,private=True,payer="own",calls=12)
+        self.agent.continuation(dict(route=route,effort="low",steps=3,budget_micros=0))
+        self.agent.memory(enabled=True)
+        call=self.open(channel)
+        self.outside(call.ticket,state="live",seconds=0,channel=channel)
+        reason="Fictional orchid deadline already passed"
+        stale="Fictional stale pad replacement"
+        newer="Fictional newer pad objective"
+        source="meet" if channel=="Meet" else "private_call"
+        with patch.object(wire,"https",return_value=self.f.send):
+            self.assertTrue(call.current());self.assertTrue(call.observer_current())
+            self.assertIn("schedule_reminder",{t["name"] for t in call.reminder_tools()})
+            expired=json.dumps(dict(at=self.now-1,reason=reason))
+            failure={"result":{"error":"Local reminder is unavailable or no longer pending."}}
+            for _ in range(2):
+                self.assertEqual(call.local_reminder("schedule_reminder","expired",expired),failure)
+            self.assertTrue(call.context_access())
+            with self.agent.store(write=True) as db:
+                self.assertFalse(agent_reminders.pending(db))
+                request,=db.execute("SELECT request FROM agent_live_calls WHERE ticket=?",(call.ticket,)).fetchone()
+                agent_notepad.write(db,self.agent.actor,dict(text=newer),now=self.now)
+            rejected={"result":{"error":"The working note changed. Read it again before editing."}}
+            for _ in range(2):
+                self.assertEqual(call.local_notepad("stale-note",json.dumps(dict(text=stale))),rejected)
+            cold=Agent(self.agent.path)
+            ids=[f"effect:{request}:{i}" for i in range(2)]
+            with cold.store() as db:
+                self.assertFalse(agent_reminders.pending(db))
+                self.assertEqual(db.execute("SELECT text FROM memories WHERE id=?",(agent_notepad.ID,)).fetchone()[0],newer)
+                page=agent_recall.model_page(db,cold,dict(query="",cursor="",open=ids))["items"]
+                self.assertEqual([(r["id"],r["tool"],r["source_context"],r["ok"],r["audience"]) for r in page],
+                    [(ids[0],"schedule_reminder",source,False,"agent_private"),
+                     (ids[1],"write_notepad",source,False,"agent_private")])
+                recent,_=agent_context.recent(db,cold,("work",))
+                self.assertTrue(set(ids)<={r["id"] for r in recent})
+                raw=json.loads(db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",
+                                          (request,)).fetchone()[0])
+                self.assertEqual([r["result"] for r in raw["own_effects"]],[dict(ok=False),dict(ok=False)])
+                for value in (reason,stale):
+                    self.assertNotIn(value,json.dumps(raw))
+                    self.assertNotIn(value,json.dumps(ai.export_state(db,cold.actor)))
+            self.assertTrue(call.current());self.assertTrue(call.observer_current())
+            result=call.local_reminder("schedule_reminder","future",json.dumps(dict(at=self.now+60,reason="Positive control")))
+            self.assertEqual(result["result"]["at"],self.now+60)
+            with cold.store() as db:
+                self.assertEqual(len(agent_reminders.pending(db)),1)
+                control,=agent_recall.model_page(db,cold,dict(query="",cursor="",open=[f"effect:{request}:2"]))["items"]
+                self.assertEqual((control["tool"],control["source_context"],control["ok"]),("schedule_reminder",source,True))
+            with self.f.db() as db:
+                db.execute("UPDATE org_calls SET status='ended' WHERE ticket=%s",(call.ticket,))
+            self.assertFalse(call.observer_current())
+            self.assertIsNone(call.local_reminder("schedule_reminder","denied",json.dumps(dict(at=self.now+120,reason="Not admitted"))))
+            with cold.store() as db:
+                raw=json.loads(db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",
+                                          (request,)).fetchone()[0])
+                self.assertEqual(len(raw["own_effects"]),3)
+
+    def test_private_call_retains_admitted_local_failure(self):
+        self._admitted_local_failure("Studio call")
+
+    def test_meet_retains_admitted_local_failure(self):
+        self._admitted_local_failure("Meet")
 
     def test_direct_observer_receipt_keeps_original_usage_separate(self):
         call = self.open()

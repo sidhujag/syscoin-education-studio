@@ -32,6 +32,8 @@ class _Mail(MailDecision):
     destination: str = ""  # Current explicit owner-selected external visit, if offered.
     card: str = ""  # Exact current signed card offer, independent of ordinary source.
     signed_sender: bool = False
+    shared_files: tuple = ()
+    local_files: bool = False
 
     def native_instructions(self):
         guide=("Reply naturally to the current sender in their language, max 1200 characters. "
@@ -94,6 +96,10 @@ class _Mail(MailDecision):
                 offer("mailbox_read","Reopen the exact original email selected from your private source links. "
                       "Use its qualified personal_mail ID and character offset (0 for first page). "
                       "The result is available only to this private reasoning turn.",**agent_mailbox.READ_SCHEMA["properties"])
+        if self.shared_files:
+            offer("import_shared_file","Copy one file from this exact message into your own private files. Only selected contents are fetched; later read your local file by its returned reference.",slot=integer,sha256=string)
+        if self.local_files and not self.destination:
+            offer("reply_file","Share the selected exact local file with this message's current reply audience. Supply a short accompanying message, not the file contents.",id=string,sha256=string,text=string)
         if self.card:
             fields=dict(title=string,text=string,data_json=string)
             detail=("Card reply. Title/text 120/1200 bytes. JSON text, safe integers, booleans, null, "
@@ -130,6 +136,15 @@ class _Mail(MailDecision):
                    "read_studio_history":("history","selector"),"search_conversations":("search","query"),
                    "read_conversation":("thread","key"),"search_apps":("apps","query"),
                    "reply_meet":("answer_meet","text")}
+        if name=="import_shared_file":
+            if not any(args==dict(slot=f["slot"],sha256=f["sha256"]) for f in self.shared_files):
+                raise ValueError("Choose a file from this message.")
+            return turn.text,dict(local_history=dict(shared_file=dict(event=self.event,**args)),history_parent=self.history_parent),reflection
+        if name=="reply_file":
+            from . import agent_files, agent_arrival
+            if not agent_files.ID.fullmatch(args["id"]) or not agent_arrival._hex(args["sha256"],64):
+                raise ValueError("Choose an exact local file reference.")
+            return _text(args["text"],1200),dict(action="answer",file={k:args[k] for k in ("id","sha256")}),reflection
         if name=="reply_card":
             from . import client_cards
             body=client_cards.native_content(args,channel=self.channel)
@@ -158,7 +173,8 @@ class _Mail(MailDecision):
         if action == "read" and self.channel and self.can_acknowledge and text == "":
             return "No reply.", dict(action="read")
         if action == "answer":
-            return _text(text,1200), dict(action="answer")
+            from .agent_shared_files import ordinary_text
+            return ordinary_text(text), dict(action="answer")
         if action == "answer_meet" and self.destination:
             return _text(text,1200), dict(action="answer",delivery=dict(channel="Meet",reference=self.destination))
         if action not in self.methods and not (action=="history" and self.local_memory):
@@ -273,6 +289,11 @@ def _methods(msg, seat, check, resources, private_text, apps, *, mail_tools):
 
 def _question(msg, sender=None):
     question = dict(subject=msg["subject"], message=msg["body"])
+    if msg.get("files"):
+        from . import client_files, agent_recall
+        files=client_files.descriptors(msg["files"])
+        question["shared_files"]=dict(event=msg["id"],files=[file for file in files
+            if agent_recall._safe("observation",file["filename"])])
     if sender is not None:
         question["sender"] = sender
     if msg.get("reply_audience"):
@@ -336,8 +357,11 @@ def _private_route(msg,private_text,route):
 
 
 def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="", local_check=False):
-    from . import agent_memory
+    from . import agent_memory, client_files
+    from importlib.util import find_spec
     local=bool(agent_memory.settings(db)) and (not check or local_check)
+    local_files=find_spec("studio.agent_files") is not None
+    shared_files=tuple(client_files.descriptors(msg.get("files",[]))) if local_files and (not check or local_check) else ()
     return _Mail(methods, {}, {}, 0, 0, pin, media="media" in msg, channel=msg["kind"]=="group",
                  can_acknowledge=bool(msg.get("can_acknowledge")),
                  message=msg["body"] if "apps" in methods else "",
@@ -345,7 +369,8 @@ def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="
                  mailbox=agent_mailbox.read_allowance(db,agent,mail_route) if local and mail_route else "",
                  history_parent=check, event=msg["id"],
                  destination=msg.get("reply_audience",{}).get("reference",""), card=card,
-                 signed_sender=sender is not None)
+                 signed_sender=sender is not None,shared_files=shared_files,
+                 local_files=local_files and agent_store.has_table(db,"actor_files") and (not check or local_check))
 
 
 def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps,
@@ -497,6 +522,16 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
                 references=False
                 continue  # The next turn reads this receipt directly, without a lookup.
             pin=agent_recall.decode_page_pin(stamp)
+            if "shared_file" in selector:
+                from . import agent_shared_files
+                selected=selector["shared_file"]
+                imported=agent_shared_files.imported_local(db,agent,selected["event"],selected["slot"],selected["sha256"],operation=request)
+                if digest(imported)!=pin:
+                    raise ValueError("Review the changed local file.")
+                references=False
+                if len(requests)==1:
+                    latest=dict(imported_file=imported)
+                continue
             if "mailbox" in selector:
                 if _original_pin(db,agent,mail_route,selector)!=pin:
                     raise ValueError("Review the original mailbox reference.")
@@ -1036,6 +1071,11 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         except ValueError:
             return result("held",block=True)
         proposal={k:v for k,v in proposal.items() if k not in ("delivery","delivery_text")}
+    selected_file=proposal.get("file")
+    if selected_file is not None:
+        if proposal.get("action")!="answer" or delivery is not None or not body.strip():
+            return result("held",block=True)
+        proposal={k:v for k,v in proposal.items() if k!="file"}
     attachment=proposal.get("attachment")
     card_offer=proposal.get("reply_card")
     if attachment is not None or card_offer is not None:
@@ -1055,6 +1095,27 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     if silent:
         body=""
     lookup_local=proposal.get("local_history")
+    if lookup_local and "shared_file" in lookup_local:
+        from . import agent_shared_files
+        selected=lookup_local["shared_file"]
+        if (proposal.get("history_parent")!=check or shared_check or selected["event"]!=event
+                or not any(dict(event=event,slot=f["slot"],sha256=f["sha256"])==selected for f in msg.get("files",[]))):
+            return result("held",block=True)
+        try:
+            # Network transfer belongs to the already chosen signed read, not
+            # to the local SQLite writer or a second automatic model call.
+            imported=agent_shared_files.import_local(agent,transport,event,selected["slot"],selected["sha256"],operation=request,current=current)
+            with agent.store(write=True) as db:
+                if not current(db):
+                    return result("held")
+                marker=_memory_marker(request,digest(imported))
+                db.execute("""UPDATE arrival_reads SET evidence=?
+                    WHERE reference=? AND event=? AND stamp=? AND evidence=?""",(marker,*selector))
+            return result("ready")
+        except OSError:
+            return result("held")
+        except ValueError:
+            return result("held",block=True)
     effects=proposal.get("action")=="reconsider" and receipt.get("local_results")
     if lookup_local or effects:
         from . import agent_recall
@@ -1127,11 +1188,36 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         return result("busy")
     except ValueError:
         return result("held",block=True)
-    data = dict(query,body=body,**anchors)
+    # The ordinary authored response already chose this exact audience.
+    # Preserve a longer complete answer as inert bytes, never truncate it.
+    from . import agent_shared_files
+    overflow=bool(not silent and selected_file is None and attachment is None
+                  and delivery is None and agent_shared_files.overflow_text(body))
+    data = dict(query,body="Full reply attached." if overflow else body,**anchors)
+    if overflow:
+        try:
+            data["files"]=[agent_shared_files.stage_reply_text(agent,transport,body,
+                                                               operation=[turn["reference"],event,request],current=current)]
+        except agent_arrival.Superseded:
+            return result("busy")
+        except (OSError,ValueError):
+            return result("held")
     if delivery is not None:
         data["delivery"] = delivery
     if attachment is not None:
         data.update(attachment=attachment,reply_card=card_offer)
+    if selected_file is not None:
+        from uuid import UUID
+        from . import agent_shared_files
+        # The same completed decision retries the same staged bytes and UUID.
+        # The original outbox then binds the attachment atomically with reply.
+        ident=str(UUID(hex=digest([turn["reference"],event,request,selected_file])[:32],version=4))
+        try:
+            data["files"]=[agent_shared_files.stage_local(agent,transport,selected_file["id"],selected_file["sha256"],id=ident,current=current)]
+        except OSError:
+            return result("held")
+        except ValueError:
+            return result("held",block=True)
     from . import agent_mail_outbox
     try:
         with agent.store(write=True) as db:

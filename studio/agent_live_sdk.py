@@ -155,6 +155,9 @@ def _profile(grant,packet,meet,*,native=False):
             # only this actor's reasoning session can receive private context.
             backend=dict(backend,instructions=backend["instructions"]+
                 "\nYou are in a shared Meet conversation. "+client_dialogue.MEMORY_DISCRETION)
+    if file_tools:=getattr(grant,"file_tools",lambda:())():
+        backend=dict(backend,tools=[*backend["tools"],*file_tools])
+        names.update(tool["name"] for tool in file_tools)
     if reminder_tools:=getattr(grant,"reminder_tools",lambda:())():
         # The timer belongs to the worker, never the Studio/Meet transport.
         backend=dict(backend,tools=[*backend["tools"],*reminder_tools])
@@ -512,7 +515,7 @@ class _Relay:
                 _require(set(event)=={"type","item"})
                 item = event["item"]
                 call = _id(item["call_id"])
-                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad"))
+                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad","local_file"))
                 _result(item,self.pending.pop(call)=="view_screen")
                 self.ready.add(call)
                 _require(await asyncio.to_thread(self.grant.current))
@@ -1164,7 +1167,7 @@ class _Relay:
                             continue
                 local_recall=(nested.get("type")=="response.output_item.done" and item["name"]=="local_recall")
                 local_reminder=(nested.get("type")=="response.output_item.done" and
-                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad"))
+                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad","local_file"))
                 if self.worker is not None or local_recall or local_reminder:
                     # Even on the Meet relay private recall is exclusively a
                     # provider-side tool, never a forwarded Meet function.

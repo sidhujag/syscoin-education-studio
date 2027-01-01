@@ -13,7 +13,7 @@ from psycopg.pq import TransactionStatus
 
 from . import org_store, org_updates, pg_org, pg_vectors
 
-FORMAT = 9
+FORMAT = 10
 LOG = logging.getLogger(__name__)
 _LOCK = "hashtext(current_schema()),hashtext('studio_workspace')"
 

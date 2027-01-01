@@ -14,7 +14,7 @@ test(`Shared Links detached adjacent passage ${width} ${backward?'backward':'for
   // Only the two import specifiers are redirected to local Blob modules.
   // The shelf and all display helpers otherwise remain byte-identical.
   const module=s=>URL.createObjectURL(new Blob([s],{type:'text/javascript'}));
-  const helper=module(ui),media=module(`export const validMedia=()=>{throw Error('No media path allowed')}; export const mediaViewer=()=>({reset(){},render(){throw Error('No media path allowed')}});`);
+  const helper=module(ui),media=module(`export const validMedia=()=>{throw Error('No media path allowed')}; export const isDocument=()=>{throw Error('No media path allowed')}; export const mediaViewer=()=>({reset(){},render(){throw Error('No media path allowed')}});`);
   const rewritten=shelf.replace('"./ui.js"',JSON.stringify(helper)).replace('"./media.js"',JSON.stringify(media));
   const {threadFiles,conversationReadOrder}=await import(module(rewritten));
   const ids=[84,82,80,78],members=['eng','dev-1','coordinator','dev-2'],names=['Sam','Alex Reed','Aster','Lee'];

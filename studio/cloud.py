@@ -32,7 +32,7 @@ _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","th
 READS = {"meet-host","session", "snapshot", "settings", "messages", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
-WRITES = {"channel-people","channel-post","channel-preview","set-meet-host", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
+WRITES = {"channel-people","channel-post","channel-preview","channel-file","channel-upload","set-meet-host", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action",
            "role-brief", "assembly","task-link","apps","portrait"}
 
@@ -352,7 +352,8 @@ class Service:
             # Receipt and preview ownership commit together, including retries.
             if op in ("message","group-message") and "media" in data:
                 from . import org_arrival_media
-                result=organization.act(self.swarm,data,validate_previews=lambda ids:org_arrival_media.validate(pg,ids))
+                result=organization.act(self.swarm,data,validate_previews=lambda ids:org_arrival_media.validate(pg,ids),
+                                        validate_files=lambda ids:cloud_media.classify(pg,ids))
                 cloud_media.bind(pg,data["media"],result["event_id"])
             else:
                 result=organization.act(self.swarm,data)
@@ -400,12 +401,12 @@ class Service:
                 return error(410, "This form changed. Reopen it from the chat.")
             except PermissionError:
                 return error(403, "Check your membership and app access.")
-        if op in ("channel-list","channel-read","channel-post","channel-preview"):
+        if op in ("channel-list","channel-read","channel-post","channel-preview","channel-file","channel-upload"):
             from . import cloud_people
             try:
                 # Ordinary channel posts retain the workspace writer until
                 # the exact cookie's final auth fence commits with the edit.
-                with self.pool.connection() if op=="channel-post" and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
+                with self.pool.connection() if op in ("channel-post","channel-upload") and isinstance(self.swarm.db_path,Workspace) else nullcontext() as pg:
                     result=cloud_people.route(self,user,op,data,member,
                                               current=lambda:auth.validate(session)==user)
                     if pg is not None and not auth.confirm_current_commit(session,user,pg):
@@ -701,7 +702,7 @@ def _valid_body(op, data):
         # The same action validators handle nested arguments on both transports.
         return isinstance(data.get("action"), str)
     lists = ({"members","teams","selected"} if op=="group" else {"media"} if op=="message"
-             else {"media","mentions"} if op=="group-message" else {"mentions"} if op=="channel-post"
+             else {"media","mentions"} if op=="group-message" else {"mentions","files"} if op=="channel-post"
              else {"selected"} if op=="cleanup" else set())
 
     def strings(value):
@@ -769,7 +770,7 @@ def routes(service=None):
         if request.query_params.get("op")=="worker":
             from . import cloud_worker
             return await cloud_worker.endpoint(request, get_service)
-        if request.query_params.get("op")=="arrival":
+        if request.query_params.get("op") in ("arrival","arrival-file"):
             from . import cloud_assembly
             return await cloud_assembly.endpoint(request,get_service)
         header = request.headers
@@ -819,7 +820,7 @@ def routes(service=None):
             raw = bytearray()
             # Voice updates contain nested JSON. Account for escaped tool
             # arguments and a bounded batch of transcript fragments together.
-            limit={"upload":462000,"resource":24576,"voice":65536,"apps":32768}.get(op,12288)
+            limit={"upload":462000,"channel-upload":462000,"resource":24576,"voice":65536,"apps":32768}.get(op,12288)
             async for chunk in request.stream():
                 if len(raw)+len(chunk)>limit:
                     return error(413, "Request too large.")

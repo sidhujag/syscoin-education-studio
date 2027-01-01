@@ -204,9 +204,36 @@ class Provider:
             except Exception:
                 raise StepError(_CAPACITY, usage=usage, wait=delay, fatal=True, uncertain=True) from None
 
+    def _count_input(self,payload,*,before_post):
+        """Count the exact authorized generation input; never create a Response."""
+        if not callable(before_post):
+            raise StepError(_STOP,unspent=True)
+        # These fields affect only the generated output/response persistence,
+        # and are not accepted by the input_tokens endpoint.
+        counted={k:v for k,v in payload.items() if k not in ("store","max_output_tokens")}
+        def decode(status,headers,body):
+            try:
+                value=json.loads(body.decode("utf-8"),object_pairs_hook=_unique)
+                n=value["input_tokens"]
+                if (status!=200 or value.get("object")!="response.input_tokens"
+                        or value.get("error") is not None or type(n) is not int or not 0<n<2**63):
+                    raise ValueError
+            except (ValueError,KeyError,TypeError,AttributeError,RecursionError):
+                raise StepError(_REPLY,unspent=True) from None
+            return n,None
+        try:
+            count,_=self._send(counted,_json(counted).encode(),None,0,90,lambda:True,
+                               decode=decode,before_post=before_post,_count_only=True)
+        except StepError as exc:
+            # Counting itself is free and no paid generation has begun.
+            if exc.unspent:
+                raise
+            raise StepError(str(exc),unspent=True,fatal=exc.fatal,wait=exc.wait) from None
+        return count
+
     def _send(self,payload,body,schema,output_tokens,timeout,before_send,*,plain=False,
               accounts=False,on_throttle=None,prepare=None,decode=None,recording=None,
-              transport=None,max_bytes=MAX_RESPONSE_BYTES,before_post=None):
+              transport=None,max_bytes=MAX_RESPONSE_BYTES,before_post=None,_count_only=False):
         if transport is None:
             transport = HTTPSConnection
         key = self.credential()
@@ -236,7 +263,7 @@ class Provider:
                     if before_post is not None:
                         before_post()
                     try:
-                        connection.request("POST", "/v1/responses", body=wire, headers=headers)
+                        connection.request("POST", "/v1/responses/input_tokens" if _count_only else "/v1/responses", body=wire, headers=headers)
                         with connection.getresponse() as reply:
                             if accounts:
                                 from .agent_model_pool import throttle

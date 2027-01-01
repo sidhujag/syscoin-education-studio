@@ -79,13 +79,18 @@ def _body(original,source="studio_chat"):
                         body["card_actions"]=card["actions"]
                 except (ValueError,TypeError,KeyError):
                     return dict(id=original["id"],withheld=True)
+    if source=="studio_chat" and original.get("files"):
+        from . import client_files
+        files=client_files.descriptors(original["files"])
+        body["files"]=dict(event=original["id"],files=[file for file in files
+            if _safe("observation",file["filename"])])
     if source=="studio_chat" and original.get("superseded_sources"):
         from .agent_messages import corrected_sources
         body["superseded_sources"]=corrected_sources(original)
     if original.get("event_subject"):
         body["subject"]=original["event_subject"]
     if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items()
-                                            if k not in ("id","coordination","attachment","card_data","card_actions","superseded_sources"))
+                                            if k not in ("id","coordination","attachment","card_data","card_actions","superseded_sources","files"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):
         # Do not let unsafe or indivisible text pin the intake queue forever.

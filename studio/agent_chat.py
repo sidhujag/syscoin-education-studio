@@ -89,9 +89,14 @@ class Client(agent_arrival.Connection):
     def leave(self, channel, *, operation):
         return self._call("leave",**self._current(channel),operation=operation)
 
-    def post(self, channel, body, *, operation, reply_to=None, mentions=None, supersedes=None):
+    def post(self, channel, body, *, operation, reply_to=None, mentions=None, supersedes=None,files=None):
         """Post shared text with optional exact member attention hints, not a reply obligation."""
         fields={} if reply_to is None else {"reply_to":reply_to}
+        if files is not None:
+            from . import client_files
+            if supersedes is not None:
+                raise ValueError("Choose an ordinary shared message for the files.")
+            fields["files"]=client_files.ids(files)
         if mentions is not None:
             fields["mentions"] = mentions
         if supersedes is not None:

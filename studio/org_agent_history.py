@@ -337,6 +337,9 @@ def _items(db, now, params, names, terms, *, annotate=True):
         if annotate:
             org_chat_sources.annotate(db,now,actor,projected,committed=params.get("replay",False),
                                       retain_authors=True)
+            if params.get("wire") and not params.get("visit"):
+                from . import org_files
+                org_files.describe(db,projected)
         yield from projected
 
 
@@ -634,6 +637,8 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     if org_shared_work.access(db)["enabled"]:
         org_interactive.pointers(db,now,actor,visible.values(),committed=True)
     org_arrival_mail.quiet_events(db,applicant,visible.values())
+    from . import org_files
+    org_files.describe(db,visible.values())
     return visible
 
 

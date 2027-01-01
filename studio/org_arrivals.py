@@ -244,7 +244,7 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         if action != "deliver" and agent_history.topic(action, data):
             data, intent = agent_history.verify_intent(signed)
         return handler(db, now, row, action, data, intent=intent, vector=vector)
-    if action in ("poll", "post", "deliver", "events"):
+    if action in ("poll", "post", "deliver", "events", "files"):
         # Recheck current visibility on every replay; never cache an event page.
         # Mail also owns durable event IDs and rechecks withdrawn sources on retry.
         return handler(db, now, row, action, data)
@@ -266,8 +266,9 @@ def _verified(db, request, *, token_action="join"):
     """Verify before any handler, invitation use or receipt, including on retry."""
     if not isinstance(request, dict) or not _hex(request.get("public_key"), 64):
         raise ValueError(_DENIED)
-    request = json.loads(wire._packet(request))
-    fields = wire._verify(request["public_key"], b"request", request)
+    limit = wire._FILE_PACKET if wire.file_transfer(request.get("action"),request.get("data")) else wire._REQUEST
+    request = json.loads(wire._packet(request,limit))
+    fields = wire._verify(request["public_key"], b"request", request,limit=max(limit,wire._RESPONSE))
     request_id = digest(request)
     signer = _signer(db)
     if (set(fields) != _FIELDS or fields["workspace"] != wire._public(signer)
@@ -362,14 +363,15 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
     # Status is read-only. It conveys no receipt for those operations.
     if action == "status" and state == "placed" and row["serial"] > fields["serial"]:
         return reply(row, state, request_id, signer, result, serial_floor=row["serial"])
-    return reply(row, state, request_id, signer, result)
+    return reply(row, state, request_id, signer, result,
+                 limit=wire._FILE_PACKET if wire.file_transfer(action,fields["data"]) else wire._RESPONSE)
 
 
-def reply(row, state, request_id, signer, result, *, serial_floor=None):
+def reply(row, state, request_id, signer, result, *, serial_floor=None,limit=wire._RESPONSE):
     reply = dict(request=request_id, id=row["id"], state=state, result=result,
                  member=row["member"] if state == "placed" else "")
     if serial_floor is not None:
         reply["serial_floor"] = serial_floor
-    signed = wire._signed(signer, b"reply", reply)
-    wire._packet(signed, wire._RESPONSE)
+    signed = wire._signed(signer, b"reply", reply,limit=limit)
+    wire._packet(signed, limit)
     return signed

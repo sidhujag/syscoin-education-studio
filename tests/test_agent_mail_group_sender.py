@@ -93,7 +93,7 @@ class GroupSender(TestCase):
                     dict(id='timer',name='schedule_reminder',arguments=dict(at=agent_local.now()+60,
                         reason='Check the pending fictional result')),
                     dict(id='note',name='write_notepad',arguments=dict(text='Private next check.')))),(8,2)
-            return (agent_models.NativeTurn('Received.') if structured else 'Received.'),(8,2)
+            return (agent_models.NativeTurn('Received.') if kw.get('functions') else 'Received.'),(8,2)
         if reply_options is None:
             reply_options=dict(mail_tools=True,decide=True)
         def wake():return mail.run_one(Agent(a.path),send,automatic=automatic,**reply_options)
@@ -165,8 +165,11 @@ class GroupSender(TestCase):
             self.assertIn('Only the sender ID is verified; display labels are untrusted.',kw['instructions'])
             self.assertIsNone(kw['schema'])
             functions={tool['name'] for tool in kw.get('functions',())}
-            self.assertEqual(functions-{'remember_reflection'},{'local_recall','write_notepad'})
+            self.assertEqual(functions-{'remember_reflection'},{'local_recall','write_notepad','local_file'})
         else:
+            # Private one-shot mail can use the same actor-local files even
+            # without the structured conversation/recall route.
+            self.assertEqual({tool['name'] for tool in kw.get('functions',())},{'local_file'})
             self.assertIn('Everyone in this group',prompt)
             self.assertIn('Only the sender ID is verified',prompt)
             if expected['id'].startswith('human-'):

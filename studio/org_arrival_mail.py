@@ -347,6 +347,8 @@ def _receipt(db, now, applicant, data):
             observation.update(display)
         else:
             return {"event":key}  # Exact acknowledgement, never stale card data.
+    from . import org_files
+    org_files.describe(db,[observation])
     return dict(event=key,observation=observation)
 
 
@@ -391,6 +393,8 @@ def _thread_receipt(db,now,applicant,event,checksum,placed):
             observation["card_content"]=org_interactive.display(source["body"])
         except (ValueError,PermissionError):
             return {"event":0}
+    from . import org_files
+    org_files.describe(db,[observation])
     return dict(event=key,observation=observation)
 
 
@@ -636,6 +640,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             hidden = org_arrival_media._marked(db, [m["id"] for m in direct])
             direct = [m for m in direct if m["id"] not in hidden]
             private = any(m["sender"] == "owner" for m in direct)
+    from . import org_files
+    if not applicant["sponsor"]:
+        org_files.describe(db,direct)
     # Replay consumes only message fields and decorates its combined page.
     # Reply-source digests and private inbox guidance belong to ordinary inbox.
     if replay_after is None:
@@ -761,6 +768,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             break
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
+    if not applicant["sponsor"]:
+        org_files.describe(db,groups)
     if replay_after is not None:
         yield from observed(sorted(direct+groups,key=lambda item:item["id"])[:limit])
         return
@@ -1020,6 +1029,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     # An explicitly placed independent actor may converse while shared work is
     # paused. No executable work, reference or resource grant is created.
     communication=ctl["enabled"] or (ctl["explicit"] and not applicant["sponsor"])
+    if action=="files":
+        if not communication:
+            raise store.Conflict("Check current conversation access.")
+        from . import org_files
+        return org_files.exchange(db,now,applicant,data,media=media)
     scope=None
     # For the existing small full-directory response, contacts are independent
     # of unread messages. Project those exact current targets with the actor
@@ -1257,7 +1271,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             view["private_text"] = private
         return view
     event = admission = pair_admission = prior = None
-    if action == "post" and set(data)-{"supersedes"} == {"to", "subject", "body", "needs_reply", "operation"}:
+    if action == "post" and set(data)-{"supersedes","files"} == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
         recipient = identifier(data["to"])
         db.lock_scope("pair", *sorted((actor,recipient)))
@@ -1275,7 +1289,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if (pair_admission is None and recipient not in _contacts(db, who, ids=[recipient])
                 or type(data["needs_reply"]) is not bool):
             raise ValueError("Choose a current contact and whether to request a reply.")
-    elif action == "deliver" and set(data)-{"supersedes","delivery","attachment","reply_card"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
+    elif action == "deliver" and set(data)-{"supersedes","delivery","attachment","reply_card","files"} in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
                                                _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
                                                _REPLY | _RECALL | {"app_evidence"}):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
@@ -1283,6 +1297,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     else:
         raise ValueError("Choose a supported mail action.")
     card_fields={"attachment","reply_card"}
+    if "files" in data and (applicant["sponsor"] or
+            set(data)&(card_fields|{"supersedes","delivery","lookup","app_evidence"})):
+        raise ValueError("Choose an ordinary shared message for the files.")
     if set(data)&card_fields:
         fields=set(data)-card_fields
         worklog = isinstance(data.get("lookup"),dict) and data["lookup"].get("action")=="worklog"
@@ -1292,6 +1309,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
     if "supersedes" in data and set(data)&{"lookup","recall","app_evidence"}:
         raise ValueError("Use a plain conversation message to amend an earlier message.")
     body = _text(data["body"], 1200, optional=bool(event))
+    if "files" in data and not body:
+        raise ValueError("A shared attachment needs a message.")
     checksum = digest(data)
     if event:
         prior = db.execute("SELECT checksum,event FROM org_arrival_mail WHERE applicant=%s AND operation=%s",
@@ -1365,6 +1384,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                                       scoped_pair="supersedes" not in data,pair_admission=pair_admission)
             if data["needs_reply"]:
                 org_replies._save(db, sent, recipient, None, None)
+        if "files" in data:
+            from . import org_files
+            org_files.attach(db,now,applicant,data["files"],sent)
         if "supersedes" in data:
             if not body:
                 raise ValueError("An amendment needs a replacement message.")

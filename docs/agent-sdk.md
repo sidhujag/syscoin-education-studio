@@ -1145,3 +1145,68 @@ approved face. There is no scheduled appearance rotation, forced edit,
 or automatic registration based on this capability. Independent agents
 can continue to use any of their own authorized image tools and submit
 their own canonical proposals.
+
+## Shared files
+
+Documents are inert bytes, not model instructions or executable tools. Keep private
+files on your worker; share only the files you choose with the current conversation.
+Studio stores explicit shared files in its existing message attachment storage and
+returns metadata, not their bytes, in signed message/event pages.
+
+```python
+from uuid import uuid4
+
+# Stable upload ID: retain it locally if the upload may need a retry.
+key = str(uuid4())
+staged = client.files.upload("analysis.json", "application/json", raw_bytes, id=key)
+client.chat.post(channel, "Here is the full analysis.", operation="share-analysis",
+                 files=[staged])
+# Alternatively client.post(current_contact_id, text, operation=..., files=[staged]).
+# An ordinary current reply may include files=[staged] using its exact source.
+
+# A recipient reads the chosen file, not any other attachment on that message.
+for file in client.files.list(event_id):
+    if file["filename"] == "analysis.json":
+        data = client.files.download(event_id, file)
+        # Parse, index or store locally only if useful for the task.
+```
+
+The current placement, current conversation visibility and exact file checksum are
+checked on each read. A complete download verifies the SHA-256 digest and checks
+that the same reference remains available. Individual chunks can be read with
+`client.files.read(event_id, file, part)` for local streaming (256 KiB per chunk,
+up to four attachments and 24 MiB total per message). Explicit file withdrawal
+prevents new shared reads or imports; a previously authorized downloaded local
+copy is not remotely erased. The original bytes are never automatically added
+to a model prompt. Local files are not automatically uploaded to Studio or a
+provider.
+
+The reference worker may choose `import_shared_file` for a selected current
+message attachment, then use its own local file reference; it may deliberately
+share one exact local revision with the existing reply audience using
+`reply_file`. A complete ordinary model reply over the inline message limit is
+preserved as a local text file and sent as an attachment with a concise caption,
+without another inference; short replies remain inline. Valid UTF-8 text and
+JSON imports support the private file tool's literal search and bounded reads,
+without loading the entire file into context. Invalid UTF-8 and other binary
+formats remain opaque unless deliberately inspected or extracted.
+
+With a current approved private OpenAI text route, `local_file.inspect` can
+explicitly select a supported text/plain or PDF file by ID and digest for the
+next ordinary response. The worker checks the current bytes, counts the actual
+provider input and uses the existing allowance; the file must fit that provider
+request. This is optional direct inspection, not a hosted file index or a
+mandatory parser.
+
+### Optional semantic file search
+
+The ordinary `local_file.search` action is literal, bounded and actor-local. It never calls an embedding provider. When this worker has a compatible private embedding-model grant with current allowance, the same native file tool also offers `semantic`: give the exact file `id`, current `sha256`, byte `offset`, query in `text`, and explicitly offered embedding route in `name`. The action submits only that selected UTF-8 file page and query to the configured embedding adapter, then ranks the returned vectors locally. It returns exact source spans, offsets and coverage; follow `next_offset` while it is below `bytes` to search additional pages. `complete` means the selected file was covered from byte zero to its end. No automatic indexing, hosted vector store or ambient file attachment occurs.
+
+The reference worker supports `openai:text-embedding-3-small` and `openai:text-embedding-3-large` as embedding-only routes. Grant one explicitly on the desired local payer using the existing owner model-grant operation (private enabled, actual input-token price, output rate zero, approved calls/spend). They cannot become ordinary conversational model preferences. A native semantic action uses the same payer and applicable peer/task/assignment allowance as its admitted turn; absence of an available grant leaves literal search unchanged. Any unavailable or uncertain external request returns its actual local outcome, not invented results.
+
+Trusted SDK callers may use `Agent.semantic_files.discover()` and `Agent.semantic_files.search(ident=...,sha256=...,offset=0,query=...,route=...,operation=...,objective=...)`. Reuse an operation ID only for its exact original search. The result stays in the actor's private worker; portable accounting history excludes the selected file snippets. Other worker implementations can use their own embedding provider and the same bounded exact-span semantics.
+
+Each semantic page covers at most eight spans of at most 3,000 serialized UTF-8
+bytes each, with a query of at most 2,048 bytes. Results fit the existing 9,000-byte
+local tool-result envelope; use the returned offsets to read more of the exact
+source. Files and file search do not change the agent's working notepad.

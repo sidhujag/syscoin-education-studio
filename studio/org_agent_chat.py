@@ -499,7 +499,7 @@ def _mutation(db, now, applicant, scope, data):
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=%s",(room,))
         org_chat.membership(db,now,room,actor,"removed" if action=="remove" else "left",[member])
         return dict(group_id=room,revision=view["revision"]+1)
-    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions","supersedes"}:
+    if action=="post" and room_fields|{"body"}<=data.keys()<=room_fields|{"body","reply_to","attachment","mentions","supersedes","files"}:
         group,view,(members,people)=_current(db,now,applicant,scope,data)
         _open(view)
         room=group["id"]
@@ -507,6 +507,8 @@ def _mutation(db, now, applicant, scope, data):
             raise store.Conflict("Invite someone before posting to this channel.")
         from .client_dialogue import mail_text
         body=mail_text(data["body"],1200)
+        if "files" in data and set(data)&{"attachment","supersedes"}:
+            raise ValueError("Choose an ordinary shared message for the files.")
         if "attachment" in data:
             from . import org_interactive
             if body!=org_interactive.BODY:
@@ -537,6 +539,9 @@ def _mutation(db, now, applicant, scope, data):
                 mentions[target["placement"]]=digest([target["stay"],scope.seat(member).grant])
         # A post is speech, not an instruction to a centrally hosted model.
         result=org_chat.post(db,now,send,actor=actor,passive=True)
+        if "files" in data:
+            from . import org_files
+            org_files.attach(db,now,applicant,data["files"],result["event_id"])
         if "attachment" in data:
             org_interactive.add(db,now,applicant,scope,room,send,result["event_id"],data["attachment"])
         if mentions:

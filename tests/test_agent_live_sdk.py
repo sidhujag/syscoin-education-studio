@@ -665,6 +665,36 @@ class Live(TestCase):
         self.assertNotIn("working-notepad",str(self.out))
         self.assertNotIn("write_notepad",str(self.out))
 
+    def test_meet_local_file_stays_between_worker_and_reasoning_provider(self):
+        from studio import agent_files
+        from studio.agent_decisions import native_function
+        calls=[]
+        self.grant.file_tools=lambda:(native_function(agent_files.NAME,agent_files.GUIDE,agent_files.PROPERTIES),)
+        def local(name,call,arguments):
+            calls.append((name,call,json.loads(arguments)))
+            return {"result":{"id":"file:"+"a"*64,"name":"report.txt","bytes":7,"sha256":"b"*64}}
+        self.grant.live_tool=local
+        original=self.send
+        async def send(command):
+            await original(command)
+            if json.loads(command)["type"]=="response.create":
+                self.ws.put_nowait(self.terminal)
+        self.send=send
+        arguments=dict(action="create",id="",name="report.txt",sha256="",offset=0,text="Private")
+        async def emit(data):
+            await self.studio(data)
+            if data["type"]=="session.started":
+                self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
+                    item=dict(type="function_call",name=agent_files.NAME,call_id="file_meet",
+                              arguments=json.dumps(arguments)))))
+        self.exercise(self.packet(True),emit=emit)
+        self.assertEqual(calls,[(agent_files.NAME,"file_meet",arguments)])
+        result=json.loads(next(p["item"]["output"] for p in self.commands if p["type"]=="response.item.create"))
+        self.assertEqual(result["id"],"file:"+"a"*64)
+        self.assertNotIn("Private",str(self.out))
+        self.assertNotIn("report.txt",str(self.out))
+        self.assertNotIn(agent_files.NAME,str(self.out))
+
     def test_meet_host_cannot_forge_native_lookup_result(self):
         from threading import Event
         from types import SimpleNamespace

@@ -132,6 +132,14 @@ def operator_tools(route, values):
     return enabled
 
 
+def file_route_allowed(db,actor,route):
+    if not route.startswith("openai:"):
+        return False
+    grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",
+                     (actor,route)).fetchone()
+    return bool(grant and _ready(db,grant))
+
+
 def media_allowed(db, actor, route):
     if not route.startswith("openai:"):
         return False
@@ -240,7 +248,12 @@ def grant(db, actor, *, route=_DEFAULT, payer=_UNSET, key_env="", private=None,
         if not pin:
             raise ValueError("The approved credential is unavailable.")
         _positive(input_rate)
-        _positive(output_rate)
+        if cap["modalities"]==["embedding"]:
+            if (output_rate is not None and (type(output_rate) is not int or output_rate!=0)) or not private:
+                raise ValueError("Approve a private embedding route with input-only pricing.")
+            output_rate=0
+        else:
+            _positive(output_rate)
         if not provider_managed and budget_micros is None:
             raise ValueError("Choose a local dollar ceiling or provider-managed billing.")
     elif key_env or input_rate or output_rate:
@@ -309,7 +322,7 @@ def prefer(db, actor, *, route, now, objective="", effort="", policy="fixed"):
     if policy not in _POLICIES:
         raise ValueError("Unknown selection policy.")
     target = next((c for c in discover(db, actor) if c["route"] == route), None)
-    if not target or effort and effort not in target["efforts"]:
+    if not target or "text" not in target["modalities"] or effort and effort not in target["efforts"]:
         raise ValueError("Choose a granted route and effort.")
     return db.execute("""INSERT INTO agent_model_preferences(actor,objective,route,effort,policy,at)
                        VALUES(?,?,?,?,?,?)""", (actor, objective, route, effort, policy, now)).lastrowid
@@ -1061,7 +1074,7 @@ def _private_response(db, prompt, instructions, schema, functions, frame, *, ord
 
 def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id="",tools=(),
                   delegate=False,plan_digest=None,kind="ordinary",task="answer",allow_external=True,
-                  release=False,payer_windows=None):
+                  release=False,payer_windows=None,peer_reply=False,semantic_offer=None):
     """The actual optional private context and local native operations for a new turn."""
     if (context!="private" or kind!="ordinary" or task in ("summarize","plan")
             or personal is None and not goal or check_id or plan_digest or release or not allow_external):
@@ -1072,14 +1085,19 @@ def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id=
     if not preview["available"] or not preview["structured"]:
         return "",None,()
     memory_route="" if personal is None and (tools or delegate) else preview["route"]
-    from . import agent_reminders,agent_notepad
+    from . import agent_reminders,agent_notepad,agent_files,agent_semantic
+    semantic_routes=agent_semantic.routes(db,actor,preview["route"],goal=goal,peer_reply=peer_reply,now=now)
+    if semantic_offer is not None:
+        semantic_offer.extend((route,agent_semantic.generation(db,actor,route)) for route in semantic_routes)
     reminder_generation=None
     reminder_tools=()
     if approved:=agent_reminders.approval(db,actor):
         reminder_generation=approved[0]
         reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
     note_tools=agent_notepad.contract(db,actor) if memory_route else ()
-    return memory_route,reminder_generation,(*reminder_tools,*note_tools)
+    return memory_route,reminder_generation,(*reminder_tools,*note_tools,*agent_files.contract(db,actor,
+        inspect=options.get("route")==preview["route"] and file_route_allowed(db,actor,preview["route"]),
+        semantic_routes=semantic_routes))
 
 
 def _compose_context(db,actor,now,plain,base_functions,base_native,*,memory_route,local_tools,
@@ -1234,10 +1252,12 @@ def _fit_mail(admit, body, original, *, preview_count, prior=None, minimum_outpu
 def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count, peer_reply=False,
                   payer_windows=None, admit=None, minimum_output=None):
     """Price the first mail decision before committing its route or fetching images."""
-    from . import agent_reminders, agent_notepad
+    from . import agent_reminders, agent_notepad, agent_files, agent_semantic
     instructions,schema,functions,native=_personal_contract(offer)
     instructions = _conversation(offer, instructions)
-    reminders=(*agent_reminders.contract(db,actor,now),*agent_notepad.contract(db,actor)) if not getattr(offer,"public_release",False) else ()
+    reminders=(*agent_reminders.contract(db,actor,now),*agent_notepad.contract(db,actor),
+               *agent_files.contract(db,actor,inspect=file_route_allowed(db,actor,route),
+                   semantic_routes=agent_semantic.routes(db,actor,route,peer_reply=peer_reply,now=now))) if not getattr(offer,"public_release",False) else ()
     prepared = _compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
         memory_route=route,local_tools=reminders,memory=frame,personal=offer,peer_reply=peer_reply,
         payer_windows=payer_windows,preview=True)
@@ -1311,24 +1331,75 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     return payload()
 
 
-def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
+class _FileOffer:
+    def __init__(self,count):
+        self.count=count
+
+
+def _file_snapshot(db,actor,selection):
+    from . import agent_files
+    ident,sha=selection
+    meta=agent_files.metadata(db,actor,ident,sha)
+    if not 0<meta["bytes"]<=model.MAX_REQUEST_BYTES:
+        raise ValueError("Choose a file that fits the approved provider request.")
+    raw=agent_files.read_bytes(db,actor,ident,sha,0,meta["bytes"])
+    if len(raw)!=meta["bytes"] or sha256(raw).hexdigest()!=sha:
+        raise ValueError("Check the current exact file revision.")
+    return models._FileInput(ident,sha,raw,meta["mime"])
+
+
+def infer_file(db,actor,prompt,*,file_selection,_semantic_current=None,**options):
+    """Explicit file inspection: free count, then the original paid admission."""
+    route=options.get("route","")
+    if (not isinstance(file_selection,tuple) or len(file_selection)!=2
+            or not all(isinstance(x,str) for x in file_selection)
+            or not route.startswith("openai:") or options.get("context")!="private"):
+        raise ValueError("Choose an exact file and approved private OpenAI route.")
+    offer=_infer(db,actor,prompt,_file_selection=file_selection,**options)
+    if not isinstance(offer,_FileOffer):
+        return _finish_semantic(db,actor,offer,options,current=_semantic_current)
+    try:
+        quote=offer.count()
+        _positive(quote[0].tokens)
+    except (model.StepError,OSError,ValueError):
+        return _hold(route,"The selected file or its provider authorization is unavailable.")
+    try:
+        result=_infer(db,actor,prompt,_file_selection=file_selection,_file_quote=quote,**options)
+        return _finish_semantic(db,actor,result,options,current=_semantic_current)
+    except model.StepError:
+        return _hold(route,"The selected file input changed. Reconsider its current context.")
+
+
+def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
           verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=(),
-          local_effect_source="work", minimum_output=None):
+          local_effect_source="work", minimum_output=None,_file_selection=None,_file_quote=None,
+          _embedding_goal="",_embedding_parent=""):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
     provider connection, separately from the local transaction admission.
     """
+    from . import agent_semantic
+    embedding=modality=="embedding" or route in agent_semantic.ROUTES
+    if embedding:
+        if (modality!="embedding" or route not in agent_semantic.ROUTES or kind!="helper" or context!="private"
+                or goal or personal or tools or delegate or previews or public_visuals or check_id or plan_digest
+                or memory is not None or dialogue or mail_turn or previous_requests or input_origins or _file_selection
+                or not allow_external or not callable(before_send)
+                or _embedding_goal and not _embedding_parent or peer_reply and not _embedding_parent):
+            raise ValueError("Use the explicitly authorized private embedding helper.")
+    elif _embedding_goal or _embedding_parent:
+        raise ValueError("Choose the original embedding helper.")
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > PROMPT_BYTES or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
             or type(output_limit) is not int or not 16 <= output_limit <= 8192):
         raise ValueError("Check the prompt, usage type and limits.")
     if minimum_output is not None and (type(minimum_output) is not int or not 16 <= minimum_output <= output_limit):
         raise ValueError("Check the minimum reply length.")
-    if verify_source is not None and (not callable(verify_source) or personal is None or not callable(before_send)):
+    if verify_source is not None and (not callable(verify_source) or personal is None and not embedding or not callable(before_send)):
         raise ValueError("Check the current source verifier.")
     _id(actor)
     _id(objective)
@@ -1350,6 +1421,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
     request = [prompt, options, kind, check_id, output_limit, local_effect_source]
+    if _embedding_parent:
+        request.append(["embedding-parent",_embedding_parent,_embedding_goal])
+    if _file_selection is not None:
+        if (not isinstance(_file_selection,tuple) or len(_file_selection)!=2 or not route.startswith("openai:")
+                or context!="private" or not allow_external or previews or public_visuals or replan):
+            raise ValueError("Choose an exact file and approved private OpenAI route.")
+        request.append(["file",*_file_selection])
     # The durable request ceiling is independent of the current spending window.
     requested_output = output_limit
     if previous_requests:
@@ -1407,6 +1485,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if previous["digest"] != digest or previous["mail_turn"]!=mail_turn:
                 raise ValueError("That request ID belongs to a different inference.")
             return _receipt(previous)
+        file_input=None
+        if _file_selection is not None:
+            try:
+                file_input=_file_snapshot(db,actor,_file_selection)
+            except (OSError,ValueError,KeyError,TypeError):
+                return _hold(route,"Check the current selected file.")
         task = "helper" if kind == "helper" else "answer"
         if goal:
             from . import agent_public_scope, agent_iterative
@@ -1466,12 +1550,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         base_functions, base_native = functions, native_mode
-        from . import agent_reminders, agent_notepad
+        from . import agent_reminders, agent_notepad, agent_files
         payer_windows={}
+        semantic_offer=[]
         memory_route,reminder_generation,local_tools=_context_menu(db,actor,now,options,
             context=context,personal=personal,goal=goal,check_id=check_id,tools=tools,delegate=delegate,
             plan_digest=plan_digest,kind=kind,task=task,allow_external=allow_external,release=release,
-            payer_windows=payer_windows)
+            payer_windows=payer_windows,peer_reply=peer_reply,semantic_offer=semantic_offer)
 
         route_pricing=bool(memory_route and (personal is None or replan and personal.preferences and not release))
         def compose(byte_limit=PROMPT_BYTES, *, refresh=False):
@@ -1525,6 +1610,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
         def admit(bound, minimum_output=None):
+            if file_input is not None:
+                bound=1 if _file_quote is None else _file_quote[0].tokens
             return choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply, input_bound=bound, output_limit=requested_output,
                           minimum_output=minimum_output, steering=owner_control, _payer_windows=payer_windows)
@@ -1578,13 +1665,16 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
         from .client_json import contains_key
-        protected_keys=_disclosure_keys(db,row,keys) if memory_route or local_tools else keys
+        protected_keys=_disclosure_keys(db,row,keys) if memory_route or local_tools or file_input is not None else keys
         contract = _json(functions or schema) if (functions or schema) and protected_keys else ""
         guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or protected_keys and contains_key((prompt,guide,contract,functions or schema),protected_keys)):
+                or protected_keys and contains_key((prompt,guide,contract,functions or schema),protected_keys)
+                or file_input is not None and any(k.encode() in file_input.content for k in protected_keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
+        if _embedding_goal and not agent_semantic.goal_allowed(db,actor,_embedding_goal,_embedding_parent,target,reserve,request_id):
+            return _hold(target,"The original goal's embedding allowance is unavailable.")
         if goal:
             from . import agent_iterative
             if (agent_iterative.policy(db, goal) is not None or agent_iterative.active(
@@ -1598,6 +1688,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 return hold
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
+            if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id):
+                return False
             if sponsored is not None and not sponsored(tx, row):
                 return False
             if frame and not frame.current(tx,direct=direct):
@@ -1608,7 +1700,34 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     return False
             return _grant_current(tx, row)
 
-        if (sponsored is not None or before_send is not None or frame) and not authorized(db):
+        def stale_direct(tx):
+            records=dict(frame.recent_pins or {}) if frame else {}
+            if prior:
+                records[prior[0]]=prior[1]
+            stale={ident:pin for ident,pin in records.items()
+                   if (agent_recall.model_observation_key(ident) or ident.startswith("reflection:"))
+                   and agent_recall.record_pin(tx,ident,current_work=True)!=pin}
+            if frame and agent_memory._discarded_input(tx,direct):
+                for card in frame.cards:
+                    if card.get("key") and not agent_memory.perspectives_current(tx,frame.scope,[card["key"]]):
+                        ident="reflection:"+card["key"]
+                        stale[ident]=None
+                    elif not agent_memory._valid(tx,card["origins"]):
+                        ident=card["view"].get("source_id","")
+                        if agent_recall.model_observation_key(ident):
+                            stale[ident]=card["origins"].get("local_records",{}).get(ident)
+            return stale
+
+        def file_current(tx):
+            if file_input is None:
+                return True
+            try:
+                return (_file_snapshot(tx,actor,_file_selection)==file_input
+                        and not any(k.encode() in file_input.content for k in _disclosure_keys(tx,row,keys)))
+            except (OSError,ValueError,KeyError,TypeError):
+                return False
+
+        if (sponsored is not None or before_send is not None or frame or file_input is not None) and not authorized(db):
             return _hold(target, agent_outcomes.AUTHORIZATION_CHANGED)
         if mail_turn is not None and not agent_outcomes.mail_parent(db,actor,objective,target,
                 decision["effort"],row["payer"],mail_turn):
@@ -1616,20 +1735,59 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         ref = "personal:" + _digest([actor, request_id])
         accounts = pools.separate(pin)
         if row["key_env"].startswith("~"):
-            if isinstance(store, sqlite3.Connection) or not (key := pools.select(db, actor, ref, keys,
-                                                                               accounts=accounts)):
-                return _hold(target, "Check the managed slot and its current model permission.")
-            if accounts:
-                if retry_at:=pools.cooling(db, actor, row["key_env"], now):
-                    return dict(_hold(target, "Wait for the provider cooldown before starting more work."),
-                                retry_at=retry_at)
-                ceiling = decision["calls"]
-                if peer_reply and decision["peer_calls"] is not None and ceiling is not None:
-                    ceiling -= 1
-                grant = dict(key_env=row["key_env"], calls=ceiling)
-                ticket = pools.reserve(db, actor, request_id, grant, keys.index(key), decision["remaining_calls"])
+            if isinstance(store,sqlite3.Connection):
+                return _hold(target,"Check the managed slot and its current model permission.")
+            key=(pools.select(db,actor,ref,keys,accounts=accounts) if _file_quote is None else
+                 keys[_file_quote[1]] if 0<=_file_quote[1]<len(keys) else "")
+            if not key:
+                return _hold(target,"Check the managed slot and its current model permission.")
+            if accounts and (retry_at:=pools.cooling(db,actor,row["key_env"],now)):
+                return dict(_hold(target,"Wait for the provider cooldown before starting more work."),retry_at=retry_at)
         else:
             key = keys[0] if keys else ""
+        if file_input is not None:
+            if not file_current(db):
+                return _hold(target,"Check the current selected file.")
+            if _file_quote is None:
+                # Release the local transaction before this free external count.
+                # Its content disclosure still requires the exact current fence.
+                def check_file_offer():
+                    with _write(store) as tx:
+                        if (tx.execute("SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?",
+                                (actor,request_id)).fetchone() or not authorized(tx) or not file_current(tx)):
+                            raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
+                        if direct and stale_direct(tx):
+                            raise pools.Refused(agent_outcomes.CONTEXT_CHANGED)
+                        if contains_key((prompt,guide,contract,functions or schema),_disclosure_keys(tx,row,keys)):
+                            raise pools.Refused(agent_outcomes.AUTHORIZATION_CHANGED)
+                def count_before_post():
+                    check_file_offer()
+                    if verify_source is not None:
+                        try:
+                            current=verify_source() is True
+                        except Exception:
+                            current=False
+                        if not current:
+                            raise pools.Refused(SOURCE_REFUSED)
+                        check_file_offer()
+                def count():
+                    quote=models._count_file(target,prompt,effort=decision["effort"],key=key,
+                        limit=output_limit,instructions=guide,schema=schema,functions=functions,
+                        file_input=file_input,before_post=count_before_post)
+                    return quote,keys.index(key),row["pin"]
+                return _FileOffer(count)
+            # The second preparation is the ordinary actual paid admission.
+            # Counted input is exact, and changes never silently reuse a quote.
+            payload,_=models._openai_payload(target.partition(":")[2],prompt,effort=decision["effort"],
+                key=key,limit=output_limit,instructions=guide,schema=schema,functions=functions,file_input=file_input)
+            if (_file_quote[2]!=row["pin"] or _file_quote[0].digest!=models._count_digest(payload)):
+                return _hold(target,"The selected file input changed. Reconsider its current context.")
+        if accounts:
+            ceiling = decision["calls"]
+            if peer_reply and decision["peer_calls"] is not None and ceiling is not None:
+                ceiling -= 1
+            grant = dict(key_env=row["key_env"], calls=ceiling)
+            ticket = pools.reserve(db, actor, request_id, grant, keys.index(key), decision["remaining_calls"])
         db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
             scope,tools,delegate,factors,usage_ref,started,state,reason,reserve,check_id,mail_turn,
             plan_digest,peer_reply)
@@ -1639,6 +1797,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
              plan_digest or None,int(bool(peer_reply and row["input_rate"]))))
         if goal:
             agent_outcomes.bind(db, actor, goal, task, ref)
+        elif _embedding_goal:
+            from . import agent_owned_actions
+            agent_owned_actions.bind(db,actor,_embedding_goal,ref)
         _record(db, actor, request_id)
         from . import agent_activity
         activity_key=agent_activity.execution_key(db,actor)
@@ -1653,6 +1814,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     reminder_calls = ()
     local_attempts = ()
     note_call = None
+    file_call = None
     delay = 0
     try:
         reprojection=False
@@ -1674,7 +1836,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     pending=tx.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
                         AND usage_ref=? AND state='unknown' AND ended IS NULL AND reconciled IS NULL""",
                         (actor,request_id,ref)).fetchone()
-                    current=pending and authorized(tx)
+                    current=pending and authorized(tx) and file_current(tx)
                     if accounts:
                         current=current and ticket.person==pools._person(tx,actor)
                     if current and direct:
@@ -1682,21 +1844,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                         # same direct source was forgotten meanwhile, remove
                         # only its already-retired earlier own words from
                         # the prepared provider payload; no new model call.
-                        records=dict(frame.recent_pins or {}) if frame else {}
-                        if prior:
-                            records[prior[0]]=prior[1]
-                        stale={ident:pin for ident,pin in records.items()
-                               if (agent_recall.model_observation_key(ident) or ident.startswith("reflection:"))
-                               and agent_recall.record_pin(tx,ident,current_work=True)!=pin}
-                        if frame and agent_memory._discarded_input(tx,direct):
-                            for card in frame.cards:
-                                if card.get("key") and not agent_memory.perspectives_current(tx,frame.scope,[card["key"]]):
-                                    ident="reflection:"+card["key"]
-                                    stale[ident]=None
-                                elif not agent_memory._valid(tx,card["origins"]):
-                                    ident=card["view"].get("source_id","")
-                                    if agent_recall.model_observation_key(ident):
-                                        stale[ident]=card["origins"].get("local_records",{}).get(ident)
+                        stale=stale_direct(tx)
                         if stale:
                             if reprojection:
                                 current=agent_memory.operational_origins_current(tx,dict(local_records=stale),direct)
@@ -1756,6 +1904,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                        **({"functions": functions} if functions else {}),
                                        **({"previews": previews} if previews else {}),
                                        **({"public_visuals": public_visuals} if public_visuals else {}),
+                                       **({"_file_input":file_input,"_file_count":_file_quote[0]} if file_input is not None else {}),
                                        **({"accounts": True, "on_throttle": throttle} if accounts else {}),
                                        **({"before_post": before_post} if target not in models.LOCAL else {}))
 
@@ -1801,7 +1950,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                                   key=lambda pair:pair[0]==agent_notepad.NAME)
             # Refuse a protected credential in just the optional local effect.
             # Independent valid prose and other offered actions still settle.
-            safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
+            safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME,agent_files.NAME)
                              or not contains_key(c["arguments"],protected_keys))
             if len(safe_calls)!=len(calls):
                 answer=models.NativeTurn(answer.text,safe_calls or None)
@@ -1811,10 +1960,11 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 raise ValueError("Unsafe model response.")
             reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)
             note_call=next((c for c in calls if c["name"]==agent_notepad.NAME),None)
-            if reminder_calls or note_call:
+            file_call=next((c for c in calls if c["name"]==agent_files.NAME),None)
+            if reminder_calls or note_call or file_call:
                 # Optional local actions are independent of the actual
                 # conversational/assignment operation chosen by this turn.
-                remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME))
+                remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME,agent_files.NAME))
                 answer=models.NativeTurn(answer.text,remaining or None)
             from .agent_decisions import native_calls
             actual,reflection=native_calls(answer)
@@ -1891,6 +2041,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             ticket.cooldown(db, now + (elapsed + 999)//1000 + delay)
         if state == "completed" and not _grant_current(db, row):
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
+        if state == "completed" and file_input is not None and not file_current(db):
+            state,reason,text,proposal="failed",agent_outcomes.CONTEXT_CHANGED,"",None
         if state == "completed" and frame and not frame.current(db,direct=direct):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_CHANGED, "", None
         if state=="completed" and (memory_route or local_tools):
@@ -1902,9 +2054,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
                 if note_call and contains_key(note_call["arguments"],current_keys):
                     note_call=None
+                if file_call and contains_key(file_call["arguments"],current_keys):
+                    file_call=None
         requested=local_attempts if state=="completed" else ()
         reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
+        file_ready=(state=="completed" and file_call is not None)
         # A completed provider turn is not necessarily a usable goal result.
         # A valid offered operation can continue without prose; changing a
         # preference alone cannot. An optional lesson must pass the current
@@ -1969,6 +2124,20 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     db.execute("ROLLBACK TO local_reminder")
                 finally:
                     db.execute("RELEASE local_reminder")
+        if updated.rowcount and file_ready and not input_retired:
+            db.execute("SAVEPOINT local_file")
+            try:
+                agent_files.settle(db,actor,request_id,file_call["id"],file_call["arguments"],
+                    at=now+elapsed//1000,source=local_effect_source,
+                    validate=lambda result:not contains_key(result,current_keys),
+                    inspect=target.startswith("openai:") and context=="private",
+                    semantic_routes=tuple(r for r,generation in semantic_offer
+                        if agent_semantic.generation(db,actor,r)==generation and r in agent_semantic.routes(
+                        db,actor,target,goal=goal,peer_reply=peer_reply,now=now+elapsed//1000,after_decision=True)))
+            except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
+                db.execute("ROLLBACK TO local_file")
+            finally:
+                db.execute("RELEASE local_file")
         if updated.rowcount and state == "completed":
             app_lookup = bool(frame and personal and proposal and selection.get("action") == "apps")
             # A goal already stages its lesson until the local checkpoint
@@ -2006,6 +2175,71 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if goal and getattr(personal,"task_actions",()) and updated.rowcount and state in ("completed","failed"):
             _retire_settled_assignment(db,actor,ref)
         return settled
+
+
+def _finish_semantic(db,actor,result,options,*,current=None):
+    """Resolve only an actual selected local operation, outside the writer."""
+    if (not isinstance(result,dict) or result.get("state")!="completed" or options.get("kind","ordinary")!="ordinary"
+            or options.get("context")!="private" or getattr(options.get("personal"),"public_release",False)
+            or result.get("local_results",{}).get("local_file",{}).get("result",{}).get("state")!="requested"):
+        return result
+    from . import agent_semantic,agent_store
+    request=options["request_id"]
+    with _write(db) as tx:
+        selected=agent_semantic._pending(tx,actor,request)
+        if not selected:
+            return result
+        path=db if isinstance(db,agent_store.Slot) else tx.execute("PRAGMA database_list").fetchone()[2]
+        route=selected[0]["route"]
+    from .agent import Agent
+    agent=Agent(path)
+    guard=options.get("before_send")
+    def authorized(tx):
+        if current is not None:
+            return current(tx)
+        if guard is None:
+            return True
+        return (guard(tx,route) if options.get("personal") is not None else guard(tx)) is not False
+    agent_semantic.fulfill(agent,request,current=authorized,goal=options.get("goal",""),
+        peer_reply=bool(options.get("peer_reply")),verify_source=options.get("verify_source"))
+    with _write(db) as tx:
+        return receipt(tx,actor,request) or result
+
+
+def infer(db,actor,prompt,_semantic_current=None,**options):
+    """Ordinary paid inference; explicit local file choices settle separately."""
+    previous=options.get("previous_requests",())
+    route=options.get("route","")
+    if (options.get("context")=="private" and options.get("kind","ordinary")=="ordinary"
+            and not getattr(options.get("personal"),"public_release",False)
+            and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):
+        # A crash after the original local selection is recovered only by an
+        # already eligible continuation, never a synthetic wake or new choice.
+        from . import agent_semantic
+        with _write(db) as tx:
+            parent=None
+            if not receipt(tx,actor,options["request_id"]):
+                for prior in reversed(previous):
+                    if saved:=receipt(tx,actor,prior):
+                        if agent_semantic._pending(tx,actor,prior):
+                            parent=prior,saved
+                        break
+        if parent:
+            _finish_semantic(db,actor,parent[1],dict(options,request_id=parent[0]),current=_semantic_current)
+    if (isinstance(route,str) and route.startswith("openai:") and options.get("context")=="private"
+            and not options.get("previews") and not options.get("public_visuals")
+            and not options.get("replan") and not getattr(options.get("personal"),"public_release",False)
+            and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):
+        from . import agent_files
+        with _write(db) as tx:
+            selected=None
+            for request in reversed(previous):
+                if prior_run:=receipt(tx,actor,request):
+                    selected=agent_files.inspection(prior_run.get("local_results"))
+                    break
+        if selected:
+            return infer_file(db,actor,prompt,file_selection=selected,_semantic_current=_semantic_current,**options)
+    return _finish_semantic(db,actor,_infer(db,actor,prompt,**options),options,current=_semantic_current)
 
 
 def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", inputs=None, outputs=None):
@@ -2093,8 +2327,10 @@ def export_state(db, actor):
         if table=="agent_model_runs":
             for row in data[table]:
                 del row["position"]  # Local order is not part of the portable receipt.
-                if row["reason"]==agent_outcomes.NO_ANSWER:
-                    row["text"]=""
+                from .agent_semantic import ROUTES as embedding_routes
+                if row["reason"]==agent_outcomes.NO_ANSWER or (
+                        row["kind"]=="helper" and row["route"] in embedding_routes):
+                    row["text"]=""  # Selected file snippets remain in this private worker.
                 proposal=json.loads(row["proposed"] or "null")
                 if isinstance(proposal,dict) and ("own_context" in proposal or "own_retired" in proposal):
                     # Portable transfer excludes automatic private observations,
@@ -2111,6 +2347,12 @@ def export_state(db, actor):
                         # A private own body is intentionally absent from a
                         # portable export. Its absence is not a signed reply.
                         row["proposed"]=_json({"mail_compacted":False}) if request.startswith("mail-") else None
+                elif (isinstance(proposal,dict) and row["request_id"].startswith("mail-")
+                      and ("file" in proposal or "shared_file" in (proposal.get("local_history") or {}))):
+                    # Exact private file selectors and their continuation do not
+                    # travel in the portable accounting snapshot.
+                    row["text"]=""
+                    row["proposed"]=_json({"mail_compacted":False})
                 elif isinstance(proposal,dict) and any(k in proposal for k in _LOCAL_FIELDS):
                     public=operation_proposal(proposal)
                     row["proposed"]=_json(public) if public is not None else None

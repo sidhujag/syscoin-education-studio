@@ -1528,12 +1528,31 @@ class Iterative(agent_local.Personal):
             return (destination == route and (row["step"]!=0 or not attention.wake_block(db,self.agent,self.goal,config,page))
                     and (not page or attention.current(db,self.agent,page,pending=True)) and
                     self._offer(db, step, mail_page=mail_page) == (choices, prompt, route, effort, visuals))
+        def semantic_current(db):
+            try:
+                prior=ai.receipt(db,self.agent.actor,step.key)
+                _,_,fresh,_=self._current(db,step,prior)
+                return bool(prior and prior["state"]=="completed" and fresh==config
+                            and not agent_public_scope.scope(db,self.goal))
+            except (_Wait,ValueError,TypeError,KeyError):
+                return False
         if receipt is None:
             with database(self.agent.path, detached=True) as db:
-                receipt = ai.infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,
+                from . import agent_files
+                selected=agent_files.inspection(json.loads(prompt).get("previous_local_results")) if not public and route.startswith("openai:") else None
+                infer=ai.infer_file if selected else ai.infer
+                receipt = infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,
                     route=route, effort=effort, now=agent_local.now(), context="private",
                     personal=choices, goal=self.goal, before_send=authorized, public_visuals=visuals,
-                    verify_source=verify_source)
+                    verify_source=verify_source,_semantic_current=semantic_current,
+                    **({"file_selection":selected} if selected else {}))
+        elif not public:
+            # A recovered original model selection can retrieve its exact
+            # helper receipt without reissuing the model or work decision.
+            with database(self.agent.path,detached=True) as db:
+                receipt=ai._finish_semantic(db,self.agent.actor,receipt,
+                    dict(context="private",request_id=step.key,goal=self.goal,personal=choices,
+                         verify_source=verify_source),current=semantic_current)
         if receipt["state"]=="held" and receipt.get("usage_ref") is None and page and row["step"]==0:
             with self.agent.store() as db:
                 self._check_wake(db,config,page)

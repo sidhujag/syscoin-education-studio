@@ -492,7 +492,12 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir){
       motion=intent.row;
       // A scroll event also confirms travel already visible when input arrived.
-      if(scrolled)intent.reported=true;
+      if(scrolled){
+        intent.reported=true;
+        // Once travel beyond contact was reported, returning to contact
+        // completes this gesture even if its first sample was still pending.
+        if(Math.sign(y-intent.start)===intent.dir)intent.y=intent.start;
+      }
     }
     // Optional consumers can distinguish a native scroll sample delivered
     // before its input event from a raw position changed before that input.
@@ -554,10 +559,13 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   const rebase=()=>{lastScroll=null;if(touch)touch.scroll=touch.contact=viewport;};
   // A response may reflow the page. Confirm real input before rendering,
   // then discard its transient intent without erasing the focus lifetime.
-  const snapshot=(anchorShifted=false)=>{
+  const snapshot=(reflow=false,anchor)=>{
     // A scroll reported at the start of a new gesture may belong to
     // the old one. Its next sample alone cannot override a row reflow.
-    if(anchorShifted&&intent?.overlap)intent=motion=null;
+    if(reflow&&intent?.overlap)intent=motion=null;
+    // A shift can cancel or reverse apparent travel. Use the saved row's
+    // position in the new layout, even if a sample already saw the shift.
+    if(intent&&anchor!==undefined)intent.y=anchor;
     const row=currentMotion();intent=null;rebase();return row;
   };
   return {focused:currentMotion,snapshot,

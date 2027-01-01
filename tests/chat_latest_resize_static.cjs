@@ -239,3 +239,26 @@ test("A report between gestures uses the position at "+mode+" "+travel,async t=>
   box.resize([560,399,3071,2027+travel],settled?-travel:0);
   assert.equal(box.scrollTop,settled?2027:2027+travel);
 });
+
+for(const travel of [-11,11])for(const input of ["wheel","touch"])
+for(const shift of [Math.sign(travel)*6,-travel,-2*travel,null])
+test("Overlapping "+input+" preserves "+(shift===null?"the reported return":"travel through shift "+shift)+" "+travel,async t=>{
+  const outAndBack=shift===null;
+  const dir=Math.sign(travel),box=await log(t,[760,557,3071,2027-dir*100],50+dir*100);
+  box.emit("keydown",{key:dir<0?"PageUp":"PageDown"});
+  box.scrollTop=2027-dir*3;box.emit("scroll");
+  box.scrollTop=2027;
+  if(input==="wheel")box.emit("wheel",{deltaY:travel});
+  else{
+    box.emit("touchstart",{touches:[{clientY:100}]});
+    box.emit("touchmove",{touches:[{clientY:100-travel}]});
+    box.emit("touchend",{touches:[]});
+  }
+  if(outAndBack){box.scrollTop+=travel;box.emit("scroll");box.scrollTop=2027;}
+  box.emit("scroll");box.emit("scrollend");
+  box.scrollTop+=travel;
+  if(!outAndBack)box.grow(shift);
+  const expected=outAndBack?2027:box.scrollTop;
+  box.resize([560,399,box.scrollHeight,box.scrollTop]);assert.equal(box.scrollTop,expected);
+  box.resize([760,557,box.scrollHeight,box.scrollTop]);assert.equal(box.scrollTop,expected);
+});

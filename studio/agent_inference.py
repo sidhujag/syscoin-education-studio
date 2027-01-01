@@ -33,7 +33,7 @@ _SCHEMA = (
        actor TEXT,route TEXT,payer TEXT,private INTEGER,calls INTEGER,budget INTEGER,
        input_rate INTEGER,output_rate INTEGER,key_env TEXT,pin TEXT,port INTEGER,
        efforts TEXT,tools TEXT,delegate INTEGER,generation TEXT,peer_calls INTEGER,
-       peer_budget INTEGER,PRIMARY KEY(actor,route))""",
+       peer_budget INTEGER,peer_budget_fixed INTEGER NOT NULL,PRIMARY KEY(actor,route))""",
     """CREATE TABLE IF NOT EXISTS agent_model_preferences(
        id INTEGER PRIMARY KEY,actor TEXT,objective TEXT,route TEXT,effort TEXT,
        policy TEXT,at INTEGER,undone INTEGER DEFAULT 0)""",
@@ -180,24 +180,31 @@ def peer_terms(private, paid, calls, budget, peer_calls, peer_budget_micros):
     if peer_budget_micros is not None:
         _positive(peer_budget_micros)
         if budget is not None and peer_budget_micros >= budget:
-            raise ValueError("Leave part of the model budget for owner requests.")
+            raise ValueError("Choose a peer spend limit below the model budget to leave room for owner requests.")
     elif budget is not None:
         return budget * min(peer_calls, calls - 1) // calls
     return peer_budget_micros
 
 
-def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
+def grant(db, actor, *, route=_DEFAULT, payer=_UNSET, key_env="", private=None,
           calls=_UNSET, budget_micros=None, input_rate=None, output_rate=None, port=8080,
           efforts=None, tools=(), delegate=False, provider_managed=False,
-          peer_calls=None, peer_budget_micros=None):
+          peer_calls=_UNSET, peer_budget_micros=_UNSET):
     """Owner-only. Rate ceilings are USD micros per 1,000 input or output tokens.
 
     Attempts and spend windows are shared across routes on the same payer.
     Re-granting does not reset the rolling window. Only a provider-managed
     grant can omit the local request ceiling. Other grants default to 1000.
+    Omitted payer and peer limits retain the actor's current terms on this route.
+    Explicit peer_calls=None restores the ordinary model allowance.
     """
     cap = models.capabilities(route)
     _id(actor)
+    previous = db.execute("""SELECT payer,peer_calls,peer_budget,peer_budget_fixed
+                             FROM agent_model_grants WHERE actor=? AND route=?""", (actor, route)).fetchone()
+    old_payer, old_calls, old_budget, fixed = previous or ("self", None, None, False)
+    if payer is _UNSET:
+        payer = old_payer
     _id(payer)
     _id(cap["model"])
     private = not cap["external"] if private is None else private
@@ -235,15 +242,27 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Local routes do not accept hosted keys or prices.")
     if budget_micros is not None:
         _positive(budget_micros)
+    if peer_calls is _UNSET:
+        peer_calls = old_calls
+    inherit = peer_budget_micros is _UNSET
+    if inherit:
+        peer_budget_micros = old_budget if peer_calls and fixed else None
     peer_budget = peer_terms(private, input_rate, calls, budget_micros, peer_calls, peer_budget_micros)
+    # A proportional share follows a tighter budget but cannot grow without
+    # consent. A fixed cap stays fixed even if it equals the calculated share.
+    if inherit and peer_calls and old_budget is not None and not fixed:
+        peer_budget = old_budget if peer_budget is None else min(peer_budget, old_budget)
     if cap["provider"] == "llama" and (type(port) is not int or not 1 <= port <= 65535):
         raise ValueError("Use a loopback port.")
     if pools.separate(pin):
         pools.install(db)
-    db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
-                _json(efforts), _json(tools), delegate, uuid4().hex, peer_calls, peer_budget))
+                _json(efforts), _json(tools), delegate, uuid4().hex, peer_calls, peer_budget,
+                peer_budget_micros is not None))
+    return dict(payer=payer, peer_calls=peer_calls, peer_budget_micros=peer_budget,
+                peer_budget_fixed=peer_budget_micros is not None)
 
 
 def revoke(db, actor, route):
@@ -272,7 +291,8 @@ def discover(db, actor):
                            private=bool(row["private"]), available=_ready(db, row), payer=row["payer"],
                            input_rate=row["input_rate"], output_rate=row["output_rate"],
                            calls=row["calls"], budget_micros=row["budget"],
-                           peer_calls=row["peer_calls"], peer_budget_micros=row["peer_budget"]))
+                           peer_calls=row["peer_calls"], peer_budget_micros=row["peer_budget"],
+                           peer_budget_fixed=bool(row["peer_budget_fixed"])))
     return result
 
 

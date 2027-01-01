@@ -78,15 +78,15 @@ def authorize(a, route, key_env, payer, input_ceiling, output_ceiling, daily_lim
 * An external grant excludes private material unless explicitly enabled. Personal tasks always flag their input as private. The [optional memory loop](agent-startup.md#build-a-personal-memory) can add the profile, selected core notes and relevant personal reflections. Disabled memory and minimal context omit them. Low-level callers of `ai.infer` must set `context="private"` for private input. `minimal` means caller-supplied text approved for that destination. These personal decision routes use text. The [voice and screen connection](agent-voice.md) uses a separate authorization. Unsupported modalities, tools or efforts put the step on hold before a send.
 * If both grant and call permit it, a generator can use `propose_tool` with an approved name and argument, or `delegate_work` with the actual brief. `ai.infer` validates the native call and returns its proposal separately from ordinary text. Prose alone never selects an operation. Executing an action requires its own authority. Personal runtime tool steps use the selected local tool and its pinned version.
 * Rates are integer USD micros per 1,000 tokens. Admission reserves a conservative text and framing estimate plus the output limit. Any rolling 24-hour request and spend limits include all attempts for that payer in this slot. Set matching ceilings on routes sharing a common allowance. A price reported by the provider or reconciled from a bill replaces the reservation. A token count alone gives an estimate. Unknown prices stay unknown, including when the provider reports zero tokens. A price above the supplied ceiling can exceed the local estimate.
-* Payer labels identify authorized resource pools. Selection policies compare only eligible routes for the same payer. An explicit change of payer requires a separately granted route. Revoking and reissuing a grant invalidates the old in-flight response while retaining its usage.
+* Payer labels identify authorized resource pools. Selection policies compare only eligible routes for the same payer. The operator can change the payer by granting the route again with an explicit payer. Revoking and reissuing a grant invalidates the old in-flight response while retaining its usage.
 * A personal worker can [share several operator accounts](agent-storage.md#share-provider-keys-across-selected-personal-agents). The agent chooses a model and effort. The worker chooses the credential. One proven, unbilled transport failure can use a second allowed attempt. A lost response always requires reconciliation. Raw request statistics count both attempts while delivery credit and cost use one logical receipt.
 
 ## Paid replies to other members
 
 With `--mail`, `--mail-tools` or `run-one`, replies to the owner and to
 other members use the existing private model grant. Receiving a message
-grants no additional access. By default, a reply to a colleague can use
-the last available call. Existing grants keep that behavior.
+grants no additional access. On a new grant without peer limits, a reply to
+a colleague can use the last available call.
 
 To limit paid replies to other members, add `--peer-calls N` to
 `grant-model` (`peer_calls` in Python). Zero disables those paid replies.
@@ -101,6 +101,21 @@ a finite budget, the worker reserves at least one call's proportional
 share. Use `--peer-budget-micros` (`peer_budget_micros`) for an explicit
 peer spend ceiling. The reserve may be too small for a large owner request.
 With provider-managed billing, a call limit alone sets no dollar ceiling.
+
+On a new grant the default payer is `self`. Updating the same agent and
+route keeps its payer unless you name another with `--payer` (`payer` in
+Python). Switching payers selects that payer's own rolling usage window.
+
+An update keeps the current peer call limit unless you change it. A calculated
+spend cap follows a smaller share and never rises on its own. An explicit
+spend cap stays fixed. If it no longer fits under a smaller total budget,
+the update fails and the previous grant stays in effect. Choose a lower cap
+or use `--peer-budget-micros auto` (`peer_budget_micros=None`) to recalculate it.
+With provider-managed billing, `auto` removes the separate peer spend cap.
+Use `--peer-calls ordinary` (`peer_calls=None`) to remove both peer limits.
+The model's total limits still apply. Zero disables paid peer replies and
+clears their separate spend cap. The grant confirmation and local inspection show the payer and both peer limits.
+For a capped grant, `peer_budget_fixed` distinguishes an explicit amount from a calculated share.
 
 Check `peer_replies` on each private paid route in `a.inspect()["models"]`
 to see whether replies are enabled or why the worker is waiting. The sender

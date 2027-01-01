@@ -433,7 +433,7 @@ def connection_generation(db,label,provider,*,renew=False,ensure=False):
     return row[0] if row else None
 
 
-def _put(db, label, provider, value, replace):
+def _put(db, label, provider, value, replace, *, renewing=("", "")):
     from . import agent_store
     _check(label, provider)
     if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,8192}", value) or type(replace) is not bool:
@@ -450,8 +450,10 @@ def _put(db, label, provider, value, replace):
             raise ValueError("That label is in use. Explicitly authorize a replacement.")
         # A changed connection retires every grant bound to its old key.
         # Reinstalling those bytes later must not revive an obsolete route.
-        # The calling grant_model can approve its selected route atomically.
-        db.execute("DELETE FROM agent_model_grants WHERE key_env=?", ("@" + label,))
+        # Keep the selected row only until its atomic replacement reads the
+        # peer limits. A failed replacement rolls back the whole rotation.
+        db.execute("DELETE FROM agent_model_grants WHERE key_env=? AND (actor,route) != (?,?)",
+                   ("@" + label, *renewing))
     generation = connection_generation(db,label,provider,renew=True)
     purpose = agent_store.encode(["connection", label, provider, generation])
     sealed = agent_store.seal(db, purpose, value.encode("ascii"))
@@ -513,9 +515,9 @@ def grant_model(agent, label, route, *, value=None, replace=False, **limits):
     _check(label, provider)
     with agent.store(write=True) as db:
         if value is not None:
-            _put(db, label, provider, value, replace)
-        agent_inference.grant(db, agent.actor, route=route, key_env="@" + label, **limits)
-    return {"label": label, "route": route}
+            _put(db, label, provider, value, replace, renewing=(agent.actor, route))
+        peer = agent_inference.grant(db, agent.actor, route=route, key_env="@" + label, **limits)
+    return {"label": label, "route": route, **peer}
 
 
 def grant_pool(agent, label, route, **limits):
@@ -523,8 +525,8 @@ def grant_pool(agent, label, route, **limits):
     from . import agent_inference, agent_model_pool
     _sealed(agent)
     with agent.store(write=True) as db:
-        agent_inference.grant(db, agent.actor, route=route, key_env=agent_model_pool.reference(label), **limits)
-    return {"route": route, "pooled": True}
+        peer = agent_inference.grant(db, agent.actor, route=route, key_env=agent_model_pool.reference(label), **limits)
+    return {"route": route, "pooled": True, **peer}
 
 
 def forget_pool(agent, label):

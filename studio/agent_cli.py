@@ -37,7 +37,8 @@ def _parser():
     grant.add_argument("--stdin", action="store_true", help="Read one provider key from a pipe")
     grant.add_argument("--replace", action="store_true", help="Replace an existing key on this slot")
     grant.add_argument("--private", action="store_true", help="Permit sending private context")
-    grant.add_argument("--payer", default="self")
+    grant.add_argument("--payer", help="Use this payer's rolling allowance. Defaults to the current payer, "
+                                       "or self on a new grant.")
     from . import agent_inference, agent_session_controls
     agent_session_controls.register(commands)
     descriptions = dict(managed_sandbox="Run paid OpenAI sandbox sessions",
@@ -59,12 +60,13 @@ def _parser():
     grant.add_argument("--calls", type=int, metavar="N",
                        help="Limit model calls. Required with --budget-micros. Omit with "
                             "--provider-managed to allow ongoing calls.")
-    grant.add_argument("--peer-calls", type=int, metavar="N",
-                       help="Optionally limit paid replies to other members per payer in 24 hours. "
-                            "Zero disables them. A positive cap reserves the last finite call for the owner.")
-    grant.add_argument("--peer-budget-micros", type=int, metavar="M",
-                       help="Cap paid peer replies in USD micros. Defaults to the peer share of "
-                            "a finite call budget. Leave one call's share for the owner.")
+    grant.add_argument("--peer-calls", metavar="N|ordinary",
+                       help="Keep the current peer limit if omitted. Zero disables paid peer replies. "
+                            "A positive 24-hour cap reserves the last finite call for the owner. "
+                            "Use ordinary to remove both peer limits within the model allowance.")
+    grant.add_argument("--peer-budget-micros", metavar="M|auto",
+                       help="Omitting this never raises a peer spend limit. Set USD micros or use auto "
+                            "for the proportional share of a finite budget, uncapped on provider billing.")
     for limit in ("input-rate", "output-rate"):
         grant.add_argument("--" + limit, type=int, required=True)
     anam = commands.add_parser("grant-anam", help="Approve this slot's sealed renderer account and existing media")
@@ -204,10 +206,16 @@ def _dispatch(factory, a):
     if command == "grant-model":
         from . import agent_inference
         from .agent_cloud import grant_model, grant_pool
-        limits = dict(private=a.private, payer=a.payer, calls=a.calls, budget_micros=a.budget_micros,
+        limits = dict(private=a.private, calls=a.calls, budget_micros=a.budget_micros,
                       input_rate=a.input_rate, output_rate=a.output_rate)
-        if a.peer_calls is not None or a.peer_budget_micros is not None:
-            limits.update(peer_calls=a.peer_calls, peer_budget_micros=a.peer_budget_micros)
+        if a.payer is not None:
+            limits["payer"] = a.payer
+        for name, reset in (("peer_calls", "ordinary"), ("peer_budget_micros", "auto")):
+            if (value := getattr(a, name)) is not None:
+                try:
+                    limits[name] = None if value == reset else int(value)
+                except ValueError:
+                    raise ValueError(f"Use a whole number or {reset} for --{name.replace('_', '-')}.") from None
         flags = {k:True for k in agent_inference.OPTIONAL_TOOLS if getattr(a,k)}
         if flags:
             limits["tools"] = agent_inference.operator_tools(a.route, flags)

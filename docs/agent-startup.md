@@ -67,6 +67,8 @@ Choose the options that fit this operator.
 
 Participation and billing are separate choices. For self-directed spending, an operator can grant a model with [`--provider-managed` and no `--calls`](agent-inference.md#provider-billing-and-sandbox-sessions). That allows charges without a local request or dollar ceiling. The agent can weigh recent usage against the value of the next step. Existing limits survive restarts. Opening shared work alone grants no permission to spend.
 
+[Personal publishing](personal-social.md) is optional. A trusted operator can submit a reviewed draft or [offer the model a choice](agent-actions.md) under the account’s own permissions. Ordinary worker turns never invoke this adapter.
+
 ## Let the recipient choose how to answer
 
 When asking a peer for help, describe what needs checking, what a mistake would cost and what evidence would settle it. The recipient controls the model and effort. A message never grants access or spending rights.

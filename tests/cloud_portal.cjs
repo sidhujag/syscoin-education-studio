@@ -76803,3 +76803,88 @@ test("People directory · unchanged selected name through passive removal "+[wid
  assert.ok(retained.same&&retained.attached&&retained.focusSame&&!retained.collapsed&&retained.ranges===1);
  for(const result of [changed,retired]){assert.equal(result.text,"");assert.ok(result.collapsed&&!result.attached&&!result.same);}
 });
+
+for(const [width,height] of [[320,760],[1180,820]])for(const appendMessage of [false,true])test("Lawful growing page poll during resize "+width+" height "+height+" append "+appendMessage,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let n=39;
+ handlers.messages=member=>({member,items:Array.from({length:n},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="39"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+   return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,client:el.clientHeight,full:el.scrollHeight,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();await wheelReader(p,log,-100);const chosen=await measure();
+ await p.setViewportSize({width,height});const tall=await measure();
+ if(appendMessage){n++;await log.locator('[data-message="40"]').waitFor({timeout:11000});}
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,height,appendMessage,chosen,tall,during,back};console.log("RESIZE_POLL",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.gap>40&&tall.gap<1&&tall.top<chosen.top);
+ assert.ok(back.focused&&back.draft==="Unrelated draft");
+ assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+for(const width of [320])for(const action of ["parked","fresh End","newer wheel","tail"])test("Incoming resize reader ownership "+width+" "+action,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let n=40;
+ handlers.messages=member=>({member,before:n>40?n-39:null,items:Array.from({length:Math.min(n,40)},(_,i)=>({id:Math.max(0,n-40)+i+1,member_id:member,created_at:now-40+Math.max(0,n-40)+i,body:"Reader row "+(Math.max(0,n-40)+i+1)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="40"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+   return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();if(action!=="tail")await wheelReader(p,log,-100);const chosen=await measure();
+ await p.setViewportSize({width,height:760});const tall=await measure();
+ if(action==="fresh End")await p.keyboard.press("End");
+ if(action==="newer wheel")await wheelReader(p,log,-100);
+ const selected=await measure();
+ n++;await log.locator('[data-message="41"]').waitFor({timeout:11000});
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,action,chosen,tall,selected,during,back};console.log("RESIZE_POLL",JSON.stringify(result));
+ assert.deepEqual(posts,[]);
+ if(action==="tail")assert.ok(chosen.gap<1&&tall.gap<1,JSON.stringify(result));
+ else assert.ok(chosen.gap>40&&tall.gap<1&&tall.top<chosen.top,JSON.stringify(result));
+ assert.ok(back.focused&&back.draft==="Unrelated draft");
+ if(action==="tail"||action==="fresh End")assert.ok(selected.gap<1&&during.gap<1&&back.gap<1,JSON.stringify(result));
+ else {
+   const wanted=action==="newer wheel"?selected:chosen;
+   if(action==="newer wheel")assert.ok(selected.gap>40&&selected.top<tall.top,JSON.stringify(result));
+   assert.ok(wanted.id===back.id&&Math.abs(wanted.offset-back.offset)<=1,JSON.stringify(result));
+ }
+});
+
+for(const width of [1180])for(const appendMessage of [true])test("Lawful current page poll during resize "+width+" append "+appendMessage,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let n=40;
+ handlers.messages=member=>({member,before:n>40?n-39:null,items:Array.from({length:Math.min(n,40)},(_,i)=>({id:Math.max(0,n-40)+i+1,member_id:member,created_at:now-40+Math.max(0,n-40)+i,body:"Reader row "+(Math.max(0,n-40)+i+1)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="40"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+   return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();await wheelReader(p,log,-100);const chosen=await measure();
+ await p.setViewportSize({width,height:760});const tall=await measure();
+ if(appendMessage){n++;await log.locator('[data-message="41"]').waitFor({timeout:11000});}
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,appendMessage,chosen,tall,during,back};console.log("RESIZE_POLL",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.gap>40&&tall.gap<1&&tall.top<chosen.top);
+ assert.ok(back.focused&&back.draft==="Unrelated draft");
+ assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
+});

@@ -19329,7 +19329,9 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
   await p.fill("#draft","Unrelated draft");
   await log.evaluate(async el=>{
     (await import("/ui.js")).focusChatReader();
-    new ResizeObserver(([row])=>{el.observedRow=row.contentRect.height;}).observe(document.querySelector("#chat-body"));
+    new ResizeObserver(([row])=>{
+      if(row.contentRect.height>0)el.observedRow??={body:row.contentRect.height,reader:el.clientHeight};
+    }).observe(document.querySelector("#chat-body"));
   });
   async function end(){
     await p.keyboard.press("End");
@@ -19343,18 +19345,22 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
       await log.evaluate(el=>delete el.observedRow);
       await resizeViewport(p,width,height);
     }
-    await p.waitForFunction(()=>document.querySelector("#messages").observedRow>0);
+    await p.waitForFunction(()=>document.querySelector("#messages").observedRow?.body>0);
     return log.evaluate(async el=>{
       await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
       const {readablePosts}=await import("/ui.js"),bounds=el.getBoundingClientRect();
       const [{id,rect}]=readablePosts(el,bounds);
+      const body=document.querySelector("#chat-body"),dialog=document.querySelector("#detail");
+      const header=dialog.querySelector(".chat-head").getBoundingClientRect(),composer=document.querySelector("#send").getBoundingClientRect();
       return {id,offset:rect.top-bounds.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,
-        focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
+        height:bounds.height,reader:el.clientHeight,first:el.observedRow,body:body.clientHeight,
+        available:dialog.clientHeight-header.height,main:document.querySelector("#chat-main").clientHeight,
+        composer:composer.height,focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
     });
   }
   await end();await position(560);await wheelReader(p,log,mode==="short read"?-33:-184);
-  let chosen=await position();
-  const tall=await position(760);
+  const initial=await position(),tall=await position(760);
+  let chosen=initial;
   if(mode==="short read")assert.ok(chosen.gap>=1&&chosen.gap<40&&tall.gap<1,JSON.stringify({chosen,tall}));
   else assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
   if(mode==="End")await end();
@@ -19365,7 +19371,15 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
     await log.locator('[data-message="41"]').waitFor();
     await position();
   }
-  const back=await position(560),trace=JSON.stringify({chosen,tall,back});
+  const back=await position(560),trace=JSON.stringify({initial,chosen,tall,back});
+  // A stale cap can leave the same post visible in a much smaller reader.
+  // Compare available space after fixed layout frames, including a full return trip.
+  const room=frame=>frame.available-frame.composer;
+  for(const frame of [initial,tall,back]){
+    assert.ok(Math.abs(frame.body-frame.available)<=2&&Math.abs(frame.main-frame.body)<=1,trace);
+    assert.ok(Math.abs(frame.height-initial.height-(room(frame)-room(initial)))<=2,trace);
+  }
+  assert.ok(tall.reader>initial.reader&&Math.abs(back.reader-initial.reader)<=1,trace);
   assert.ok(back.focused&&back.draft==="Unrelated draft",trace);
   if(mode==="End")assert.ok(Math.abs(back.gap)<1,trace);
   else assert.ok(back.id===chosen.id&&Math.abs(back.offset-chosen.offset)<=1,trace);

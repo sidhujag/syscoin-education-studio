@@ -5,7 +5,8 @@ import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts,
 function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>readerAtEnd(box);
-  let width,height,top,end,pendingClamp,anchor,offset,keepFocus,article,articleHeight,tabbed;
+  let width,height,top,lastLimit,end,pendingClamp,anchor,offset,origin,keepFocus,article,articleHeight,tabbed;
+  const anchoredRow=()=>anchor&&Array.from(box.children).find(n=>id(n)===anchor);
   const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file,.photo-preview)");
   function focusedControl(){
     const target=document.activeElement;
@@ -45,11 +46,17 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
+    lastLimit=box.scrollHeight-height;
     // Only a focused child keeps its scroll ownership beyond this sample.
     if(!focusedControl())motion.reset();
     // A taller pane can force a reader to the end. Keep the requested
     // row and offset until they fit again or the reader moves.
-    if(restoring&&anchor&&!end&&!keepFocus&&atEnd())return;
+    if(restoring&&anchor&&!end&&!keepFocus&&atEnd()){
+      // The requested offset can differ from the clamped location.
+      const row=anchoredRow();
+      origin=row&&row.getBoundingClientRect().top-box.getBoundingClientRect().top+top;
+      return;
+    }
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
@@ -62,6 +69,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       // Keep the original position through fractional line heights. Rounding
       // scrollTop on every resize otherwise moves the reader a little each time.
       const next=rect.top-bounds.top;
+      origin=next+top;
       if(previous!==anchor||Math.abs(next-offset)>.5)offset=next;
       break;
     }
@@ -70,7 +78,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // A poll can run before the resize observer or the scroll event.
     // Keep only an unchanged position or a new clamp, never a scroll down.
     if(!anchor||end||keepFocus||box.scrollTop!==top&&(!paneResized()||box.scrollTop>top))return;
-    if(Array.from(box.children).some(n=>id(n)===anchor))return {anchor,offset};
+    if(anchoredRow())return {anchor,offset};
   }});
   box.addEventListener("scroll",()=>{
     // A temporary resize can clamp the log and return to the old size
@@ -155,22 +163,20 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const limit=box.scrollHeight-box.clientHeight,clamped=top>limit;
     const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
     if(reading&&!atEnd())return save();
-    // Honor a newer gesture, including reaching the previous bottom just
-    // before a shorter viewport made more room to scroll.
-    if(!active&&box.scrollTop!==top&&!atEnd()&&motion.snapshot()===box){
-      if(width===box.clientWidth&&box.scrollTop>top&&Math.abs(box.scrollHeight-height-box.scrollTop)<1)
+    if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
+    const row=anchoredRow();
+    const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
+    // Travel can continue across a redraw without another input event.
+    // If the post stayed at the same point in the log, a changed scroll
+    // position away from the clamp belongs to the reader even after reflow.
+    const stable=row&&Math.abs(rect.top-edge+box.scrollTop-origin)<=.5;
+    if(Math.abs(box.scrollTop-top)>.5&&!atEnd()&&
+       (active?stable&&width===box.clientWidth:stable||motion.snapshot()===box)){
+      // The reader may have reached the previous end before the pane shrank.
+      if(!active&&box.scrollTop>top&&Math.abs(lastLimit-box.scrollTop)<1)
         box.scrollTop=box.scrollHeight;
       return save();
     }
-    if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
-    const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
-    const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
-    // A focused message can shrink before its resize notification. If the
-    // saved row hasn't moved within the log, a newer scroll away from the
-    // bottom is the reader's position, even when the old offset no longer
-    // fits. A clamp alone would have left the reader at the new bottom.
-    if(row&&width===box.clientWidth&&box.scrollTop!==top&&!atEnd()&&
-       Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.

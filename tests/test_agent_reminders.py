@@ -89,6 +89,52 @@ class Reminders(TestCase):
             self.assertEqual(self.provider.call_count,3)
             self.assertFalse(self.pending())
 
+    def test_due_work_alternates_with_earlier_goals_across_restarts(self):
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            plans=[self.a.goal("Plan the next check") for _ in range(3)]
+            tasks=[self.a.goal(f"Review {i}") for i in range(3)]
+            # Deliberately schedule out of order, including an exact tie.
+            for i,offset in enumerate((50,20,20)):
+                self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+offset,f"Check {i}")),(30,8)
+                self.assertEqual(self.a.run()["goal"],plans[i])
+            timers=self.pending()
+            self.assertEqual([r["reason"] for r in timers],["Check 1","Check 2","Check 0"])
+            self.provider.return_value=self.response("answer","Finished.")
+            clock.return_value=now+50
+            for timer,task in zip(timers,tasks):
+                for goal in (timer["id"],task):
+                    result=Agent(self.path).run(decide=goal==task)
+                    self.assertEqual((result["goal"],result["state"]),(goal,"completed"))
+                    if goal==timer["id"]:
+                        self.assertIn(timer["reason"],self.provider.call_args.args[1])
+            self.assertEqual(self.provider.call_count,9)
+            self.assertEqual(Agent(self.path).run()["state"],"idle")
+
+    def test_newer_retry_deadline_cannot_starve_an_already_due_goal(self):
+        self.grant(fixture.B,calls=1)
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            self.a.goal("Plan tomorrow")
+            older=self.a.goal("Narrow allowance",loop=dict(route=fixture.B,effort="low",steps=2,budget_micros=0))
+            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60)),(30,8)
+            self.assertEqual(self.a.run()["state"],"completed")
+            timer,=self.pending()
+            first=self.a.run()
+            self.assertEqual((first["goal"],first["retry_at"]),(older,now+86400))
+            # A separate task used the shared payer before the next automatic
+            # poll. The older route still lacks capacity, the timer has room.
+            self.provider.return_value=self.response("answer","Reviewed.")
+            clock.return_value=now+86400
+            named=self.a.goal("Independent named work")
+            self.assertEqual(self.a.run(goal=named)["state"],"completed")
+            self.assertEqual(Agent(self.path).run()["goal"],timer["id"])
+            retried=self.a.run()
+            self.assertEqual((retried["goal"],retried["retry_at"]),(older,now+172800))
+            self.assertEqual(self.provider.call_count,3)
+
     def test_timer_does_not_supply_unrelated_result_and_invalid_timer_keeps_prose(self):
         self.approve()
         now=1800000000
@@ -102,6 +148,55 @@ class Reminders(TestCase):
                 self.provider.return_value=agent_models.NativeTurn("Actual text.",self.call(at)),(30,8)
                 self.assertEqual(self.a.run(goal=goal)["text"],"Actual text.")
                 self.assertEqual(len(self.pending()),1)
+
+    def test_valid_timer_due_during_its_own_inference_keeps_original_deadline(self):
+        from types import SimpleNamespace
+        from studio import agent_inference
+        self.approve()
+        now=1800000000
+        due=now+10
+        ticks=[0]
+        fake_time=SimpleNamespace(monotonic_ns=lambda:ticks[0],time=lambda:now+ticks[0]/1e9)
+        with patch.object(agent_local,"now",return_value=now) as clock, patch.object(agent_inference,"time",fake_time):
+            first=self.a.goal("Check in ten seconds")
+            def delayed(route,prompt,**kw):
+                offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
+                self.assertIn(f"(now {now})",offered["description"])
+                ticks[0]=11_000_000_000
+                return agent_models.NativeTurn("Scheduled.",self.call(due,"Check the later evidence")),(30,8)
+            self.provider.side_effect=delayed
+            result=self.a.run(goal=first)
+            self.assertEqual((result["state"],result["text"]),("completed","Scheduled."))
+            self.assertEqual(len(self.pending()),1,"A valid timer became due while its own inference was running")
+            pending,=self.pending()
+            self.assertEqual(pending["at"],due)
+            self.assertEqual(pending["reason"],"Check the later evidence")
+            self.assertNotEqual(pending["id"],first)
+            effects=[r for r in self.a.history("schedule_reminder")["personal"]["items"] if r.get("tool")=="schedule_reminder"]
+            self.assertEqual(len(effects),1)
+            self.assertIn(str(due),effects[0]["text"])
+            self.assertEqual(Agent(self.path).run(goal=first),result)
+            self.assertEqual(self.provider.call_count,1)
+            # A deadline already in the past when the next tool is offered
+            # remains invalid. Independent valid prose is not an effect.
+            clock.return_value=now+11
+            ticks[0]=0
+            second=self.a.goal("An independent result")
+            def invalid(route,prompt,**kw):
+                offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
+                self.assertIn(f"(now {now+11})",offered["description"])
+                ticks[0]=11_000_000_000
+                return agent_models.NativeTurn("Independent result.",self.call(due,"Already past")),(30,8)
+            self.provider.side_effect=invalid
+            self.assertEqual(self.a.run(goal=second)["text"],"Independent result.")
+            self.assertEqual(self.pending(),[pending])
+            self.provider.side_effect=None
+            self.provider.return_value=self.response("answer","I checked the later evidence.")
+            restarted=Agent(self.path)
+            self.assertEqual(restarted.run()["text"],"I checked the later evidence.")
+            self.assertEqual(restarted.run()["state"],"idle")
+            self.assertEqual(self.provider.call_count,3)
+            self.assertFalse(self.pending())
 
     def test_explicit_cancel_only_pending_and_other_work_unchanged(self):
         self.approve()

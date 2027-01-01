@@ -578,7 +578,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_initiative'").fetchone():
                 from . import agent_assignment
                 agent_assignment.recover_retired(db,agent,moment)
-            row = next_goal(db,moment)
+            row = next_goal(db,moment, advance=True)
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":

@@ -723,6 +723,32 @@ def _publish_roots(scope, item):
     return [target]
 
 
+def _withdraw_roots(scope, key):
+    """Select its current goal ancestry; Board still decides every authority."""
+    rows = scope.db.execute("""WITH RECURSIVE ancestry(id,kind,target) AS (
+        SELECT id,kind,target FROM org_peer_entries WHERE id=%(key)s AND goal=%(goal)s
+        UNION
+        SELECT p.id,p.kind,p.target FROM ancestry a JOIN org_peer_entries p
+        ON p.id=a.target AND p.goal=%(goal)s)
+        SELECT id,kind,target FROM ancestry""",dict(key=key,goal=scope.goal)).fetchall()
+    if not rows:
+        return []
+    kinds = {ident:kind for ident,kind,_ in rows}
+    # Records can link to any prior visible record, including another record.
+    # For unknown, broken or cyclic ancestry keep the original projection.
+    parents = {"opportunity":set(),"record":{"opportunity","record","contribution","evidence"},
+               "contribution":{"opportunity"},"evidence":{"contribution"}}
+    if not any(not target and kind in ("opportunity","record") for _,kind,target in rows):
+        return None
+    for _,kind,target in rows:
+        if kind not in parents or (target and kinds.get(target) not in parents[kind]) or (
+                not target and kind not in ("opportunity","record")):
+            return None
+    # The existing Board closure includes every selected record ID and the
+    # opportunity's whole contribution/evidence history. No new visibility.
+    return [ident for ident,kind,_ in rows if kind in ("opportunity","record")]
+
+
 def _write(scope, principal, data):
     if data.get("grant")!=scope.grant:
         raise store.Conflict("Refresh the current goal and role before contributing.")
@@ -760,8 +786,9 @@ def _write(scope, principal, data):
     elif data.get("action")=="withdraw":
         from . import org_field_reports
         _only(data,("action","grant","operation","target"),("reason",))
-        result = (org_field_reports.withdraw(scope,_id(data["target"]),data.get("reason",""))
-                  or Board(scope).amend(data,signed=True))
+        key = _id(data["target"])
+        result = (org_field_reports.withdraw(scope,key,data.get("reason",""))
+                  or Board(scope,opportunities=_withdraw_roots(scope,key)).amend(data,signed=True))
     elif data.get("action") in ("claim","release","close"):
         key = _id(data["target"])
         root = scope.db.execute("SELECT 1 FROM org_peer_entries WHERE id=%s AND goal=%s AND kind='opportunity'",

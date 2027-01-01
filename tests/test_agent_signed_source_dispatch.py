@@ -280,16 +280,21 @@ class SourceDispatch(TestCase):
         self.a.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=2000000))
         answer="The west entrance is open."
         def reply():
-            doc=openai_reply(self.http,dict(action="answer",text=answer))
+            if self.http.request.call_count==2:
+                return http.reply(openai_reply(self.http,dict(action="answer",text=answer)))
+            doc=openai_reply(self.http,dict(action="answer",text=answer+" I set the reminder."))
             doc["output"].append(dict(type="function_call",call_id="later",
                 name="schedule_reminder",arguments='{"at":1}',status="completed"))
             return http.reply(doc)
         self.http.getresponse.side_effect=reply
+        self.assertEqual(self.wake(),"ready")
+        self.assertFalse(self.delivered)
+        self.http.request.assert_called_once()
         self.assertEqual(self.wake(),"completed")
         self.assertEqual([x["body"] for x in self.delivered],[answer])
-        self.http.request.assert_called_once()
+        self.assertEqual(self.http.request.call_count,2)
         with self.a.store() as db:
-            request,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            request,=db.execute("SELECT request_id FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
             self.assertEqual(ai.receipt(db,self.a.actor,request)["local_results"],
                              {"schedule_reminder":dict(ok=False)})
             self.assertFalse(agent_reminders.pending(db))

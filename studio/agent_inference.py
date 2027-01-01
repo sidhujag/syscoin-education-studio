@@ -787,7 +787,8 @@ def _receipt(row):
     stored=json.loads(row["proposed"] or "null")
     proposal=operation_proposal(stored)
     outcomes=agent_local_effects.outcomes(stored)
-    return dict(state=row["state"], reason=row["reason"], text=row["text"], route=row["route"],
+    answer="" if row["reason"]==agent_outcomes.NO_ANSWER else row["text"]
+    return dict(state=row["state"], reason=row["reason"], text=answer, route=row["route"],
                 usage_ref=row["usage_ref"], charge_ref=row["usage_ref"], effort=row["effort"],
                 factors=row["factors"], context=row["scope"], tools=json.loads(row["tools"]),
                 plan_digest=row["plan_digest"],
@@ -1438,6 +1439,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     counts = None
     text, proposal, reflection = "", None, None
     native_effect = False
+    preamble = ""
     reminder_calls = ()
     local_names = set()
     note_call = None
@@ -1611,6 +1613,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 if personal is not None:
                     continuation=personal.native_local_result(answer.text,reflection)
                 if not continuation:
+                    preamble=answer.text if answer.text.strip() else ""
                     answer=answer._replace(text="")
             native_effect = bool(continuation or actual and actual["name"] != "prefer_next_model")
             if personal is not None:
@@ -1674,7 +1677,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if state=="completed" and (memory_route or local_tools):
             # A sibling route may have been granted while this paid turn ran.
             current_keys=_disclosure_keys(db,row,keys)
-            if contains_key((text,selection,reflection),current_keys):
+            if contains_key((text,preamble,selection,reflection),current_keys):
                 state,reason,text,proposal="failed","Unsafe model response.","",None
             else:
                 reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
@@ -1690,7 +1693,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # Settle this known failure before making the cost receipt immutable.
         if (state == "completed" and goal and functions and not text and not native_effect
                 and not (frame and frame.candidate(db, reflection).get("topic"))):
-            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
+            # Keep actual pre-tool words in the local paid row only.
+            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, preamble, None
         # The signed live request may outlast its deliberately forgotten
         # local copy. Settle the actual provider turn and action normally,
         # but do not turn discarded input into fresh private cognition.
@@ -1869,6 +1873,8 @@ def export_state(db, actor):
         data[table] = [dict(zip(columns, row)) for row in rows]
         if table=="agent_model_runs":
             for row in data[table]:
+                if row["reason"]==agent_outcomes.NO_ANSWER:
+                    row["text"]=""
                 proposal=json.loads(row["proposed"] or "null")
                 if isinstance(proposal,dict) and ("own_context" in proposal or "own_retired" in proposal):
                     # Portable transfer excludes automatic private observations,

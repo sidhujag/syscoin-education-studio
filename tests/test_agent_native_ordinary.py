@@ -76,19 +76,23 @@ class Ordinary(TestCase):
                     return "I measured Olivine calibration.",[
                         self.reflection(functions,"Olivine calibration","The original calibration was stable."),
                         ("schedule_reminder",dict(at=now+60,reason="Recheck Olivine calibration"))]
+                if self.client.request.call_count==2:
+                    packet=json.loads(payload["messages"][-1]["content"])
+                    self.assertEqual(packet["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    return "Olivine was stable.",None
                 self.assertIn("The original calibration was stable.",str(payload))
                 self.assertIn("Recheck Olivine calibration",str(payload))
                 return "The later calibration check is complete.",None
             self.respond(model)
-            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
-            self.assertEqual(self.client.request.call_count,1)
+            self.assertEqual(self.agent.run(goal=goal)["text"],"Olivine was stable.")
+            self.assertEqual(self.client.request.call_count,2)
             with self.agent.store() as db:
                 self.assertEqual(len(agent_reminders.pending(db)),1)
             restarted=Agent(self.path)
             self.assertEqual(restarted.run()["state"],"idle")
             clock.return_value=now+60
             self.assertEqual(restarted.run()["text"],"The later calibration check is complete.")
-            self.assertEqual(self.client.request.call_count,2)
+            self.assertEqual(self.client.request.call_count,3)
 
     def test_direct_reflection_only_does_not_invent_authored_text(self):
         self.agent.memory(enabled=True)
@@ -158,12 +162,17 @@ class Ordinary(TestCase):
                     def provider(*args,**kw):
                         kw["before_post"]()
                         self.assertIn("schedule_reminder",{t["name"] for t in kw["functions"]})
+                        packet=json.loads(args[1])
+                        if "previous_local_results" in packet:
+                            self.assertNotIn("fictional-provider",str(packet))
+                            self.assertEqual(packet["previous_local_results"],dict(schedule_reminder=dict(ok=False)))
+                            return agent_models.NativeTurn("No reminder set."),cloud_usage.Usage((30,8),{},cost_micros=17)
                         return agent_models.NativeTurn("",dict(id="local-guard",name="schedule_reminder",
                             arguments=dict(at=now+60,reason="Remember "+form))),cloud_usage.Usage((30,8),{},cost_micros=17)
                     with patch.object(agent_models,"complete",side_effect=provider) as sent:
                         result=self.agent.run(goal=goal)
-                        self.assertEqual(result["state"],"failed",result)
-                        sent.assert_called_once()
+                        self.assertEqual((result["state"],result["text"]),("completed","No reminder set."))
+                        self.assertEqual(sent.call_count,2)
                     with self.agent.store() as db:
                         self.assertEqual(agent_reminders.pending(db),[])
                         self.assertNotIn("fictional-provider",str([tuple(r) for r in db.execute("SELECT proposed,text FROM agent_model_runs")]))

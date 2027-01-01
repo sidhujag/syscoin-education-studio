@@ -503,8 +503,11 @@ class Choice(agent_decisions.Choices):
 
     def native_local_result(self,text,reflection):
         if self.again and not self.public_release:
-            return text,dict(action="reconsider",next="keep",
-                           **({"reflected":True} if reflection is not None else {})),reflection
+            # Standard Work revisits authored text separately from the selected action.
+            # Private observation turns keep those words in the model ledger only.
+            return text if self.local_ids else "",dict(action="reconsider",next="keep",
+                **({"assistant_text":text} if not self.local_ids and text.strip() else {}),
+                **({"reflected":True} if reflection is not None else {})),reflection
 
     def native_unpack(self, turn):
         call,reflection=agent_decisions.native_calls(turn)

@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_inference as ai
-from studio import agent_local, agent_models, agent_reminders
+from studio import agent_local, agent_models, agent_reminders, agent_store
 from studio.agent import Agent
 from tests import test_agent_owner_unified as owner, test_agent_shared_learning as shared
 from tests.borrowed_fixture import setup_fixture
@@ -103,3 +103,32 @@ class MailPreamble(TestCase):
 
     def test_explicit_group_acknowledgement_keeps_its_own_action(self):
         self.conversation("group","colleague",listen=True)
+
+    def test_owner_read_keeps_its_signed_page_alongside_a_note(self):
+        f=setup_fixture(self,owner.OwnerUnified())
+        f.hide_anchor=True
+        f.agent.continuation(dict(route=owner.ROUTE,effort="low",steps=4,budget_micros=0))
+        prompts=[]
+        def model(route,prompt,**kw):
+            prompts.append(json.loads(prompt))
+            if len(prompts)==1:
+                read=dict(id="list",name="read_worklog",arguments=dict(selector=""))
+                note=dict(id="note",name="write_notepad",arguments=dict(text="Private notes."))
+                return agent_models.native_turn("Private preamble.",(read,note),kw["functions"]),(30,8)
+            return agent_models.NativeTurn("I reviewed the worklog."),(30,8)
+        f.model.side_effect=model
+        def wake():
+            return mail.run_one(Agent(f.agent.path),f.send,automatic=True,mail_tools=True,decide=True)["state"]
+        self.assertEqual(wake(),"ready")
+        self.assertFalse(f.delivered)
+        self.assertEqual(wake(),"delivered")
+        self.assertEqual(len(prompts),2)
+        lookup=dict(action="worklog")
+        self.assertEqual(prompts[1]["lookup"],lookup)
+        self.assertEqual(prompts[1]["previous_local_results"],dict(write_notepad=dict(ok=True)))
+        sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
+        page=dict(items=[f.rows[1]],before=0)
+        self.assertEqual(sent["check"],agent_store.digest([f.msg["source"],lookup,page]))
+        self.assertEqual(sent["body"],"I reviewed the worklog.")
+        self.assertNotIn("Private preamble.",str(f.requests))
+        self.assertNotIn("Private notes.",str(f.requests))

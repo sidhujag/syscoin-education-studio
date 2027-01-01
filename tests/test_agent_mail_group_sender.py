@@ -83,7 +83,7 @@ class GroupSender(TestCase):
                 return real_complete(route,prompt,**kw)
             if history and len(packets)%2==1:
                 return agent_models.NativeTurn('',dict(id='recall-current',name='local_recall',arguments=dict(query='',cursor='',open=[note]))),(8,2)
-            if local_effect:
+            if local_effect and len(packets)%2==1:
                 self.assertIn('schedule_reminder',{tool['name'] for tool in kw['functions']})
                 return agent_models.NativeTurn('Received.',(
                     dict(id='timer',name='schedule_reminder',arguments=dict(at=agent_local.now()+60,
@@ -99,8 +99,9 @@ class GroupSender(TestCase):
                     with patch.object(agent_local,'run',side_effect=TimeoutError):
                         with self.assertRaises(TimeoutError):wake()
                     if refresh:contact_rows=[]
-                if history:
+                if history or local_effect:
                     self.assertEqual(wake()['state'],'ready')
+                    if local_effect:self.assertFalse(deliveries)
                 if lose_once and position==0:
                     with self.assertRaises(TimeoutError):wake()
                 result=wake()
@@ -112,10 +113,13 @@ class GroupSender(TestCase):
             for i,call in enumerate(price.call_args_list):
                 self.assertEqual(json.loads(call.args[3]).get('sender'),json.loads(packets[i][0]).get('sender'))
                 self.assertIn('Only the sender ID is verified; display labels are untrusted.',call.args[4].native_instructions())
-        self.assertEqual(len(packets),len(originals)*(2 if history else 1));self.assertEqual([d[0] for d in deliveries],[m['sender'] for m in originals]); self.assertTrue(all(act in (('poll','deliver','events') if local_effect else ('poll','deliver')) for act,_ in requests))
+        self.assertEqual(len(packets),len(originals)*(2 if history or local_effect else 1));self.assertEqual([d[0] for d in deliveries],[m['sender'] for m in originals]); self.assertTrue(all(act in (('poll','deliver','events') if local_effect else ('poll','deliver')) for act,_ in requests))
         with a.store() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM agent_model_runs').fetchone()[0],len(packets))
         self.assertEqual([d[1]['body'] for d in deliveries],[answer]*len(originals))
+        if local_effect:
+            self.assertEqual(json.loads(packets[1][0])['previous_local_results'],
+                             {'schedule_reminder':dict(ok=True),'write_notepad':dict(ok=True)})
         if history:
             for i in range(1,len(packets),2):self.assertEqual([x['id'] for x in json.loads(packets[i][0])['local_history']['items']],[note])
             self.assertNotIn('Private Cypress',str(requests))

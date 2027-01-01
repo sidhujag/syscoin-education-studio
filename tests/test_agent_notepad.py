@@ -112,7 +112,8 @@ class Notepad(TestCase):
         client.getresponse.side_effect=response
         initial=self.agent.goal("Inspect original result",text="The first result is available.")
         first=self.agent.run(goal=initial,route=ROUTE)
-        self.assertEqual((first["state"],first["text"]),("completed","I checked the first result."))
+        self.assertEqual((first["state"],first.get("text","")),("failed",""))
+        self.assertEqual(first["local_results"],dict(write_notepad=dict(ok=True)))
         self.assertEqual(self.page()["items"][0]["text"],"Orchard next step: blue.")
         later=self.agent.goal("Continue the previous work",loop=dict(route=ROUTE,effort="low",steps=4,budget_micros=0))
         final=self.agent.run(goal=later,steps=4)
@@ -223,11 +224,15 @@ class Notepad(TestCase):
         self.assertEqual(len(effects),2)
 
     def test_edit_during_inference_survives_ordinary_and_staged_writes(self):
-        def response(*args,**kwargs):
+        def response(route,prompt,**kwargs):
+            packet=json.loads(prompt)
+            if "previous_local_results" in packet:
+                self.assertEqual(packet["previous_local_results"],dict(write_notepad=dict(ok=False)))
+                return agent_models.NativeTurn("Independent answer."),(30,8)
             for body in changes:
                 self.write(body)
             call=dict(id="edit",name=agent_notepad.NAME,arguments=dict(text="Stale replacement"))
-            return agent_models.NativeTurn("Independent answer.",call),(30,8)
+            return agent_models.NativeTurn("Updating.",call),(30,8)
 
         with patch.object(agent_models,"complete",side_effect=response):
             for changes in (("Concurrent edit",),("Temporary","Original"),("","Original")):
@@ -237,13 +242,17 @@ class Notepad(TestCase):
                         loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0)
                         goal=self.agent.goal("Do independent work",loop=loop if staged else None)
                         result=self.agent.run(goal=goal,steps=3) if staged else self.agent.run(goal=goal,route=ROUTE)
-                        self.assertEqual(result["state"],"completed")
+                        if staged:
+                            self.assertEqual((result["state"],result["text"]),("completed","Independent answer."))
+                        else:
+                            self.assertEqual((result["state"],result.get("text","")),("failed",""))
+                            self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=False)))
                         self.assertEqual(self.page()["items"][0]["text"],changes[-1])
         effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
         self.assertEqual([r["ok"] for r in effects],[False]*6)
         self.assertNotIn("Stale replacement",json.dumps(effects))
 
-    def test_note_only_is_not_completed_work_and_invalid_note_does_not_cancel_words(self):
+    def test_note_with_or_without_prose_needs_a_final_answer(self):
         client=self.enterContext(patch.object(agent_models,"HTTPConnection")).return_value
         cases=[("",{"text":"Private next step."}),("The second result is valid.",{"text":"界"*4001})]
         def response():
@@ -261,7 +270,8 @@ class Notepad(TestCase):
         self.assertEqual(self.page()["items"][0]["text"],"Private next step.")
         goal=self.agent.goal("A separate useful result")
         second=self.agent.run(goal=goal,route=ROUTE)
-        self.assertEqual((second["state"],second["text"]),("completed","The second result is valid."))
+        self.assertEqual((second["state"],second.get("text","")),("failed",""))
+        self.assertEqual(second["local_results"],dict(write_notepad=dict(ok=False)))
         self.assertEqual(self.page()["items"][0]["text"],"Private next step.")
         self.assertEqual(client.request.call_count,2)
         effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]

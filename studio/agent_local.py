@@ -664,8 +664,12 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 return dict(state="help", goal=row["id"], request_id=key, reason=row["reason"],
                             receipt=decision_usage(prior))
             # A failed decision is not approval to run a tool on the original input.
-            if (prior and prior["state"] == "failed" and row["phase"] != "answer"
+            if (prior and prior["state"] == "failed" and (row["phase"] != "answer" or prior.get("local_results"))
                     and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key)):
+                # A settled local effect must not run again under the ordinary step ID.
+                if prior.get("local_results"):
+                    return dict(state="failed", goal=row["id"], request_id=key, reason=prior["reason"],
+                                receipt=decision_usage(prior), local_results=prior["local_results"])
                 notice = decision_origin_notice(db, row, prior)
                 return dict(state="held" if notice else "failed", goal=row["id"], request_id=key,
                             reason=notice or "Retry the decision or replan with a chosen input.")

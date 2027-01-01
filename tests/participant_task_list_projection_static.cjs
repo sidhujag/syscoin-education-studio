@@ -32,12 +32,12 @@ async function fixture(){
  const button=(cls,label,click)=>{const b=node("button",cls,label);b.onclick=click;return b;};
  const control=(label,click)=>button("ph-control",label,click);
  const make=Function("document","node","button","control","memberDisplayName","authoredDisplayName","taskState","count","visit",`
- let overview={members:[],tasks:[]},pages=[],wanted=[],main={},directoryNames=new Map(),taskMarks=new Map();
+ let overview={members:[],tasks:[]},pages=[],wanted=[],main={},directoryNames=new Map(),taskMarks=new Map();const directoryTaskMarks=new WeakMap();
  const noListedMembers="No listed members",member=id=>overview.members.find(m=>m.id===id),task=key=>overview.tasks.find(t=>t.key===key),
    workerNames=t=>t.workers.map(id=>directoryNames.get(id)?.label),info=type=>({type}),inspect=entry=>visit(entry),
    showMenu=()=>{},back=()=>{},refresh=()=>{},watchInfoReaders=()=>{},captureTaskAnchor=()=>null,restoreTaskAnchor=()=>{},
    fullyVisible=()=>false,elementPlacement=()=>null,innerHeight=500,restoreRowFocus=el=>el.focus();
- ${["heading","taskTitle","taskRow","taskButton","taskPager","renderInfo"].map(extract).join("\n")}
+ ${["heading","taskTitle","taskRow","taskButton","directoryTaskRows","taskPager","renderInfo"].map(extract).join("\n")}
  const updateRows=${source.match(/^function updateRows\(feed,rows\)\{[\s\S]*?^\}/m)[0]};
  const retainPager=${source.match(/^function retainPager\(pager,next\)\{[\s\S]*?^\}/m)[0]};
  const uniqueAnchors=${source.match(/^function uniqueAnchors\(rows\)\{[\s\S]*?^\}/m)[0]};
@@ -71,4 +71,46 @@ test("Current task display names, exact marker, status, order and page still upd
  assert.match(pane.children[1].textContent,/Completed/i);
  value.tasks=[value.tasks[1],value.tasks[0],value.tasks[2]];f.draw(value,labels,marks);assert.equal(pane.children[0].dataset.anchor,"task:task:1");
  value.before=100;f.draw(value,labels,marks);assert.match(f.panel.textContent,/Public tasks · Page 1/);assert.match(f.panel.textContent,/Older tasks/);
+});
+
+// Current lawful public page shape from the existing mounted public Tasks
+// page fixture: positive keys, numeric descending timestamp tie-break,
+// immutable titles, empty workers for open rows.
+test("One changed public task caption builds only the affected exact row",async()=>{
+ const f=await fixture(),rows=Array.from({length:40},(_,i)=>({key:"peer:"+(41-i),title:"Public outcome "+(41-i),updated:1800000000,state:"open",workers:[],links:[]}));
+ Object.assign(rows[0],{state:"working",workers:["ana"],links:[{thread:"group:1",id:40}]});
+ const value={tasks:rows,members:[{id:"ana",name:"Ana Cruz"},{id:"kai",name:"Kai Lee"}],before:"1800000000:2"},labels=new Map([["ana",{label:"Ana Cruz"}],["kai",{label:"Kai Lee"}]]),marks=new Map();
+ f.draw(value,labels,marks);const pane=f.panel.children[1],old=[...pane.children],initial=f.count();
+ assert.equal(old.length,40);assert.match(old[0].textContent,/Ana Cruz/);assert.match(old[1].textContent,/No listed members/);old[30].focus();
+ f.draw(structuredClone(value),new Map(labels),new Map(marks));const equal=f.count()-initial;
+ assert.equal(equal,0);assert.deepEqual(pane.children,old);assert.equal(f.document.activeElement,old[30]);
+ value.members[0]={...value.members[0],name:"Ana Reed"};labels.set("ana",{label:"Ana Reed"});
+ f.draw(value,labels,marks);const changed=f.count()-initial;
+ assert.equal(f.panel.children[1],pane);assert.equal(f.document.activeElement,old[30]);assert.notEqual(pane.children[0],old[0]);assert.match(pane.children[0].textContent,/Ana Reed/);
+ for(let i=1;i<40;i++)assert.equal(pane.children[i],old[i]);
+ console.log("PUBLIC_TASK_ONE_FIELD",JSON.stringify({initial,equal,changed,retained:39,focus:old[30].dataset.anchor,changedRow:pane.children[0].dataset.anchor}));
+ assert.equal(changed,12,"one four-element task plus unchanged per-pane header/content/pager work");
+ const current=[...pane.children],before=f.count();
+ // A newly updated existing record legitimately moves ahead of the tie.
+ value.tasks[5]={...value.tasks[5],updated:1800000001};value.tasks.unshift(value.tasks.splice(5,1)[0]);
+ f.draw(value,labels,marks);assert.equal(f.count()-before,8);assert.equal(pane.children[0],current[5]);assert.equal(f.document.activeElement,old[30]);
+ assert.deepEqual(pane.children,[current[5],...current.slice(0,5),...current.slice(6)]);
+ // Current submitted state is independent of the unchanged title and member caption.
+ const working=value.tasks.find(t=>t.key==="peer:41"),at=value.tasks.indexOf(working),unchanged=[...pane.children],last=f.count();
+ value.tasks[at]={...working,state:"submitted"};f.draw(value,labels,marks);assert.equal(f.count()-last,12);
+ assert.match(pane.children[at].textContent,/Submitted/);assert.match(pane.children[at].textContent,/Ana Reed/);
+ for(let i=0;i<40;i++)assert.equal(pane.children[i]===unchanged[i],i!==at);
+ assert.equal(f.document.activeElement,old[30]);
+});
+test("Exact collision marker changes only affected public rows; empty retirement does not reuse detached rows",async()=>{
+ const f=await fixture(),value={tasks:[{key:"peer:3",title:"Review notes",updated:1800000000,state:"open",workers:[],links:[]},{key:"peer:2",title:"Other note",updated:1800000000,state:"open",workers:[],links:[]}],members:[]},labels=new Map(),marks=new Map();
+ f.draw(value,labels,marks);const pane=f.panel.children[1],old=[...pane.children],initial=f.count();
+ // A separately arriving same-title record has its own lawful exact key.
+ value.tasks.unshift({key:"peer:4",title:"Review notes",updated:1800000000,state:"open",workers:[],links:[]});
+ marks.set("peer:3","peer:3");marks.set("peer:4","peer:4");f.draw(value,labels,marks);
+ assert.match(pane.children[0].textContent,/peer:4/);assert.match(pane.children[1].textContent,/peer:3/);assert.equal(pane.children[2],old[1]);assert.notEqual(pane.children[1],old[0]);
+ console.log("PUBLIC_TASK_COLLISION",JSON.stringify({allocated:f.count()-initial,retained:1}));
+ assert.equal(f.count()-initial,18,"two six-element marked rows and six unchanged pane/header elements");
+ const current=[...pane.children];value.tasks=[];marks.clear();f.draw(value,labels,marks);assert.match(pane.textContent,/No public tasks to show yet/);assert.ok(current.every(r=>!r.isConnected));
+ value.tasks=[{key:"peer:3",title:"Review notes",updated:1800000000,state:"open",workers:[],links:[]}];f.draw(value,labels,marks);assert.equal(pane.children.length,1);assert.ok(!current.includes(pane.children[0]));assert.doesNotMatch(pane.children[0].textContent,/peer:3/);
 });

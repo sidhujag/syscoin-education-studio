@@ -93,7 +93,7 @@ for(const [dir,scale,forcedColors,order,park=false,interrupt="",scrollKey] of [[
   assert.equal(seen.size,initial.glyphs.length,"Every retained row title/preview/status/age glyph is reachable after resize");assert.ok(final.focus&&final.same);
   if(i&&park){assert.equal(initial.scroll,Math.min(parkEvidence.to,initial.max),"Deliberate parked offset must stay parked at new viewport");}
   if(interrupt==="unrelated key"&&i===1)assert.ok(initial.rect.top>=initial.clip.top-.5&&initial.rect.bottom<=initial.clip.bottom+.5&&natural===initial.glyphs.length,"Expansion naturally makes canceled oversized visit whole");
-  
+
   if(i&&!park&&interrupt!=="oversized key"&&priorVisit?.whole&&priorVisit.steps===0&&(w<priorVisit.width||h<priorVisit.height)){
    const fit=initial.rect.height<=initial.clip.bottom-initial.clip.top;
    if(fit){

@@ -76098,3 +76098,119 @@ for(const width of [1180,320])for(const [shape,backward,mode] of [
  else if(mode==="external")assert.ok(after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
  else if(mode!=="gesture")assert.ok(!after.exactEndpoints&&after.copy==="",JSON.stringify(after));
 });
+
+// Pass603: org_standing._work supplies complete counters and a latest
+// review only from a current reviewer. Test exact current duplicate names,
+// unqualified unique names and equal same-reviewer retention. A separate
+// defensive race delays a response captured while its reviewer was current;
+// it never creates a fresh approval from a missing or retired reviewer.
+for(const width of [320,1180])for(const mode of ["collision","unique","same collision","same unique","held stale"])
+test(`Pass603 Profile current reviewer attribution ${width} ${mode}`,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const members=handlers.snapshot().members,first=members.find(m=>m.id==="coordinator"),subject=members.find(m=>m.id==="eng");
+ assert.ok(first&&subject);
+ const unique=mode.includes("unique")||mode==="held stale",sameReceipt=mode.startsWith("same ");
+ const initialName=unique?"Fictional initial reviewer":"Fictional shared reviewer";
+ const secondName=unique?"Fictional next reviewer":initialName;
+ first.name=initialName;first.role="Reviewer";
+ const second={id:"reviewer-lead",name:secondName,role:"Reviewer",sector:first.sector,manager_id:first.id,working:false};
+ members.push(second);subject.manager_id=second.id;
+ const conversations=handlers.conversations;
+ handlers.conversations=(...args)=>({...conversations(...args),recent:[subject.id,first.id,second.id].filter(id=>members.some(m=>m.id===id))});
+ const reviewerIds=[first.id,sameReceipt?first.id:second.id];
+ const fixtureRoster=members.filter(row=>[first.id,second.id].includes(row.id)).map(({id,name,role,sector})=>({id,name,role,sector}));
+ assert.deepEqual(fixtureRoster,[{id:first.id,name:initialName,role:"Reviewer",sector:first.sector},
+   {id:second.id,name:secondName,role:"Reviewer",sector:first.sector}]);
+ const latest={key:"peer:31",title:"Fictional reviewed task",outcome:"approved",at:now-80,reviewer:reviewerIds[0]};
+ const counters={approved:1,changes:0,awaiting:0,contributions:0,checked:0,used:0,contested:0,adopters:0};
+ let summary={work:{...counters,latest},reputation:0},standingReads=[];
+ const accepted=member=>{
+   assert.ok(members.some(row=>row.id===member)&&members.some(row=>row.id===summary.work.latest.reviewer),"Fresh projection requires both current members");
+   standingReads.push({member,reviewer:summary.work.latest.reviewer});
+   return {member,as_of:now,...summary};
+ };
+ handlers["member-standing"]=accepted;
+ const taskReads=[],worklog=handlers.worklog;
+ handlers.worklog=(...args)=>{const key=args[3].get("item");if(key)taskReads.push(key);return worklog(...args);};
+ await start();
+ const contacts=[];
+ for(const id of [first.id,second.id]){
+   const row=p.locator(`#rail-dms [data-thread="dm:${id}"]`);await row.waitFor();
+   contacts.push({id,text:await row.innerText()});
+ }
+ assert.ok(contacts[0].text.includes(initialName)&&contacts[1].text.includes(secondName),JSON.stringify(contacts));
+ await p.locator("#rail-dms [data-thread='dm:eng']").click();
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),review=panel.locator("button[data-key='peer:31']");
+ await review.waitFor();
+ const old=await review.elementHandle(),sample=async()=>({text:await review.innerText(),ax:await review.ariaSnapshot(),key:await review.getAttribute("data-key"),
+   approved:await panel.getByText("1 approved",{exact:true}).count(),empty:await panel.getByText("No current reviews or verified reuse.",{exact:true}).count()});
+ const before=await sample();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve({member:subject.id,as_of:now,work:{...counters,approved:0,latest:null},reputation:0}));
+ // Freeze the accepted read while its reviewer exists; only the response
+ // delivery is held. This is a valid source-shaped record even if a later
+ // current directory removes that reviewer before the browser displays it.
+ summary={...summary,work:{...counters,latest:{...latest,reviewer:reviewerIds[1]}}};
+ handlers["member-standing"]=member=>{const response=accepted(member);started.resolve(response);return held.promise;};
+ const tick=p.clock.fastForward(13000),response=await started.promise;
+ assert.equal(response.member,subject.id);assert.equal(response.work.latest.reviewer,reviewerIds[1]);
+ if(mode==="held stale"){
+   await tick;
+   // The current roster withdrawal follows the earlier accepted read. No
+   // subsequent synthetic standing response advertises an absent reviewer.
+   members.splice(members.findIndex(row=>row.id===second.id),1);subject.manager_id=first.id;subject.role="Fictional updated subject role";
+   handlers["member-standing"]=member=>{standingReads.push({member,reviewer:null});return {member,as_of:now,work:{...counters,approved:0,latest:null},reputation:0};};
+   await p.clock.fastForward(5200);
+   // The compact Chats rail can be hidden and cached. Observe the current
+   // Profile's role and reporting line from this same accepted roster, not
+   // whether an inactive conversation-list button has been removed yet.
+   await p.waitForFunction(({initialName,secondName})=>{
+     const text=document.querySelector("#description").textContent;
+     return text.includes("Fictional updated subject role")&&text.includes(initialName)&&!text.includes(secondName);
+   },{initialName,secondName});
+   assert.ok(members.every(row=>row.id!==second.id));
+ }else handlers["member-standing"]=accepted;
+ held.resolve(response);await tick;
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const after=await sample(),oldConnected=await old.evaluate(e=>e.isConnected),same=await old.evaluate(e=>e===document.querySelector("#profile-standing button[data-key='peer:31']"));
+ console.log("PASS603_PROFILE_REVIEWER",JSON.stringify({width,mode,fixtureRoster,contacts,reviewerIds,before,after,oldConnected,same,standingReads}));
+ assert.deepEqual(standingReads,reviewerIds.map(reviewer=>({member:subject.id,reviewer})));
+ assert.deepEqual(taskReads,[]);assert.deepEqual(posts,[]);
+ for(const value of [before,after]){
+   assert.equal(value.key,latest.key);assert.equal(value.approved,1);assert.equal(value.empty,0);
+   assert.ok(value.text.includes(latest.title)&&value.text.includes(latest.key));
+ }
+ if(mode==="collision"){
+   for(const [i,value] of [before,after].entries())for(const field of [value.text,value.ax]){
+     assert.ok(field.includes(initialName)&&field.includes(reviewerIds[i])&&!field.includes(reviewerIds[1-i]),JSON.stringify({i,field}));
+   }
+   assert.notEqual(before.text,after.text);assert.notEqual(before.ax,after.ax);assert.ok(!oldConnected&&!same);
+ }else if(mode==="unique"){
+   for(const [i,value] of [before,after].entries())for(const field of [value.text,value.ax]){
+     assert.ok(field.includes(i?secondName:initialName)&&[first.id,second.id].every(id=>!field.includes(id)),JSON.stringify({i,field}));
+   }
+   assert.notEqual(before.text,after.text);assert.ok(!oldConnected&&!same);
+ }else if(sameReceipt){
+   for(const value of [before,after])for(const field of [value.text,value.ax]){
+     assert.ok(field.includes(initialName)&&!field.includes(second.id),JSON.stringify(field));
+     if(unique)assert.ok(!field.includes(first.id),JSON.stringify(field));
+   }
+   // The separate changed-collision case establishes exact qualification;
+   // this case isolates the unchanged accepted receipt's DOM continuity.
+   assert.equal(before.text,after.text);assert.equal(before.ax,after.ax);assert.ok(oldConnected&&same);
+ }else{
+   assert.ok(before.text.includes(initialName)&&before.ax.includes(initialName));
+   for(const field of [after.text,after.ax])assert.ok(field.includes("Former member")&&[first.id,second.id,secondName].every(id=>!field.includes(id)),JSON.stringify(field));
+   assert.notEqual(before.text,after.text);assert.ok(!oldConnected&&!same);
+   // Now accept the actual next fresh standing read after withdrawal. Its
+   // source-shaped projection contains no current review, not a former ID.
+   await p.clock.fastForward(13000);
+   await panel.getByText("No current reviews or verified reuse.",{exact:true}).waitFor();
+   await review.waitFor({state:"detached"});
+   assert.deepEqual(standingReads,[...reviewerIds.map(reviewer=>({member:subject.id,reviewer})),{member:subject.id,reviewer:null}]);
+   assert.deepEqual(taskReads,[]);assert.deepEqual(posts,[]);
+   console.log("PASS603_PROFILE_REVIEWER_WITHDRAWAL",JSON.stringify({width,standingReads,empty:await panel.innerText()}));
+ }
+});

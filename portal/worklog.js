@@ -1887,7 +1887,7 @@ function standingReport(data,name,openTask){
   return box;
 }
 
-export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,openContextTask,changed,posted=changed,settled,resize,clearInspection,
+export function conversationTools({api,name,reviewerName=name,recipientLabels,rememberAudience,thread,session,openChat,openContextTask,changed,posted=changed,settled,resize,clearInspection,
   version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,channelActionState,channelRestricted,acceptThreadStatus}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -1992,7 +1992,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
       if(data.member!==actor)throw Error();
-      showStanding(standingReport(data,name,
+      showStanding(standingReport(data,reviewerName,
         key=>{if(active())setPanel("work",key);}));
     }catch(error){
       if(valid()){

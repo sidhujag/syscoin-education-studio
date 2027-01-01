@@ -74610,3 +74610,45 @@ for(const width of [390,1180])test("Pass580 current pair History marker arrival 
  assert.ok(!retired.visible&&retired.marker==="",JSON.stringify(retired));
  assert.ok(arrival.focusConnected&&retired.focusConnected&&!arrival.history&&!retired.history);
 });
+
+for(const width of [390,1180])test("Pass580 current pair History title and initials reconcile on same reader "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members,dev=people.find(m=>m.id==="dev-1");
+ people.push({...dev,id:"dev-2"});
+ const thread="pair:dev-1:eng",other="pair:dev-2:eng",first="Alex & Sam",renamed="Jo & Sam",final="Mina & Lee";
+ const history=[{thread,title:first,preview:"Historical reading note",created_at:now-70},{thread:other,title:first,preview:"Other fictional reading note",created_at:now-80}];
+ handlers.briefing=()=>({threads:history,items:[],retired:[]});
+ const localReads=[];handlers.conversation=key=>{assert.equal(key,thread);localReads.push(key);return {thread,group:{},items:[{id:11,member_id:"eng",body:"Historical reading note",created_at:now-80}]};};
+ handlers.media=()=>{throw Error("No media bytes permitted");};
+ await p.setViewportSize({width,height:760});await open("/#activity");await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="'+thread+'"]'),message=p.locator('#messages article[data-message="11"]');
+ await row.waitFor();assert.equal(await row.locator("strong").textContent(),"↔ "+first+" · Conversation "+thread);
+ await row.press("Enter");await message.waitFor();await p.locator('#reports [data-pair-contact="dev-1"]').waitFor({state:"attached"});
+ if(await p.isVisible("#person-more"))await p.locator("#profile-toggle").press("Enter");
+ await p.waitForFunction(()=>!document.querySelector("#person-more").checkVisibility());
+ const original=await message.elementHandle(),readCount=localReads.length,draft=await p.inputValue("#draft");
+ const sample=()=>p.evaluate(()=>({title:document.getElementById("person").textContent,initials:document.getElementById("chat-avatar").textContent,
+   marker:document.getElementById("chat-member-key").textContent,visible:!document.getElementById("chat-member-key").hidden,
+   focus:document.activeElement?.id||document.activeElement?.dataset?.thread||document.activeElement?.tagName,
+   focusConnected:!!document.activeElement?.isConnected,history:document.getElementById("chat-history").open}));
+ const initial=await sample();assert.equal(initial.title,first);assert.equal(initial.initials,"A&");assert.ok(initial.visible);
+ const reselect=async(title,marker)=>{
+   await enterHistory(p);await row.waitFor();
+   await p.waitForFunction(({thread,title,marker})=>document.querySelector('#conversations [data-thread="'+thread+'"] strong')?.textContent==="↔ "+title+(marker?" · "+marker:""),{thread,title,marker});
+   await row.press("Enter");await p.waitForSelector("#chat-history",{state:"hidden"});
+   const state=await sample();
+   assert.ok(await original.evaluate(el=>el.isConnected&&el===document.querySelector('#messages article[data-message="11"]')));
+   assert.equal(localReads.length,readCount);assert.equal(await p.inputValue("#draft"),draft);
+   assert.ok(state.focusConnected&&!state.history);return state;
+ };
+ history[0]={...history[0],title:renamed};history[1]={...history[1],title:renamed};
+ const stillMarked=await reselect(renamed,"Conversation "+thread);
+ history[0]={...history[0],title:final};
+ const retired=await reselect(final,"");
+ const equal=await reselect(final,"");
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("media"));
+ console.log("PASS580_CURRENT_PAIR_TITLE",JSON.stringify({width,initial,stillMarked,retired,equal,localReads,readCount}));
+ assert.equal(stillMarked.title,renamed);assert.equal(stillMarked.initials,"J&");assert.ok(stillMarked.visible);assert.equal(stillMarked.marker,"Conversation "+thread);
+ assert.equal(retired.title,final);assert.equal(retired.initials,"M&");assert.ok(!retired.visible);assert.equal(retired.marker,"");
+ assert.deepEqual(equal,retired);
+});

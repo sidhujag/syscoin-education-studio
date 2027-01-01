@@ -40,3 +40,21 @@ test("Current pair marker is updated or retired in place, and cannot transfer to
  m.markPair(thread);assert.deepEqual(m.current(),{thread,identity:""});assert.deepEqual(m.writes,[identity,""]);
  m.reset();m.markPair(thread,identity);assert.deepEqual(m.writes,[identity,""]);
 });
+
+test("Exact current pair title and initials reconcile independently of unchanged or retired collision mark",async()=>{
+ const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8"),{avatarInitials}=await import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
+ const start=source.indexOf("  function markPair("),end=source.indexOf("  function channelIdentity(",start);
+ const model=Function("thread","avatarInitials",`let active={title:"Alex & Sam",pairMarker:{thread,identity:"Conversation "+thread}},writes=[];
+ const fields={person:{textContent:"Alex & Sam"},"chat-avatar":{textContent:avatarInitials(active.title)}};
+ const $=id=>fields[id],text=(id,value)=>{fields[id].textContent=value;writes.push([id,value]);},identifyContact=value=>writes.push(["marker",value]);
+ `+source.slice(start,end)+`return {markPair,writes,fields,current:()=>active,reset:()=>active=null};`);
+ const thread="pair:a:b",m=model(thread,avatarInitials),identity="Conversation "+thread;
+ m.markPair("pair:other:b",identity,"Other title");assert.deepEqual(m.writes,[]);
+ m.markPair(thread,identity,"Jo & Sam");assert.equal(m.current().title,"Jo & Sam");
+ assert.equal(m.fields.person.textContent,"Jo & Sam");assert.equal(m.fields["chat-avatar"].textContent,avatarInitials("Jo & Sam"));
+ assert.deepEqual(m.writes,[["person","Jo & Sam"],["chat-avatar",avatarInitials("Jo & Sam")]]);
+ m.markPair(thread,identity,"Jo & Sam");assert.equal(m.writes.length,2);
+ m.markPair(thread,"","Jo & Sam");assert.deepEqual(m.writes.at(-1),["marker",""]);assert.equal(m.writes.length,3);
+ m.markPair(thread,"","Jane & Sam");assert.equal(m.fields.person.textContent,"Jane & Sam");assert.equal(m.writes.length,4,"same initials do not repaint");
+ m.reset();m.markPair(thread,identity,"Former label");assert.equal(m.writes.length,4);
+});

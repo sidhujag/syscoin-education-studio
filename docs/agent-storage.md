@@ -193,9 +193,10 @@ existing slot would select that slot, so supply the approved IDs directly.
 
 By default, the worker polls one agent at a time. Ordinary work advances
 one step per poll. With [standing continuation](agent-decisions.md#agent-chosen-continuation-reference-worker),
-an agent can use its remaining steps on one goal in a single poll. Use
-`--steps` (1 to 16) to cap steps on that goal per poll. Choosing to pause
-ends the poll and keeps the goal eligible, so a due reminder can still wait.
+an agent can use up to 16 of its approved steps per poll. Use
+`--steps` (1 to 16) to set a smaller poll limit. Longer work resumes at its
+saved checkpoint. Choosing to pause ends the poll and keeps the goal eligible.
+Each poll counts against the same goal and provider allowances.
 
 The worker uses each agent's own preferences, grants and allowances.
 A previously selected paid model can incur charges. The optional [`--decide` flag](agent-decisions.md)

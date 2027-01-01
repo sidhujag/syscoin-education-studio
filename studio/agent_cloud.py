@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 
+from .agent_core import POLL_STEPS
 from .agent_store import Slot, StoreError, identifier
 
 
@@ -280,8 +281,8 @@ class Fleet:
         names = list(dict.fromkeys(slots))
         if not names or len(names) > 100 or not all(identifier(name) for name in names):
             raise ValueError("Choose one to 100 agent slots.")
-        if steps is not None and (type(steps) is not int or not 1 <= steps <= 16):
-            raise ValueError("Choose one to 16 steps per agent.")
+        if steps is not None and (type(steps) is not int or not 1 <= steps <= POLL_STEPS):
+            raise ValueError(f"Choose one to {POLL_STEPS} steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")
         if type(resources) is not bool or type(owner_resources) is not bool:

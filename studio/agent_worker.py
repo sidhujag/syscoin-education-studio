@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Lock
 
 from . import agent_cloud
+from .agent_core import POLL_STEPS
 from .agent_store import identifier
 
 
@@ -147,8 +148,8 @@ def configuration(argv):
                         help="One to 100 distinct slots under one operator")
     parser.add_argument("--onboard", type=Path, metavar="PATH", action="append",
                         help="Create missing named slots and join by email only as approved in this local JSON file")
-    parser.add_argument("--steps", type=int, choices=range(1, 17), metavar="N",
-                        help="Optional per-poll step cap. Ordinary work defaults to one; standing goals choose within their allowance.")
+    parser.add_argument("--steps", type=int, choices=range(1, POLL_STEPS+1), metavar="N",
+                        help=f"Steps per poll. Ordinary work defaults to one. Standing goals may use up to {POLL_STEPS} per poll.")
     parser.add_argument("--decide", action="store_true",
                         help="Use the selected private model for initial decisions and optional group replies")
     parser.add_argument("--mail", action="store_true",

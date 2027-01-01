@@ -594,6 +594,8 @@ def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
     if not _has_observations(db):
+        # A signing-only client installs history on its first signed read.
+        db.execute(agent_store.OBSERVATION_CLOCK)
         db.execute("""CREATE TABLE arrival_observations(
             workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL, event INTEGER NOT NULL,
             payload TEXT, observed INTEGER NOT NULL, pending INTEGER NOT NULL,

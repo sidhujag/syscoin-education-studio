@@ -724,7 +724,7 @@ def iter_observations(db,agent,approved,*,retained=None,recent=None,exclude_tick
 
 
 def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_ticket=None,literal=True,
-                 per_source=False):
+                 per_source=False,with_position=False):
     """Generic source-labelled local recall. No provider, network or shared projection.
 
     Keep bounded recent candidates from each source when the caller needs
@@ -749,9 +749,15 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_tic
         return client_terms._match_score(agent_recall.observation_search_text(item),terms,identifiers,soft)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,exclude_ticket=exclude_ticket)
     if not terms:
-        return list(items) if per_source else nlargest(limit,items,key=_chronological)
-    scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
-    return [item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
+        selected=list(items) if per_source else nlargest(limit,items,key=_chronological)
+    else:
+        scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
+        selected=[item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
+    # Only a caller merging another stream needs the local ranking key.
+    if not with_position:
+        for item in selected:
+            item.pop("position",None)
+    return selected
 
 
 def retained_observations(db,agent,approved,query="",limit=20):

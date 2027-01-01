@@ -573,7 +573,7 @@ def live_context(grant,query="",seen=None):
                 exclude.update(seen.resuming)
             recent,omitted=agent_context.recent(db,agent,approved,exclude_ticket=ticket,exclude=exclude)
             ordinary=[s for s in approved if s in attention.SOURCES]
-            relevant=attention.observations(db,agent,ordinary,query[:2000],limit=8,exclude_ticket=ticket,literal=False) if query else ()
+            relevant=attention.observations(db,agent,ordinary,query[:2000],limit=8,exclude_ticket=ticket,literal=False,with_position=True) if query else ()
             rows={item["id"]:item for item in [*relevant,*recent]}
             candidates=set(rows)
             # Rotate the oldest still-exposed keys, not just the newest.

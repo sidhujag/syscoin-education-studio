@@ -298,12 +298,32 @@ def _linked_answer(db,now,event,member,answer):
 _PRIORITY = "e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
 
 
-def latest_priority(db, now, actor):
-    """A newer owner question can precede an entire page of ordinary requests."""
-    row = db.execute(f"""SELECT r.event FROM org_chat_routes r JOIN org_events e ON e.id=r.event
-        WHERE r.member=%s AND r.answer IS NULL AND r.room IS NOT NULL AND e.created_at<=%s
-        AND ({_PRIORITY}) ORDER BY r.event DESC LIMIT 1""",(actor,now)).fetchone()
-    return row[0] if row else None
+def inbox_checkpoint(db, now, actor, priority, key):
+    """Pin the current audience of earlier requests, including beyond the first page.
+
+    Only the next page needs bodies and ancestry. Newer priority requests
+    precede an ordinary anchor, but follow one already in the priority lane.
+    """
+    row = db.execute(f"""WITH prefix AS (
+            SELECT r.room,max(r.event) AS latest,count(*) AS n
+            FROM org_chat_routes r JOIN org_events e ON e.id=r.event
+            JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=r.member
+            WHERE r.member=%s AND r.answer IS NULL AND r.room IS NOT NULL
+              AND c.joined_after<r.event AND e.created_at<=%s
+              AND NOT EXISTS (SELECT 1 FROM org_chat_corrections WHERE target=r.event)
+              AND (NOT ({_PRIORITY}),r.event) <= (%s,%s)
+            GROUP BY r.room)
+        SELECT max(p.latest),sum(p.n)::text,sum(g.revision)::text,
+               max(CASE WHEN n.room IS NOT NULL THEN a.id END)
+        FROM prefix p JOIN org_chat_groups g ON g.id=p.room
+        LEFT JOIN org_agent_channels n ON n.room=g.id
+        LEFT JOIN LATERAL (
+            SELECT id,action FROM org_group_actions
+            WHERE room=g.id AND action IN ('archived','restored')
+            ORDER BY id DESC LIMIT 1) a ON TRUE
+        WHERE n.room IS NULL OR a.action IS DISTINCT FROM 'archived'""",
+        (actor,now,not priority,key)).fetchone()
+    return list(row)
 
 
 def inbox_routes(db, now, actor, limit, position, events):

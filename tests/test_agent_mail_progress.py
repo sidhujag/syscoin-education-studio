@@ -254,6 +254,68 @@ class MailProgress(TestCase):
     def test_group_progress_survives_multiple_private_pages(self):
         self._group_under_arrivals(pages=1,direct=[0,MAIL_PAGE+1,1])
 
+    def test_restored_owner_request_precedes_deferred_peer_tail(self):
+        self._restored_owner_request(prefix=0,priority=1)
+
+    def test_restored_owner_request_beyond_the_first_page(self):
+        self._restored_owner_request(prefix=MAIL_PAGE,priority=1)
+
+    def test_restored_owner_request_before_a_saved_priority_anchor(self):
+        self._restored_owner_request(prefix=MAIL_PAGE,priority=MAIL_PAGE)
+
+    def _restored_owner_request(self,*,prefix,priority):
+        from studio import agent_chat, org_groups
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        peer=agent_chat.Client(f.p.agent,self.send)
+        reader=agent_chat.Client(f.a,self.send)
+        room=peer.create("Review",operation="create-review")["group_id"]
+        contact=next(c for c in peer.contacts()["items"] if c["id"]==reader.member)
+        invite=peer.invite(peer.get(room),contact,operation="invite-review")
+        invitation=next(i for i in reader.invitations()["items"] if i["id"]==invite["invitation"])
+        reader.accept(invitation,operation="join-review")
+        def change(action):
+            with f.p.db() as db:
+                status=org_groups.groups(db,f.p.now,[room])[room]["status"]
+            f.owner(action,group_id=room,checkpoint=status["checkpoint"])
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        other=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        def ask(body):
+            return f.owner("group_message",group_id=other,revision=1,body="@Leo Grey "+body)["event_id"]
+        first=[ask(f"Review build {i}?") for i in range(prefix)]
+        restored=f.owner("group_message",group_id=room,revision=peer.get(room)["revision"],
+                         body="@Leo Grey Check the older build?")["event_id"]
+        change("archive_group")
+        # Keep a newer owner question visible so the latest priority ID stays unchanged.
+        later=[ask(f"Which build {i}?") for i in range(priority)]
+        channel=peer.get(other)
+        peers=[peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+               for i in range(MAIL_PAGE-priority+1)]
+        initial=page()
+        if first:
+            self.assertEqual(ids(initial),first)
+            initial=page(mail_after=initial["mail_after"])
+        self.assertEqual(ids(initial),later+peers[:-1])
+        change("restore_group")
+        private=f.owner(body="New private question?")["event_id"]
+        self.assertEqual(ids(page(mail_after=initial["mail_after"])),[])
+        head=page()
+        self.assertEqual(ids(head),[private])
+        scope=_direct_cursor(head["messages"])
+        fresh=page(groups_after=scope)
+        if first:
+            self.assertEqual(ids(fresh),first)
+            fresh=page(mail_after=fresh["mail_after"])
+        self.assertEqual(ids(fresh),([restored]+later+peers)[:MAIL_PAGE])
+        resumed=page(groups_after=scope,group_after=initial["group_after"])
+        if first and ids(resumed)==first:
+            resumed=page(mail_after=resumed["mail_after"])
+        self.assertEqual(ids(resumed),ids(fresh))
+        self.model.assert_not_called()
+
     def test_new_priority_group_request_precedes_deferred_peer_tail(self):
         from studio import agent_chat
         from studio.client_dialogue import _direct_cursor

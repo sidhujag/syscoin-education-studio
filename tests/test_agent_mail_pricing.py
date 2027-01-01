@@ -50,11 +50,16 @@ class MailPricing(TestCase):
         self.assertFalse(self.reads())
         self.assertFalse(self.f.runs())
 
+    def held_quote(self):
+        original, refreshed = self.bounds()
+        self.assertEqual(original, refreshed)
+        return refreshed
+
     def boundary(self):
         # Start below the price. Recheck the exact same source one micro
         # below the quote, then at the quote, even as the wire schema grows.
         self.unspent()
-        quote, = self.bounds()
+        quote = self.held_quote()
         cost = (sum(quote) * 20 + 999) // 1000
         # The actor now sees its exact remaining allowance, so a changed
         # number's digit count also changes the real wire size. Converge
@@ -62,7 +67,7 @@ class MailPricing(TestCase):
         for _ in range(8):
             self.grant(FAST,cost-1)
             self.unspent()
-            quote,=self.bounds()
+            quote = self.held_quote()
             adjusted=(sum(quote)*20+999)//1000
             self.assertGreaterEqual(adjusted,cost)
             if adjusted!=cost:
@@ -74,7 +79,7 @@ class MailPricing(TestCase):
                 self.model.assert_not_called()
                 self.assertFalse(self.reads())
                 self.assertFalse(self.f.runs())
-                quote,=self.bounds()
+                quote = self.held_quote()
                 adjusted=(sum(quote)*20+999)//1000
                 self.assertGreater(adjusted,cost)
                 cost=adjusted
@@ -158,11 +163,13 @@ class MailPricing(TestCase):
 
     def test_unaffordable_page_does_not_repoll_each_request(self):
         from studio.client_dialogue import MAIL_PAGE
-        for i in range(MAIL_PAGE):
-            self.f.owner(body=f"Check shipment {i}?")
+        from studio import agent_mail_context
+        events = [self.f.owner(body=f"Check shipment {i}?")["event_id"] for i in range(MAIL_PAGE)]
         self.f.p.sent.clear()
-        self.unspent()
-        self.assertEqual(len(self.bounds()), MAIL_PAGE)
+        with patch.object(agent_mail_context, "price", wraps=agent_mail_context.price) as prices:
+            self.unspent()
+        self.assertEqual([c.args[2]["id"] for c in prices.call_args_list], events * 2)
+        self.assertEqual(len(self.bounds()), MAIL_PAGE * 2)
         self.assertLess(sum(p["action"] == "poll" for p in self.f.p.sent), MAIL_PAGE)
 
     def _check_refresh(self, change, route, prepare=None):
@@ -181,12 +188,12 @@ class MailPricing(TestCase):
             return self.f.p.exchange(packet)
 
         result = mail.run_one(Agent(self.f.a.path), refresh, automatic=True, mail_tools=True, decide=True)
-        self.assertEqual((result["state"], result["event"]), ("delivered", second))
+        self.assertEqual((result["state"], result["event"]), ("delivered", first))
         self.model.assert_called_once()
         self.assertEqual(self.model.call_args.args[0], route)
         self.grant(FAST, 10000)
-        self.assertEqual(self.step()["event"], first)
-        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [second, first])
+        self.assertEqual(self.step()["event"], second)
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [first, second])
         self.assertEqual(self.model.call_count, 2)
 
     def test_refresh_reconsiders_newly_affordable_alternative(self):
@@ -204,6 +211,34 @@ class MailPricing(TestCase):
 
         self._check_refresh(lambda: self.f.a.continuation(False), FAST, prepare)
 
+    def test_final_refresh_reprices_earlier_unspent_requests(self):
+        # The two long messages stay too large. Removing the optional tool
+        # lets the next one fit before the smaller request is selected.
+        for i in range(2):
+            self.f.owner(body=f"Report {i}?\n" + "word " * 210)
+        target = self.f.owner(body="Review?\n" + "word " * 65)["event_id"]
+        self.f.owner(body="Next?")
+        self.unspent()
+        cap = min((sum(q) * 20 + 999) // 1000 for q in self.bounds()) + 9
+        self.grant(FAST, cap, calls=1)
+        self.f.a.continuation(dict(route=FAST, effort="low", steps=2, budget_micros=cap))
+        self.f.p.sent.clear()
+        polls = 0
+
+        def refresh(packet):
+            nonlocal polls
+            if packet["action"] == "poll":
+                polls += 1
+                if polls == 2:
+                    self.model.assert_not_called()
+                    self.f.a.continuation(False)
+            return self.f.p.exchange(packet)
+
+        result = mail.run_one(Agent(self.f.a.path), refresh, automatic=True, mail_tools=True, decide=True)
+        self.assertEqual((result["state"], result["event"]), ("delivered", target))
+        self.model.assert_called_once()
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [target])
+
     def test_refresh_reconsiders_expired_payer_usage(self):
         from studio import agent_local, agent_mail_context
         self.grant(FAST, 10000, calls=1)
@@ -216,12 +251,11 @@ class MailPricing(TestCase):
         def expire():
             clock.return_value = expiry
 
-        # The second quote may finish before the signed page is refreshed.
-        # Expire the charge at the earlier boundary, after its original quote.
+        # Expire the prior charge between the initial refusal and recheck.
         price = agent_mail_context.price
         def crossing(*args, **kwargs):
             result = price(*args, **kwargs)
-            if quoted.call_count == 2:
+            if quoted.call_count == 1:
                 expire()
             return result
 
@@ -232,7 +266,7 @@ class MailPricing(TestCase):
         event = self.f.owner(body="Read this label.")["event_id"]
         self.files.add(event, media._JPEG)
         self.unspent()
-        quote, = self.bounds()
+        quote = self.held_quote()
         budget = (sum(quote) * 20 + 999) // 1000 - 1
         self.grant(FAST, budget)
         self.grant(CHEAP, budget)

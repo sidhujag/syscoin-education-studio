@@ -423,7 +423,7 @@ def _full_pair(sender, recipient):
         LIMIT 1 OFFSET 1)"""
 
 
-def _page_stamp(db, now, actor, head, last):
+def _page_stamp(db, now, actor, head, last, group):
     # Appending another owner request to a full private page leaves its
     # first twelve unchanged. Interrupt a lower-priority scan in that case.
     latest = None
@@ -431,7 +431,7 @@ def _page_stamp(db, now, actor, head, last):
         latest = db.execute("""SELECT max(id) FROM org_events WHERE peer_id=%s AND member_id='owner'
             AND kind='message' AND unread=1 AND work_id IS NULL AND created_at<=%s""",
             (actor,now)).fetchone()[0]
-    return digest([head,last["source"],latest])
+    return digest([head,group or last["source"],latest])
 
 
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
@@ -1112,11 +1112,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 return list(_incoming(db, now, who, applicant, ctl, media=media,
                                       candidates=candidates, scope=scope, **options))
             def group_cursor(anchor,lane):
-                # A fresh priority question sorts before an ordinary anchor,
-                # even behind a full first page. A priority anchor already
-                # seeks newer questions in that lane on its next read.
-                latest = org_replies.latest_priority(db,now,actor) if lane=="group" else None
-                stamp = digest([anchor["source"],lane,latest])
+                state = org_replies.inbox_checkpoint(db,now,actor,lane=="priority",anchor["id"])
+                stamp = digest([anchor["source"],lane,state])
                 return f"{anchor['id']}:{stamp}"
 
             def locate(value):
@@ -1133,8 +1130,9 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             if position:
                 head = _direct_cursor(current())
                 lane, anchor, stamp = locate(position)
-                if (anchor and stamp==_page_stamp(db,now,actor,head,anchor)
-                        and (not hint or lane!="group" or hint==group_cursor(anchor,lane))):
+                group = group_cursor(anchor,lane) if lane in ("priority","group") else None
+                if (anchor and stamp==_page_stamp(db,now,actor,head,anchor,group)
+                        and (not hint or not group or hint==group)):
                     after = lane, anchor["id"]
             if not position or after:
                 # Check the exact current group source and priority only
@@ -1187,10 +1185,10 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         eligible = [m for m in inbox if automatic_reply(m)]
         if len(eligible) == _PAGE:
             last = eligible[-1]
-            stamp = _page_stamp(db,now,actor,head or _direct_cursor(inbox),last)
-            view["mail_after"] = f"{last['id']}:{stamp}"
             if last["kind"]=="group":
                 view["group_after"] = group_cursor(last,lanes[last["id"]])
+            stamp = _page_stamp(db,now,actor,head or _direct_cursor(inbox),last,view.get("group_after"))
+            view["mail_after"] = f"{last['id']}:{stamp}"
         if partial:
             view["contacts_partial"]=True
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and

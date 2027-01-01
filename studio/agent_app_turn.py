@@ -138,6 +138,7 @@ class Turn:
                 request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
                 context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
                 bind_context=True,memory=frame,input_origins=inputs,previous_requests=(self.initial,*earlier),
+                local_effect_source=agent_messages.reply_source(self.msg),
                 verify_source=verify_source if evidence else None,output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):

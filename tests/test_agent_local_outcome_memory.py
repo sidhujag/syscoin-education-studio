@@ -87,6 +87,37 @@ class LocalOutcomeMemory(TestCase):
         f.agent.continuation(dict(route=owner.ROUTE,effort="low",steps=4,budget_micros=0))
         return f
 
+    def test_owner_app_continuation_uses_signed_source(self):
+        from studio import agent_app_tools, agent_app_turn
+        menu=agent_app_tools.offer("Choose a read.",{"inspect:1":dict(action="open")})
+        with patch.object(agent_app_turn.Turn,"_find",return_value=(dict(choices=["inspect:1"]),menu)):
+            self.check_owner_continuation("apps")
+
+    def test_owner_resource_continuation_uses_signed_source(self):
+        from studio import agent_shared
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        with patch.object(agent_shared,"menu",return_value=[entry]):
+            self.check_owner_continuation("resources")
+
+    def check_owner_continuation(self,action):
+        f=self.direct()
+        f.begin_tool(action)
+        f.model.side_effect=self.mixed
+        infer=agent_inference.infer
+        def replay(db,actor,prompt,**kw):
+            result=infer(db,actor,prompt,**kw)
+            self.assertEqual(infer(db,actor,prompt,**kw),result)
+            for other in ("work","group"):
+                with self.assertRaisesRegex(ValueError,"different inference"):
+                    infer(db,actor,prompt,**dict(kw,local_effect_source=other))
+            return result
+        with patch.object(agent_inference,"infer",side_effect=replay):
+            state=agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,**{action:True})
+        self.assertEqual(state,"completed")
+        self.assertEqual([m["text"] for m in f.delivered],[ANSWER])
+        self.assertEqual(f.model.call_count,2)
+        self.lookup(Agent(f.agent.path),"direct")
+
     def test_signed_direct_reply_then_unrelated_work_after_source_discard(self):
         f=self.direct()
         f.hide_anchor=True

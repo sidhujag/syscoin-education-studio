@@ -74500,14 +74500,12 @@ for(const [width,height,scale,dir] of [[390,760,1,"ltr"],[1180,760,1,"ltr"],[390
   await p.waitForSelector('#messages article[data-message="'+(11+i)+'"]');
   await p.locator('#reports [data-pair-contact="'+(i===1?"dev-2":"dev-1")+'"]').waitFor({state:"attached"});
   const initial=await header();assert.ok(!initial.send);assert.ok(initial.contacts.some(c=>c.text.includes(i===1?"dev-2":"dev-1")),JSON.stringify(initial));
-  await p.screenshot({path:"pair-"+width+"-"+scale+"-"+dir+"-"+i+"-default.png",animations:"disabled",scale:"css"});
   if(initial.profileOpen)await p.locator("#profile-toggle").press("Enter");
   await p.waitForFunction(()=>!document.querySelector("#person-more").checkVisibility());
   const compact=await header();assert.ok(!compact.profileOpen&&!compact.send);
   const normalInk=await glyphs();
   let enlargedInk=null;
   if(scale>1){await p.locator(".chat-head").evaluate((root,scale)=>{const all=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);window.__pairFixtureFonts=all.map(e=>[e,e.style.cssText,parseFloat(getComputedStyle(e).fontSize)]);for(const [e,_,size] of window.__pairFixtureFonts)if(Number.isFinite(size))e.style.setProperty("font-size",size*scale+"px","important");},scale);await p.waitForTimeout(180);enlargedInk=await glyphs();}
-  await p.screenshot({path:"pair-"+width+"-"+scale+"-"+dir+"-"+i+"-reader.png",animations:"disabled",scale:"css"});
   if(scale>1)await p.evaluate(()=>{for(const [e,style] of window.__pairFixtureFonts)e.style.cssText=style;delete window.__pairFixtureFonts;});
   states.push({thread,initial,compact,normalInk,enlargedInk});
   await p.locator("#close").press("Enter");await p.waitForSelector("#chat-history[open]");

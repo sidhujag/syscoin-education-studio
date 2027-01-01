@@ -197,6 +197,7 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False,step=N
         proposal = json.loads(run["proposed"] or "null")
         if isinstance(proposal,dict):
             proposal.pop("own_effects",None)
+            proposal.pop("own_requests",None)
         if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
                 or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
                 or run["objective"] != client_expenses.objective_id(row["objective"])
@@ -395,6 +396,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     proposal=json.loads(run["proposed"] or "null")
     if not isinstance(proposal,dict):
         return
+    proposal.pop("own_requests",None)
     proposal.pop("own_effects",None)  # Actor-local observed facts are not checkpoint arguments.
     action=proposal.get("action")
     authored=proposal.get("assistant_text")
@@ -708,15 +710,21 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
         return
     args=[current.actor]
-    where="actor=? AND scope='private' AND kind IN ('ordinary','live') AND json_type(proposed,'$.own_effects')='array'"
+    where="""actor=? AND scope='private' AND kind IN ('ordinary','live')
+        AND (json_type(proposed,'$.own_effects')='array' OR json_type(proposed,'$.own_requests')='array')"""
     if only is not None:
         keys={key[0] for ident in only if (key:=effect_observation_key(ident))}
         if not keys:
             return
         where+=" AND request_id IN (SELECT value FROM json_each(?))"
         args.append(agent_store.encode(sorted(keys)))
-    sql=("SELECT r.rowid,r.request_id,j.key AS ordinal,j.value AS effect FROM agent_model_runs r "
-         "JOIN json_each(r.proposed,'$.own_effects') j WHERE "+where)
+    # Native requests keep stable ordinals while a staged edit is pending.
+    # A live session instead records each committed call, including repeats.
+    sql="""SELECT r.rowid,r.request_id,j.key AS ordinal,j.value AS effect,
+           CASE WHEN json_type(r.proposed,'$.own_requests')='array' THEN r.proposed END AS receipt
+           FROM agent_model_runs r JOIN json_each(r.proposed,
+             CASE WHEN json_type(r.proposed,'$.own_requests')='array' THEN '$.own_requests' ELSE '$.own_effects' END) j
+           WHERE """+where
     if recent is not None:
         sql+=" ORDER BY json_extract(j.value,'$.at') DESC,r.rowid DESC,j.key DESC"
     count=0
@@ -725,6 +733,14 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
         if only is not None and ident not in only:
             continue
         item=json.loads(row["effect"])
+        ok=True
+        if row["receipt"] is not None:
+            settled=agent_local_effects.settled(json.loads(row["receipt"]))
+            if item["name"] not in settled:
+                continue  # Still pending its original work checkpoint.
+            effect=settled[item["name"]]
+            ok=effect is not None
+            item=effect if ok else dict(item,origins={},result=dict(ok=False))
         if (not isinstance(item,dict) or item.get("source") not in agent_local_effects.SOURCES
                 or type(item.get("at")) is not int or not isinstance(item.get("origins"),dict)
                 or not isinstance(item.get("name"),str) or not isinstance(item.get("result"),dict)):
@@ -735,7 +751,7 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
             continue
         yield ident,"work",item["at"],row["rowid"],(item["source"],item["name"],result),dict(
             audience="agent_private",source_kind="tool_result",tool=item["name"],who=item["name"],origin="internal",
-            ok=True,source_context=item["source"])
+            ok=ok,source_context=item["source"])
         count+=1
         if recent is not None and count>=recent:
             return
@@ -1372,7 +1388,8 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
     observations=_work_observations(db,agent,recent=depth)
     model_text=_model_observations(db,agent,recent=depth)
     local_effects=_local_effect_observations(db,agent,recent=depth)
-    for key,source,at,order,fields,meta in chain(completed,observations,model_text,local_effects):
+    effect_order={}
+    for key,source,at,order,fields,meta in chain(local_effects,completed,observations,model_text):
         if source != "work" or key in exclude:
             continue
         record = _record(key, source, at, fields, meta)
@@ -1382,7 +1399,19 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
                 skipped[key]=pin
             continue
         record.update(view)
-        found.append(((at, order), record, pin))
+        # A delayed checkpoint must not let a draft displace its own
+        # visible result. Rank only the preview, never change recorded times.
+        rank=(at,order,True)
+        if effect:=effect_observation_key(key):
+            effect_order[effect[0]]=(at,order)
+        elif effect_order and meta.get("source_kind")=="authored_text":
+            from . import agent_local
+            request=model_observation_key(key)
+            if "goal" in meta:
+                request=agent_local.decision_key((agent or _actor(db)).identity,meta["goal"],meta["step"])
+            if settled:=effect_order.get(request):
+                rank=(*min((at,order),settled),False)
+        found.append((rank, record, pin))
     found.sort(key=lambda item: (*item[0],item[1]["id"]),reverse=True)
     if skipped is not None:
         skipped.update((record["id"],pin) for _,record,pin in found[limit:])

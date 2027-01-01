@@ -123,7 +123,7 @@ class NativeTurn(TestCase):
                     models.NativeTurn(TEXT,(task,local)))
                 malformed=dict(local,arguments=dict(discard=21))
                 self.assertEqual(self.invoke(provider,response(provider,[malformed,note]),functions),
-                    models.NativeTurn(TEXT,(task,note)))
+                    models.NativeTurn(TEXT,(task,note),("manage_observations",)))
                 for extras,offered in (([local,note,external],functions),
                                        ([local,dict(local,id="local-3")],functions),
                                        ([dict(local,id=task["id"])],functions),
@@ -146,7 +146,7 @@ class NativeTurn(TestCase):
             else:
                 response["choices"][0]["message"]["tool_calls"].append(dict(id="optional",type="function",
                     function=dict(name="remember_reflection",arguments=json.dumps(bad))))
-            self.assertEqual(self.invoke(provider,response,functions),models.NativeTurn(TEXT,task))
+            self.assertEqual(self.invoke(provider,response,functions),models.NativeTurn(TEXT,task,("remember_reflection",)))
 
     def typed_reasoning(self, provider, response):
         hidden="<think>Fictional provider reasoning marker</think>"
@@ -206,7 +206,7 @@ class NativeTurn(TestCase):
                 with self.subTest(provider=provider,case=case):
                     chosen=dict(task,arguments=body)
                     self.assertEqual(self.invoke(provider,self.typed_reasoning(provider,response),functions),
-                        models.NativeTurn(output,(chosen,note) if valid else chosen))
+                        models.NativeTurn(output,(chosen,note) if valid else chosen,() if valid else ("remember_reflection",)))
 
     def test_plain_provider_content_keeps_literal_markup_without_typed_reasoning(self):
         words="The literal `<think>` and `</think>` tags are an example."

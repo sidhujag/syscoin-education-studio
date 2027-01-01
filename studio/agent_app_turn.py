@@ -6,7 +6,7 @@ more decision. Keep service data out of the ledger and never redispatch a lost c
 from contextlib import ExitStack, contextmanager
 
 from . import agent_app_tools as tools, agent_apps, agent_arrival, agent_inference as ai
-from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_messages, agent_store
+from . import agent_local, agent_mail_context, agent_memory as memory, agent_memory_mail as recall, agent_messages, agent_store
 from .agent_store import digest, encode
 from .client_dialogue import reply_current
 
@@ -47,6 +47,7 @@ class Turn:
         self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg,
                                         before_submit=self._fresh_current)
         self.evidence = []
+        self.decisions = {}
         with agent.store() as db:
             self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
 
@@ -103,10 +104,11 @@ class Turn:
         return _answer(_OUTCOMES[saved[0]])
 
     def _decide(self, step, prepare):
-        request = _request(self.key, step)
         with self.agent.store() as db:
-            if saved:=ai.receipt(db,self.agent.actor,request):
-                return saved
+            current=agent_mail_context.step(db,self.agent.actor,self.key,_request(self.key,step))
+            self.decisions[step]=current.request
+            if current.saved:
+                return current.saved
         task, offer = prepare()
         if not offer:
             return task
@@ -124,7 +126,7 @@ class Turn:
                 task=recall.answering(self.agent,self.transport,self.msg,self.initial,task)
         with self.agent.store() as db:
             inputs=agent_messages.message_origins(self.agent,db,self.msg)
-            earlier=tuple(_request(self.key,key) for key in _STEPS[:_STEPS.index(step)])
+            earlier=tuple(self.decisions.get(key,_request(self.key,key)) for key in _STEPS[:_STEPS.index(step)])
         evidence = self.evidence or offer.evidence
         def verify_source():
             self.client.check_answer(evidence)
@@ -135,9 +137,10 @@ class Turn:
         # signed question. Avoid fetching the entire inbox again for them.
         with agent_store.database(self.agent.path, detached=True) as db:
             outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
-                request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
-                context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
-                bind_context=True,memory=frame,input_origins=inputs,previous_requests=(self.initial,*earlier),
+                now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
+                context="private", before_send=self._fresh_current, owner_control=True,
+                bind_context=True,memory=frame,input_origins=inputs,**current.arguments(offer,(self.initial,*earlier)),
+                local_effect_source=agent_messages.reply_source(self.msg),
                 verify_source=verify_source if evidence else None,output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):

@@ -346,6 +346,179 @@ class OwnerUnified(TestCase):
         self.assertEqual(turn._decide("read",lambda:self.fail("repeated app read"))["state"],"completed")
         self.assertEqual(self.model.call_count,count)
 
+    def test_only_local_actions_after_app_discovery_can_inform_the_reply(self):
+        self._local_after_lookup(app=True)
+
+    def test_only_local_actions_after_resource_discovery_can_inform_the_reply(self):
+        self._local_after_lookup(app=False)
+
+    def _local_after_lookup(self,*,app):
+        from studio import agent_apps,agent_shared
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0))
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        page=dict(items=[dict(id="forge",revision=1,name="Forge",provider="Lab",description="Calibration",
+                              enabled=True,permissions=dict(invoke=True))],next=None)
+        def wake():
+            return agent_arrival_mail.idle(Agent(self.agent.path),self.send,mail_tools=True,
+                                           apps=app,resources=not app)
+        def model(route,prompt,**kw):
+            task=json.loads(prompt)
+            if self.model.call_count==1:
+                action=dict(id="menu",name="search_apps",arguments=dict(query="")) if app else (
+                    dict(id="menu",name="list_resources",arguments={}))
+                return agent_models.native_turn("",action,kw["functions"]),(30,8)
+            if self.model.call_count==2:
+                self.assertTrue(task["choices" if app else "resources"])
+                note=dict(id="note",name="write_notepad",arguments=dict(text="Private draft."))
+                timer=dict(id="timer",name="schedule_reminder",arguments=dict(at=1,reason="Private attempt."))
+                return agent_models.native_turn("",(note,timer),kw["functions"]),(30,8)
+            self.assertEqual(task["previous_local_results"],
+                             dict(write_notepad=dict(ok=True),schedule_reminder=dict(ok=False)))
+            self.assertNotIn("Private attempt.",prompt)
+            return agent_models.NativeTurn("The note was saved. The reminder failed."),(30,8)
+        self.model.side_effect=model
+        with patch.object(agent_apps.Client,"catalog",return_value=page),patch.object(agent_shared,"menu",return_value=[entry]), \
+                patch.object(agent_shared,"use",side_effect=AssertionError("No service was selected.")):
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(self.model.call_count,2)
+            self.assertFalse(self.delivered)
+            self.assertEqual(wake(),"completed")
+            self.assertEqual(wake(),"idle")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual([r["text"] for r in self.delivered],["The note was saved. The reminder failed."])
+        self.assertNotIn("Private draft.",str(self.requests))
+        self.assertNotIn("Private attempt.",str(self.requests))
+        self.assertFalse(self.app_calls)
+
+    def test_resource_between_local_only_turns_survives_lost_ack_and_export(self):
+        self._resource_after_local_results(with_note=False)
+
+    def test_resource_report_after_expired_timer_and_saved_note(self):
+        self._resource_after_local_results(with_note=True)
+
+    def test_replaced_grant_retires_resource_context_with_resources_off(self):
+        self._resource_after_local_results(with_note=False,replace_grant=True)
+
+    def _resource_after_local_results(self,*,with_note,replace_grant=False):
+        import os
+        from studio import agent_local,agent_reminders,agent_shared,cloud_usage
+        from tests.test_agent_mail_memory_accounting import LocalHistoryAccounting,ROUTES,totals
+        route=ROUTES[0]
+        self.enterContext(patch.dict(os.environ,FIXTURE_MODEL_KEY="synthetic-test-only"))
+        with self.agent.store(write=True) as db:
+            LocalHistoryAccounting.grant(db,self.agent.actor,route)
+        self.agent.prefer(route,effort="low")
+        self.agent.continuation(dict(route=route,effort="low",steps=8,budget_micros=30000))
+        entry,binding=agent_shared._offer("calibrate","Calibration check",
+            dict(kind="host",grant="b"*64,host="lab"),server="Lab")
+        self.enterContext(patch.object(agent_shared,"_catalog",return_value=[(entry,binding)]))
+        now=1800000040
+        self.enterContext(patch.object(agent_local,"now",return_value=now))
+        reply="Calibration checked. Only the first reminder was set."
+        def model(selected,prompt,**kw):
+            self.assertEqual(selected,route)
+            data=json.loads(prompt)
+            n=self.model.call_count
+            self.assertNotIn("local_history",data)
+            self.assertNotIn("Private expired request",prompt)
+            if n==1:
+                call=dict(id="menu",name="list_resources",arguments={})
+            elif n in (2,3):
+                self.assertIn(entry["key"],[r["key"] for r in data["resources"]])
+                if n==2:
+                    call=dict(id="later",name="schedule_reminder",arguments=dict(at=now+3600,reason="Private calibration follow-up"))
+                else:
+                    self.assertEqual(data["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    call=dict(id="run",name="use_resource",arguments=dict(
+                        choice=entry["key"],purpose="Check calibration",arguments_json="{}"))
+            else:
+                self.assertIn(self.provider_body,str(data["receipt"]))
+                if n==4:
+                    call=dict(id="past",name="schedule_reminder",arguments=dict(at=1,reason="Private expired request"))
+                    if with_note:
+                        call=(call,dict(id="pad",name="write_notepad",arguments=dict(text="Private working draft.")))
+                else:
+                    self.assertEqual(n,5)
+                    expected=dict(schedule_reminder=dict(ok=False))
+                    if with_note:
+                        expected["write_notepad"]=dict(ok=True)
+                    self.assertEqual(data["previous_local_results"],expected)
+                    call=None
+            return agent_models.native_turn("" if call else reply,call,kw["functions"]),cloud_usage.Usage((8,2),{},cost_micros=10)
+        self.model.side_effect=model
+        operations=[]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]=="resource":
+                self.requests.append(req)
+                data=req["data"]
+                if data["action"]=="host_request":
+                    self.assertEqual((data["method"],data["arguments"]),("calibrate",{}))
+                    operations.append(data["operation"])
+                else:
+                    self.assertEqual(data["action"],"host_result")
+                self.assertEqual(operations,[data["operation"]])
+                result=dict(state="succeeded",id=7,response=dict(body=self.provider_body))
+                return wire._signed(self.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                    state="placed",member=self.scope[2],result=result))
+            result=self.send(packet)
+            if req["action"]=="deliver":
+                raise TimeoutError("Lost after signed delivery")
+            return result
+        def wake():
+            return agent_arrival_mail.idle(Agent(self.agent.path),send,mail_tools=True,resources=True)
+        def stats(worker):
+            with worker.store() as db:
+                objective,=db.execute("SELECT DISTINCT objective FROM agent_model_runs").fetchone()
+                return [totals(m) for m in ai.measurements(db,worker.actor,objective) if m["route"]==route]
+        for n in range(1,5):
+            self.assertEqual(wake(),"ready",f"model turn {n}")
+            self.assertEqual(self.model.call_count,n)
+            self.assertFalse(self.delivered)
+            if replace_grant and n==3:
+                # The local timer result has already informed a paid service selection.
+                with self.agent.store(write=True) as db:
+                    self.assertTrue(db.execute("SELECT 1 FROM agent_pending_insights WHERE request GLOB 'mail-memory:*'").fetchone())
+                    LocalHistoryAccounting.grant(db,self.agent.actor,route)
+                self.assertEqual(agent_arrival_mail.idle(Agent(self.agent.path),send,mail_tools=True),"held")
+                self.assertEqual(stats(self.agent),[(1,0,3,30,0,0)])
+                self.assertEqual(self.model.call_count,3)
+                self.assertEqual([r["data"]["action"] for r in self.requests if r["action"]=="resource"],["host_request"])
+                self.assertFalse(self.delivered)
+                with self.agent.store() as db:
+                    self.assertEqual(db.execute("SELECT blocked FROM arrival_reads").fetchone()[0],1)
+                    self.assertEqual([r["at"] for r in agent_reminders.pending(db)],[now+3600])
+                    self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+                return
+        with self.assertRaises(TimeoutError):
+            wake()
+        self.assertEqual(stats(self.agent),[(1,0,5,50,0,0)])
+        self.assertEqual(wake(),"idle")
+        self.assertEqual(self.model.call_count,5)
+        self.assertEqual(len(operations),1)
+        self.assertEqual([r["text"] for r in self.delivered],[reply])
+        self.assertEqual(sum(r["action"]=="deliver" for r in self.requests),1)
+        self.assertNotIn("Private calibration follow-up",str(self.requests))
+        self.assertNotIn("Private expired request",str(self.requests))
+        self.assertNotIn("previous_local_results",str(self.requests))
+        self.assertNotIn("Private working draft.",str(self.requests))
+        cold=Agent(self.agent.path)
+        with cold.store() as db:
+            pending,=agent_reminders.pending(db)
+            self.assertEqual(pending["at"],now+3600)
+            if with_note:
+                note=db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()
+                self.assertEqual(note[0],"Private working draft.")
+                self.assertEqual(db.execute("SELECT note_revision FROM agent_mind").fetchone()[0],1)
+        archive=cold.path.parent/"backup"
+        cold.export(archive)
+        restored=Agent.restore(cold.path.parent/"restored",archive)
+        with restored.store(write=True) as db:
+            LocalHistoryAccounting.grant(db,restored.actor,route)
+        for worker in (cold,restored):
+            self.assertEqual(stats(worker),[(1,1,5,50,1,1)])
+
     def test_actual_resource_report_after_result_learns_once(self):
         from unittest.mock import patch
         from studio import agent_memory_mail,agent_resource_turn,agent_shared

@@ -124,25 +124,32 @@ def _issue(reason, counts=None):
 class NativeTurn(NamedTuple):
     text: str
     call: dict | tuple | None = None
+    rejected: tuple[str, ...] = ()  # Names only. Invalid arguments must never reach execution.
 
 
 # These actual actor-local functions are independently optional. They never
 # authorize a second external/tool effect, and must be offered for this turn.
-_OPTIONAL_LOCAL_FUNCTIONS=frozenset(("remember_reflection","manage_observations","schedule_reminder","cancel_reminder","write_notepad"))
+_LOCAL_RESULT_FUNCTIONS=frozenset(("schedule_reminder","cancel_reminder","write_notepad"))
+_OPTIONAL_LOCAL_FUNCTIONS=_LOCAL_RESULT_FUNCTIONS.union(("remember_reflection","manage_observations"))
 
 
 def _parallel_functions(functions):
     return any(t["name"] in _OPTIONAL_LOCAL_FUNCTIONS for t in functions)
 
 
-def native_turn(text, call, functions):
+def native_turn(text, call, functions, *, rejected=()):
     """Normalize completed native calls; never execute or infer an operation from prose."""
     from .client_provider import _unique
-    if not isinstance(text,str) or (not text.strip() and not call) or len(text.encode())>64000:
+    if not isinstance(text,str) or (not text.strip() and not call and not rejected) or len(text.encode())>64000:
         raise ValueError("Empty or oversized model turn.")
     calls=[] if call is None else list(call) if isinstance(call,(list,tuple)) else [call]
     offered={tool["name"]:tool["parameters"] for tool in functions}
-    names=[];ids=[]
+    # On a second validation the rejected arguments are gone. Only accept
+    # distinct names from this same optional offer, including across siblings.
+    if not isinstance(rejected,tuple) or any(not isinstance(name,str) or name not in offered
+            or name not in _OPTIONAL_LOCAL_FUNCTIONS for name in rejected):
+        raise ValueError("Invalid rejected function.")
+    names=list(rejected);ids=[]
     for call in calls:
         if not isinstance(call,dict) or set(call)!={"id","name","arguments"}:
             raise ValueError("Invalid function call.")
@@ -154,7 +161,7 @@ def native_turn(text, call, functions):
     if (len(set(ids))!=len(ids) or len(set(names))!=len(names)
             or sum(name not in _OPTIONAL_LOCAL_FUNCTIONS for name in names)>1):
         raise ValueError("Only one actual operation and distinct offered optional local actions can share a turn.")
-    valid=[]
+    valid=[];rejected=list(rejected)
     for call in calls:
         args=call["arguments"]
         try:
@@ -165,16 +172,17 @@ def native_turn(text, call, functions):
             json.dumps(args,ensure_ascii=False,allow_nan=False).encode("utf-8")
         except (KeyError,TypeError,ValueError,RecursionError):
             if call["name"] in _OPTIONAL_LOCAL_FUNCTIONS:
-                continue  # Invalid optional local action cannot mutate or cancel independent valid work.
+                rejected.append(call["name"])
+                continue  # Preserve independent calls and prose.
             raise
         valid.append(dict(call,arguments=args))
-    if not valid and not text.strip():
+    if not valid and not text.strip() and _LOCAL_RESULT_FUNCTIONS.isdisjoint(rejected):
         raise ValueError("No usable model turn.")
     result=valid[0] if len(valid)==1 else tuple(valid) if valid else None
     # Adapters exclude provider-typed reasoning before normalizing this
     # authored text and these explicit calls. Literal markup is just data.
     _json([text,result]).encode("utf-8")
-    return NativeTurn(text,result)
+    return NativeTurn(text,result,tuple(rejected))
 
 
 def _openai_native(output, functions):

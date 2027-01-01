@@ -107,6 +107,23 @@ class WorkAuthoring(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(self.row(goal)["step"],5)
 
+    def test_task_local_call_cannot_submit_its_preamble(self):
+        goal=self.assign()
+        timer=dict(id="timer",name="schedule_reminder",arguments=dict(reason="No date"))
+        submit=dict(id="submit",name="task_update",
+                    arguments=dict(step="submit",body="Build 735.",progress=None,continue_work=False))
+        self.model.side_effect=[(agent_models.NativeTurn("Private draft.",timer),(20,4)),
+                                (agent_models.NativeTurn("",submit),(20,4))]
+        self.assertEqual(self.advance()["state"],"ready")
+        self.worker.assert_not_called()
+        self.assertEqual(self.advance()["decision"],"posted")
+        self.assertEqual(json.loads(self.model.call_args.args[1])["previous_local_results"],
+                         dict(schedule_reminder=dict(ok=False)))
+        self.worker.return_value.task.assert_called_once()
+        self.assertEqual(self.worker.return_value.task.call_args.kwargs["body"],"Build 735.")
+        self.assertNotIn("Private draft.",str(self.worker.mock_calls))
+        self.assertEqual((self.model.call_count,self.row(goal)["step"]),(2,2))
+
     def test_reminder_uses_chosen_reason_and_keeps_result_private(self):
         reason="Build 735. Extract its number."
         goal=self.reminder(reason)

@@ -43,7 +43,7 @@ def contract(db, actor, now, *, approved=None, include_cancel=False):
     if not (approved or approval(db, actor)):
         return ()
     result = (native_function("schedule_reminder",
-        f"Schedule own later work at UTC epoch seconds (now {now}); give reason. Uses existing allowance.",
+        f"Later work uses your allowance. Unix seconds (now {now}).",
         {"at": dict(type="integer"), "reason": dict(type="string")}),)
     # A cancellation targets an exact ordinary queued goal. Only describe
     # a bounded current page in the model's existing context window.

@@ -51,14 +51,17 @@ with patch('socket.socket.connect',side_effect=AssertionError('Offline only.')),
      patch('socket.getaddrinfo',side_effect=AssertionError('Offline only.')), \\
      patch.object(agent_models,'complete',side_effect=answer) as model:
     result=agent.run(goal=goal,route=route)
-    assert (result['state'],result['text'],model.call_count)==('completed','The result is blue.',1)
+    assert (result['state'],result['text'],model.call_count)==('completed','',1),result
+    assert result['local_results']==dict(write_notepad=dict(ok=True))
+    assert agent.run(goal=goal)==result
+    assert model.call_count==1
 cold=Agent(path)
 reflections=cold.reflections()
 assert any(r['insight']=='The Olivine calibration result is blue.' and
            set(r['provenance'])=={'note','work'} for r in reflections),reflections
 history=cold.history('Olivine')['personal']['items']
 assert any(r['id']=='working-notepad' and r['text']=='Olivine next: verify the blue result.' for r in history),history
-assert any(r['source']=='work' and 'The result is blue.' in r['text'] for r in history),history
+assert not any(r['source']=='work' and 'The result is blue.' in r['text'] for r in history),history
 assert 'The unverified SDK-source marker ZXQF 802' not in str(cold.history('ZXQF'))
 assert 'ZXQF signed-derived reflection only while its source qualifies.' not in str(cold.history('ZXQF'))
 assert 'studio.agent_arrival' not in sys.modules

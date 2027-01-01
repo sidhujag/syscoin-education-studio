@@ -312,6 +312,9 @@ def observation_text(item):
             line+="\n"+agent_store.encode(body["card_actions"])
     elif body.get("attachment"):
         line+="\n"+agent_store.encode(body["attachment"])
+    if body.get("files"):
+        # The selected source is a reference, never the actual document bytes.
+        line+="\nShared files: "+agent_store.encode(body["files"])
     return line if line and _safe("observation",line) else ""
 
 
@@ -755,7 +758,12 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
                 or type(item.get("at")) is not int or not isinstance(item.get("origins"),dict)
                 or not isinstance(item.get("name"),str) or not isinstance(item.get("result"),dict)):
             continue
-        result=agent_store.encode(item["result"])
+        data=item["result"]
+        if item["name"]=="local_file":
+            # Retain the fact and exact reference, not a second automatic
+            # import of the explicitly requested file slice.
+            data={k:v for k,v in data.items() if k not in ("text","matches") and not k.startswith("_")}
+        result=agent_store.encode(data)
         origins={k:v for k,v in item["origins"].items() if k not in ("parents","recent")}
         if not _safe(row["request_id"],item["name"],result) or not agent_memory._valid(db,origins,memo):
             continue
@@ -1088,6 +1096,17 @@ def _record(key, source, at, parts, meta):
     else:
         text = parts[0]
     return dict(id=key, source=source, at=at, text=text, **meta)
+
+
+def file_result(db,ident):
+    """Exact already-authorized local tool result, without a new model prompt."""
+    if not isinstance(ident,str) or not _work_observation_key(ident):
+        raise ValueError("Choose an exact local work result.")
+    for key,source,at,_,parts,meta in _work_observations(db,_actor(db),only={ident}):
+        if (key==ident and meta.get("source_kind")=="tool_result" and meta.get("ok")
+                and meta.get("audience")=="agent_private"):
+            return parts[-1],_record_stamp(_record(key,source,at,parts,meta))
+    raise ValueError("The original local work result is no longer available.")
 
 
 def open_local_record(db,ident,memo=None,*,current_work=False):

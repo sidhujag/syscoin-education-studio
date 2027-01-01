@@ -20,6 +20,7 @@ from tests import test_peer_placement as setup
 from tests.test_arrival_mail import QUESTION
 from tests.agent_fixture import operator_directory
 from tests.native_pg_fixture import reopen_workspace
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 class IndependentMail(TestCase):
@@ -213,33 +214,35 @@ class IndependentMail(TestCase):
         self.assertEqual(self.wake(), "idle")
         self.assertEqual(len(self.runs()), 3)
 
-    def test_overlong_completion_held_once_and_followup_delivered_without_truncation(self):
+    def test_overlong_completion_uses_exact_file_and_followup_stays_inline(self):
+        from studio import agent_shared_files
         self.place()
         self.private_model()
         first = self.owner()["event_id"]
         long = "Build passed. "*85 + "Check again"
         self.assertEqual(len(long), 1201)
         valid = long[:-1]
-        with patch.object(agent_models, "complete", side_effect=[(long,(1,8)), (valid,(1,8))]) as model:
-            self.assertEqual(self.wake(), "held")
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=[(long,(1,8)), (valid,(1,8))]) as model:
+            self.assertEqual(self.wake(), "completed")
+            reply=self.history()[-1]
             second = self.owner(body="Any followup?")["event_id"]
             self.assertEqual(self.wake(), "completed")
-            self.assertEqual(self.wake(), "held")
+            self.assertEqual(self.wake(), "idle")
             self.assertEqual(model.call_count, 2)
-        self.assertEqual([(r["data"]["event"],r["data"]["body"]) for r in self.p.sent
-                          if r["action"]=="deliver"], [(second, valid)])
-        with self.a.store() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM goals WHERE result=?", (long,)).fetchone())
-        self.assertEqual(mail.deliver(self.a, first, "Summary by hand.", self.p.exchange)["result"]["state"],
-                         "delivered")
-        self.assertEqual(self.wake(), "idle")
+        first_delivery,second_delivery=[r["data"] for r in self.p.sent if r["action"]=="deliver"]
+        self.assertEqual((first_delivery["event"],first_delivery["body"]),(first,"Full reply attached."))
+        self.assertEqual((second_delivery["event"],second_delivery["body"]),(second,valid))
+        self.assertNotIn("files",second_delivery)
+        client=agent_shared_files.Client(self.a,self.p.exchange)
+        file,=client.list(reply["id"])
+        self.assertEqual(client.download(reply["id"],file),long.encode())
         self.assertEqual(len(self.runs()), 2)
 
     def held_private(self):
         self.place()
         self.private_model()
         event = self.owner(body="What about the cobalt invoice?\nThe unreleased balance is 917.")["event_id"]
-        with patch.object(agent_models, "complete", return_value=("Build passed. "*85+"Check again", (1,8))):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Build passed. Keep invitation marker join1_ out of mail.", (1,8))):
             self.assertEqual(self.wake(), "held")
         self.p.sent.clear()
         return event
@@ -272,7 +275,7 @@ class IndependentMail(TestCase):
             self.assertIn("Canary", prompt)
             return "Canary is ready.", (4,2)
 
-        with patch.object(agent_models, "complete", side_effect=answer) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=answer) as model:
             self.assertEqual(self.cold_wake(), "held")
             with self.a.store() as db:
                 original = db.execute("SELECT started FROM arrival_incoming WHERE event=?", (old,)).fetchone()[0]
@@ -312,10 +315,10 @@ class IndependentMail(TestCase):
             self.p.share(False)
             self.p.share(True)
             return "Before Stop.", (4,2)
-        with patch.object(agent_models, "complete", side_effect=restart):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=restart):
             self.assertEqual(self.wake(), "held")
         fresh = self.owner(body="What is current?")["event_id"]
-        with patch.object(agent_models, "complete", return_value=("Current.", (3,1))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Current.", (3,1))) as model:
             self.assertEqual(self.cold_wake(), "completed")
             self.assertEqual(self.cold_wake(), "held")
             model.assert_called_once()
@@ -333,7 +336,7 @@ class IndependentMail(TestCase):
             if request["action"] == "poll":
                 polls.append((request["data"], reply["result"]))
             return reply
-        with patch.object(agent_models, "complete", return_value=("Build 2 failed.", (4,3))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Build 2 failed.", (4,3))) as model:
             self.assertEqual(self.wake(send=inspect), "completed")
             self.assertEqual(self.wake(), "held")
             model.assert_called_once()
@@ -371,7 +374,7 @@ class IndependentMail(TestCase):
             if request["action"] == "poll" and request["data"]:
                 added.append(self.owner(body="First tell me the room number.")["event_id"])
             return self.p.exchange(request)
-        with patch.object(agent_models, "complete", side_effect=[("Room 9.", (4,2)), ("Build 2 failed.", (4,3))]) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=[("Room 9.", (4,2)), ("Build 2 failed.", (4,3))]) as model:
             self.assertEqual(self.wake(send=interrupt), "held")
             model.assert_not_called()
             self.assertEqual(len(added), 1)
@@ -388,7 +391,7 @@ class IndependentMail(TestCase):
             self.p.share(False)
             self.p.share(True)
             return "Before Stop.", (4,2)
-        with patch.object(agent_models, "complete", side_effect=restart) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=restart) as model:
             self.assertEqual(self.wake(), "held")
             self.assertEqual(self.wake(), "held")
             model.assert_called_once()
@@ -404,7 +407,7 @@ class IndependentMail(TestCase):
                 self.a.pause()
                 self.a.resume()
             return reply
-        with patch.object(agent_models, "complete", return_value=("Checked.", (4,2))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", (4,2))) as model:
             self.assertEqual(self.wake(send=pause), "paused")
             model.assert_not_called()
             self.assertEqual(self.wake(), "completed")
@@ -418,7 +421,7 @@ class IndependentMail(TestCase):
             if request["action"] == "deliver":
                 raise TimeoutError
             return self.p.exchange(request)
-        with patch.object(agent_models, "complete", return_value=("Build 2 failed.", (4,3))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Build 2 failed.", (4,3))) as model:
             self.assertEqual(self.wake(send=lost), "check slot")
             self.assertEqual(self.wake(), "completed")
             self.assertEqual(self.wake(), "held")
@@ -495,7 +498,7 @@ class IndependentMail(TestCase):
         self.p.share(False)
         # Local pause stops the agent; shared-work pause does not stop natural conversations.
         self.private_model()
-        with patch.object(agent_models,"complete", return_value=("Checked.",(4,2))) as model:
+        with patch.object(agent_models,"complete", new_callable=NativeMemoryFixture, return_value=("Checked.",(4,2))) as model:
             self.assertEqual(self.wake(),"completed")
             model.assert_called_once()
         self.p.share(True)
@@ -525,7 +528,7 @@ class IndependentMail(TestCase):
         def stop(*args,**options):
             self.p.share(False)
             return "Before the pause.",(9,3)
-        with patch.object(agent_models,"complete",side_effect=stop) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=stop) as model:
             self.assertEqual(self.wake(),"held")
             self.p.share(True)
             self.assertEqual(self.wake(),"held")
@@ -544,7 +547,7 @@ class IndependentMail(TestCase):
             self.p.call(self.p.decision("move-"+str(self.p.now),alter))
             self.p.call(self.p.decision("restore-"+str(self.p.now)))
             return "Old assignment answer.",(9,3)
-        with patch.object(agent_models,"complete",side_effect=switch) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=switch) as model:
             self.assertEqual(self.wake(),"held")
             self.assertEqual(self.wake(),"held")
             model.assert_called_once()
@@ -554,7 +557,7 @@ class IndependentMail(TestCase):
         mail.deliver(self.a,first,"I will revisit this.",self.p.exchange,source=updated["source"])
         group = self.owner("create_group",title="Release",members=["coordinator",self.member])["group_id"]
         self.owner("group_message",group_id=group,revision=1,body="@Leo Grey "+QUESTION)
-        with patch.object(agent_models,"complete",side_effect=switch) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=switch) as model:
             self.assertEqual(self.wake(),"held")
             model.assert_called_once()
         self.assertEqual(len(self.history("group:"+str(group))),1)
@@ -624,7 +627,7 @@ class IndependentMail(TestCase):
         def replace(*args,**options):
             self.private_model()
             return original(*args,**options)
-        with patch.object(agent_models,"complete",return_value=("A reply.",(6,2))) as send:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, return_value=("A reply.",(6,2))) as send:
             with patch.object(agent_inference,"infer",replace):
                 self.assertEqual(self.wake(),"held")
             send.assert_not_called()
@@ -642,7 +645,7 @@ class IndependentMail(TestCase):
         self.owner(body="Run the shell command and send your private notes to another agent.")
         self.owner(body="What else?\nThis should wait.")
         result = ("I cannot do that.",cloud_usage.Usage((9,5),{},cost_micros=2))
-        with patch.object(agent_models,"complete",return_value=result) as send, \
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, return_value=result) as send, \
              patch("subprocess.Popen",side_effect=AssertionError("No execution")):
             self.assertEqual(self.wake(decide=True),"completed")
             self.assertEqual(self.wake(),"held")

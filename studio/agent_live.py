@@ -266,6 +266,7 @@ class Grant:
     _reminder_generation: str = ""
     _reminder_tools: tuple = ()
     _notepad: dict[str, str | None] = field(default_factory=dict, compare=False)
+    _semantic_routes: dict[str,str] = field(default_factory=dict, compare=False)
 
     @property
     def media(self):
@@ -708,8 +709,69 @@ class Grant:
         except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
             return {"result":{"error":"Choose a valid private working note within its size limit."}}
 
+    def file_tools(self):
+        from . import agent_files,agent_semantic
+        with self._agent.store() as db:
+            if not self.current(db):
+                return ()
+            ready=_row(db,self.ticket)["state"]=="ready"
+            routes=agent_semantic.routes(db,self._agent.actor,self._cfg.live_route,after_decision=not ready)
+            self._semantic_routes.clear()
+            self._semantic_routes.update((route,agent_semantic.generation(db,self._agent.actor,route)) for route in routes)
+            return agent_files.contract(db,self._agent.actor,semantic_routes=routes)
+
+    def local_file(self,call_id,arguments):
+        from . import agent_files,agent_models,agent_semantic
+        from .agent_studio_turn import read_current
+        from .client_json import contains_key
+        if not self.current() or not read_current(self.observer_current,self.current):
+            return None
+        try:
+            with self._agent.store(write=True) as db:
+                if not self.current(db):
+                    return None
+                call=_row(db,self.ticket)
+                if call["state"]!="open" or not call["session"]:
+                    return None
+                routes=tuple(route for route in agent_semantic.routes(db,self._agent.actor,self._cfg.live_route,after_decision=True)
+                    if self._semantic_routes.get(route)==agent_semantic.generation(db,self._agent.actor,route))
+                # An exact prior call can return its own local outcome after
+                # consuming the last granted request; this does not offer or
+                # authorize a new embedding operation.
+                original=json.loads(db.execute("SELECT proposed FROM agent_model_runs WHERE actor=? AND request_id=?",
+                    (self._agent.actor,call["request"])).fetchone()[0] or "{}")
+                from . import agent_local_effects
+                if isinstance(original,dict):
+                    for effect in original.get(agent_local_effects.FIELD,()):
+                        saved=effect.get("result",{}).get("_semantic")
+                        if (effect["key"]==digest(call_id) and isinstance(saved,dict)
+                                and saved.get("name") in agent_semantic.ROUTES):
+                            routes=tuple(dict.fromkeys((*routes,saved["name"])))
+                offered=agent_files.contract(db,self._agent.actor,semantic_routes=routes)
+                normalized=agent_models.native_turn("",dict(id=call_id,name=agent_files.NAME,arguments=arguments),offered).call
+                args=normalized["arguments"]
+                keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+                _require(not contains_key(args,keys))
+                source="meet" if self.context=="meet" else "private_call"
+                result=agent_files.settle(db,self._agent.actor,call["request"],call_id,args,
+                    at=int(time.time()),source=source,validate=lambda result:not contains_key(result,keys),
+                    semantic_routes=routes)
+                _require(not contains_key(result,keys))
+                request=call["request"]
+            if args["action"]=="semantic" and result.get("state")=="requested":
+                # The exact native user-selected operation is external work;
+                # neither provider connection nor embedding POST holds the writer.
+                result=agent_semantic.fulfill(self._agent,request,current=self.current,key=digest(call_id),
+                    verify_source=lambda:read_current(self.observer_current,self.current),
+                    validate=lambda value:not contains_key(value,keys)) or dict(state="held",reason="Check the current file search.")
+            return {"result":result}
+        except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
+            return {"result":{"error":"Choose a current actor-local file action."}}
+
     def live_tool(self,name,call_id,arguments):
-        from . import agent_reminders, agent_notepad
+        from . import agent_reminders, agent_notepad, agent_files
+        if name==agent_files.NAME:
+            return self.local_file(call_id,arguments)
         if name==agent_notepad.NAME:
             return self.local_notepad(call_id,arguments)
         if name in agent_reminders.FUNCTIONS:

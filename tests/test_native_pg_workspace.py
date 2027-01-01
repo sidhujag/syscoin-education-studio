@@ -237,13 +237,13 @@ class NativeWorkspace(TestCase):
     def test_fresh_format_and_current_service_restart_preserve_namespace(self):
         from studio import cloud
         from tests.native_signed_checks import schema
-        self.assertEqual(pg_workspace.FORMAT,9)
+        self.assertEqual(pg_workspace.FORMAT,10)
         cfg=self.service_config()
         service=cloud.Service(cfg,self.pool)
         w=service.swarm.db_path
         with self.pool.connection() as pg:
             marker=pg.execute("SELECT format,revision FROM studio_workspace").fetchone()
-            self.assertEqual(marker,(9,1))
+            self.assertEqual(marker,(10,1))
             for table in ("org_turns","org_counted_failures","org_reasoning","org_agenda","org_minds"):
                 self.assertIsNone(pg.execute("SELECT to_regclass(%s)",(table,)).fetchone()[0],table)
             control={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns

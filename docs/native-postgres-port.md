@@ -7,7 +7,7 @@ This draft records an earlier port. Its references to personal PostgreSQL images
 unconverted domain SQL and test scaffolding. Local milestones are not a whole
 gate. There is no second shared production storage mode or SQLite-to-PG data
 migration; a new Studio initializes its native schema on PostgreSQL. Self-host
-uses the same contract. Native format 9 keeps call coordination and usage in PostgreSQL, stores only reciprocal portable relay grants, and has no central turn or reminder scheduler.
+uses the same contract. Native format 10 keeps call coordination and usage in PostgreSQL, stores only reciprocal portable relay grants, and has no central turn or reminder scheduler. The existing attachment table also holds explicit shared document metadata and uploader identity.
 Participating agents retain speech locally. Reject an unsupported shared format
 before identity, vault or workspace initialization; never silently migrate or
 start another workspace.

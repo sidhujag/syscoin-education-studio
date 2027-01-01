@@ -62,7 +62,7 @@ def _read_preview(db, path, now, who, data):
 
 
 def route(service, user, op, data, member, *, current=None):
-    from . import org_people_chat, org_people_view, org_interactive
+    from . import org_people_chat, org_people_view, org_interactive, org_files, cloud_media
     who = actor(user, service)
     if not who:
         raise PermissionError()
@@ -71,12 +71,23 @@ def route(service, user, op, data, member, *, current=None):
             raise PermissionError()
 
     path = service.swarm.db_path
-    with store.database(path, write=op=="channel-post", current_media=op in ("channel-read","channel-preview")) as db:
+    with store.database(path, write=op in ("channel-post","channel-upload"),
+                        current_media=op in ("channel-read","channel-preview","channel-file")) as db:
         now = int(time.time())
         authorize(now)
         if op == "channel-list" and not member and not (set(data) - {"before"}):
             result = org_people_view.overview(db, now, who, before=data.get("before"),
                                               apps=getattr(service, "apps", None))
+        elif op == "channel-upload" and not member:
+            group=store.integer(data["group_id"],1,2**63-1,"group")
+            grant=org_people_view._channel(db,who,group)
+            from . import org_groups
+            if org_groups.groups(db,now,[group]).get(group,{}).get("archived",True):
+                raise store.Conflict("Restore the channel before sharing files.")
+            result=cloud_media.upload_document(db,{k:v for k,v in data.items() if k!="group_id"},
+                                               org_files.participant_uploader(who,grant))
+            authorize(int(time.time()))
+            return result
         elif op == "channel-post" and not member:
             result = org_people_chat.post(db, now, who, data)
             # Recheck before the writer commits, not after a successful post.
@@ -94,6 +105,19 @@ def route(service, user, op, data, member, *, current=None):
                 org_app_chat.decorate(db, now, apps, who, posts.values())
             for event, info, _ in _previews(db, path, posts):
                 posts[event].setdefault("previews", []).append(info)
+            org_files.describe(db,posts.values())
+        elif op == "channel-file" and not member:
+            if set(data)!={"group_id","event","slot","part","sha256"}:
+                raise ValueError("Choose a channel file.")
+            from . import pg_org, client_files
+            event=store.integer(data["event"],1,2**63-1,"message")
+            slot=store.integer(data["slot"],0,client_files.MAX_FILES-1,"attachment")
+            part=store.integer(data["part"],0,(client_files.MAX_MESSAGE-1)//client_files.CHUNK,"part")
+            pg_org.fence(db,"media",event,shared=True)
+            org_people_view.verify_reply(db,now,who,data["group_id"],event)
+            item=dict(id=event,kind="group")
+            org_files.describe(db,[item])
+            result=org_files.read(db,event,slot,part,data["sha256"],item.get("files",[]))
         elif op == "channel-preview" and not member:
             result = _read_preview(db, path, now, who, data)
         else:

@@ -106,6 +106,15 @@ class Message(TypedDict):
     supersedes: NotRequired[int]
     superseded_by: NotRequired[int]
     superseded: NotRequired[Literal[True]]
+    files: NotRequired[list["FileReference"]]
+
+
+class FileReference(TypedDict):
+    slot: int
+    filename: str
+    mime: str
+    size: int
+    sha256: str
 
 
 class Contact(PublicRole):
@@ -181,6 +190,7 @@ class Event(TypedDict):
     superseded_by: NotRequired[int]
     superseded: NotRequired[Literal[True]]
     superseded_sources: NotRequired[list[int]]
+    files: NotRequired[list[FileReference]]
 
 
 class EventPage(TypedDict):
@@ -253,6 +263,12 @@ class Client:
     def apps(self) -> agent_apps.Client:
         """Discover, resolve schemas and call approved operations with a stable request ID."""
         return agent_apps.Client(self, self.transport)
+
+    @property
+    def files(self):
+        """Stage and retrieve exact inert documents under the current placement."""
+        from . import agent_shared_files
+        return agent_shared_files.Client(self,self.transport)
 
     @property
     def appearances(self):
@@ -331,7 +347,7 @@ class Client:
 
     def reply(self, event: int, body: str | None = None, *, source: str | None = None, supersedes: int | None = None,
               delivery: ReplyAudience | None = None, attachment: CardContent | None = None,
-              reply_card: str | None = None) -> Receipt[Delivery]:
+              reply_card: str | None = None, files: list[str] | None = None) -> Receipt[Delivery]:
         """Reply privately by default. Echo the exact offered reply_card with a native attachment."""
         if body is None and attachment is not None:
             from .agent_chat import INTERACTIVE_BODY
@@ -339,15 +355,15 @@ class Client:
         if body is None:
             raise ValueError("Provide reply text or an explicitly offered card.")
         return agent_messages.deliver(self, event, body, self.transport, source=source, supersedes=supersedes,
-                                      delivery=delivery, attachment=attachment, reply_card=reply_card)
+                                      delivery=delivery, attachment=attachment, reply_card=reply_card,files=files)
 
     def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
         """Mark one eligible delivery read without sending a message."""
         return self.reply(event, "", source=source)
 
-    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False, supersedes: int | None = None) -> Receipt[Delivery]:
+    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False, supersedes: int | None = None, files: list[str] | None = None) -> Receipt[Delivery]:
         return agent_messages.post(self, to, body, self.transport, operation=operation,
-                                   subject=subject, needs_reply=needs_reply, supersedes=supersedes)
+                                   subject=subject, needs_reply=needs_reply, supersedes=supersedes,files=files)
 
     def history(self, query: str = "", **filters) -> Packet:
         return agent_history.shared(self.work, agent_history.selector(query, **filters))

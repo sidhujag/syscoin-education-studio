@@ -92,6 +92,12 @@ class Agent:
         from . import agent_image
         return agent_image.Tools(self)
 
+    @property
+    def semantic_files(self):
+        """Explicit private semantic retrieval under the actor's configured embedding grant."""
+        from . import agent_semantic
+        return agent_semantic.Tools(self)
+
     def screen(self, scope, *, audience):
         """Publish frames to this worker's chosen private call or meeting."""
         from . import agent_stream
@@ -167,6 +173,14 @@ class Agent:
         """Look up private history here, optionally adding signed Studio results."""
         from . import agent_history
         return agent_history.search(self, query, transport=transport, **filters)
+
+    def file(self, action, *, id="", name="", sha256="", offset=0, text=""):
+        """Explicit private file action; no implicit upload or inference."""
+        from . import agent_files
+        from uuid import uuid4
+        with self.store(write=action in ("create","append")) as db:
+            return agent_files.run(db,self.actor,dict(action=action,id=id,name=name,
+                sha256=sha256,offset=offset,text=text),operation=uuid4().hex)
 
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""

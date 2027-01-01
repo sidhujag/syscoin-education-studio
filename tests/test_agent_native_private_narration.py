@@ -286,13 +286,27 @@ class NativePrivateNarration(TestCase):
         else:
             turn=agent_models.NativeTurn(text)
         f.model.side_effect=None;f.model.return_value=(turn,(30,400))
-        state=agent_arrival_mail.idle(f.agent,f.send,**options)
-        self.assertEqual(state,"completed" if size==1200 else "failed")
-        self.assertEqual([r["text"] for r in f.delivered],[text] if size==1200 else [])
+        if size==1201 and not meet and not resource:
+            # This fixture is a signed transport stub. Actual full bytes and
+            # native file operations are exercised in test_agent_file_overflow.
+            from studio import agent_shared_files
+            key="ed1b9a2f-4f8c-4d21-8af1-3a9b7a0b6cff"
+            with patch.object(agent_shared_files,"stage_reply_text",return_value=key) as stage:
+                state=agent_arrival_mail.idle(f.agent,f.send,**options)
+            stage.assert_called_once()
+            self.assertEqual(stage.call_args.args[2],text)
+            self.assertEqual(state,"completed")
+            self.assertEqual([r["text"] for r in f.delivered],["Full reply attached."])
+            delivered,=[r["data"] for r in f.requests if r["action"]=="deliver"]
+            self.assertEqual(delivered["files"],[key])
+        else:
+            state=agent_arrival_mail.idle(f.agent,f.send,**options)
+            self.assertEqual(state,"completed" if size==1200 else "failed")
+            self.assertEqual([r["text"] for r in f.delivered],[text] if size==1200 else [])
         if resource:
             use.assert_not_called()
 
-    def test_actual_chat_reply_limit_still_enforced(self):
+    def test_actual_chat_reply_limit_still_enforced_without_truncation(self):
         for size in (1200,1201):
             with self.subTest(size=size):
                 self.check_outward(size=size)

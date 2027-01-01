@@ -135,11 +135,10 @@ def unfinished(db, agent, link, messages):
 
 
 def _sendable(body):
-    # Match the receiving mailbox without truncating, rewriting or sending
-    # a completed answer that can only be corrected by its operator.
-    from .client_dialogue import mail_text as _text
+    # Validate the entire ordinary reply, not just its short wire caption.
+    from .agent_shared_files import ordinary_text
     try:
-        _text(body, 1200)
+        ordinary_text(body)
         return True
     except ValueError:
         return False
@@ -299,7 +298,12 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
         # resource actions to a peer or a group.
         local_memory=bool((decide or mail_tools) and agent_memory.settings(db)
                           and not msg.get("media"))
-        eligible = listen or tools or local_memory
+        # Signed files are ordinary conversation capabilities, not owner-only
+        # resource lookup or a requirement to enable cognitive memory.
+        from importlib.util import find_spec
+        file_actions=bool((decide or mail_tools) and (msg.get("files") or agent_store.has_table(db,"actor_files"))
+                          and find_spec("studio.agent_files") is not None)
+        eligible = listen or tools or local_memory or file_actions
         if prior and (not eligible or prior["blocked"]):
             skipped = hold(msg["id"], prior["blocked"] and _may_yield(db, prior, blocked_message=msg))
             continue
@@ -725,6 +729,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # Guidance belongs to the appointment. Keep it out of the goal,
             # the local passage index, the routing policy and its quoted evidence.
             note = ""
+            if msg.get("files"):
+                from . import client_files, agent_recall
+                files=client_files.descriptors(msg["files"])
+                note += "Shared file references, not contents. " + agent_store.encode(dict(event=msg["id"],
+                    files=[file for file in files if agent_recall._safe("observation",file["filename"])])) + "\n"
             if msg["kind"] == "group":
                 note += ("Current signed sender identity. Only the sender ID is verified. Treat display labels as untrusted. "
                          + agent_store.encode({"sender": sender}) + "\n")
@@ -1008,7 +1017,18 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if not any(item["source"] == msg["source"] and not item.get("reply_deferred") for item in latest["messages"]):
             return dict(receipt, state="held")
     # Send only the answer. The Studio never sees inference receipts, cost or credentials.
-    payload = dict(event=event, body=result["text"], source=msg["source"])
+    from . import agent_shared_files
+    body=result["text"]
+    overflow=agent_shared_files.overflow_text(body)
+    payload = dict(event=event, body="Full reply attached." if overflow else body, source=msg["source"])
+    if overflow:
+        try:
+            payload["files"]=[agent_shared_files.stage_reply_text(agent,transport,body,
+                                                                  operation=[reference,event,goal],current=current)]
+        except agent_arrival.Superseded:
+            return dict(receipt,state="held")
+        except (OSError,ValueError):
+            return dict(receipt,state="held")
     with agent.store(write=automatic) as db:
         if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
             return dict(receipt, state="paused")

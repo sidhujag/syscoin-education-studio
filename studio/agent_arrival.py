@@ -13,6 +13,13 @@ from . import agent_store
 _LIMITS = dict(name=60, role=100, region=80, qualifications=800, introduction=1200)
 _REQUEST = 32768
 _RESPONSE = 262144
+_FILE_PACKET = 384 * 1024  # One 256 KiB chunk and its signed base64 envelope.
+
+
+def file_transfer(action, data):
+    return (action=="files" and isinstance(data,dict)
+            and data.get("action") in ("upload","read"))
+
 _BAD = "The signed Studio exchange could not be confirmed."
 _INVITE = "join1_"
 ACTIVITY_STATES = ("working", "waiting", "idle", "paused", "unknown")
@@ -64,12 +71,12 @@ def _public(key):
     return key.public_key().public_bytes_raw().hex()
 
 
-def _signed(key, kind, fields):
-    message = b"studio.arrival.v1/" + kind + b"\0" + _packet(fields, _RESPONSE)
+def _signed(key, kind, fields, *, limit=_RESPONSE):
+    message = b"studio.arrival.v1/" + kind + b"\0" + _packet(fields, limit)
     return dict(fields, signature=key.sign(message).hex())
 
 
-def _verify(public, kind, record):
+def _verify(public, kind, record, *, limit=_RESPONSE):
     try:
         if not isinstance(record, dict):
             raise ValueError()
@@ -77,7 +84,7 @@ def _verify(public, kind, record):
         sig = fields.pop("signature")
         if not re.fullmatch("[a-f0-9]{128}", sig):
             raise ValueError()
-        message = b"studio.arrival.v1/" + kind + b"\0" + _packet(fields, _RESPONSE)
+        message = b"studio.arrival.v1/" + kind + b"\0" + _packet(fields, limit)
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(public)).verify(bytes.fromhex(sig), message)
         return fields
     except (KeyError, ValueError, TypeError, InvalidSignature):
@@ -200,6 +207,7 @@ _CURRENT_READS = {
                  "host_idle", "host_pull", "host_check"),
     "placement": ("preview", "chart", "notices", "profile"),
     "compute": ("status", "overview", "inspect"),
+    "files": ("list","read"),
 }
 
 
@@ -214,7 +222,7 @@ _BOARD_WRITES = ("publish", "withdraw", "claim", "release", "close", "task", "re
 def _check_terminal_request(seat, channel, request):
     """A known departed placement permits receipts, not another current action."""
     if seat["state"] in ("left", "declined") and (
-            channel in ("post", "deliver") or current_projection(channel, request)
+            channel in ("post", "deliver","files") or current_projection(channel, request)
             or channel == "resource" and request.get("action") == "request"
             or channel == "board" and request.get("action") in _BOARD_WRITES):
         raise ValueError("Check the current Studio placement.")
@@ -230,7 +238,8 @@ def _request(agent, action, data, invitation, origin=None, *, observe=False, int
         if introduction is not None:
             own = profile(dict(data, introduction=introduction))["introduction"]
             data = dict(profile=data, introduction=own)
-    payload = _packet(data)
+    limit = _FILE_PACKET if file_transfer(action,data) else _REQUEST
+    payload = _packet(data,limit)
     if _INVITE.encode() in payload:
         raise ValueError("Keep invitations out of messages.")
     data = json.loads(payload)
@@ -269,8 +278,8 @@ def _request(agent, action, data, invitation, origin=None, *, observe=False, int
         elif action == "apps" and "protocol" in data:
             from . import agent_apps
             data["proof"] = _signed(key, b"request", agent_apps.domain(fields))["signature"]
-        message = _signed(key, b"request", fields)
-        raw = _packet(message)
+        message = _signed(key, b"request", fields,limit=max(limit,_RESPONSE))
+        raw = _packet(message,limit)
         if not observe:
             if requested:=getattr(agent,"_requested",None):
                 requested(db,message)
@@ -283,8 +292,9 @@ def _exchange(message, transport):
     request_id = agent_store.digest(message)
     workspace = message["workspace"]
     answer = transport(message)
-    answer = json.loads(_packet(answer, _RESPONSE))
-    reply = _verify(workspace, b"reply", answer)
+    limit = _FILE_PACKET if file_transfer(message["action"],message["data"]) else _RESPONSE
+    answer = json.loads(_packet(answer, limit))
+    reply = _verify(workspace, b"reply", answer,limit=limit)
     if reply.pop("request", None) != request_id:
         raise ValueError(_BAD)
     return reply
@@ -603,13 +613,16 @@ def https(origin):
         from . import agent_stream
         # Presence is a separate bounded telemetry lane, not a mail/receipt
         # operation. Never invalidate the reusable inbox or occupy its socket.
-        if message.get("action") != "presence":
+        file = file_transfer(message.get("action"),message.get("data"))
+        limit = _FILE_PACKET if file else _RESPONSE
+        if message.get("action") != "presence" and not file:
             reply = agent_stream.request(pinned, message)
             if reply is not None:
                 return reply
         connection = HTTPSConnection(host, port, timeout=2 if message.get("action") == "presence" else 20)
         try:
-            connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
+            connection.request("POST", "/api/studio?op=arrival-file" if file else "/api/studio?op=arrival",
+                               body=_packet(message,_FILE_PACKET if file else _REQUEST),
                                headers={"Content-Type": "application/json", "Accept": "application/json"})
             response = connection.getresponse()
             if response.status != 200:
@@ -619,8 +632,8 @@ def https(origin):
                     data = None
                     try:
                         if response.headers.get_content_type() == "application/json":
-                            body = response.read(_RESPONSE + 1)
-                            if len(body) <= _RESPONSE:
+                            body = response.read(limit + 1)
+                            if len(body) <= limit:
                                 data = json.loads(body)
                     except (ValueError, RecursionError, HTTPException, OSError):
                         pass  # An error body cannot turn a refusal into transport loss.
@@ -629,8 +642,8 @@ def https(origin):
                 raise ResponseRejected(_BAD)
             if response.headers.get_content_type() != "application/json":
                 raise ResponseRejected(_BAD)
-            body = response.read(_RESPONSE + 1)
-            if len(body) > _RESPONSE:
+            body = response.read(limit + 1)
+            if len(body) > limit:
                 raise ResponseRejected(_BAD)
             return json.loads(body)
         except ResponseRejected:

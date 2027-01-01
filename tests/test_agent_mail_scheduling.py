@@ -98,7 +98,7 @@ class Scheduling(TestCase):
 
     def test_unsendable_private_completion_keeps_group_priority_and_isolation(self):
         self.f.owner(body="Estimate the cobalt expense.")
-        self.model.return_value = "Build passed. "*85+"Check again",(3,8)
+        self.model.return_value = "Build passed. Keep invitation marker join1_ out of mail.",(3,8)
         self.assertEqual(self.c.wake(tools=False),"held")
         self.assertEqual(self.decisions(),0)
         thread,group = self.f.group_question()
@@ -151,7 +151,7 @@ class Scheduling(TestCase):
 
     def test_new_owner_question_invalidating_group_cursor_retains_priority(self):
         self.f.owner(body="What about cobalt?")
-        self.model.return_value = "Build passed. "*85+"Check again",(3,8)
+        self.model.return_value = "Build passed. Keep invitation marker join1_ out of mail.",(3,8)
         self.assertEqual(self.c.wake(tools=False),"held")
         self.f.group_question()
         newer = []
@@ -174,7 +174,7 @@ class Scheduling(TestCase):
         self.model.return_value = context.decision("invalid")
         self.assertEqual(self.c.wake(),"failed")
         self.f.owner(body="What about the inventory?")
-        self.model.return_value = "Build passed. "*85+"Check again",(3,8)
+        self.model.return_value = "Build passed. Keep invitation marker join1_ out of mail.",(3,8)
         self.assertEqual(self.c.wake(tools=False),"held")
         self.assertEqual(self.c.wake(cold=True),"held")
         self.assertEqual(self.model.call_count,2)
@@ -294,7 +294,7 @@ class Scheduling(TestCase):
 
     def test_pause_during_empty_group_check_does_not_start_volunteering(self):
         self.f.owner()
-        self.model.return_value = "Build passed. "*85+"Check again",(3,8)
+        self.model.return_value = "Build passed. Keep invitation marker join1_ out of mail.",(3,8)
         self.assertEqual(self.c.wake(tools=False),"held")
 
         def pause(request):

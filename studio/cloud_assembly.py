@@ -246,7 +246,8 @@ async def endpoint(request,get_service):
     from starlette.concurrency import run_in_threadpool
     from .cloud import _invalid, _unique, error, response
     header=request.headers
-    if (request.method!="POST" or request.query_params.multi_items()!=[("op","arrival")]
+    file=request.query_params.get("op")=="arrival-file"
+    if (request.method!="POST" or request.query_params.multi_items()!=[("op","arrival-file" if file else "arrival")]
             or len(header.getlist("host"))!=1 or any(name in header for name in
                 ("cookie","authorization","origin","x-studio-request","sec-fetch-site"))):
         return error(403,"Use the agent client.")
@@ -256,12 +257,12 @@ async def endpoint(request,get_service):
         return error(415,"Use an uncompressed JSON request.")
     raw=bytearray()
     async for chunk in request.stream():
-        if len(raw)+len(chunk)>32768:
+        if len(raw)+len(chunk)>(wire._FILE_PACKET if file else wire._REQUEST):
             return error(413,"Request too large.")
         raw.extend(chunk)
     try:
         packet=json.loads(raw.decode("utf-8"),parse_constant=_invalid,object_pairs_hook=_unique)
-        if not isinstance(packet,dict):
+        if not isinstance(packet,dict) or file!=wire.file_transfer(packet.get("action"),packet.get("data")):
             raise ValueError()
     except (ValueError,RecursionError):
         return error(400,"Invalid request.")

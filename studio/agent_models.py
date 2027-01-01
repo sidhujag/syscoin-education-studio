@@ -1,6 +1,8 @@
 """Stateless model adapters. No discovery requests, session handles, tools with side effects or retries."""
 
+from base64 import b64encode
 from collections import Counter
+from hashlib import sha256
 from typing import NamedTuple
 from contextlib import closing
 from http.client import HTTPConnection, HTTPSConnection
@@ -94,6 +96,10 @@ def capabilities(route):
     provider, _, name = route.partition(":")
     if not model._MODEL_NAME.fullmatch(name):
         raise ValueError("Specify provider:model.")
+    from .agent_semantic import ROUTES as embedding_routes
+    if route in embedding_routes:
+        return dict(route=route,provider=provider,model=name,efforts=["low"],
+                    modalities=["embedding"],external=True,structured=False,tools=[],delegate=False)
     if route in LOCAL:
         efforts = EFFORTS[:3]
     elif provider == "llama":
@@ -142,7 +148,7 @@ class NativeTurn(NamedTuple):
 # These actual actor-local functions are independently optional. They never
 # authorize a second external/tool effect, and must be offered for this turn.
 REPEATABLE=frozenset(("schedule_reminder","cancel_reminder"))
-_LOCAL_RESULT_FUNCTIONS=REPEATABLE.union(("write_notepad",))
+_LOCAL_RESULT_FUNCTIONS=REPEATABLE.union(("write_notepad","local_file"))
 _OPTIONAL_LOCAL_FUNCTIONS=_LOCAL_RESULT_FUNCTIONS.union(("remember_reflection","manage_observations"))
 
 
@@ -443,8 +449,96 @@ def visual_signature(visuals):
     return [(v.source,sha256(v.jpeg).hexdigest()) for v in visuals]
 
 
+class _FileInput(NamedTuple):
+    """Exact actor-owned file revision, prepared by an authorized caller."""
+    source: str
+    digest: str
+    content: bytes
+    mime: str = "text/plain"
+
+
+def _file_part(file, key):
+    # This is a wire primitive, not a file store, grant or model action.
+    # A caller must reserve input and verify the current source before POST.
+    if (type(file) is not _FileInput or not isinstance(file.source, str)
+            or not re.fullmatch(r"file:[a-f0-9]{64}", file.source)
+            or not isinstance(file.digest, str) or not re.fullmatch(r"[a-f0-9]{64}", file.digest)
+            or not isinstance(file.mime,str) or type(file.content) is not bytes or not 0 < len(file.content) <= model.MAX_REQUEST_BYTES
+            or sha256(file.content).hexdigest() != file.digest
+            or key and key.encode() in file.content):
+        raise model.StepError("Use one exact permitted text file revision.", unspent=True)
+    suffix = {"text/plain":".txt","application/pdf":".pdf"}.get(file.mime)
+    if suffix is None:
+        raise model.StepError("Use a supported exact file revision.", unspent=True)
+    if file.mime == "text/plain":
+        try:
+            file.content.decode("utf-8")
+        except UnicodeError:
+            raise model.StepError("Use one exact permitted text file revision.", unspent=True) from None
+    return dict(type="input_file", filename="source-"+file.source[5:]+suffix,
+                file_data="data:"+file.mime+";base64,"+b64encode(file.content).decode("ascii"))
+
+
+def _openai_payload(name, prompt, *, effort, key, limit, instructions, schema,
+                    functions, previews=(), public_visuals=(), file_input=None):
+    payload = dict(model=name, store=False, input=prompt, max_output_tokens=limit,
+                   reasoning=dict(effort=effort))
+    if file_input is not None:
+        payload["input"] = [dict(role="user", content=[
+            dict(type="input_text", text=prompt), _file_part(file_input, key)])]
+    if previews or public_visuals:
+        parts = [dict(type="input_text",text=prompt)]
+        for p in previews or public_visuals:
+            caption, image = p.content()
+            parts.extend((caption,dict(image,detail="low")))
+        payload["input"] = [dict(role="user",content=parts)]
+    if instructions:
+        payload["instructions"] = instructions
+    if schema:
+        payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
+    if functions:
+        payload.update(tools=strict_functions(functions),tool_choice="auto",parallel_tool_calls=_parallel_functions(functions))
+    raw = _json(payload).encode()
+    if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
+        raise model.StepError("Check the approved model settings.", unspent=True)
+    return payload,raw
+
+
+class _FileCount(NamedTuple):
+    digest: str
+    tokens: int
+
+
+def _count_digest(payload):
+    return sha256(_json({k:v for k,v in payload.items()
+                        if k not in ("store","max_output_tokens")}).encode()).hexdigest()
+
+
+def _count_file(route, prompt, *, effort, key, limit, instructions="", schema=None,
+                functions=(), file_input, before_post):
+    """Free exact input forecast for an explicitly selected, current file."""
+    if (not route.startswith("openai:") or not callable(before_post)
+            or type(file_input) is not _FileInput or functions and schema is not None):
+        raise model.StepError("Use a currently authorized OpenAI file request.",unspent=True)
+    from .client_provider import Provider
+    payload,_=_openai_payload(route.partition(":")[2],prompt,effort=effort,key=key,limit=limit,
+        instructions=instructions,schema=schema,functions=functions,file_input=file_input)
+    return _FileCount(_count_digest(payload),
+                      Provider(lambda:key)._count_input(payload,before_post=before_post))
+
+
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False, before_post=None, functions=()):
+             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False, before_post=None,
+             functions=(), _file_input=None, _file_count=None):
+    if _file_input is not None and (not route.startswith("openai:") or previews or public_visuals
+                                    or not callable(before_post) or type(_file_count) is not _FileCount):
+        raise model.StepError("Use a currently admitted OpenAI file request.", unspent=True)
+    from . import agent_semantic
+    if route in agent_semantic.ROUTES:
+        if (functions or schema or previews or public_visuals or instructions or effort!="low" or _file_input is not None):
+            raise model.StepError("Choose the explicit embedding helper.",unspent=True)
+        return agent_semantic.openai(route,prompt,key,accounts=accounts,on_throttle=on_throttle,
+                                     before_post=before_post)
     if functions and (schema is not None or route in LOCAL):
         raise model.StepError("Choose an approved native-tool model.",unspent=True)
     if previews:
@@ -461,23 +555,11 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
     if provider == "openai":
         # Same stateless Responses implementation and usage/error validation as Studio.
         from .client_provider import Provider
-        payload = dict(model=name, store=False, input=prompt, max_output_tokens=limit,
-                       reasoning=dict(effort=effort))
-        if previews or public_visuals:
-            parts = [dict(type="input_text",text=prompt)]
-            for p in previews or public_visuals:
-                caption, image = p.content()
-                parts.extend((caption,dict(image,detail="low")))
-            payload["input"] = [dict(role="user",content=parts)]
-        if instructions:
-            payload["instructions"] = instructions
-        if schema:
-            payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
-        if functions:
-            payload.update(tools=strict_functions(functions),tool_choice="auto",parallel_tool_calls=_parallel_functions(functions))
-        raw = _json(payload).encode()
-        if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
-            raise model.StepError("Check the approved model settings.", unspent=True)
+        payload,raw=_openai_payload(name,prompt,effort=effort,key=key,limit=limit,instructions=instructions,
+            schema=schema,functions=functions,previews=previews,public_visuals=public_visuals,file_input=_file_input)
+        if _file_input is not None and (_file_count.digest!=_count_digest(payload)
+                or type(_file_count.tokens) is not int or not 0<_file_count.tokens<2**63):
+            raise model.StepError("The selected file input changed after its count.",unspent=True)
         validation = schema
         if schema and (defer_next or "reflection" in schema.get("properties", {})):
             # The caller handles optional personal annotations then validates
@@ -489,7 +571,7 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
             def decode(status,headers,body):
                 return _reply(status,headers,body,None,limit,accounts=accounts,plain=True,
                     parse=lambda output,usage:(None,_openai_native(output,functions)))
-        result, counts = Provider(lambda: key)._send(payload, raw, validation, limit, 90, lambda: True,
+        result, counts = Provider(lambda:key)._send(payload, raw, validation, limit, 90, lambda: True,
                                                     plain=schema is None, accounts=accounts,
                                                     on_throttle=on_throttle, before_post=before_post,
                                                     **({"decode":decode} if decode else {}))

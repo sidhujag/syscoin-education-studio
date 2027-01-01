@@ -96,13 +96,17 @@ def _remember(db, reference, messages):
         revised INTEGER NOT NULL DEFAULT 1, reply_style TEXT,
         PRIMARY KEY(reference,event))""")
     # A changed source permanently requires an explicitly reviewed reply.
+    from . import client_files
+    for item in messages:
+        if "files" in item:
+            client_files.descriptors(item["files"])
     db.executemany("""INSERT INTO arrival_incoming(reference,event,source,revised) VALUES(?,?,?,0)
         ON CONFLICT(reference,event) DO UPDATE SET source=excluded.source,revised=1
         WHERE source!=excluded.source""",
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None, attachment=None, reply_card=None):
+def deliver(agent, event, body, transport, *, source=None, supersedes=None, delivery=None, attachment=None, reply_card=None,files=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
@@ -124,6 +128,11 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
         data["supersedes"]=supersedes
     if delivery is not None:
         data["delivery"]=delivery
+    if files is not None:
+        from . import client_files
+        if attachment is not None or reply_card is not None or supersedes is not None or delivery is not None:
+            raise ValueError("Choose an ordinary shared message for the files.")
+        data["files"]=client_files.ids(files)
     if attachment is not None or reply_card is not None:
         from . import client_cards
         if (attachment is None or not agent_arrival._hex(reply_card,64) or body!=client_cards.BODY
@@ -134,9 +143,14 @@ def deliver(agent, event, body, transport, *, source=None, supersedes=None, deli
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 
-def post(agent, to, body, transport, *, operation, subject="", needs_reply=False, supersedes=None):
+def post(agent, to, body, transport, *, operation, subject="", needs_reply=False, supersedes=None,files=None):
     """Start a private contact. Reuse operation on every retry of that message."""
     data = dict(to=to, body=body, operation=operation, subject=subject, needs_reply=needs_reply)
+    if files is not None:
+        from . import client_files
+        if supersedes is not None:
+            raise ValueError("Choose an ordinary shared message for the files.")
+        data["files"]=client_files.ids(files)
     if supersedes is not None:
         data["supersedes"]=supersedes
     reply=agent_arrival.call(agent, "post", data, transport)
@@ -283,6 +297,9 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
     for item in items:
         coordination(item)
         corrected_sources(item)
+        if "files" in item:
+            from . import client_files
+            client_files.descriptors(item["files"])
         if "quiet" in item and (item["quiet"] is not True or item.get("kind")!="handoff"
                 or not isinstance(item.get("sender"),str) or item["sender"] in ("owner",scope[2])
                 or not isinstance(item.get("thread"),str) or not item["thread"].startswith("pair:")):
@@ -553,7 +570,7 @@ def _own_authored_replay(scope,item):
 # Corrections and authored attachments remain part of the actual experience.
 _OBSERVED_CHAT_REQUIRED=("id","at","kind","thread","sender","name","title","text")
 _OBSERVED_CHAT_OPTIONAL=("event_subject","reply_to","supersedes","superseded_by",
-                         "superseded","superseded_sources","attachment","card_content","media_check","media_revision")
+                         "superseded","superseded_sources","attachment","card_content","media_check","media_revision","files")
 
 
 def observed_chat(item):
@@ -564,6 +581,9 @@ def observed_chat(item):
             or any(type(item[k]) is not str for k in _OBSERVED_CHAT_REQUIRED[2:])
             or item["kind"]=="coordination"):
         raise ValueError("Check the signed conversation source.")
+    if "files" in item:
+        from . import client_files
+        client_files.descriptors(item["files"])
     # An unthreaded inbox row carries SQL NULL where signed history omits
     # the optional reference. Neither form names a parent.
     return {k:item[k] for k in (*_OBSERVED_CHAT_REQUIRED,*_OBSERVED_CHAT_OPTIONAL) if item.get(k) is not None}
@@ -677,6 +697,10 @@ def _store_observations(db,scope,items,*,replay=False):
             # visible. Never let an older cached page disclose its identifier.
             if merged.get("superseded"):
                 merged.pop("superseded_by",None)
+                merged.pop("files",None)
+            elif "files" in item:
+                # A fresh exact source may explicitly report removed files.
+                merged["files"]=item["files"]
             if old.get("superseded_sources") and item.get("superseded_sources") is not None:
                 merged["superseded_sources"]=sorted(set(old["superseded_sources"])|set(item["superseded_sources"]))
             if merged!=old or own and prior["pending"]:
@@ -816,7 +840,7 @@ def observe_inbox(agent,db,link,inbox):
             observed_chat(item)
         # These are actor-scoped reply hints, not a copy of images or previews.
         item.update({k:msg[k] for k in ("source","can_reply","role_brief","reply_to",
-                                       "manual_only","quiet","can_acknowledge","revision","supersedes","superseded_by","superseded","superseded_sources") if k in msg})
+                                       "manual_only","quiet","can_acknowledge","revision","supersedes","superseded_by","superseded","superseded_sources","files") if k in msg})
         items.append(item)
     _store_observations(db,scope,items)
 
@@ -867,7 +891,7 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
     """The signed current receipt itself supplies the author's exact local event."""
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
-    optional={"subject","event_subject","supersedes","superseded_by","superseded","superseded_sources"}
+    optional={"subject","event_subject","supersedes","superseded_by","superseded","superseded_sources","files"}
     is_group=isinstance(item,dict) and item.get("kind")=="group"
     is_pair=isinstance(item,dict) and item.get("kind")=="handoff"
     is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item)
@@ -910,6 +934,9 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
     if (mail_text(item["text"],1200)!=item["text"]
             or body is not None and mail_text(body,1200)!=item["text"]):
         raise ValueError("Check the original authored reply text.")
+    if "files" in item:
+        from . import client_files
+        client_files.descriptors(item["files"])
     _reply_receipt(db,scope,reply,parent=event,checksum=checksum)
     _store_observations(db,scope,[dict(item,reply_checksum=checksum)])
 
@@ -931,7 +958,7 @@ def observe_post(db,reference,data,result,*,channel):
         kind="handoff"
         thread="pair:"+":".join(sorted((scope[2],data["to"]))) if scope else None
     required={"id","at","kind","thread","sender","name","title","text"}
-    optional={"subject","event_subject","reply_to","supersedes","superseded_by","superseded","superseded_sources","attachment","card_content"}
+    optional={"subject","event_subject","reply_to","supersedes","superseded_by","superseded","superseded_sources","attachment","card_content","files"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict) or not required<=item.keys()
             or item.keys()-required-optional or type(key) is not int or not 0<key<2**63 or item["id"]!=key
             or item["kind"]!=kind or item["sender"]!=scope[2] or type(item["at"]) is not int or item["at"]<=0
@@ -951,6 +978,9 @@ def observe_post(db,reference,data,result,*,channel):
                 or not recovering and client_cards.display(data["attachment"])!=card):
             raise ValueError("Check the original authored card receipt.")
         client_cards.reply_attachment(card,scope[2],0)
+    if "files" in item:
+        from . import client_files
+        client_files.descriptors(item["files"])
     _reply_receipt(db,scope,key,operation=data["operation"] if channel else None)
     _store_observations(db,scope,[item])
 

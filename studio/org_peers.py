@@ -275,6 +275,8 @@ class Board:
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if kind=="record" and "reply_to_help" in d:
+                self.records[item]["reply_to_help"]=d["reply_to_help"]
             if scope.owner:
                 # The owner may read a retained record from a former seat.
                 # This boolean is not a grant or a reusable seat identifier.
@@ -578,7 +580,15 @@ class Board:
         elif kind=="evidence" and parent:
             self._evidence(data,parent,item)
         elif kind=="record":
-            _only(item, ("kind","title","body"), ("target",) if parent else ("audience",))
+            _only(item, ("kind","title","body"), ("target","reply_to_help") if parent else ("audience",))
+            if "reply_to_help" in item:
+                event=_id(item["reply_to_help"])
+                # Only link to an outstanding request in the current manager's
+                # view of this task. The ordinary record keeps its audience.
+                if (parent["state"] not in ("open","claimed") or not any(
+                        c.get("help_id")==event for c in parent.get("task",{}).get("commitments",()))):
+                    raise store.Conflict("Refresh this task's current help requests.")
+                data["reply_to_help"]=event
         else:
             raise ValueError("Check the kind and referenced work.")
         db, seat = self.scope.db, self.scope.seat(actor)

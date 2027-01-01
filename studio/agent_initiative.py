@@ -683,7 +683,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 # Preserve only direct discussion of the selected task.
                 key = (r["target"],r["audience"])
                 if pinned_discussion is None:
-                    recent_replies = replies.setdefault(key,[])
+                    recent_replies = replies.setdefault((*key,r.get("reply_to_help")),[])
                     if len(recent_replies)<2:
                         recent_replies.append(r)
                 elif any(r["id"]==item["id"] for item in pinned_discussion):
@@ -710,7 +710,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
 
     def public(r):
         return {k:r[k] for k in ("id","actor","name","kind","title","body","target","state",
-                "exclusive","expected","source","format","result","checks","uses","reason") if r[k]}
+                "exclusive","expected","source","format","result","checks","uses","reason","reply_to_help") if r.get(k)}
 
     other = [r for r in rows if r["actor"]!=actor]
     # Direct replies can fill the entire cursor. Also notice the latest peer
@@ -802,8 +802,16 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         payload = encode(prompt)
         if addressed and visible and visible[0]["task"]["state"]!="offered":
             card = visible[0]
-            linked = replies.get((row["id"],row["audience"]),())
-            if pinned_discussion is not None:
+            key = (row["id"],row["audience"])
+            if pinned_discussion is None:
+                # Prioritize this assignee's current request, then fill spare
+                # slots with general discussion. Keep the original time order.
+                event=next((i.get("own_help_id") for i in row["task"]["commitments"]
+                            if i["member"]==actor),None)
+                own=replies.get((*key,event),[]) if event else []
+                linked=sorted((own+replies.get((*key,None),[]))[:2],key=lambda r:-r["id"])
+            else:
+                linked = replies.get(key,())
                 # Revalidate the original visible sources. New replies are
                 # context for a later choice, not a change to a reserved one.
                 order = {item["id"]:i for i,item in enumerate(pinned_discussion)}
@@ -959,11 +967,23 @@ def _item(proposal, prompt, stamps, *, reminder=None):
             out.update(kind="contribution",format=mode,target=target,source="Contributor's proposal")
         else:
             out.update(kind="record",target=target)
+    if action.startswith("reply_"):
+        card=next(r for r in page["records"] if r["id"]==target)
+        team=bool(page.get("team_only"))
+        offered=stamps.get("reviews",())
+        ids=[i["help_id"] for i in card.get("task",{}).get("commitments",()) if i.get("help_id")]
+        # A plain reply settles the sole outstanding request. With multiple
+        # requests only the explicit per-request action is directed.
+        if len(ids)==1 and _activity(ids[0],team) in offered:
+            out["reply_to_help"]=ids[0]
+        elif event:=_help_replies(card,team,offered).get(action):
+            out["reply_to_help"]=event
     # Preserve a literal repeat of our own same typed public choice. A
     # different actor, target or wording is not an idempotency key.
     if page.get("member") and any(record.get("actor")==page["member"]
             and record.get("target",0)==out.get("target",0)
             and not record.get("exclusive")
+            and record.get("reply_to_help")==out.get("reply_to_help")
             and all(record.get(k)==v for k,v in out.items()) for record in page["records"]):
         return None
     return out

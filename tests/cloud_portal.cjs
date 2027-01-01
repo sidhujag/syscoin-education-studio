@@ -22679,6 +22679,56 @@ for(const live of [false,true])test("Channel threads · tagged agent refusal kee
 });
 
 for(const width of [320,1180]){
+  for(const [focus,paging] of [["message"],["linked task"],["withdrawn link"],["draft"],["linked task",true]])
+  test("Owner task return · passive message edit respects "+focus+(paging?" as history controls appear":"")+" at "+width,async t=>{
+    const {p,start,handlers,posts}=await chatDesk(t,width);
+    const task={key:"peer:31",title:"Check the wallet upgrade"},read=handlers.worklog;
+    const message={id:44,member_id:"owner",created_at:now-60,body:"North Star"};
+    const source={...message,kind:"message",tasks:[task]};
+    const other={...source,id:45,created_at:now-59,tasks:[{...task,key:"peer:32"}]};
+    const edit={original:44,previous:44,current:77,body:"North Star update. ".repeat(6).trim(),created_at:now-10};
+    const context=Array.from({length:paging?26:12},(_,i)=>({id:i+1,member_id:"eng",created_at:now-90+i,body:"Earlier update "+i}));
+    const tail=context.slice(0,12).map((m,i)=>({...m,id:60+i,created_at:now-50+i,body:"Later update "+i}));
+    let updated=false;
+    handlers.messages=member=>{
+      const first=updated?{...source,superseded_by:77,edit,tasks:focus==="withdrawn link"?[]:[task]}:source;
+      const items=[...context,first,other,...tail];
+      if(updated)items.push({id:77,kind:"message",member_id:"owner",body:edit.body,created_at:edit.created_at,
+        supersedes:44,edit,reply:{id:44,member_id:"owner",body:message.body}});
+      const page=items.slice(-40);
+      return {member,items:page,before:items.length>page.length?page[0].id:null};
+    };
+    handlers.worklog=(...args)=>({...read(...args),links:{items:[{...message,thread:"dm:eng",title:"Sam",explicit:true}],before:0}});
+    handlers.conversation=thread=>({thread,items:[message],before:null});
+    await pauseBeforeOpen(p,1);await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");
+    const row=p.locator('#messages article[data-message="44"]'),link=row.locator(".linked-task");
+    await link.press("Enter");await p.locator("#side-work .task-conversation").press("Enter");
+    await p.locator("#side-work .task-open").press("Enter");
+    await p.waitForSelector('#messages article[data-message="44"]:focus');
+    const draft=p.locator("#draft"),log=p.locator("#messages");
+    const offset=el=>el.getBoundingClientRect().top-el.closest("#messages").getBoundingClientRect().top;
+    let before;
+    if(focus==="draft"){await draft.fill("Keep this reply");await draft.press("Shift+ArrowLeft");}
+    else{
+      if(focus!=="message"){
+        await link.press("Enter");await p.waitForSelector("#side-work .task-title:focus");
+        await p.keyboard.press("Escape");await p.waitForSelector('#messages article[data-message="44"] .linked-task:focus');
+      }
+      const active=focus==="message"?row:link;
+      await active.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+      before=await active.evaluate(offset);
+    }
+    if(paging)assert.ok(await p.locator("#pages").isHidden());
+    updated=true;await p.clock.fastForward(8000);
+    await p.waitForSelector('#messages article[data-current="77"]');
+    if(paging)assert.ok(await p.locator("#older").isVisible());
+    const expected=focus==="draft"?draft:focus==="message"?row:focus==="withdrawn link"?log:link;
+    assert.ok(await expected.evaluate(e=>e===document.activeElement));
+    if(focus==="message"||focus==="linked task")assert.ok(Math.abs(await expected.evaluate(offset)-before)<=1);
+    if(focus==="draft")assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd]),["Keep this reply",14,15]);
+    assert.equal(await p.locator('#messages article[data-message="45"] .linked-task').count(),1);
+    assert.deepEqual(posts,[]);
+  });
   test("Owner task return · restore the authorized task and source by identity at "+width,async t=>{
     const {p,start,handlers,posts}=await chatDesk(t,width);
     const base=handlers.worklog(null,null,null,new URLSearchParams("item=peer:31"));
@@ -22707,6 +22757,68 @@ for(const width of [320,1180]){
     tasks.splice(tasks.findIndex(c=>c.key==="peer:11"),1);
     await p.click(back);await p.waitForSelector("#rail-board .task-refresh:focus");
     assert.equal(await p.locator(key).count(),0);
+    assert.deepEqual(posts,[]);
+  });
+  for(const at of [44,45,46])test("Owner task return · retain a mounted edited DM version "+at+" at "+width,async t=>{
+    const {p,start,handlers,posts}=await chatDesk(t,width);
+    const edit={original:44,previous:45,current:46,body:"Third proposal",created_at:now-65};
+    const versions=["First proposal","Second proposal",edit.body].map((body,index)=>({
+      id:44+index,member_id:"owner",kind:"message",body,edit,created_at:now-67+index,
+      ...(index>0?{supersedes:43+index}:{}),...(index<2?{superseded_by:45+index}:{}),
+      ...(44+index===at?{tasks:[{key:"peer:31",title:"Check the wallet upgrade"}]}:{})
+    }));
+    const tail={id:47,member_id:"eng",body:"Later reply",created_at:now-40};
+    const history=[],read=handlers.worklog;
+    handlers.messages=(member,before)=>{
+      if(before)history.push(before);
+      return {member,items:[...versions,tail].filter(row=>!before||row.id<Number(before))};
+    };
+    handlers.worklog=(...args)=>({...read(...args),links:{items:[{...versions[at-44],thread:"dm:eng",title:"Sam",explicit:true}]}});
+    handlers.conversation=(thread,before)=>({thread,items:versions.filter(row=>row.id<Number(before))});
+    await pauseBeforeOpen(p,1);await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");
+    const row=p.locator('#messages article[data-versions="44 45 46"]');
+    await p.fill("#draft","Keep this reply");
+    await row.locator(".linked-task").press("Enter");
+    await p.locator("#side-work .task-conversation").press("Enter");
+    const source=p.locator("#side-work .task-target");
+    await source.waitFor();assert.equal(await source.locator(".task-copy").textContent(),versions[at-44].body);
+    await p.locator("#side-work .task-open").press("Enter");
+    await p.waitForSelector('#messages article[data-versions="44 45 46"]:focus');
+    assert.equal(await p.locator('#messages article[data-message="47"]').count(),1);
+    assert.equal(await p.inputValue("#draft"),"Keep this reply");
+    assert.deepEqual(history,[]);assert.deepEqual(posts,[]);
+  });
+  for(const link of ["retained","open","withdrawn","relinked"])
+  test("Owner task return · "+link+" task across an edited DM page boundary at "+width,async t=>{
+    const {p,start,handlers,posts}=await chatDesk(t,width);
+    const task={key:"peer:31",title:"Check the wallet upgrade"};
+    const initial={original:6,previous:6,current:7,body:"Second proposal",created_at:now-53};
+    const changed={original:6,previous:7,current:46,body:"Third proposal",created_at:now-14};
+    const message=(id,body)=>({id,body,member_id:"owner",kind:"message",created_at:now-60+id});
+    const later=Array.from({length:38},(_,i)=>message(i+8,"Later note "+(i+8)));
+    later[0].tasks=[task]; // Another message links to the very same task.
+    let updated=false;
+    handlers.messages=member=>{
+      const second={...message(7,initial.body),supersedes:6,edit:updated?changed:initial};
+      if(!updated)return {member,before:null,items:[
+        {...message(6,"First proposal"),superseded_by:7,edit:initial},{...second,tasks:[task]},...later]};
+      return {member,before:7,items:[
+        {...second,superseded_by:46,tasks:link==="withdrawn"||link==="relinked"?[]:[task]},...later,
+        {...message(46,changed.body),supersedes:7,edit:changed,tasks:link==="relinked"?[task]:[]}]};
+    };
+    await pauseBeforeOpen(p,1);await start();await p.locator("#rail-dms [data-thread='dm:eng']").press("Enter");
+    const chip=p.locator('#messages article[data-original="6"] .linked-task');
+    await chip.press("Enter");await p.waitForSelector("#side-work .task-title:focus");
+    if(link!=="open"){
+      await p.keyboard.press("Escape");await p.waitForSelector('#messages [data-work-trigger="6:peer:31"]:focus');
+    }
+    updated=true;await p.clock.fastForward(8000);
+    await p.waitForSelector('#messages article[data-current="46"][data-message="7"]',{state:"attached"});
+    if(link==="open")await p.keyboard.press("Escape");
+    assert.equal(await p.locator('#messages [data-work-trigger="8:peer:31"]').count(),1);
+    assert.equal(await chip.count(),link==="withdrawn"?0:1);
+    const expected=link==="withdrawn"||link==="relinked"?p.locator("#messages"):chip;
+    assert.ok(await expected.evaluate(el=>document.activeElement===el));
     assert.deepEqual(posts,[]);
   });
   test("Owner task return · open an old DM in one fresh authorized read at "+width,async t=>{

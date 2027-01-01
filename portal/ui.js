@@ -253,9 +253,11 @@ export function rememberPosition(box,{requireAnchor=false}={}){
     // incremental scroll instead can move the reader on every round trip.
     anchors.set(id,Math.round(rect.top-bounds.top));
   }
-  return ()=>{
-    if(focus?.full&&focusedPostControl(box)===active){
-      const next=elementPlacement(active);
+  // During a synchronous redraw the caller can identify the same control
+  // in the new row before handing keyboard focus back to it.
+  return replacement=>{
+    if(focus?.full&&(replacement||focusedPostControl(box)===active)){
+      const next=elementPlacement(replacement||active);
       if(next&&next.clip.bottom>next.clip.top){
         const y=focus.rect.top-bounds.top+box.getBoundingClientRect().top;
         const top=Math.max(next.clip.top,Math.min(y,next.clip.bottom-next.rect.height));

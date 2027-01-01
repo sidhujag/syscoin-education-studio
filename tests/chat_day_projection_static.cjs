@@ -1,7 +1,7 @@
 // Actual passive Chat day insertion loop, fictional timestamps only.
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),{test}=require("node:test");
 const source=fs.readFileSync(path.join(__dirname,"../portal",process.env.STUDIO_CHAT_SOURCE||"chat.js"),"utf8");
-const start=source.indexOf("    const entries=[];\n    ",source.indexOf("function draw(list,decorate,visible){"));
+const start=source.indexOf("    const entries=[];\n    ",source.indexOf("function draw(list,decorate,"));
 const end=source.indexOf("    entries.push(...unsent.keys());",start);
 assert.ok(start>=0&&end>start);
 const draw=Function("rows","lines","passiveMarker","unsent","Date","Intl",source.slice(start,end)+"\nreturn entries;");

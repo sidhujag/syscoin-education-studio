@@ -128,11 +128,13 @@ def attempt(receipt,index):
                 elapsed_ns=(receipt["elapsed_ms"] or 0)*1_000_000)
 
 
-def _hold(study, run, reason):
+def _hold(study, run, reason, retry_at=0):
     # A second worker may have reserved this exact call during the board
     # read. Check under the same write lock that retires the decision.
     agent = study.agent
     with agent.store(write=True) as db:
+        if retry_at>study.now:
+            return study.defer(db,run["key"],retry_at,reason)
         study.current(db)
         receipt = ai.receipt(db,agent.actor,run["key"])
         if receipt:
@@ -141,6 +143,10 @@ def _hold(study, run, reason):
             study.progress["attempts"].append(attempt(receipt,run["case"]))
         study.progress.pop("choosing")
         return study.save(db,"held",reason)
+
+
+def _waiting(study):
+    return "Watching for new methods." if study.client else "Waiting for new evidence."
 
 
 def step(study):
@@ -164,24 +170,43 @@ def step(study):
     remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
     index=remaining[0] if remaining else None
     menu=_menu(study,remaining,budget)
-    if not menu or run and (menu[2]!=run["stamp"] or run["epoch"]!=study.epoch):
+    if not menu or run and run["epoch"]!=study.epoch:
         return _hold(study,run,"Review the changed decision.") if run else study.exhausted()
     actions,prompt,stamp,changes=menu
     if len(prompt.encode())>ai.PROMPT_BYTES:
         reason="Use a smaller case for this decision."
         return _hold(study,run,reason) if run else study.finish("held",reason)
-    if not run and p.get("waiting_for")==changes:
+    # New evidence may arrive or disappear while waiting for capacity.
+    # Rebind only an unreserved choice, keeping its original authority.
+    changed=run and stamp!=run["stamp"]
+    waiting=p.get("waiting_for")==changes
+    if not receipt and (changed or waiting):
         with agent.store(write=True) as db:
             study.current(db)
-            if db.execute("""SELECT 1 FROM peer_studies WHERE operation<>?
+            if not run or not ai.receipt(db,agent.actor,run["key"]):
+                if changed:
+                    run.update(case=index,stamp=stamp,key=study._id("choice",calls,stamp))
+                if waiting:
+                    if changed or db.execute("""SELECT 1 FROM peer_studies WHERE operation<>?
                              AND state IN ('ready','waiting')""",(study.operation,)).fetchone():
-                return study.save(db,"waiting",p["waiting"])
-        return "waiting"
+                        return study.save(db,"waiting",_waiting(study))
+                    return "waiting"
+                study.save(db)
+                study.version+=1
+    if run and stamp!=run["stamp"]:
+        return _hold(study,run,"Review the changed decision.")
     if not run:
         with agent.store(write=True) as db:
             study.current(db)
             route=ai.choose(db,agent.actor,objective=study.goal,context="private",now=study.now,
                             for_decision=True,input_bound=len(prompt.encode())+2048)
+            # A deferred quote contains only its route. Check that exact
+            # route without pricing it again so we can pin the original grant.
+            delay=route if route.get("retry_at",0)>study.now else None
+            if delay:
+                pref=ai.preference(db,agent.actor,study.goal)
+                route=ai.choose(db,agent.actor,objective=study.goal,context="private",now=study.now,
+                                route=delay["route"],effort=pref["effort"] if pref else "",for_decision=True)
             if (not route["available"] or not route["structured"]
                     or not spec["allow_paid"] and not route["route"].startswith("llama:")):
                 return study.save(db,"held","Choose a compatible, approved personal model.")
@@ -189,6 +214,8 @@ def step(study):
                                   (route["route"],agent.actor)).fetchone()[0]
             p["choosing"]=run=dict(case=index,stamp=stamp,key=study._id("choice",calls,stamp),
                 route=route["route"],effort=route["effort"],generation=generation,epoch=study.epoch)
+            if delay:
+                return study.defer(db,run["key"],delay["retry_at"],delay["reason"])
             study.save(db)
         study.version+=1
 
@@ -205,7 +232,7 @@ def step(study):
     if receipt["state"]=="unknown":
         return "unknown"
     if receipt["state"]=="held":
-        return _hold(study,run,receipt["reason"])
+        return _hold(study,run,receipt["reason"],receipt.get("retry_at",0) if not receipt.get("usage_ref") else 0)
     p.pop("choosing")
     a=attempt(receipt,index)
     with agent.store() as db:
@@ -236,7 +263,7 @@ def step(study):
         return study.finish()
     if action=="wait":
         p["waiting_for"]=changes
-        study.finish("waiting","Watching for new methods." if study.client else "Waiting for new evidence.")
+        study.finish("waiting",_waiting(study))
         return "waited"
     if action=="finish":
         return study.finish("completed")

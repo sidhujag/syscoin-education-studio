@@ -193,7 +193,7 @@ def report(agent, operation):
                 from . import agent_peer_choice
                 entry = agent_peer_choice.attempt(receipt,run["case"])
                 entry["state"] = receipt["state"]
-                if row["state"]=="ready" and receipt["state"]=="completed":
+                if row["state"] in ("ready","waiting") and receipt["state"]=="completed":
                     # Still recoverable. Count the call without prematurely
                     # treating the answer as an evaluated attempt.
                     applying.append(entry)
@@ -282,6 +282,15 @@ class Study:
         db.execute("""UPDATE peer_studies SET progress=?,state=?,updated=?,version=version+1
                       WHERE operation=?""",(encode(self.progress),state,turn,self.operation))
         return state
+
+    def defer(self, db, request, retry_at, reason):
+        # A sibling may already have reserved this exact request after our
+        # quote. Leave its receipt and checkpoint to the normal recovery path.
+        self.current(db)
+        if receipt:=agent_inference.receipt(db,self.agent.actor,request):
+            return "unknown" if receipt["state"]=="unknown" else "busy"
+        self.progress["retry_at"]=retry_at
+        return self.save(db,"waiting",reason)
 
     def finish(self, state="ready", reason=""):
         with self.agent.store(write=True) as db:
@@ -465,6 +474,9 @@ class Study:
         if receipt["state"]=="unknown":
             return "unknown"
         if receipt["state"]!="completed":
+            if not receipt.get("usage_ref") and receipt.get("retry_at",0)>self.now:
+                with self.agent.store(write=True) as db:
+                    return self.defer(db,request,receipt["retry_at"],receipt["reason"])
             return self.finish("held","Check the local inference receipt and grants.")
         correct = receipt["text"]==self.spec["cases"][index]["output"]
         self.progress["attempts"].append(dict(kind="model",case=index,ok=correct,calls=1,
@@ -640,6 +652,10 @@ class Study:
 
     def step(self):
         p = self.progress
+        # Yield until the known expiry, without another board read or quote.
+        if p.pop("retry_at",0)>self.now:
+            _rotate(self.agent,self.operation,self.version)
+            return "waiting"
         if p["pending"]:
             return self.send()
         if self.spec.get("choose"):

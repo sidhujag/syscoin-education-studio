@@ -1,0 +1,109 @@
+"""Signed board changes on either side of an actual local inference reservation."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival as wire, agent_inference as ai, agent_local, agent_models
+from studio import agent_peer_work as work, agent_store, client_expenses, cloud_usage
+from studio.agent import Agent
+from tests import test_agent_mail_memory_accounting as fixtures
+from tests.borrowed_fixture import setup_fixture
+
+
+class Renewal(TestCase):
+    def setUp(self):
+        f = self.f = setup_fixture(self, fixtures.LocalHistoryAccounting())
+        self.clock = self.enterContext(patch.object(agent_local, "now", return_value=1800000000))
+        with f.a.store(write=True) as db:
+            ai.grant(db, f.a.actor, route=fixtures.ROUTES[0], key_env="FIXTURE_MODEL_KEY", private=True,
+                     calls=1, input_rate=100, output_rate=1, budget_micros=90000)
+        self.records = []
+        self.need = dict(id=3, kind="opportunity", state="open", actor="helper", exclusive=False,
+                         title="Trees", body="Help with tree names.", target=0)
+
+        def send(packet):
+            request = wire._verify(f.device, b"request", packet)
+            self.assertEqual((request["action"], request["data"]["action"]), ("board", "sync"))
+            result = dict(goal=client_expenses.objective_id("Identify a tree."), actor=f.member,
+                          records=self.records, before=0, enabled=True, grant="b"*64, counts={},
+                          now=self.clock.return_value)
+            return wire._signed(f.signer, b"reply", dict(request=agent_store.digest(packet), id=1,
+                                state="placed", member=f.member, result=result))
+
+        self.send = send
+        send.studio_origin = f.origin
+        work.approve(f.a, operation="study", objective="Identify a tree.", topic="Trees",
+                     cases=[dict(input="ash", output="ash")], calls=2, batches=0, choose=True,
+                     allow_paid=True, share=True, transport=send)
+
+    def step(self):
+        return work.advance(Agent(self.f.a.path), transport=self.send)
+
+    def test_before_and_after_reservation(self):
+        f = self.f
+        f.ask(steps=1)
+        self.assertEqual(f.wake(), "delivered")
+        answer = (agent_models.NativeTurn("ash"), cloud_usage.Usage((15, 5), {}, cost_micros=23))
+        with patch.object(agent_models, "complete", return_value=answer) as model:
+            self.assertEqual(self.step(), "waiting")
+            self.records.append(self.need)
+            self.clock.return_value += 86399
+            self.assertEqual(self.step(), "waiting")
+            model.assert_not_called()
+            self.clock.return_value += 1
+            with patch.object(work.Study, "finish", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                self.step()
+            self.assertEqual(json.loads(model.call_args.args[1])["open_need"], "Trees")
+            pending = work.report(f.a, "study")["applying"][0]
+            self.records.clear()
+            self.assertEqual([self.step(), self.step()], ["held", "idle"])
+            done = work.report(f.a, "study")
+            self.assertEqual(done["attempts"][0]["receipt"], pending["receipt"])
+            self.assertEqual((done["passed"], done["model_calls"], done["cost_micros"]), (0, 1, 23))
+            model.assert_called_once()
+
+    def test_late_allowance_check_does_not_retire_a_concurrent_answer(self):
+        f = self.f
+        f.ask(steps=1)
+        infer = ai.infer
+        answer = (agent_models.NativeTurn("ash"), cloud_usage.Usage((15, 5), {}, cost_micros=23))
+
+        def delayed(*args, **kwargs):
+            # A DM uses the last call after the study's quote. Another worker
+            # then runs the same decision as the allowance rolls over.
+            with patch.object(ai, "infer", infer):
+                self.clock.return_value -= 86399
+                self.assertEqual(f.wake(), "delivered")
+                self.clock.return_value += 86399
+                stale = infer(*args, **kwargs)
+                self.assertEqual(stale["retry_at"], self.clock.return_value + 1)
+                self.clock.return_value += 1
+                with patch.object(agent_models, "complete", return_value=answer) as model:
+                    with patch.object(work.Study, "finish", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+                        self.step()
+                    model.assert_called_once()
+                return stale
+
+        with patch.object(ai, "infer", side_effect=delayed):
+            self.assertEqual(self.step(), "busy")
+        with patch.object(agent_models, "complete") as model:
+            self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+            model.assert_not_called()
+        done = work.report(f.a, "study")
+        self.assertEqual((done["model_calls"], done["passed"], done["cost_micros"]), (1, 1, 23))
+
+    def test_expiry_does_not_cancel_a_voluntary_wait(self):
+        self.f.a.prefer(fixtures.ROUTES[0])
+        wait = agent_models.NativeTurn("", dict(id="w", name="study_operation", arguments=dict(choice="wait")))
+        usage = cloud_usage.Usage((15, 5), {}, cost_micros=23)
+        with patch.object(agent_models, "complete", side_effect=[(wait, usage), (agent_models.NativeTurn("ash"), usage)]) as model:
+            self.assertEqual(self.step(), "waiting")
+            self.records.append(self.need)
+            self.assertEqual(self.step(), "waiting")
+            self.records.clear()
+            self.clock.return_value += 86400
+            self.assertEqual([self.step(), self.step()], ["waiting", "waiting"])
+            model.assert_called_once()
+            self.records.append(self.need)
+            self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+            self.assertEqual(model.call_count, 2)

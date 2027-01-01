@@ -466,15 +466,19 @@ class Tasks(TestCase):
         self.assertRaises(ValueError,self.act,self.dan,"submit")
         self.assertEqual(self.aster.sync()["people"][self.cam.sync()["actor"]]["role"],"Tutorial lead")
 
-    def model_reviews(self, private, dismiss=False):
+    def model_reviews(self, private, dismiss=False, *, contributions=False):
         import json
         from studio import agent_initiative, agent_models
         if private:
             self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
             self.key=self.post(self.bob,need(audience="team"))
-        for peer in (self.ada,self.bob):
-            self.act(peer,"volunteer")
-            self.act(peer,"submit")
+        if contributions:
+            self.post(self.ada,recipe(self.key))
+            self.post(self.bob,dict(recipe(self.key),body="Verify the package checksum."))
+        else:
+            for peer in (self.ada,self.bob):
+                self.act(peer,"volunteer")
+                self.act(peer,"submit")
         agent_initiative.volunteer(self.p.agent,operation="reviews",objective=placement.GOAL,
                                    focus="Review submitted work",calls=None,transport=self.p.exchange,oversee=True)
         choices=[]
@@ -515,6 +519,15 @@ class Tasks(TestCase):
 
     def test_public_review_leaves_other_submission_available(self):
         self.model_reviews(False)
+
+    def test_public_review_leaves_other_contribution_available(self):
+        self.model_reviews(False,contributions=True)
+
+    def test_team_review_leaves_other_contribution_available(self):
+        self.model_reviews(True,contributions=True)
+
+    def test_explicit_skip_settles_remaining_visible_contribution(self):
+        self.model_reviews(False,dismiss=True,contributions=True)
 
     def test_explicit_skip_settles_remaining_visible_submission(self):
         self.model_reviews(True,dismiss=True)

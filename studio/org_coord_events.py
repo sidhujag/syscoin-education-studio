@@ -181,7 +181,6 @@ def _recipient_memos(db, now, scope, rows, payload):
 
 def recipients(db, now, event, placed):
     """Post-commit hint only: do not wake a former or newly eligible seat."""
-    scope = org_peer_access.Scope(db,now,None,owner=True)
     # Seek the existing (applicant,event) key from current placements, not
     # the unrelated recipient archive; keep the exact visibility checks below.
     rows = [row for row in db.execute("""SELECT a.*,c.payload,p.pin
@@ -195,6 +194,14 @@ def recipients(db, now, event, placed):
     if not rows:
         return
     payload = json.loads(rows[0]["payload"])
+    if payload["type"] in ("channel.membership","channel.agreement","channel.mention"):
+        # These current source checks need only the exact recipients' stays
+        # and reporting lineages. Other callback types retain full authority.
+        from . import org_roster
+        lineage = org_roster.active_lineages(db,{row["member"] for row in rows})
+        scope = org_peer_access.Scope(db,now,None,owner=True,_lineage=lineage.values())
+    else:
+        scope = org_peer_access.Scope(db,now,None,owner=True)
     if not (scope.enabled or payload["type"].startswith(("channel.","meet."))):
         return
     memos = _recipient_memos(db, now, scope, rows, payload)

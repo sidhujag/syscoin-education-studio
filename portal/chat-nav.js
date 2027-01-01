@@ -512,6 +512,9 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   for(const type of ["wheel","touchstart","pointerdown"])rail.addEventListener(type,e=>{
     if(e.isTrusted)resultFocus.cancel();
   },{capture:true,passive:true});
+  // Keep the focused Retry node; its visible caption distinguishes an owned retry
+  // from the last failed read while the existing request is pending.
+  const retryLabel=pending=>statusText(retry,pending?"Retrying channels…":"Retry channels");
   async function load(next=stack,retryCurrent=false){
     if(!visible()||composing)return;
     const term=searchText();
@@ -520,6 +523,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     request?.abort();
     const op=request=new AbortController(),moving=next!==stack;
     retryRequest=retryCurrent?op:null;
+    retryLabel(retryCurrent);
     if(retryCurrent)draw();
     // Keep an explicit failed destination through ordinary refreshes of
     // the last good page. A different paging action supersedes that intent.
@@ -547,14 +551,14 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       if(request===op){
         request=null;resultFocus.cancel();
         $("rail-channels").removeAttribute("aria-busy");
-        retry.removeAttribute("aria-disabled");
+        retry.removeAttribute("aria-disabled");retryLabel(false);
       }
     }
   }
   function cancelRead(){
     clearTimeout(timer);
     request?.abort();request=null;resultFocus.cancel();
-    $("rail-channels").removeAttribute("aria-busy");retry.removeAttribute("aria-disabled");
+    $("rail-channels").removeAttribute("aria-busy");retry.removeAttribute("aria-disabled");retryLabel(false);
   }
   function resetSearch(){
     cancelRead();

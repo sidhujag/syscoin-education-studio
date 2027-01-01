@@ -1,6 +1,8 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict"),{test}=require("node:test");
 const root=path.join(__dirname,"../portal"),source=fs.readFileSync(path.join(root,process.env.STUDIO_HISTORY_SOURCE||"app.js"),"utf8"),ui=fs.readFileSync(path.join(root,"ui.js"),"utf8");
 const start=source.indexOf("function drawBriefing(next){"),end=source.indexOf("\n}\nfor(const b of",start);assert.ok(start>=0&&end>start);
+const filterStart=source.indexOf("let historyFilterRead;"),filterEnd=source.indexOf("// Only this page's exact Work visit",filterStart);
+const filterSource=source.slice(start,end).includes("historyFilterRead")?(assert.ok(filterStart>=0&&filterEnd>filterStart),source.slice(filterStart,filterEnd)):"";
 const shared=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
 async function fixture(){
  const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line}=await shared;
@@ -42,6 +44,7 @@ async function fixture(){
    const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
    const conversation=()=>null,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){}},text=(id,v)=>$(id).textContent=v;
    const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
+   ${filterSource}
    ${source.slice(start,end+2)}
    return (threads,explicit=false)=>{if(explicit){briefing=null;revealChats=true;}drawBriefing({items:[],threads,more_threads:false});};`);
  const draw=build(document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,line,()=>ageRow(),row=>visits.push(row));

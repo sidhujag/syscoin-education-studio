@@ -13,7 +13,7 @@ function extract(src,name){
 const common=["node","showProgress","watchReaderScroll"].map(n=>extract(ui,n)).join("\n");
 const helpers=["visibleWorkRead","focusWorkRead"].map(n=>extract(work,n)).join("\n");
 const group=work.slice(work.indexOf("const initiativeActions=new WeakMap()"),work.indexOf("function initiative(item,")).replaceAll("export function","function");
-const begin=app.indexOf('$("project-back").onclick='),end=app.indexOf("function changePage(next){",begin);
+const begin=app.indexOf('$("project-back").onclick='),end=app.indexOf("function changePage(",begin);
 assert.ok(begin>=0&&end>begin,"actual project pager handlers");
 const handlers=app.slice(begin,end);
 const pagingState=app.match(/^const projectPagePending=.*;$/m)?.[0],retryState=app.match(/^let workRetryOwner=null;$/m)?.[0];

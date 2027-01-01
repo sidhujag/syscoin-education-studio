@@ -1070,7 +1070,7 @@ class Iterative(agent_local.Personal):
             raise _Wait("held", "The total step allowance is exhausted.")
         from . import agent_memory
         if agent_memory.iteration_context(db,self.goal,row["step"],active=True,current_only=True) is None:
-            raise _Wait("held","The original private reminder source changed. Start a new goal without that context.")
+            raise _Wait("held","An earlier input to this goal can no longer be verified. Check the source or start a new goal.")
         return row, saved, config, routes
 
     def _lookup(self,db,row):

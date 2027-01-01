@@ -387,6 +387,16 @@ class IterativeProvided(TestCase):
         self.withdraw(agent,key)
         self.finish(agent,goal,state="held")
 
+    def test_withdrawn_prior_answer_explains_hold_with_memory_off(self):
+        agent,goal=self.setup(enabled=False)
+        for question,answer in (("Which system?","Ubuntu"),("Which release?","24.04")):
+            agent.provide(goal,answer,question_id=self.question(agent,goal,question))
+        key,=agent.inspect()["checkpoints"][-1]["receipt"]["provided_inputs"]
+        self.withdraw(agent,key)
+        result,_=self.finish(Agent(agent.path),goal,state="held")
+        self.assertIn("An earlier input to this goal can no longer be verified",result["reason"])
+        self.assertEqual(agent.inspect()["goals"][0]["reason"],result["reason"])
+
     def test_bound(self):
         agent,goal=self.setup(enabled=False,brief="x"*58500)
         self.question(agent,goal)

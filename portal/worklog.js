@@ -2262,6 +2262,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
+    rememberSharedReader(){if(panel==="shared")return gallery.rememberReader();},
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     conversationFailed(){if(work.suspended())work.offline();},
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,

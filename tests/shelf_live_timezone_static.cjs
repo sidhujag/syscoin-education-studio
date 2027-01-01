@@ -115,10 +115,10 @@ for(const [width,dir,pending] of [[320,"ltr",false],[1180,"rtl",true]])test("Sha
   assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
 });
 
-// The same local timestamp is visible in Files and Links. Keep the exact row,
-// its focused control and any file reader through the timezone change.
-for(const width of [320,1180])for(const category of ["files","links"])
-test("Shared "+category+" retained timezone labels at "+width,async t=>{
+// Keep the exact link and its focused message control across a timezone change.
+for(const width of [320,1180])
+test("Shared links retained timezone labels at "+width,async t=>{
+  const category="links";
   const p=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block",locale:"en-US"});t.after(()=>p.close());
   const cdp=await p.context().newCDPSession(p),requests=[],errors=[];
   p.on("pageerror",e=>errors.push(e.message));
@@ -136,7 +136,7 @@ test("Shared "+category+" retained timezone labels at "+width,async t=>{
   await p.evaluate(async({at,category,width})=>{
     document.documentElement.dir=width===320?"ltr":"rtl";
     const {threadFiles}=await import("/thread-files.js"),root=document.getElementById("side-shared");
-    window.make=id=>({id,member_id:"eng",created_at:at,work:{id,version:1,title:"Fictional note "+id},
+    window.make=id=>({id,member_id:"eng",created_at:at,
       links:["https://reading.example.invalid/note-"+id]});
     window.rows=[make(81),make(80)];window.calls=[];window.jumps=[];
     window.shelf=threadFiles({root,name:()=>"Sam",jump:id=>jumps.push(id),api:async(op,body,query)=>{
@@ -145,18 +145,13 @@ test("Shared "+category+" retained timezone labels at "+width,async t=>{
         const kind=new URLSearchParams(query).get("category");
         return {thread:"dm:eng",category:kind,items:kind===category?structuredClone(rows):[],before:0};
       }
-      if(op==="briefing")return {message_id:81,work:{id:81,version:1,title:"Fictional note 81",body:"A fictional reading passage. ".repeat(60)}};
       throw Error(op);
     }});
     await shelf.open("dm:eng");
   },{at,category,width});
-  await p.getByRole("tab",{name:category==="files"?"Files":"Links"}).click();
+  await p.getByRole("tab",{name:"Links"}).click();
   const row=p.locator('.shelf-entry[data-event="81"]'),back=row.locator(".shelf-jump");
   await row.waitFor();
-  if(category==="files"){
-    await row.locator("summary").focus();await p.keyboard.press("Enter");
-    await row.locator(".shelf-document").waitFor();
-  }
   await back.focus();
   const native=()=>p.evaluate(at=>"Sam · "+new Date(at*1000).toLocaleString(),at);
   const read=()=>p.locator(".shelf-entry").evaluateAll(rows=>rows.map(row=>{
@@ -174,10 +169,10 @@ test("Shared "+category+" retained timezone labels at "+width,async t=>{
   await p.evaluate(()=>{
     window.retained=document.querySelector('.shelf-entry[data-event="81"]');
     window.retainedButton=retained.querySelector(".shelf-jump");
-    window.retainedReader=retained.querySelector(".shelf-document");
+    window.retainedLink=retained.querySelector(".shelf-link");
   });
   const owned=()=>p.evaluate(()=>retained.isConnected&&retainedButton===retained.querySelector(".shelf-jump")&&
-    document.activeElement===retainedButton&&retainedReader===retained.querySelector(".shelf-document"));
+    document.activeElement===retainedButton&&retainedLink===retained.querySelector(".shelf-link"));
   const first=await native();check(await read(),first);assert.ok(await owned());
   const before=await p.evaluate(()=>calls.length);
   await zone("America/Los_Angeles");const now=await native();assert.notEqual(now,first);

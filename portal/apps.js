@@ -615,7 +615,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     const wrap=node("label","ap-field"),caption=document.createTextNode(title),input=entry.input;
     wrap.append(caption);
     if(!needed)wrap.append(node("small","","Optional"));
-    else if(entry.allowsEmpty)wrap.append(node("small","","Can be blank"));
+    else if(entry.allowsEmpty)wrap.append(node("small","",interaction?"Can be blank":"Blank sends empty text"));
     input.required=needed&&!entry.allowsEmpty;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
     if(app?.native&&needed&&key==="confirm"&&s.type==="boolean"){
       input.addEventListener("input",()=>input.setCustomValidity(

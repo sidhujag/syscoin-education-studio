@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, watchFreshTabLanding, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader, statusText } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, watchFreshTabLanding, searchResultFocus, trimUnicodeWhitespace, watchFocusedReader, watchReaderScroll, statusText } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -122,18 +122,22 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(refreshBoard&&!start.hidden&&(!open||!narrow)&&$("rail-board").hasChildNodes())tools.board();
     if(refreshRail&&open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
-  let queryReader;
+  const queryFocus=()=>visible()&&document.activeElement===query?query:null;
+  const railLimit=()=>Math.max(0,rail.scrollHeight-rail.clientHeight);
+  const motion=watchReaderScroll({events:rail,focused:queryFocus,position:()=>rail.scrollTop,limit:railLimit});
+  let queryTop=null;
   function followQuery(){
-    queryReader?.close();queryReader=null;
-    if(visible()&&document.activeElement===query&&elementPlacement(query)?.full)
-      queryReader=watchFocusedReader(query,{port:rail,current:visible});
+    motion.reset();
+    queryTop=queryFocus()&&elementPlacement(query)?.full?rail.scrollTop:null;
   }
   query.addEventListener("focus",followQuery);
-  query.addEventListener("blur",()=>{queryReader?.close();queryReader=null;});
-  // Text size can change the focused field without resizing the rail.
-  // Follow only the previously visible reader; a deliberate scroll wins.
-  new ResizeObserver(()=>{
-    if(!queryReader?.reveal())return;
+  query.addEventListener("blur",()=>{queryTop=null;});
+  // The header, field and available height can change independently.
+  // A resize can reset the pane when the last position no longer fits.
+  const querySize=new ResizeObserver(()=>{
+    if(queryTop===null||!queryFocus()||motion.focused())return;
+    if(rail.scrollTop!==queryTop&&queryTop<=railLimit()){queryTop=null;return;}
+    queryTop=rail.scrollTop;
     const place=elementPlacement(query);
     if(!place||place.full||place.rect.height>place.clip.bottom-place.clip.top)return;
     const {rect,clip}=place,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):
@@ -142,7 +146,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       rail.scrollBy({top:delta,behavior:"instant"});
       followQuery();
     }
-  }).observe(query.closest(".rail-find"));
+  });
+  for(const part of [rail,listHead,query.closest(".rail-find")])querySize.observe(part);
   function focusList(keyboard){
     // A tap should reveal the available chats without a software keyboard.
     const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;

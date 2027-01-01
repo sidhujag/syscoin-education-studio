@@ -97,7 +97,9 @@ class Events(TestCase):
         expected=[key for key in ids if key not in marked_ids]
         safe_page=self.client.events(after=0,limit=20)
         safe_stamps=self.client.event_stamps(ids)
-        ordinary=self.client.inbox()["result"]["messages"]
+        first=self.client.inbox()["result"]
+        ordinary=first["messages"]
+        following=self.client.inbox(mail_after=first["mail_after"])["result"]["messages"]
         with self.team.db() as db:
             for key in marked_ids:
                 # Retained marker without a current attachment: the incoming
@@ -122,7 +124,11 @@ class Events(TestCase):
             self.assertEqual([call.args[1] for call in marks.call_args_list if call.args[1]],[expected[:5]])
             self.assertTrue(all("media" not in item and "source" not in item for item in exact))
             text_only=list(org_arrival_mail._incoming(db,self.team.now,who,applicant,ctl))
-            self.assertEqual(text_only,[m for m in ordinary if m["id"] not in marked_ids])
+            # Check the complete original messages, including the next eligible
+            # captions that now fill the slots vacated by retained markers.
+            eligible=[m for m in ordinary+following if m["id"] not in marked_ids]
+            self.assertEqual(text_only,eligible[:len(ordinary)])
+            self.assertEqual([m["id"] for m in text_only],expected[:12])
         # A preview-aware inbox has no current files for these retained
         # markers. Its ordinary caption and signed history stay unchanged.
         self.assertEqual(self.client.inbox()["result"]["messages"],ordinary)

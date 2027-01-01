@@ -45683,7 +45683,7 @@ test("Chats · short desktop keeps both exits readable at triple text",async t=>
 });
 
 test("Chats · enlarged desktop search fits the typed text beside the magnifier",async t=>{
-  const {p,open,channel,posts}=await chatDesk(t,860);
+  const {p,open,channel,posts}=await chatDesk(t,860,{nativeClock:true,wheel:true});
   await p.setViewportSize({width:860,height:120});await open();
   await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);
   await p.locator("#chat-rail,#chat-rail *").evaluateAll(nodes=>{
@@ -45691,6 +45691,12 @@ test("Chats · enlarged desktop search fits the typed text beside the magnifier"
     nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");
   });
   const search=p.getByRole("searchbox",{name:"Find chats: channels and people",exact:true});
+  const immediate=await search.evaluate(async e=>({focus:document.activeElement===e,full:(await import("/ui.js")).elementPlacement(e)?.full}));
+  console.log("RAIL_ENLARGED_IMMEDIATE",JSON.stringify(immediate));
+  // A real ResizeObserver is delivered between rendering frames, not
+  // synchronously during the synthetic style mutation. Check the same
+  // strict geometry and actual focus after native layout has settled.
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await chatTargets(p,["#rail-search:focus"]);assert.ok(await p.isVisible(".rail-search svg"));
   await p.keyboard.insertText("Ég");assert.equal(await search.inputValue(),"Ég");
   assert.ok(await search.evaluate(el=>{
@@ -73153,3 +73159,29 @@ function expectOperationStatus(samples){
    if(one.native){assert.equal(one.native.role,"status");assert.equal(one.native.live,"polite");}
  }
 }
+
+for(const [width,height,mode] of [[860,120,"stationary"],[1180,160,"stationary"],[860,120,"parked"],[1180,120,"parked"]])test("Chat search text growth follows only owned visible reader · "+width+" "+mode,async t=>{
+ const {p,open,channel,posts,queries}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ await p.setViewportSize({width,height});await open();await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);
+ const search=p.locator("#rail-search"),rail=p.locator("#chat-rail");
+ await p.keyboard.insertText("Café");await p.waitForFunction(()=>document.querySelector("#rail-channels [data-thread='group:25']"));
+ await search.evaluate(e=>e.setSelectionRange(1,3));
+ const sample=()=>search.evaluate(async e=>{const place=(await import("/ui.js")).elementPlacement(e),r=place.rect,outer=document.getElementById("chat-rail"),inner=document.getElementById("rail-scroll");return {focus:e===document.activeElement,full:place.full,hit:[r.y+2,r.y+r.height/2,r.bottom-2].every(y=>e.contains(document.elementFromPoint(r.x+r.width/2,y))),outer:outer.scrollTop,inner:inner.scrollTop,page:scrollY,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip:place.clip};});
+ const initial=await sample();assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode==="parked"){
+   const point=await search.boundingBox();await p.evaluate(()=>{window.railNativeWheel=0;document.getElementById("chat-rail").addEventListener("wheel",e=>{if(e.isTrusted)railNativeWheel++;});});
+   await p.mouse.move(point.x+point.width/2,point.y+point.height/2);await p.mouse.wheel(0,500);
+   await p.waitForFunction(()=>document.getElementById("chat-rail").scrollTop>20);await p.waitForTimeout(250);
+   assert.ok(await p.evaluate(()=>railNativeWheel>0));
+ }
+ const before=await sample();if(mode==="parked")assert.ok(before.focus&&!before.full&&before.outer>0,JSON.stringify(before));
+ const count=queries.length;
+ await p.evaluate(()=>{window.searchGrowthWrites=[];const by=Element.prototype.scrollBy,into=Element.prototype.scrollIntoView;Element.prototype.scrollBy=function(...args){if(this.id==="chat-rail")searchGrowthWrites.push("rail");return by.apply(this,args);};Element.prototype.scrollIntoView=function(...args){if(this.id==="rail-search")searchGrowthWrites.push("input");return into.apply(this,args);};});
+ await p.locator("#chat-rail,#chat-rail *").evaluateAll(nodes=>{const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");});
+ await p.waitForTimeout(250);
+ const after=await sample();console.log("RAIL_TEXT_GROWTH_OWNERSHIP",JSON.stringify({width,height,mode,initial,before,after,count,afterQueries:queries.length}));
+ assert.ok(after.focus);assert.equal(after.value,"Café");assert.deepEqual(after.selection,[1,3]);assert.equal(after.page,before.page);assert.equal(after.inner,before.inner);
+ if(mode==="stationary")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ else {assert.ok(!after.full&&!after.hit,JSON.stringify(after));assert.deepEqual(await p.evaluate(()=>searchGrowthWrites),[],"no corrective reveal for the trusted parked reader");}
+ assert.equal(queries.length,count);assert.deepEqual(posts,[]);console.log("RAIL_GROWTH_WRITES",JSON.stringify({width,height,mode,writes:await p.evaluate(()=>searchGrowthWrites)}));
+});

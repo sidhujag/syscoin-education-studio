@@ -166,6 +166,84 @@ class ThreadFiles(TestCase):
         self.assertNotIn("sam@example.org", str(page))
         self.assertEqual(self.page(thread, before=human)["items"], [])
 
+    def test_group_media_and_links_keep_authors_without_restoring_membership(self):
+        from studio import org_people, org_people_chat
+        now = self.f.now
+        with store.database(self.f.path, write=True) as db:
+            rpc = store.member(db, "rpc")["name"]
+            room = org_chat.change(db, now, dict(action="create_group", title="Reference",
+                                   members=["rpc", "engineering"]))["group_id"]
+            guest = org_people.change(db, now, dict(action="add", group_id=room, revision=1,
+                                      name="Morgan Lake", email="morgan@example.org"), owner="owner@example.org")
+            person = guest["id"]
+            group = dict(group_id=room, revision=guest["revision"])
+            shared = org_people_chat.post(db, now, person, dict(group, request_id="source",
+                                          body="See https://participant.test"))["event_id"]
+            past = org_chat.post(db, now, dict(group, body="See https://earlier.test"), actor="rpc")["event_id"]
+            active = org_chat.post(db, now, dict(group, body="See https://current.test"), actor="engineering")["event_id"]
+        self.hosted([(event, "a", "image/png", 99) for event in (shared, past, active)])
+        thread = f"group:{room}"
+
+        def check(expected):
+            for category in ("media", "links"):
+                with self.subTest(category=category, retired=bool(expected)):
+                    page = self.page(thread, category)
+                    self.assertEqual([(row["id"], row["member_id"], row.get("byline")) for row in page["items"]],
+                                     [(active, "engineering", None), (past, "rpc", expected),
+                                      (shared, person, "Morgan Lake")])
+                    self.assertNotIn("byline", page["items"][0])
+                    self.assertNotIn("morgan@example.org", str(page))
+                    self.assertNotIn("synthetic-private-preview", str(page))
+                    self.assertRaises(ValueError, self.page, "dm:" + person, category)
+
+        check(None)
+        with store.database(self.f.path, write=True) as db:
+            org_people.change(db, now, dict(group, action="remove", id=person), owner="owner@example.org")
+            store.retire(db, now, store.member(db, "rpc"), "Finished.", False, owner=True)
+        self.f.restart()
+        revision = self.f.path.revision()
+        check(rpc)
+        conversation = cloud_briefing.conversation(self.f.swarm, thread, None)
+        self.assertEqual(conversation["names"], {person: "Morgan Lake", "rpc": rpc})
+        self.assertEqual(conversation["group"]["members"], ["engineering"])
+        self.assertFalse(conversation["group"].get("people"))
+        self.assertEqual(self.f.path.revision(), revision)
+
+    def test_dm_media_and_links_reuse_member_validation_after_retirement(self):
+        from unittest.mock import patch
+        from studio import org_people, org_people_view
+        now = self.f.now
+        question = self.f.ask("rpc", "Check https://owner.test")
+        with store.database(self.f.path, write=True) as db:
+            rpc = store.member(db, "rpc")["name"]
+            answer = store.event(db, now, "rpc", "owner", "Guide", "See https://agent.test")
+        self.hosted([(event, "a", "image/png", 99) for event in (question, answer)])
+
+        def check(expected):
+            for category in ("media", "links"):
+                with self.subTest(category=category, byline=expected), \
+                        patch.object(store, "member", wraps=store.member) as members, \
+                        patch.object(org_people, "names", wraps=org_people.names) as people, \
+                        patch.object(org_people_view, "former_names", wraps=org_people_view.former_names) as former:
+                    reply, owner = self.page("dm:rpc", category)["items"]
+                    self.assertEqual((reply["id"], reply["member_id"], reply.get("byline")), (answer, "rpc", expected))
+                    self.assertEqual("byline" in reply, expected is not None)
+                    self.assertEqual((owner["id"], owner["member_id"]), (question, "owner"))
+                    self.assertNotIn("byline", owner)
+                    members.assert_called_once()
+                    people.assert_not_called()
+                    former.assert_not_called()
+
+        check(None)
+        with store.database(self.f.path, write=True) as db:
+            store.retire(db, now, store.member(db, "rpc"), "Finished.", False, owner=True)
+        self.f.restart()
+        check(rpc)
+        self.assertEqual(cloud_briefing.conversation(self.f.swarm, "dm:rpc", None)["names"], {"rpc": rpc})
+        # A private reading exercise must not provide a retained author's name.
+        self.f.update("INSERT INTO org_reading(member_id) VALUES('rpc')")
+        check(None)
+
     def test_original_media_metadata_only_beyond_first_page(self):
         key, removed = self.messages(["Clips", "Removed"])
         swarm = self.hosted([(key, "a", "image/png", 100), (key, "b", "video/mp4", 200),

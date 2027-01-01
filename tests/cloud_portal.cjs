@@ -76665,3 +76665,141 @@ test("Native held End and newer reader wheel "+width+" "+mode,async t=>{
  if(mode==="fresh End at clamp")assert.equal(final.top,final.limit);
  else assert.ok(back.anchor.id===chosen.anchor.id&&Math.abs(back.anchor.y-chosen.anchor.y)<=1&&final.anchor.id===chosen.anchor.id&&Math.abs(final.anchor.y-chosen.anchor.y)<=1,JSON.stringify({chosen,back,final}));
 });
+
+for(const width of [320,1180])for(const mode of ["stationary","shifted"])test("Viewer directory · lawful visible manager captions "+mode+" "+width,async t=>{
+ const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+ const roster=handlers.snapshot().members,root=roster[0];
+ // Printable braille blank is not Python whitespace or a combining mark:
+ // these distinct reserved alias keys have one visible name comparison.
+ const ids=["member-11111111111141118111111111111111","member-22222222222242228222222222222222","member-33333333333343338333333333333333","member-44444444444444448444444444444444"];
+ const childIds=["member-55555555555545558555555555555555","member-66666666666646668666666666666666","member-77777777777747778777777777777777","member-88888888888848888888888888888888"];
+ const names=["Alex Reed","Alex\u2800Reed","Alex\u2800\u2800Reed","Riley West"],roles=["Lead","Lead","Reviewer","Lead"];
+ const managers=ids.map((id,i)=>({id,manager_id:root.id,sector:"studio",name:names[i],rank:"manager",role:roles[i]}));
+ const children=childIds.map((id,i)=>({id,manager_id:ids[i],sector:"studio",name:"Reader "+["Ada","Bea","Cia","Dia"][i],rank:"staff",role:"Contributor"}));
+ const ordered=mode==="stationary"?[children[3],...children.slice(0,3)]:children;
+ roster.splice(1,roster.length-1,...managers,...ordered);
+ handlers.snapshot=()=>({now,enabled:false,version:7,usage:{calls:0,budget:0},members:roster,activity:[],cases:[],projects:[]});
+ await open();
+ const summary=p.locator("#branches .report-summary");
+ await summary.first().waitFor();
+ const parentCaptions=await Promise.all(ids.map(async(id,i)=>{
+   const b=p.locator('#branches .report-summary[data-report-branch="'+id+'"]');
+   const label=await b.getAttribute("aria-label");
+   assert.equal(await b.innerText(),"1 direct report");
+   return label.slice(0,-" · 1 direct report".length);
+ }));
+ assert.equal(new Set(parentCaptions.map(x=>x.replace(/[\s\u2800]+/gu," "))).size,4);
+ await p.locator("#find").fill("Reader");
+ const rows=p.locator("#people button.person"),held=p.locator('#people [data-member="'+childIds[3]+'"]');
+ await held.waitFor();assert.equal(await rows.count(),4);
+ const observed=()=>rows.evaluateAll(es=>es.map(e=>[e.dataset.member,e.querySelector(".person-structure")?.textContent]));
+ const initial=await observed();
+ assert.deepEqual(initial.map(r=>r[0]),ordered.map(c=>c.id));
+ await pauseAfterSetup(p);await held.focus();await p.evaluate(()=>{window.managerHeld=document.activeElement;window.managerRows=[...document.querySelectorAll("#people button.person")];});
+ const poll=async mutate=>{const count=reads.length,stamp=await p.textContent("#sync");mutate();await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);assert.deepEqual(reads.slice(count),["session","snapshot"]);};
+ await poll(()=>{});
+ assert.ok(await p.evaluate(()=>managerHeld===document.activeElement&&managerHeld.isConnected&&managerRows.every((r,i)=>r===document.querySelectorAll("#people button.person")[i])));
+ await poll(()=>{for(const m of [managers[1],children[1]])roster.splice(roster.indexOf(m),1);});
+ await p.waitForFunction(()=>document.querySelectorAll("#people button.person").length===3);
+ const after=await observed();
+ const survived=await p.evaluate(()=>({same:managerHeld===document.activeElement,attached:managerHeld.isConnected,old:managerHeld.dataset.member,active:document.activeElement.dataset.member||document.activeElement.tagName}));
+ assert.equal(await p.locator("#find").inputValue(),"Reader");
+ assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+ console.log("VIEWER_MANAGER_CAPTIONS",JSON.stringify({width,mode,parentCaptions,initial,after,survived}));
+ assert.ok(survived.same&&survived.attached,"Unchanged focused manager report must survive the passive row update");
+ assert.deepEqual(initial,ordered.map(c=>[c.id,"Reports to "+parentCaptions[childIds.indexOf(c.id)]]));
+ const expected=new Map([[childIds[0],"Reports to "+names[0]+" · Lead · Coordination"],[childIds[2],"Reports to "+names[2]+" · Reviewer · Coordination"],[childIds[3],"Reports to "+names[3]]]);
+ assert.deepEqual(after,ordered.filter(c=>c.id!==childIds[1]).map(c=>[c.id,expected.get(c.id)]));
+});
+
+for(const width of [320,1180])for(const mode of ["profile","task","changed task","reordered task","newer search","changed report count"])test("Owner Team directory · held Space through shifted member "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts}=await chatDesk(t,width);
+ user.team_board=true;
+ const members=handlers.snapshot().members,other={id:"member-99999999999949998999999999999999",sector:mode==="changed report count"?"engineering":"studio",manager_id:mode==="changed report count"?"eng":"coordinator",name:"Removable reader",rank:"staff",role:"Contributor"};
+ members.splice(1,0,other);
+ const lead=members.find(m=>m.id==="eng"),requests=[],original=handlers.worklog;
+ handlers.worklog=(...args)=>{const r=original(...args),k=args[3].get("item");if(k){requests.push(k);return {...r,card:{...r.card,key:k}};}return r;};
+ await open();await p.locator("#team-people").press("Enter");
+ const person=p.locator('#people [data-member="eng"]'),profileAction=mode==="profile"||mode==="changed report count",target=profileAction?person:person.locator("xpath=following-sibling::button[@data-task-key][1]");
+ await target.waitFor();await pauseAfterSetup(p);await target.focus();
+ const prior=await target.elementHandle(),key=await target.getAttribute("data-task-key"),beforeCaption=await person.locator("..").innerText();
+ assert.ok(profileAction||key);
+ await prior.evaluate(e=>{window.shiftedPress=null;document.addEventListener("keydown",event=>{shiftedPress={trusted:event.isTrusted,exact:event.target===e,key:event.key};},{capture:true,once:true});});
+ await p.keyboard.down("Space");assert.deepEqual(await p.evaluate(()=>shiftedPress),{trusted:true,exact:true,key:" "});
+ const search=p.locator("#find");
+ if(mode==="newer search"){await search.focus();await search.evaluate(e=>e.setSelectionRange(0,0));}
+ if(mode==="changed task")lead.assignment={...lead.assignment,key:"peer:32"};
+ const stamp=await p.textContent("#sync"),index=members.indexOf(other);
+ members.splice(index,1);
+ if(mode==="reordered task")members.push(other);
+ await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);
+ const state=await prior.evaluate(e=>({attached:e.isConnected,focused:e===document.activeElement,key:e.dataset.taskKey||null,active:document.activeElement.dataset.member||document.activeElement.dataset.taskKey||document.activeElement.id||document.activeElement.tagName}));
+ assert.equal(await p.locator('#people [data-member="'+other.id+'"]').count(),mode==="reordered task"?1:0);
+ const afterCaption=await person.locator("..").innerText();
+ await p.keyboard.up("Space");await p.clock.runFor(300);
+ const opened=await p.isVisible("#team-task[open]"),profile=await p.isVisible("#detail[open]");
+ console.log("OWNER_SHIFTED_HELD",JSON.stringify({width,mode,state,key,opened,profile,requests,beforeCaption,afterCaption}));
+ if(mode==="changed task"){
+   assert.ok(!state.attached&&!opened&&!profile);assert.deepEqual(requests,[]);
+   await target.click();await p.waitForSelector("#team-task[open] .task-title");assert.deepEqual(requests,["peer:32"]);
+ }else if(mode==="changed report count"){
+   assert.notEqual(afterCaption,beforeCaption);assert.ok(!state.attached&&!opened&&!profile);assert.deepEqual(requests,[]);
+   await target.click();await p.waitForSelector("#detail[open]");assert.equal(await p.textContent("#person"),lead.name);assert.deepEqual(requests,[]);
+ }else if(mode==="newer search"){
+   assert.equal(afterCaption,beforeCaption);
+   assert.ok(state.attached&&!state.focused&&!opened&&!profile);assert.deepEqual(requests,[]);
+   assert.ok(await search.evaluate(e=>e===document.activeElement&&e.selectionStart===0&&e.selectionEnd===0));
+ }else{
+   assert.equal(afterCaption,beforeCaption);
+   assert.ok(state.attached&&state.focused,"Exact surviving held control must remain connected and focused");
+   if(mode==="profile"){assert.ok(profile&&!opened);assert.equal(await p.textContent("#person"),lead.name);assert.deepEqual(requests,[]);}
+   else {assert.ok(opened&&!profile);await p.waitForSelector("#team-task[open] .task-title");assert.deepEqual(requests,[key]);}
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const role of ["viewer","owner"])for(const direction of ["forward","backward"])
+test("People directory · unchanged selected name through passive removal "+[width,role,direction].join(" "),async t=>{
+ const {p,open,user,handlers,reads,posts}=role==="viewer"?await portal(t,{role,width}):await chatDesk(t,width);
+ if(role==="owner")user.team_board=true;
+ const roster=handlers.snapshot().members,root=roster.find(m=>m.id==="coordinator");
+ const ids=["member-11111111111141118111111111111111","member-22222222222242228222222222222222","member-33333333333343338333333333333333"];
+ const members=ids.map((id,i)=>({id,manager_id:root.id,sector:"studio",rank:"staff",name:["Reader Ada","Reader Bea","Reader Cia"][i],role:"Contributor"}));
+ roster.push(...members);
+ await open();if(role==="owner")await p.locator("#team-people").press("Enter");await p.locator("#find").fill("Reader");
+ const held=p.locator('#people button.person[data-member="'+ids[2]+'"]'),search=p.locator("#find");
+ await held.waitFor();await pauseAfterSetup(p);await held.focus();
+ const select=()=>held.evaluate((row,direction)=>{
+   const text=row.querySelector("strong").firstChild;assertText(text);
+   const selection=getSelection();
+   if(direction==="forward")selection.setBaseAndExtent(text,0,text,text.length);
+   else selection.setBaseAndExtent(text,text.length,text,0);
+   window.peopleNameSelection={row,text,anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset,value:selection.toString(),active:document.activeElement};
+   function assertText(n){if(n?.nodeType!==Node.TEXT_NODE||!n.length)throw Error("Expected authored visible name text");}
+   return {text:selection.toString(),direction:[selection.anchorOffset,selection.focusOffset],focused:document.activeElement===row,selectable:getComputedStyle(row.querySelector("strong")).userSelect};
+ },direction);
+ const sample=()=>p.evaluate(()=>{
+   const old=peopleNameSelection,s=getSelection();
+   return {text:s.toString(),collapsed:s.isCollapsed,ranges:s.rangeCount,same:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,
+     attached:old.row.isConnected&&old.text.isConnected,focusSame:document.activeElement===old.active,active:document.activeElement.dataset.member||document.activeElement.id||document.activeElement.tagName};
+ });
+ const poll=async mutate=>{const count=reads.length,stamp=await p.textContent("#sync");mutate();await p.clock.fastForward(5200);await p.waitForFunction(t=>document.getElementById("sync").textContent!==t,stamp);assert.deepEqual(reads.slice(count),["session","snapshot"]);};
+ const before=await select();assert.equal(before.text,members[2].name);assert.ok(before.focused);assert.deepEqual(before.direction,direction==="forward"?[0,members[2].name.length]:[members[2].name.length,0]);
+ await poll(()=>roster.splice(roster.indexOf(members[0]),1));
+ await p.locator('#people [data-member="'+ids[0]+'"]').waitFor({state:"detached"});
+ const retained=await sample();assert.equal(retained.active,ids[2]);
+ // After a changed name, the old native selection cannot silently expand
+ // into another text or preserve the retired authored bytes.
+ const changedBefore=await select();assert.equal(changedBefore.text,members[2].name);
+ await poll(()=>{members[2].name="Reader Cia revised";});
+ await held.locator("strong").filter({hasText:"Reader Cia revised"}).waitFor();
+ const changed=await sample();assert.equal(changed.active,ids[2]);
+ const retiredBefore=await select();assert.equal(retiredBefore.text,members[2].name);
+ await poll(()=>roster.splice(roster.indexOf(members[2]),1));
+ await held.waitFor({state:"detached"});
+ const retired=await sample();assert.ok(await search.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
+ console.log("PEOPLE_NAME_SELECTION",JSON.stringify({width,role,direction,before,retained,changed,retired}));
+ assert.equal(retained.text,before.text,"Unchanged selected name must survive earlier sibling removal");
+ assert.ok(retained.same&&retained.attached&&retained.focusSame&&!retained.collapsed&&retained.ranges===1);
+ for(const result of [changed,retired]){assert.equal(result.text,"");assert.ok(result.collapsed&&!result.attached&&!result.same);}
+});

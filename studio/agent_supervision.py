@@ -4,7 +4,14 @@ from .agent_store import digest, encode
 from .peer_participation import REVIEW_REASONS
 
 
-class Review(Choices):
+class Initiative(Choices):
+    def native_local_result(self, text, reflection):
+        # A private tool call ended this generation before the agent chose
+        # a board action or finished considering a resource review.
+        return text, dict(action="reconsider"), reflection
+
+
+class Review(Initiative):
     remember_own_text = True
     conversation = True
 

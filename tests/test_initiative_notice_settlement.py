@@ -198,3 +198,124 @@ class BoardNotices(TestCase):
         self.assertFalse(self.writes)
         self.assertEqual(self.wake(), "ready")
         self.assertEqual(self.wake(), "waiting")
+
+
+class NativeBoardNotices(TestCase):
+    """Run native tool settlement and cold worker polls against an in-memory board."""
+    add = BoardNotices.add
+    pages = BoardNotices.pages
+    publish = BoardNotices.publish
+    task = BoardNotices.task
+
+    def setUp(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio import agent_local, agent_models
+        from studio.agent import Agent
+
+        for target in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(target, side_effect=AssertionError("Offline only.")))
+        self.enterContext(patch.object(agent_local, "now", return_value=1800000000))
+        self.model = self.enterContext(patch.object(agent_models, "complete"))
+        self.rows, self.writes = [], []
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "worker"
+        self.agent = Agent.create(self.path, "Worker")
+        route, link = "llama:offline", ["workspace", "slot"]
+        with self.agent.store(write=True) as db:
+            initiative.ai.grant(db, self.agent.actor, route=route, payer="own", calls=12, private=True)
+            initiative._save(db, "test", dict(member="me", grant="board", goal="build",
+                objective="Check the build", focus="Read the log", oversee=True, calls=6, allow_paid=False, link=link))
+        self.agent.continuation(dict(route=route, effort="low", steps=4, budget_micros=0))
+        self.agent.prefer(route)
+        self.enterContext(patch.object(initiative.work, "_link", return_value=link))
+        self.enterContext(patch.object(initiative.work, "_worker", return_value=self))
+        self.notice = self.enterContext(patch.object(initiative.supervision, "notice", return_value=dict(offered={})))
+
+    def wake(self, *calls):
+        from studio import agent_models
+        from studio.agent import Agent
+
+        self.agent = Agent(self.path)
+        tools = tuple(dict(id=f"call-{i}", name=name, arguments=args) for i,(name,args) in enumerate(calls))
+        self.model.return_value = (agent_models.NativeTurn("" if tools else "No reply needed.", tools or None), (30,8))
+        return initiative.idle(self.agent)
+
+    def pair(self, team):
+        self.add(team=team, offers={"useful":[""]}, commitments=[
+            dict(member=name, state="working", at=i, help_id=i, output=0) for i,name in [(5,"Bo"), (6,"Kai")]])
+
+    def timer(self):
+        return "schedule_reminder", dict(at=1800000060, reason="Check the log later")
+
+    def board(self, action, title=""):
+        return "board_action", dict(choice=action, title=title, text="Checked.")
+
+    def check_local_only(self, team, valid):
+        from studio import agent_reminders
+
+        self.pair(team)
+        self.assertEqual(self.wake(self.timer() if valid else ("schedule_reminder", {})), "ready")
+        self.assertFalse(self.writes)
+        with self.agent.store() as db:
+            self.assertEqual(len(agent_reminders.pending(db)), int(valid))
+            self.assertEqual(db.execute("SELECT spent FROM peer_initiative").fetchone()[0], 1)
+        self.assertEqual(self.wake(self.board("reply_1_help_6", "Kai")), "ready")
+        self.assertEqual(self.wake(self.board("reply_1_help_5", "Bo")), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual(self.writes, [(1,"Kai"), (1,"Bo")])
+
+    def test_public_requests_survive_rejected_timer(self):
+        self.check_local_only(team=False, valid=False)
+
+    def test_team_requests_survive_successful_timer(self):
+        self.check_local_only(team=True, valid=True)
+
+    def test_private_note_does_not_settle_isolated_invitation(self):
+        from studio import agent_notepad
+
+        self.agent.memory(enabled=True)
+        self.add(team=True, offers={"accept":[""], "decline":[""]},
+            commitments=[dict(member="me", state="offered", at=1, offer_id=5, output=0)])
+        self.assertEqual(self.wake(("write_notepad", dict(text="Read my notes later."))), "ready")
+        with self.agent.store() as db:
+            note = db.execute("SELECT text FROM memories WHERE id=?", (agent_notepad.ID,)).fetchone()
+            self.assertEqual(note[0], "Read my notes later.")
+        self.assertEqual(self.wake(self.board("decline_1")), "ready")
+        self.assertEqual(self.writes, [(1,"decline")])
+        self.assertEqual(self.wake(), "waiting")
+
+    def test_local_timer_does_not_settle_resource_review(self):
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.notice.return_value = dict(offered={"event:7":"stamp"}, page=dict(events=[dict(id=7)]))
+        self.assertEqual(self.wake(self.timer()), "ready")
+        self.assertEqual(self.wake(), "ready")
+        self.assertIn("restrict_resource", [f["name"] for f in self.model.call_args.kwargs["functions"]])
+        self.assertEqual(self.wake(), "waiting")
+
+    def test_reply_with_timer_then_deliberate_skip_is_quiet(self):
+        self.pair(False)
+        self.assertEqual(self.wake(self.timer(), self.board("reply_1_help_6", "Kai")), "ready")
+        self.assertEqual(self.writes, [(1,"Kai")])
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_team_skip_settles_the_displayed_page(self):
+        self.pair(True)
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertFalse(self.writes)
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_timer_on_an_empty_board_does_not_start_a_poll_loop(self):
+        self.assertEqual(self.wake(self.timer()), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_timer_does_not_rearm_an_ordinary_public_listing(self):
+        self.add(offers={"useful":[""]})
+        self.assertEqual(self.wake(self.timer()), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 1)

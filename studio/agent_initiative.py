@@ -10,7 +10,7 @@ import re
 
 from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_observation_turn as attention, agent_peer_work as work
 from . import agent_store, agent_supervision as supervision, client_expenses, client_json, peer_participation as tasks
-from .agent_decisions import Choices, native_calls, native_function
+from .agent_decisions import native_calls, native_function
 from .agent_store import digest, encode, identifier, text
 
 
@@ -21,7 +21,7 @@ def _knowledge_key(entries):
 
 
 @dataclass(frozen=True)
-class _Offer(Choices):
+class _Offer(supervision.Initiative):
     opportunities = "records"
     conversation = True
     remember_own_text = True
@@ -1203,6 +1203,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         undertaking=outcome.get("undertaking")
         with agent.store() as db:
             assignment_calls=agent_assignment.counts(db,agent,run)[0]
+    elif receipt and receipt["state"]=="completed" and receipt["proposal"]["action"]=="reconsider":
+        decision = "local"
     elif receipt and receipt["state"]=="completed" and "review" in run:
         decision = supervision.settle(client,cfg,run,receipt["proposal"],
                                       recover=bool(row["run"]),authorized=ready)
@@ -1317,7 +1319,9 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                               **result_check)
                 elif revisit and decision in ("posted","skip"):
                     _schedule(db,operation,run,receipt["proposal"],posted,undertaking)
-            stamps = [] if separate else [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
+            # A local-only turn consumed its budget and saw the ordinary
+            # board, but did not settle a single offered decision.
+            stamps = [] if separate or decision=="local" else [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
             proposal=receipt.get("proposal") or {}
             action=proposal.get("action","")
             if stamps and "review" not in run:

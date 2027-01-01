@@ -167,20 +167,23 @@ def _create_queue(db):
     states = _queue_states()
     db.execute(f"""CREATE INDEX agent_goal_queue ON goals(state)
         WHERE {_queue_predicate(states)}""")
-    # Keep the per-state index for parallel answer discovery. Each FIFO
-    # index has the same true key across its eligible states, followed by
-    # SQLite's implicit rowid. Ordinary polls exclude decision-only backlog.
+    # Track skipped work locally, including after a restart.
+    db.execute("CREATE TABLE agent_goal_turn(decision_only INTEGER PRIMARY KEY CHECK(decision_only IN (0,1)))")
+    # Each index holds FIFO work under zero and deferred work under its
+    # not-before time. SQLite breaks equal keys by arrival (rowid).
     for index, eligible in (("agent_goal_fifo", states), ("agent_goal_fifo_normal", states[:3])):
-        predicate = _queue_predicate(eligible)
-        db.execute(f"""CREATE INDEX {index} ON goals(({predicate}))
-            WHERE {predicate}""")
+        db.execute(f"""CREATE INDEX {index} ON goals(({_WAKE}))
+            WHERE {_queue_predicate(eligible)}""")
+
+
+_WAKE = "CASE WHEN lease='' THEN deadline ELSE 0 END"
 
 
 def _unreserved(db):
     return "AND NOT EXISTS (SELECT 1 FROM reserved_goals WHERE goal=goals.id)" if _reservations(db) else ""
 
 
-def next_goal(db, now, *, decide=False):
+def next_goal(db, now, *, decide=False, advance=False):
     """Choose unrelated runnable work even if a reserved goal was queued earlier."""
     states = _queue_states()
     index = "agent_goal_fifo" if decide else "agent_goal_fifo_normal"
@@ -188,12 +191,26 @@ def next_goal(db, now, *, decide=False):
         states = states[:3]
     free = _unreserved(db)
     predicate = _queue_predicate(states)
-    # SQLite needs both the partial-index predicate and equality on its
-    # single key to stream rowids directly, without sorting or scanning
-    # a later state that has no eligible work before the winner.
-    return db.execute(f"""SELECT * FROM goals INDEXED BY {index}
-        WHERE ({predicate}) AND ({predicate})=1 AND deadline<=? {free}
+    # Only unleased deadlines are not-before times. An expiring work lease
+    # stays on the ordinary recovery path. Read-only parallel discovery must
+    # defer to the single worker whenever the two queues need arbitration.
+    due = db.execute(f"""SELECT * FROM goals INDEXED BY {index}
+        WHERE ({predicate}) AND ({_WAKE})>0 AND ({_WAKE})<=? {free}
+        ORDER BY ({_WAKE}),rowid LIMIT 1""", (now,)).fetchone()
+    if due and not advance:
+        return due
+    ordinary = db.execute(f"""SELECT * FROM goals INDEXED BY {index}
+        WHERE ({predicate}) AND ({_WAKE})=0 AND deadline<=? {free}
         ORDER BY rowid LIMIT 1""", (now,)).fetchone()
+    if advance and ordinary:
+        # A normal poll cannot repay a turn owed to decision-only work.
+        # Count a shared FIFO head the same way on both poll paths.
+        key = (ordinary["state"] not in states[:3],)
+        if db.execute("DELETE FROM agent_goal_turn WHERE decision_only=?", key).rowcount:
+            return ordinary
+        if due:
+            db.execute("INSERT INTO agent_goal_turn VALUES(?)", key)
+    return due or ordinary
 
 
 def _check(data):

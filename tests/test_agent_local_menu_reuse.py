@@ -100,6 +100,88 @@ class StudioMenu(TestCase):
             self.assertTrue(all(int(p["request"]["method"].split("-")[-1])%3==0 and p["max_micros"]==0 for p in plans))
 
 
+class KnowledgePages(TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        from studio import app_knowledge, org_store
+        root=Path(self.enterContext(TemporaryDirectory()))
+        self.agent=Agent.create(root/"worker","Synthetic worker")
+        with self.agent.store(write=True) as db:
+            agent_arrival.seed(db)
+            db.execute("""UPDATE arrival_link SET workspace=?,reference=?,serial=10,id=1,
+                state='placed',origin='https://synthetic.invalid',member='worker'""",("a"*64,"b"*32))
+            self.config=dict(studio_scope=agent_studio_turn.scope(db),studio_actions=["apps"],steps=11)
+        row=dict(sponsor="",member="worker",identity="local",reference="b"*32)
+        scope=SimpleNamespace(direction=True,grant="c"*64,_arrivals={"worker":("local",row["reference"],"placed")})
+        self.ctx=SimpleNamespace(owner=False,agent=True,actor="worker",row=row,shared=scope,db=None,now=1)
+        with patch.object(app_knowledge.library,"binding",side_effect=org_store.Conflict()):
+            self.tool=next(t for t in app_knowledge.offer(self.ctx) if t.name=="opportunities")
+        app=agent_studio_turn._pin(app_knowledge.APP.profile())
+        plan=dict(studio="describe",app=app,tool=self.tool.describe())
+        self.desc=dict(kind="describe",plan=plan,value=agent_studio_turn._compact(plan,dict(plan["tool"],source_check=True)))
+        self.first,=self.calls([])
+
+    def calls(self,records,inputs=None,**config):
+        with self.agent.store() as db:
+            methods=agent_studio_turn.menu(db,dict(arguments=encode(inputs)),dict(self.config,**config),[self.desc,*records])
+        return [p for p in methods.values() if p["studio"]=="call"]
+
+    def page(self,plan,before):
+        from studio import agent_apps, org_peers
+        args=plan["arguments"]
+        self.ctx.signed=agent_apps.domain(dict(action="apps",data=dict(action="call",app=plan["app"]["id"],
+            protocol=plan["tool"]["protocol"],arguments=args)))
+        packet=dict(records=[dict(kind="opportunity",audience="studio",state="closed")],
+                    grant=self.ctx.shared.grant,before=before)
+        with patch.object(org_peers,"exchange",return_value=packet):
+            reply=self.tool.handler(self.ctx,args)
+        self.assertEqual(reply.data["items"],[])
+        result=dict(state="succeeded",data=reply.data,source_stamp=digest(reply.sources))
+        return dict(kind="call",plan=plan,value=agent_studio_turn._compact(plan,result))
+
+    def test_empty_filtered_pages_offer_only_the_exact_unspent_board_cursor(self):
+        records=[]
+        plan=self.first
+        for cursor in (913,57):
+            records.append(self.page(plan,cursor))
+            plan,=self.calls(records)
+            self.assertEqual(plan,dict(self.first,arguments={"before":cursor}))
+            self.assertIsNone(agent_studio_turn.selection_schema(plan))
+            with self.assertRaises(ValueError):
+                agent_studio_turn.select(plan,{"before":cursor+1})
+        for end in (0,57,91):
+            self.assertEqual(self.calls([*records,self.page(plan,end)]),[])
+        self.assertEqual(self.calls(records,dict(studio_inputs={})),[])
+        self.assertEqual(self.calls(records,studio_actions=[]),[])
+        self.assertEqual(self.calls(records,studio_scope=["moved"]),[])
+
+    def test_navigation_follows_the_described_board_read_across_names(self):
+        from studio import agent_apps
+        app=dict(self.first["app"],id="studio.public")
+        def describe(spec):
+            tool=agent_apps.native_tool_profile("earlier","Older requests","Read an earlier page.",
+                inputs={"before":spec},channel="board",command="sync")
+            plan=dict(studio="describe",app=app,tool=tool)
+            self.desc=dict(kind="describe",plan=plan,value=agent_studio_turn._compact(plan,dict(tool,source_check=True)))
+            first,=self.calls([])
+            return first,dict(kind="call",plan=first,value=dict(data=dict(items=[],before=73)))
+        first,page=describe(dict(type="integer",minimum=0))
+        self.assertEqual(self.calls([page]),[dict(first,arguments={"before":73})])
+        changed,other=describe(dict(type="string"))
+        self.assertEqual(self.calls([page]),[changed])
+        self.assertEqual(self.calls([other]),[])
+
+    def test_interrupted_native_read_is_spent_without_offering_an_unseen_cursor(self):
+        reader=agent_studio_turn.NativeReader(self.agent,None,self.config,current=lambda db:True,
+            observer=None,ticket="local",snapshot=None)
+        reader.records=[dict(self.desc,call_id="inspect"),dict(self.page(self.first,71),call_id="page")]
+        reader.finish_delivery("inspect",True)
+        reader.finish_delivery("page",False)
+        self.assertFalse(any(p["studio"]=="call" for p in reader._menu().values()))
+        reader.finish_delivery("page",True)
+        self.assertIn(dict(self.first,arguments={"before":71}),reader._menu().values())
+
+
 def uncached(row,cards,values,created=()):
     methods={}
     for label,value in values.items():

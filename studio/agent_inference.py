@@ -1705,7 +1705,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 db.execute("SAVEPOINT local_reminder")
                 try:
                     agent_reminders.settle(db,actor,reminder_generation,request_id,request_id,call["id"],
-                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={})
+                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={},offered_at=now)
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:

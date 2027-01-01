@@ -64,7 +64,7 @@ def contract(db, actor, now, *, approved=None, include_cancel=False):
     return result
 
 
-def schedule(db, actor, generation, request_id, args, *, now):
+def schedule(db, actor, generation, request_id, args, *, now, offered_at=None):
     """Create an ordinary private goal with an existing not-before deadline."""
     enabled = approval(db, actor)
     if not enabled or generation != enabled[0] or db.execute("SELECT paused FROM person").fetchone()[0]:
@@ -73,7 +73,11 @@ def schedule(db, actor, generation, request_id, args, *, now):
     if not isinstance(args, dict) or set(args) != {"at", "reason"}:
         return None
     at, reason = args["at"], args["reason"]
-    if type(at) is not int or not now < at <= 2**63-1:
+    # A valid timer can become due while its own model turn is running.
+    # Keep its exact original deadline; never revive a time already past
+    # when that turn's tool was offered.
+    boundary=now if offered_at is None else offered_at
+    if type(at) is not int or not boundary < at <= 2**63-1 or boundary>now:
         return None
     reason = agent_store.text(reason, 4000)
     # Same model receipt/call is one exact ordinary queued operation.
@@ -100,11 +104,11 @@ def schedule(db, actor, generation, request_id, args, *, now):
     return goal
 
 
-def settle(db,actor,generation,operation,receipt,call,name,args,*,now,source,origins):
+def settle(db,actor,generation,operation,receipt,call,name,args,*,now,source,origins,offered_at=None):
     """Apply the ordinary local operation and record only its actual outcome."""
     from . import agent_local_effects
     if name=="schedule_reminder":
-        goal=schedule(db,actor,generation,operation,args,now=now)
+        goal=schedule(db,actor,generation,operation,args,now=now,offered_at=offered_at)
         if not goal:
             return None
         reason=db.execute("SELECT objective FROM goals WHERE id=?",(goal,)).fetchone()[0]

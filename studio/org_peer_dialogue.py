@@ -305,11 +305,16 @@ def _messages(db, now, thread, before, query, *, ids=None):
     yield from sorted(heads,key=lambda item:item["id"],reverse=True)
 
 
+def task_lookup(data):
+    """The existing linked-task reader has a distinct work audience."""
+    return (isinstance(data,dict) and data.get("action")=="conversations"
+            and set(data)<={"action","thread","before","query"} and not data.get("query")
+            and isinstance(data.get("thread"),str) and re.fullmatch(_TASK,data["thread"]))
+
+
 def read(db, actor, now, data, *, scope=None):
     """Use an authenticated actor, never an identity supplied in data. No cursor writes."""
-    if (isinstance(data,dict) and data.get("action")=="conversations"
-            and set(data)<={"action","thread","before","query"} and not data.get("query")
-            and isinstance(data.get("thread"),str) and re.fullmatch(_TASK,data["thread"])):
+    if task_lookup(data):
         from . import org_task_threads, org_worklog
         key = data["thread"][5:]
         # A signed task lookup may already have proved this exact current

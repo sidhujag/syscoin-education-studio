@@ -6,25 +6,32 @@ const html=fs.readFileSync(path.join(__dirname,"../portal/index.html"),"utf8");
 const markup=html.match(/<dialog id="detail"[^>]*>[\s\S]*?<\/dialog>/)[0].replace(/\s(?:src|poster)="[^"]*"/g,"");
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
 
-for(const [width,height,scale,dir,scheme,forcedColors] of [[390,760,1,"ltr","light","none"],[390,760,1,"ltr","dark","none"],[1180,800,1,"ltr","light","none"],[1180,800,1,"ltr","dark","none"],[320,760,2,"rtl","light","active"],[320,760,2,"rtl","dark","active"]])test("Pass595 detached Profile attribution clarity "+[width,height,scale,dir,scheme,forcedColors].join(" "),async t=>{
+for(const [width,height,scale,dir,scheme,forcedColors] of [[390,760,1,"ltr","light","none"],[390,760,1,"ltr","dark","none"],[1180,800,1,"ltr","light","none"],[1180,800,1,"ltr","dark","none"],[320,760,2,"rtl","light","active"],[320,760,2,"rtl","dark","active"]])for(const mode of ["review","retry"])test("Pass595 detached Profile attribution clarity "+[width,height,scale,dir,scheme,forcedColors,mode].join(" "),async t=>{
  const page=await browser.newPage({viewport:{width,height},colorScheme:scheme,forcedColors,reducedMotion:"reduce",offline:true,serviceWorkers:"block"});t.after(()=>page.close());
  const requests=[];await page.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
  await page.setContent("<!doctype html><html dir='"+dir+"'><meta name='viewport' content='width=device-width,initial-scale=1'><head><style>"+css+"</style></head><body>"+markup+"</body></html>");
- await page.evaluate(({scale})=>{
+ await page.evaluate(({scale,mode})=>{
   // Exact source-shaped current Profile, no app JS or actual data.
   const $=id=>document.getElementById(id),d=$("detail");d.classList.add("maximized");d.dataset.side="profile";
   $("person").textContent="Fictional Reader";$("sector").textContent="Independent teammate";$("profile-name").textContent="Fictional Reader";$("profile-toggle").setAttribute("aria-expanded","true");$("description").textContent="Fictional profile";
   for(const id of ["chat-side","person-more","chat","profile-work","profile-methods","profile-standing"])$(id).hidden=false;
   const assignment=$("profile-assignment"),marker=document.createElement("span"),key=document.createElement("bdi");marker.dataset.assignmentMarker="";key.textContent="peer:31";marker.append(key);
   assignment.append("Assigned · Just now · ",marker," ","Read notes");$("profile-work").textContent="View assigned task";
-  const standing=$("profile-standing"),joined=document.createElement("div"),detail=document.createElement("small"),jt=document.createElement("time");jt.textContent="3d ago";jt.dateTime=new Date(1799740800*1000).toISOString();jt.title=new Date(1799740800*1000).toLocaleString();jt.dataset.taskTime="1799740800";detail.append("Joined · ",jt);joined.append(detail);standing.append(joined);
-  const approved=document.createElement("div"),count=document.createElement("small");count.textContent="1 approved";approved.append(count);standing.append(approved);
-  const review=document.createElement("button");review.type="button";review.dataset.key="peer:32";review.title="Open task · Map review";const reviewed=document.createElement("bdi"),exact=document.createElement("bdi"),time=document.createElement("time");reviewed.textContent="Map review";exact.textContent="peer:32";time.textContent="1m ago";time.dateTime=new Date(1799999940*1000).toISOString();time.title=new Date(1799999940*1000).toLocaleString();time.dataset.taskTime="1799999940";review.append(reviewed,document.createElement("br"),exact," · Approved by Jo · ",time);standing.append(review);
+  const standing=$("profile-standing"),heading=document.createElement("h3");heading.textContent="Reviews and credit";heading.tabIndex=-1;standing.append(heading);
+  if(mode==="review"){
+   const joined=document.createElement("div"),detail=document.createElement("small"),jt=document.createElement("time");jt.textContent="3d ago";jt.dateTime=new Date(1799740800*1000).toISOString();jt.title=new Date(1799740800*1000).toLocaleString();jt.dataset.taskTime="1799740800";detail.append("Joined · ",jt);joined.append(detail);standing.append(joined);
+   const approved=document.createElement("div"),count=document.createElement("small");count.textContent="1 approved";approved.append(count);standing.append(approved);
+   const review=document.createElement("button");review.type="button";review.className="task-action";review.dataset.key="peer:32";review.title="Open task · Map review";const reviewed=document.createElement("bdi"),exact=document.createElement("bdi"),time=document.createElement("time");reviewed.textContent="Map review";exact.textContent="peer:32";time.textContent="1m ago";time.dateTime=new Date(1799999940*1000).toISOString();time.title=new Date(1799999940*1000).toLocaleString();time.dataset.taskTime="1799999940";review.append(reviewed,document.createElement("br"),exact," · Approved by Jo · ",time);standing.append(review);
+  }else{
+   // The refusal contains only the authored heading and direct retry,
+   // never a stale review or its count.
+   const retry=document.createElement("button");retry.type="button";retry.className="task-action";retry.dataset.standingRetry="";retry.textContent="Retry reviews";standing.append(retry);
+  }
   $("draft").value="Fictional unrelated draft";window.activations=[];document.addEventListener("click",e=>{activations.push(e.target.tagName);e.preventDefault()},true);d.showModal();
   if(scale!==1){const els=[...document.querySelectorAll("#detail,#detail *")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>{e.style.setProperty("font-size",sizes[i]*scale+"px","important");e.style.setProperty("line-height","1.5","important");e.style.setProperty("letter-spacing",".12em","important");e.style.setProperty("word-spacing",".16em","important");});}
- },{scale});
+ },{scale,mode});
  await page.mouse.move(0,0);
- const selectors=["#profile-work","#profile-methods","#profile-standing button"];
+ const selectors=["#profile-work","#profile-methods",mode==="review"?"#profile-standing > button[data-key]":"#profile-standing > button[data-standing-retry]"];
  await page.locator(selectors[1]).focus();await page.keyboard.press("Shift+Tab");
  const paintFailures=[];
  const traversal=[...selectors,...selectors.slice(0,-1).reverse()];
@@ -50,7 +57,7 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,760,1,"ltr","lig
    const root=e.closest("#person-more"),r=e.getBoundingClientRect(),style=getComputedStyle(e);
    const rgb=v=>(v.match(/[\d.]+/g)||[]).map(Number),lum=x=>x.slice(0,3).map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
    function bg(el){const layers=[];for(let n=el;n;n=n.parentElement){const c=rgb(getComputedStyle(n).backgroundColor);if(c.length<3)continue;layers.push(c);if((c[3]??1)===1)break;}let b=[255,255,255];for(const c of layers.reverse()){const a=c[3]??1;b=b.map((v,i)=>Math.round(c[i]*a+v*(1-a)));}return b;}
-   const labels=[...root.querySelectorAll("#profile-name,#description,#profile-assignment,#profile-work,#profile-methods,#profile-standing>div,#profile-standing>button")].map(label=>{
+   const labels=[...root.querySelectorAll("#profile-name,#description,#profile-assignment,#profile-work,#profile-methods,#profile-standing>h3,#profile-standing>div,#profile-standing>button")].map(label=>{
     const own=e.contains(label),q=new Range(),w=document.createTreeWalker(label,NodeFilter.SHOW_TEXT),glyphs=[];
     const clip={top:0,left:0,right:innerWidth,bottom:innerHeight};for(let p=label.parentElement;p;p=p.parentElement){const b=p.getBoundingClientRect(),c=getComputedStyle(p),x=b.left+p.clientLeft,y=b.top+p.clientTop;if(c.overflowX!=="visible"){clip.left=Math.max(clip.left,x);clip.right=Math.min(clip.right,x+p.clientWidth);}if(c.overflowY!=="visible"){clip.top=Math.max(clip.top,y);clip.bottom=Math.min(clip.bottom,y+p.clientHeight);}}
     for(let n=w.nextNode();n;n=w.nextNode())for(const m of n.data.matchAll(/\S/gu)){
@@ -63,10 +70,16 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,760,1,"ltr","lig
    return {rect:r.toJSON(),style:[style.outlineStyle,style.outlineWidth,style.outlineOffset],horizontal:[document.documentElement.scrollWidth-innerWidth,root.scrollWidth-root.clientWidth,document.getElementById("detail").scrollWidth-document.getElementById("detail").clientWidth],labels};
   });
   assert.ok(state.style[0]!=="none"&&parseFloat(state.style[1])>=2);
+  if(selector.includes("data-standing-retry"))assert.equal(state.style[2],"3px","direct Retry retains the existing generic indicator");
+  if(selector.includes("#profile-standing"))assert.equal(await target.evaluate(e=>e.className),"task-action");
   assert.ok(state.horizontal.every(x=>x<=1),JSON.stringify(state.horizontal));
   const own=state.labels.filter(l=>l.own);assert.ok(own.length&&own.every(l=>l.glyphs.every(g=>g.fragments.length&&g.fragments.every(f=>f.hit))),JSON.stringify(own));
   const paint=await page.screenshot({scale:"css",animations:"disabled"}),prior=await target.evaluate(e=>{const s=e.style.cssText;e.style.setProperty("outline","none","important");return s});
-  let bare;try{bare=await page.screenshot({scale:"css",animations:"disabled"});}finally{await target.evaluate((e,v)=>e.style.cssText=v,prior);}
+  let bare;try{
+   bare=await page.screenshot({scale:"css",animations:"disabled"});
+   assert.deepEqual(await target.evaluate(e=>e.getBoundingClientRect().toJSON()),state.rect);
+   assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+  }finally{await target.evaluate((e,v)=>e.style.cssText=v,prior);}
   const ink=await page.evaluate(async ({paint,bare,state})=>{
    const decode=async bytes=>{const im=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"})),canvas=new OffscreenCanvas(im.width,im.height),ctx=canvas.getContext("2d");ctx.drawImage(im,0,0);im.close();return ctx.getImageData(0,0,canvas.width,canvas.height);};
    const f=await decode(paint),b=await decode(bare),pix=(im,x,y)=>Array.from(im.data.slice((y*im.width+x)*4,(y*im.width+x)*4+3)),lum=x=>x.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0),ratio=(x,y)=>(Math.max(lum(x),lum(y))+.05)/(Math.min(lum(x),lum(y))+.05),delta=(x,y)=>Math.max(...x.map((v,i)=>Math.abs(v-y[i])));
@@ -87,7 +100,7 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,760,1,"ltr","lig
    }
    return {labels,ring};
   },{paint:[...paint],bare:[...bare],state});
-  console.log("PASS595_PROFILE_RASTER "+JSON.stringify({width,height,scale,dir,scheme,forcedColors,selector,state,ink}));
+  console.log("PASS595_PROFILE_RASTER "+JSON.stringify({width,height,scale,dir,scheme,forcedColors,mode,selector,state,ink}));
   assert.ok(Object.values(ink.ring).every(n=>n>0),JSON.stringify(ink.ring));
   const lostOwn=ink.labels.filter(l=>l.own&&l.glyphs.some(g=>g.original<=0));
   const overlap=ink.labels.filter(l=>l.glyphs.some(g=>g.replaced>0));

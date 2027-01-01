@@ -2807,7 +2807,7 @@ function drawAudience(list,readAt){
     audienceReview.remove();
     $("group-status").hidden=true;
     setChannelPost(false);
-    if(document.activeElement===$("audience"))focusMessages();
+    if([$("audience"),$("manage-group")].includes(document.activeElement))focusMessages();
     $("audience").hidden=true;
     $("manage-group").hidden=true;
     text("description","Refreshing channel members…");

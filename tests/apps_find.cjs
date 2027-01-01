@@ -3604,7 +3604,7 @@ test("Pass358g catalog passive selection does not restore changed or abandoned l
  console.log("PASS358_NEGATIVE_SELECTION",JSON.stringify({width,mode,before,bookmark,after}));
 });
 
-for(const width of [360,1180])test("Pass358h held catalog native drag newer movement supersedes passive selection "+width,async t=>{
+for(const width of [360,1180])for(const stable of [false,true])test("Pass358h held catalog native drag newer movement supersedes passive selection "+width+(stable?" stable heading":""),async t=>{
  const {p,panel,directory,state,calls}=await mount(t,width,760,false,true,6000);
  const items=[0,1,2].map(i=>({...state.app,id:"fictional-"+i,name:"Fictional planner "+i,provider:"Local reference",description:"Fictional local description "+i}));
  const entered=Promise.withResolvers(),held=Promise.withResolvers();let wait=false;t.after(()=>held.resolve({items,next:null,pins:[],discover:true}));
@@ -3618,12 +3618,44 @@ for(const width of [360,1180])test("Pass358h held catalog native drag newer move
  const beforeMove=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className}));assert.ok(beforeMove.collapsed);assert.equal(beforeMove.text,"");
  await p.evaluate(()=>{window.pass358held=[];for(const type of ["pointermove","pointerup"])document.addEventListener(type,e=>{if(e.isTrusted)pass358held.push({type,buttons:e.buttons,x:e.clientX,y:e.clientY});},true);});
  await p.mouse.move(points.left,Math.max(5,points.y-120),{steps:8});await p.mouse.up();
- const newer=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className,events:pass358held,clicks:pass358clicks}));
+ const newer=await p.evaluate(()=>{
+   const s=getSelection(),loading=document.querySelector(".ap-content > [role=status]");
+   const range=s.rangeCount?s.getRangeAt(0):null;
+   // Retire only a selected transient text node actually replaced by the accepted page.
+   window.pass358LoadingNode=loading?.firstChild?.firstChild;
+   const loadingRange=!!range&&!s.isCollapsed&&!!pass358LoadingNode&&
+     pass358LoadingNode.nodeType===Node.TEXT_NODE&&range.intersectsNode(pass358LoadingNode)&&
+     s.toString().trim()===pass358LoadingNode.textContent.trim()&&/^Loading…$/.test(pass358LoadingNode.textContent);
+   return {text:s.toString(),collapsed:s.isCollapsed,focus:document.activeElement.className,events:pass358held,clicks:pass358clicks,loadingRange};
+ });
  assert.ok(newer.events.some(e=>e.type==="pointermove"&&e.buttons===1));assert.ok(newer.events.some(e=>e.type==="pointerup"&&e.buttons===0));assert.equal(newer.clicks,0);
+ let stableBefore;
+ if(stable){
+   const heading=panel.locator(".ap-heading");
+   const range=await heading.evaluate(e=>{
+     const text=e.firstChild,q=new Range();q.setStart(text,0);q.setEnd(text,4);const r=q.getBoundingClientRect();
+     window.pass358Heading=e;window.pass358HeadingText=text;
+     return {left:r.left+.1,right:r.right-.1,y:r.y+r.height/2};
+   });
+   await p.mouse.move(range.left,range.y);await p.mouse.down();await p.mouse.move(range.right,range.y,{steps:10});await p.mouse.up();
+   stableBefore=await heading.evaluate(e=>{const s=getSelection();return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),focus:e===document.activeElement,a:s.anchorOffset,f:s.focusOffset};});
+   assert.ok(stableBefore.text==="Find"&&stableBefore.owns&&stableBefore.focus,JSON.stringify(stableBefore));
+ }
  wait=false;held.resolve({items,next:null,pins:[],discover:true});await tick;await rows.nth(2).getByText(items[2].description,{exact:true}).waitFor();
- const after=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className,clicks:pass358clicks}));
+ const after=await p.evaluate(()=>({text:getSelection().toString(),collapsed:getSelection().isCollapsed,focus:document.activeElement.className,clicks:pass358clicks,loadingRetired:!!pass358LoadingNode&&!pass358LoadingNode.isConnected}));
  console.log("PASS358_HELD_NEWER",JSON.stringify({width,before,beforeMove,newer,after,calls}));
- assert.equal(after.clicks,0);assert.equal(after.text,newer.text,"Never resurrect the earlier held selection after newer trusted movement");assert.equal(after.collapsed,newer.collapsed);assert.ok(calls.every(d=>d.action==="catalog"));
+ assert.equal(after.clicks,0);
+ assert.notEqual(after.text,before.text,"Never resurrect the earlier held selection after newer trusted movement");
+ if(stable){
+   const stableAfter=await panel.locator(".ap-heading").evaluate(e=>{const s=getSelection();return {same:e===pass358Heading&&e.firstChild===pass358HeadingText,state:{text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),focus:e===document.activeElement,a:s.anchorOffset,f:s.focusOffset}};});
+   assert.deepEqual(stableAfter,{same:true,state:stableBefore});
+ }else if(newer.loadingRange){
+   assert.ok(after.loadingRetired,"The exact selected transient text node must actually retire");
+   assert.deepEqual([after.text,after.collapsed],["",true]);
+ }else{
+   assert.equal(after.text,newer.text);assert.equal(after.collapsed,newer.collapsed);
+ }
+ assert.ok(calls.every(d=>d.action==="catalog"));
 });
 
 for(const width of [360,1180])for(const mode of ["sibling","changed","newer focus","newer header selection"])
@@ -3722,4 +3754,114 @@ test("Catalog selection belongs to an app even when its ID names a panel control
   await current.waitFor();
   assert.ok(await current.evaluate(row=>document.activeElement===row));
   assert.ok(calls.every(d=>["catalog","tools"].includes(d.action)));
+});
+
+for(const width of [360,1180])for(const mode of ["row","header","Back"])
+test("An overlapping catalog refresh keeps the current reader "+width+" "+mode,async t=>{
+  const {p,panel,directory,pick,button,state,calls}=await mount(t,width,760,false,true,6000);
+  const app={...state.app,id:"east",name:"Project planner"};
+  const sibling={...state.app,id:"west",name:"Reading list"};
+  const data=()=>({items:[app,{...sibling}],next:null,pins:[],discover:true});
+  const entered=Promise.withResolvers(),held=Promise.withResolvers();
+  t.after(()=>held.resolve(data()));
+  let wait=false;
+  state.hook=d=>{
+    if(d.action!=="catalog")return null;
+    if(wait&&d.filter==="all"){wait=false;entered.resolve();return held.promise;}
+    return data();
+  };
+  await directory();
+  const row=pick(app.name),heading=panel.locator(".ap-heading");
+  await row.focus();
+  const select=el=>{
+    const text=(el.querySelector("strong")||el).firstChild;
+    getSelection().setBaseAndExtent(text,4,text,0);
+  };
+  if(mode==="Back"){await row.click();await panel.locator(".ap-operation-row").first().waitFor();}
+  else await row.evaluate(select);
+  wait=true;
+  const old=data();
+  if(mode==="Back")await button("Back").click();
+  else{state.appRevision++;await p.clock.fastForward(16000);}
+  await entered.promise;
+  assert.ok(await heading.evaluate(el=>el===document.activeElement));
+  if(mode==="header")await heading.evaluate(select);
+  sibling.name="Reading list revised";state.appRevision++;
+  await p.clock.fastForward(16000);
+  await pick(sibling.name).waitFor();
+  const active=mode==="header"?heading:row;
+  const inspect=el=>{
+    const s=getSelection();
+    return [document.activeElement===el,s.toString(),s.isCollapsed||el.contains(s.anchorNode)&&el.contains(s.focusNode)&&s.anchorOffset===4&&s.focusOffset===0];
+  };
+  const expected=[true,mode==="header"?"Find":mode==="row"?"Proj":"",true];
+  assert.deepEqual(await active.evaluate(inspect),expected);
+  const stale=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().filter==="all");
+  held.resolve(old);await stale;
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  assert.deepEqual(await active.evaluate(inspect),expected);
+  await pick(sibling.name).waitFor();
+  assert.equal(calls.filter(d=>d.action==="catalog"&&d.filter==="all").length,3);
+  assert.ok(calls.every(d=>d.action==="catalog"||mode==="Back"&&d.action==="tools"));
+});
+
+for(const width of [360,1180])for(const end of ["caption","title","outside"])
+test("Catalog text drag keeps Find open until keyboard activation "+width+" "+end,async t=>{
+  const {p,panel,directory,pick,state,calls}=await mount(t,width,760,false,true,6000);
+  const app={...state.app,id:"east",name:"Studio planner east",provider:"Local reference"};
+  const other={...state.app,id:"west",name:"Reading list"};
+  state.hook=d=>d.action==="catalog"?{items:[other,app],next:null,pins:[],discover:true}:null;
+  await directory();
+  const row=pick(app.name);
+  await pick(other.name).focus();await p.keyboard.press("Tab");
+  const points=await row.evaluate((el,end)=>{
+    const bounds=(selector,n)=>{
+      const text=el.querySelector(selector).firstChild,r=new Range();
+      r.setStart(text,0);r.setEnd(text,n);
+      return r.getBoundingClientRect();
+    };
+    const start=bounds(".ap-catalog-source",5),finish=end==="title"?bounds("strong",1):start;
+    const x=end==="outside"?Math.max(0,el.getBoundingClientRect().left-7):finish.left+.1,y=finish.y+finish.height/2;
+    return {from:[start.right-.1,start.y+start.height/2],to:[x,y],inside:el.contains(document.elementFromPoint(x,y)),
+      focused:document.activeElement===el};
+  },end);
+  assert.ok(points.focused);assert.equal(points.inside,end!=="outside");
+  const inspect=el=>{
+    const s=getSelection();
+    return [document.activeElement===el,el.contains(s.anchorNode)&&el.contains(s.focusNode),s.toString(),s.anchorOffset,s.focusOffset];
+  };
+  await p.mouse.move(...points.from);await p.mouse.down();
+  await p.mouse.move(...points.to,{steps:10});
+  const selected=await row.evaluate(inspect);
+  await p.mouse.up();
+  assert.ok(selected[0]&&selected[1]);assert.match(selected[2],end==="title"?/Studio planner east\s*Local$/:/Local$/);
+  assert.deepEqual(await row.evaluate(inspect),selected);
+  const old=await row.elementHandle();
+  other.name="Reading list revised";state.appRevision++;await p.clock.fastForward(16000);
+  await pick(other.name).waitFor();
+  assert.deepEqual(await row.evaluate(inspect),selected);
+  assert.equal(await old.evaluate(el=>{if(el.isConnected)return false;el.click();return true;}),true);
+  assert.deepEqual(await row.evaluate(inspect),selected);
+  assert.ok(calls.every(d=>d.action==="catalog"));
+  await p.keyboard.press(end==="caption"?"Space":"Enter");
+  await panel.locator(".ap-operation-row").first().waitFor();
+  assert.deepEqual(calls.filter(d=>d.action==="tools").map(d=>[d.app,d.revision]),[[app.id,app.revision]]);
+});
+
+test("Catalog click with unrelated selected text opens once and can retry a failed read",async t=>{
+  const {panel,directory,pick,button,state,calls}=await mount(t);
+  let fail=true;
+  state.hook=d=>d.action==="tools"&&fail?{syntheticReadFailure:true}:null;
+  await directory();
+  const row=pick(state.app.name);await row.waitFor();
+  await panel.locator(".ap-heading").evaluate(el=>getSelection().selectAllChildren(el));
+  await row.click();await button("Try again").waitFor();
+  const reads=()=>calls.filter(d=>d.action==="tools").map(d=>[d.app,d.revision]);
+  const exact=[state.app.id,state.app.revision];
+  assert.deepEqual(reads(),[exact]);
+  fail=false;await button("Try again").click();
+  await panel.locator(".ap-operation-row").first().waitFor();
+  assert.deepEqual(reads(),[exact,exact]);
+  await button("Back").click();
+  assert.ok(await row.evaluate(el=>el===document.activeElement));
 });

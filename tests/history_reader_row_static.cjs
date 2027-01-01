@@ -2,7 +2,7 @@
 const {test,before,after}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium,webkit}=require("playwright-core"),portal=path.join(__dirname,"../portal");
 const read=name=>fs.readFileSync(path.join(portal,name),"utf8"),css=process.env.STUDIO_HISTORY_PARENT_CSS?fs.readFileSync(process.env.STUDIO_HISTORY_PARENT_CSS,"utf8"):read("style.css"),app=read("app.js"),html=read("index.html");
-const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("div","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    btn.onclick=e=>",start);assert.ok(start>=0&&end>start);
+const markup=html.match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0],start=app.indexOf('    const btn=node("div","lineitem"),copy=node("span","copy");',app.indexOf("const rows=presented.map")),end=app.indexOf("    return btn;",start);assert.ok(start>=0&&end>start);
 const ui="data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64");
 const construction=app.slice(start,end),W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});});
@@ -16,12 +16,12 @@ test(`History row reading aperture · ${width}×${height} ${scale}× ${dir}`,asy
   await p.setContent(`<!doctype html><html dir="${dir}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>${markup}`);
   await p.evaluate(async({construction,scale,ui})=>{
     const d=document.querySelector("#chat-history"),list=document.querySelector("#conversations");
-    const {node,authoredDisplayName,channelTitle}=await import(ui);
-    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity","authoredDisplayName","channelTitle",construction+"return btn;");
+    const {node,authoredDisplayName,channelTitle,selectableButton}=await import(ui);
+    const historyRowMarks=new WeakMap(),make=new Function("node","row","title","elapsed","historyRowMarks","identity","authoredDisplayName","channelTitle","selectableButton",construction+"return btn;");
     const rows=[["Release review","Example!"],["Release review","اختبار!"],["مراجعة النتيجة","Example!"],["مراجعة النتيجة","اختبار!"]];
     for(const [index,[title,preview]] of rows.entries()){
       const row={thread:"group:"+(index+1),title,preview,created_at:1,archived:true},identity=undefined,caption="# "+title;
-      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity,authoredDisplayName,channelTitle);
+      const btn=make(node,row,caption,()=>"Just now",historyRowMarks,identity,authoredDisplayName,channelTitle,selectableButton);
       if(historyRowMarks.get(btn)!==JSON.stringify([row,identity,caption]))throw Error("Missing exact History row projection mark");
       list.append(btn);
     }

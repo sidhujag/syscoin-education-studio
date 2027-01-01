@@ -1366,9 +1366,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A refused read retires the profile title. The heading still identifies the selected route.
     fitProfile(title?label:"");
   }
-  function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity=""}){
+  function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity="",pairMarker=null}){
     const group=groupId!=null;
-    active={title,group,groupId,owner,independent,channel,dm:owner&&person&&!group};
+    active={title,group,groupId,owner,independent,channel,dm:owner&&person&&!group,pairMarker};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     if(person&&!group)setMemberName($("person"),title);
@@ -1379,7 +1379,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     text("sector",sub);$("sector").removeAttribute("title");
     if(group)markChannel(title,identity);
-    else identifyContact(identity);
+    else identifyContact(pairMarker?.identity||identity);
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
@@ -1982,7 +1982,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         phase||(!p.live&&p.working?"Working now":memberRole(p));
       statusText($("sector"),status);$("sector").title=status;
     }else if(active.independent){statusText($("sector"),"Former member");$("sector").removeAttribute("title");}
-    if(!active.group)identifyContact(detail?memberIdentity(p,detail)||p.id:"");
+    if(!active.group)identifyContact(detail?memberIdentity(p,detail)||p.id:
+      thread&&active.pairMarker?.thread===thread?active.pairMarker.identity:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     fitProfile();

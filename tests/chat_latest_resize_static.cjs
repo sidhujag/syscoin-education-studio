@@ -1,0 +1,83 @@
+// Replay the reader with observed layout coordinates. This does not
+// generate native input or measure paint.
+const {test}=require("node:test"),assert=require("node:assert/strict");
+const fs=require("node:fs"),{pathToFileURL}=require("node:url");
+const ui=pathToFileURL(require.resolve("../portal/ui.js")).href;
+const source=fs.readFileSync(require.resolve("../portal/chat-size.js"),"utf8")
+  .replace('"./ui.js"',JSON.stringify(ui));
+const reader=import("data:text/javascript;base64,"+Buffer.from(source+"\nexport {follow};").toString("base64"));
+
+async function log(t,[viewport,height,total,y],marker=20){
+  const {follow}=await reader,events={};
+  const prior={document:global.document,innerHeight:global.innerHeight,ResizeObserver:global.ResizeObserver};
+  t.after(()=>Object.assign(global,prior));
+  let content=y+marker;
+  const row={dataset:{message:"post"},getBoundingClientRect(){
+    const top=content-y;return {top,bottom:top+40,height:40};
+  }};
+  const box={children:[row],clientWidth:320,clientTop:0,clientHeight:height,scrollHeight:total,
+    get scrollTop(){return y;},set scrollTop(v){y=Math.max(0,Math.min(v,this.scrollHeight-this.clientHeight));},
+    addEventListener(k,f){(events[k]??=[]).push(f);},emit(type,options={}){
+      for(const f of events[type]||[])f({type,target:this,isTrusted:true,...options});
+    },
+    querySelector(){return row;},getClientRects(){return [];},closest(){return null;},
+    getBoundingClientRect(){return {top:0,bottom:this.clientHeight};},
+    grow(amount){this.scrollHeight+=amount;content+=amount;this.scrollTop+=amount;},
+    resize([view,h,all,top],shift=0){
+      global.innerHeight=view;this.clientHeight=h;this.scrollHeight=all;
+      content+=shift;y=top;this.emit("scroll");this.observeResize();
+      return all-h-y;
+    }};
+  global.document={activeElement:box};global.innerHeight=viewport;
+  global.ResizeObserver=class{constructor(fn){box.observeResize=()=>fn([]);}observe(){}};
+  follow(box);box.emit("focusin");return box;
+}
+
+for(const [name,initial,next] of [
+  ["earlier content shrinks",[760,591,3575,2984],[560,391,3489,2898]],
+  ["viewport clamp near the end",[520,364,3473,3109],[760,591,3489,2869]],
+  ["pane grows before content",[560,391,3489,3098],[760,591,3575,2898]],
+  ["pane and viewport differ",[580,360,2400,2040],[760,492,2490,1908]]
+]){
+  test("Latest message follows a height change · "+name,async t=>{
+    const box=await log(t,initial);assert.equal(box.resize(next),0);
+  });
+  test("A newer scroll wins during resize · "+name,async t=>{
+    const box=await log(t,initial);box.emit("keydown",{key:"PageUp"});
+    box.resize(next);assert.equal(box.scrollTop,next[3]);
+  });
+}
+test("A scroll to the old end can arrive with the resize",async t=>{
+  const box=await log(t,[760,591,3575,2898]);
+  box.scrollTop=2984;
+  assert.equal(box.resize([520,364,3473,2984],-98),0);
+});
+test("A parked line stays at the same offset through collapse and return",async t=>{
+  const box=await log(t,[760,591,3575,2936],200);
+  assert.equal(box.resize([520,364,3473,2936],-98),271);
+  assert.equal(box.resize([760,591,3575,2838],98),48);
+});
+test("A different position before a clamp notification belongs to the reader",async t=>{
+  const box=await log(t,[520,364,3473,3109]);
+  box.resize([760,591,3489,607]);assert.equal(box.scrollTop,607);
+});
+
+for(const mode of ["growth after input","growth before input","paused","partial undo","return to end"])
+test("A keyboard reader owns the log through resize · "+mode,async t=>{
+  const box=await log(t,[760,500,3000,2500],125);
+  const grow=()=>box.grow(96);
+  if(mode.startsWith("growth")){global.innerHeight=600;box.clientHeight=340;}
+  if(mode==="growth before input"){grow();box.emit("scroll");}
+  box.emit("keydown",{key:"ArrowUp"});box.scrollTop-=mode==="paused"?24:40;
+  if(mode==="growth after input")grow();
+  box.emit("scroll");
+  if(mode==="paused")box.emit("scrollend");
+  if(mode==="partial undo"||mode==="return to end"){
+    box.emit("keydown",{key:"ArrowDown"});
+    box.scrollTop+=mode==="partial undo"?16:40;box.emit("scroll");
+  }
+  if(!mode.startsWith("growth"))grow();
+  const y=box.scrollTop;
+  box.resize([600,340,3096,y]);
+  assert.equal(box.scrollTop,mode==="return to end"?2756:y);
+});

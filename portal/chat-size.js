@@ -5,15 +5,19 @@ import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts}
 function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
+  let width,height,viewportHeight,top,previousLimit,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
   const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file,.photo-preview)");
   function focusedControl(){
     const target=document.activeElement;
     return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
   }
-  const motion=watchReaderScroll({events:box,focused:focusedControl,
-    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
+  const logHeightChanged=()=>document.activeElement===box&&height!==box.clientHeight&&width===box.clientWidth;
+  // Growth above the reader can offset an upward scroll in the same
+  // frame. Measure that travel before applying the new bottom.
+  const growth=()=>end&&document.activeElement===box?Math.max(0,box.scrollHeight-height-previousLimit):0;
+  const motion=watchReaderScroll({events:box,focused:()=>document.activeElement===box?box:focusedControl(),
+    position:()=>box.scrollTop-growth(),limit:()=>Math.max(0,box.scrollHeight-box.clientHeight-growth())});
   const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
   // fits, keep the adjacent Remove target and playback row together.
@@ -42,6 +46,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
+    viewportHeight=innerHeight;previousLimit=box.scrollHeight-height;
+    if(document.activeElement===box&&previousLimit-top<1)motion.reset();
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
@@ -59,9 +65,10 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     }
   }
   box.addEventListener("scroll",()=>{
-    // The browser can clamp a pinned log at an intermediate width before
-    // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save();
+    // A focused log can be clamped near the bottom with the last line
+    // still clipped. Keep the exact pin for the resize observer.
+    const pinned=logHeightChanged()&&previousLimit-top<1;
+    if(box.clientHeight&&(!changed()||end&&!pinned&&atEnd()&&!mediaControl(focusedControl())))save();
   },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
@@ -160,10 +167,19 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       return save();
     }
     if(mediaOnly||navigation)return save();
-    if(end){
+    // A focused log can reach its old bottom before scroll is delivered.
+    // Native anchoring can also adjust for earlier rows, the pane height
+    // or the viewport height before the rest of the layout settles.
+    const y=box.scrollTop;
+    const reached=y>top&&y===previousLimit&&rect&&rect.top-edge<offset-.5;
+    const pinned=end&&previousLimit-top<1&&(y+height===box.scrollHeight||
+      y+box.clientHeight===top+height||y+innerHeight===top+viewportHeight);
+    const resized=logHeightChanged(),followEnd=resized&&(reached||pinned);
+    if(resized&&(end||reached)&&motion.snapshot())return save();
+    if(end||followEnd){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
-      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped))
+      if(followEnd||y>=top||(width!==box.clientWidth&&clamped))
         box.scrollTop=box.scrollHeight;
     }else if(rect&&!moved){
       // A wider column can make the current reply much shorter. Keep

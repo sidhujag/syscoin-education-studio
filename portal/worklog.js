@@ -1470,8 +1470,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const operation=sending?pending:!checking&&!page&&!failed&&!notice&&request;
     if(operation&&operation===progress)return;
     progress=operation;
-    if(sending)return showProgress(status,"Sending…","Still sending…");
-    if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
+    if(sending)return showProgress(status,"Sending…","Still sending…",{announce:false});
+    if(operation)return showProgress(status,"Loading thread…","Still loading thread…",{announce:false});
     if(checkHistory||!checking&&!waiting&&!closed&&channelRestricted(group)&&
       (restricted(group)||channelAction()?.check))return offerChannelAction();
     if(current()&&document.activeElement===status.querySelector("button")){

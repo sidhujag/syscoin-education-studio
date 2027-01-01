@@ -26,3 +26,15 @@ test('Passive receipt loading uses the existing single live status through slow 
   status.textContent='No receipts here yet.';timers[0]();assert.equal(status.textContent,'No receipts here yet.');assert.equal(count(status),1);
   run();status.textContent='Couldn’t load receipts. Refresh to try again.';timers[1]();assert.equal(status.textContent,'Couldn’t load receipts. Refresh to try again.');assert.equal(count(status),1);
 });
+
+test('Explicit receipt decision uses the existing single live status through slow feedback and settlement',()=>{
+  const status=new Element('small'),timers=[];
+  status.setAttribute('role',markup.match(/role="([^"]+)"/)[1]);
+  const decisionCall=peers.match(/if\(decision\)(showProgress\(status,"Saving decision…","Still checking the decision…"[^;]*\);)/)[1];
+  const show=new Function('status','node','setTimeout',helper+'\n'+decisionCall);
+  const run=()=>show(status,(...args)=>new Element(...args),(fn,delay)=>{assert.equal(delay,2000);timers.push(fn);});
+  run();assert.equal(timers.length,1);assert.equal(status.textContent,'Saving decision…');assert.equal(count(status),1);
+  timers[0]();assert.equal(status.textContent,'Still checking the decision…');assert.equal(status.firstChild.className,'still-loading');assert.equal(count(status),1);
+  status.textContent='Decision recorded. 1 receipt';timers[0]();assert.equal(status.textContent,'Decision recorded. 1 receipt');assert.equal(count(status),1);
+  run();status.textContent='Refresh receipts to check the decision before trying again.';timers[1]();assert.equal(status.textContent,'Refresh receipts to check the decision before trying again.');assert.equal(count(status),1);
+});

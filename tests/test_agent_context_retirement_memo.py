@@ -31,7 +31,7 @@ class ContextRetirementMemo(TestCase):
                 [model("archive-"+str(i)) for i in range(8001)]+
                 [model(key,False) for key in self.keys]+[model("recent-a",actor="other")])
             for key in self.keys.values():
-                db.execute("""INSERT INTO agent_insights
+                db.execute("""INSERT INTO agent_insights(id,scope,topic,insight,summary,importance,created,last_used,uses,stage,origins,parents,terms,prior,revised)
                     VALUES(?, 'personal','Review','Review evidence.','',1,100,100,0,0,'{}','[]','[]','',0)""",(key,))
             db.execute("ANALYZE")
 

@@ -18,7 +18,7 @@ STATES = ("queued", "shared", "withdrawing", "withdrawn", "held")
 class HistoryScale:
     def seed(self):
         with self.agent.store(write=True) as db:
-            db.executemany("INSERT INTO memories VALUES(?,?,?,?)", (
+            db.executemany("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)", (
                 (f"note-{i}", f"Build review {i}: " + ("Amber compiler failed." if i % 7 == 0 else "Cedar documentation ready."),
                  "personal", NOW + i // 2) for i in range(N)))
             db.executemany("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)", (

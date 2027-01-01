@@ -54,6 +54,11 @@ def record(db, actor, request, call, name, result, *, at, source, origins):
             if prior["name"]!=name or prior["result"]!=result or prior["source"]!=source:
                 raise ValueError("The original local tool result changed.")
             return
-    effects.append(dict(key=key,name=name,result=result,at=at,source=source,origins=origins))
+    from .agent_store import observation_position
+    position=observation_position(db)
+    for attempt in proposal.get("own_requests",()):
+        if attempt["name"]==name:
+            attempt["position"]=position
+    effects.append(dict(key=key,name=name,result=result,at=at,source=source,origins=origins,position=position))
     db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
                (encode(proposal),actor,request))

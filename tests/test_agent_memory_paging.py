@@ -93,7 +93,7 @@ class Paging(TestCase):
         # already admitted call, no external data or provider usage.
         with fixture.agent.store(write=True) as db:
             scope,=db.execute("SELECT scope FROM agent_private_captions WHERE ticket=?",(call.ticket,)).fetchone()
-            db.executemany("INSERT INTO agent_private_captions VALUES(?,?,?,?,?,?,?,?)",(
+            db.executemany("INSERT INTO agent_private_captions(ticket,event,scope,role,start,end,observed,body) VALUES(?,?,?,?,?,?,?,?)",(
                 (call.ticket,f"benchmark-{i}",scope,"user",i,i+1,1800000100+i,
                  f"Benchmark local report {i}.") for i in range(10000)))
         selector=dict(query="Benchmark",cursor="",open=[])

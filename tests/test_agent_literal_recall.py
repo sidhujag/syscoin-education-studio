@@ -139,7 +139,7 @@ class LiteralRecall(TestCase):
                 step,phase,state,reason,result,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (work,"Long objective","Evidence","[]","minimal","","{}",1,"done","completed","",answer,1))
             db.execute("INSERT INTO originated VALUES(?)",(work,))
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",(work,0,"answer","{}","{}",1))
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",(work,0,"answer","{}","{}",1))
             full=agent_recall.exact_record(db,work,a)["text"]
         self.assertGreater(len(full.encode()),12000)
         for ident,body in [*notes,(work,full)]:

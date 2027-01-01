@@ -30,7 +30,7 @@ class Store:
         for i,state in enumerate(states):
             ref=format(i+1,"032x")
             text=f"Synthetic note {i}."
-            self.db.execute("INSERT INTO memories VALUES(?,?,?,?)",(ref,text,"personal",i+1))
+            self.db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)",(ref,text,"personal",i+1))
             key=operation_key(self._binding,"memory",ref)
             self.db.execute("INSERT INTO selected VALUES(?,?,?,?,?,?,?,?,?)",
                 (key,"memory",ref,agent_store.digest(dict(text=text)),self._binding.workspace,

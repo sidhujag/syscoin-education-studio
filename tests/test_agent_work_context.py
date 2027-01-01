@@ -246,7 +246,7 @@ class LocalWork(WorkChecks, TestCase):
                 'done','completed','','Ready.',1)""", ((key,) for key in ids))
             for table in ("originated", "reserved_goals"):
                 db.executemany(f"INSERT INTO {table} VALUES(?)", ((key,) for key in ids))
-            db.executemany("""INSERT INTO checkpoints VALUES(?,0,'answer','"Ready."','{}',1)""",
+            db.executemany("""INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,0,'answer','"Ready."','{}',1)""",
                            ((key,) for key in ids))
             db.executemany("INSERT INTO goal_operations VALUES(?,'signature',?)", ((key,key) for key in ids))
             db.executemany("INSERT INTO agent_model_steps VALUES(?,?,?,'answer','')",

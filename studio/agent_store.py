@@ -14,13 +14,34 @@ from . import text_rules
 # the tables installed by deployments and optional adapters.
 _FORMAT = "studio.agent/2"
 _LOCAL_MODELS = ("local:extractive", "bm25:passages")
+
+
+def order_trigger(table, *, change="INSERT", condition="", name="ordered", before=None):
+    """Retain a private local position in the writer transaction for each new record."""
+    position="(SELECT position FROM agent_observation_clock)"
+    if before:
+        position=f"coalesce(({before}),{position})"
+    return f"""CREATE TRIGGER IF NOT EXISTS {table}_{name} AFTER {change} ON {table} {condition} BEGIN
+        UPDATE agent_observation_clock SET position=position+1;
+        UPDATE {table} SET position={position} WHERE rowid=NEW.rowid;
+        END"""
+
+
+def observation_position(db):
+    return db.execute("UPDATE agent_observation_clock SET position=position+1 RETURNING position").fetchone()[0]
+
+
 _SCHEMA = (
+    """CREATE TABLE agent_observation_clock(
+       singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL)""",
+    "INSERT INTO agent_observation_clock VALUES(1,0)",
     """CREATE TABLE person (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT UNIQUE NOT NULL,
        actor TEXT NOT NULL, name TEXT NOT NULL, preferences TEXT NOT NULL,
        epoch INTEGER NOT NULL, paused INTEGER NOT NULL CHECK(paused IN (0,1)))""",
     """CREATE TABLE memories (
-       id TEXT PRIMARY KEY, text TEXT NOT NULL, provenance TEXT NOT NULL, created INTEGER NOT NULL)""",
+       id TEXT PRIMARY KEY, text TEXT NOT NULL, provenance TEXT NOT NULL, created INTEGER NOT NULL,
+       position INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE goals (
        id TEXT PRIMARY KEY, objective TEXT NOT NULL, brief TEXT NOT NULL, memories TEXT NOT NULL,
        context TEXT NOT NULL CHECK(context IN ('minimal','private') AND (context='private' OR memories='[]')),
@@ -31,7 +52,7 @@ _SCHEMA = (
        WHERE state IN ('loop_ready','unknown') AND lease!=''""",
     """CREATE TABLE checkpoints (
        goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
-       receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",
+       receipt TEXT NOT NULL, recorded INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(goal,step))""",
     """CREATE TABLE selected (
        operation TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL,
        digest TEXT NOT NULL, workspace TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -40,6 +61,8 @@ _SCHEMA = (
     """CREATE INDEX selected_withdrawals ON selected(kind,ref)
        WHERE state IN ('withdrawing','withdrawn')""",
     """CREATE TABLE originated (goal TEXT PRIMARY KEY REFERENCES goals(id))""",
+    order_trigger("checkpoints"), order_trigger("memories"),
+    order_trigger("memories",change="UPDATE OF text",condition="WHEN OLD.text!=NEW.text",name="revised"),
 )
 _COLUMNS = {
     "person": "identity,actor,name,preferences,epoch,paused",

@@ -722,6 +722,16 @@ class Grant:
         _require(reply["state"]=="placed" and reply["member"]==self._record["member"])
         return reply["result"]
 
+    def admit_caption(self,capture):
+        """Reserve the observation's order before its asynchronous batch can be overtaken."""
+        from .agent_store import observation_position
+        # The final receipt must be able to settle during a slow authority check.
+        if not self.current():
+            return False
+        with self._agent.store(write=True) as db:
+            capture.position=observation_position(db)
+        return True
+
     def remember_captions(self,session,events,*,admitted=False,observed_times=None):
         """Retain observations from this actor's own authorized local relay."""
         from . import agent_call_memory

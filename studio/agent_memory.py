@@ -43,7 +43,9 @@ def _install(db):
         id TEXT PRIMARY KEY, scope TEXT, topic TEXT, insight TEXT, summary TEXT,
         importance INTEGER, created INTEGER, last_used INTEGER, uses INTEGER, stage INTEGER,
         origins TEXT, parents TEXT, terms TEXT, prior TEXT,
-        revised INTEGER NOT NULL DEFAULT 0 CHECK(revised IN (0,1)))""")
+        revised INTEGER NOT NULL DEFAULT 0 CHECK(revised IN (0,1)), position INTEGER NOT NULL DEFAULT 0)""")
+    from .agent_store import order_trigger
+    db.execute(order_trigger("agent_insights"))
     # These drafts have no public read/share path. Only the matching outcome
     # transaction can turn one into a memory. Dropped sends are reconciled by ID.
     db.execute("""CREATE TABLE agent_pending_insights(
@@ -1562,7 +1564,7 @@ def recent_reflections(db, *, limit=2, exclude=()):
             continue
         memo = {}
         if _reflection_record(db, row, views, memo):
-            cards.append(_card(db, row, memo))
+            cards.append(dict(_card(db, row, memo),position=row["position"]))
             if len(cards) == limit:
                 break
     return tuple(cards)
@@ -2459,7 +2461,7 @@ def _remember(db, key, scope, draft, now):
     previous = draft.get("replaces")
     if previous and (previous not in parents or not perspectives_current(db, scope, [previous])):
         return
-    added = db.execute("""INSERT OR IGNORE INTO agent_insights
+    added = db.execute("""INSERT OR IGNORE INTO agent_insights(id,scope,topic,insight,summary,importance,created,last_used,uses,stage,origins,parents,terms,prior,revised)
         VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,0)""",
         (key, scope, topic, body, draft["summary"], draft["importance"], now, now, 0,
          origins, encode(parents), encode(terms), previous))

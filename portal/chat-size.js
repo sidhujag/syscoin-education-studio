@@ -11,7 +11,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const target=document.activeElement;
     return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
   }
-  const motion=watchReaderScroll({events:box,focused:focusedControl,
+  const focusedLog=()=>!mediaOnly&&!navigation&&document.activeElement===box?box:null;
+  const motion=watchReaderScroll({events:box,focused:()=>focusedControl()||focusedLog(),
     position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
   const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
@@ -42,6 +43,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
+    if(focusedLog())motion.reset();
     // A taller pane can force a reader to the end. Keep the requested
     // row and offset until they fit again or the reader moves.
     if(restoring&&anchor&&!end&&!keepFocus&&atEnd())return;
@@ -154,7 +156,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // A scroll away or native anchoring can land before this observer.
     const limit=box.scrollHeight-box.clientHeight,clamped=top>limit;
     const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
-    if(reading&&box.scrollTop<limit)return save();
+    const reader=focusedLog(),travelled=reader&&motion.focused()===reader;
+    if(reading&&box.scrollTop<limit&&(!reader||travelled))return save();
     if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
@@ -187,7 +190,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
-      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped))
+      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped)||
+         (reader&&!travelled&&paneResized()&&clamped))
         box.scrollTop=box.scrollHeight;
     }else if(rect&&!moved){
       // A wider column can make the current reply much shorter. Keep

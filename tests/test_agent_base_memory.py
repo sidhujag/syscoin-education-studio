@@ -1,5 +1,4 @@
 """Local personal memory remains available without the optional signed SDK."""
-from tests.local_result_fixture import local_status
 from importlib.util import find_spec
 from pathlib import Path
 import subprocess
@@ -14,6 +13,7 @@ import time
 _CHECK = """
 import sys
 sys.path.insert(0,sys.argv[1])
+from tests.local_result_fixture import local_status
 from importlib.util import find_spec
 from pathlib import Path
 from studio.agent import Agent

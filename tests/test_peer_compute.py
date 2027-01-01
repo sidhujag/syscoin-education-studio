@@ -137,6 +137,94 @@ class Queue(TestCase):
                 self.assertTrue(cpu.owner(db,NOW+2,deployment="fixture")["actors"])
             self.assertTrue(any(len(c.args)==1 for c in roster.call_args_list))
 
+    def test_exact_cpu_receipt_inspection_measures_unrelated_current_roster(self):
+        from studio import org_peer_access, org_coord_events, org_roster
+        from tests.native_signed_checks import measured, assert_read_only
+
+        with self.write() as db:
+            manager=Applicant(db,NOW,"protocol")
+            wrong=Applicant(db,NOW,"marketing")
+        self.grant(limit=1)
+        with self.write() as db:
+            job=self.submit(db)
+            task=self.claim(db)
+            self.assertTrue(self.start(db,task))
+            self.assertTrue(cpu.finish(db,NOW+1,SLOT,1,task,"[10,4]"))
+            ident=job["id"]
+            roster,placements=org_peer_access._roster_projection,org_coord_events.current_placements
+
+            def signed(who, job_id=ident):
+                packet=who.sign(action="inspect",id=job_id)
+                return wire._verify(who.workspace,b"reply",org_arrivals.exchange(
+                    db,NOW+2,packet,handler=True,deployment="fixture"))["result"]
+
+            def sample(label,read):
+                projections,current=[],[]
+                def observe_roster(db,actors=None):
+                    work,sql=[],[]
+                    with measured(db,work=work,sql=sql):
+                        result=roster(db,actors)
+                    assert_read_only(sql)
+                    projections.append((None if actors is None else sorted(actors),len(result[0]),sum(work)))
+                    return result
+                def observe_placements(db,actors):
+                    work,sql=[],[]
+                    with measured(db,work=work,sql=sql):
+                        result=placements(db,actors)
+                    assert_read_only(sql)
+                    current.append((len(actors),len(result),sum(work)))
+                    return result
+                with patch.object(org_peer_access,"_roster_projection",side_effect=observe_roster), patch.object(
+                        org_coord_events,"current_placements",side_effect=observe_placements):
+                    value=read()
+                print("CPU_EXACT_INSPECTION_ROSTER",label,projections,current,flush=True)
+                self.assertEqual(value["program"],PROGRAM)
+                self.assertEqual(value["output"],"[10,4]")
+                self.assertEqual(value["state"],"completed")
+                return value,projections,current
+
+            def controls(label):
+                owner=sample(label+"-owner",lambda:cpu.inspect(db,NOW+2,ident,deployment="fixture"))
+                supervisor=sample(label+"-signed",lambda:signed(manager))
+                self.assertEqual(owner[0],supervisor[0])
+                with self.assertRaises(store.Conflict):
+                    signed(wrong)
+                return owner,supervisor
+
+            before=controls("small")
+            db.executemany(org_roster._INSERT,((f"other-cpu-{i:05d}","coordinator","studio","staff",
+                f"Unrelated CPU worker {i}","Reviewer","Global","","",NOW) for i in range(4096)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES('fixture','placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((f"other-cpu-{i:05d}",f"{i+10000:032x}",f"{i+20000:064x}",
+                  f"{i+30000:032x}",NOW+3600,NOW) for i in range(4096)))
+            db.execute("ANALYZE org_members,org_arrivals")
+            after=controls("dense")
+            for small,dense in zip(before,after):
+                self.assertEqual(small[0],dense[0])
+                self.assertEqual(len(small[1]),len(dense[1]))
+                self.assertEqual([(r[0],r[1]) for r in small[1]],[(r[0],r[1]) for r in dense[1]])
+                self.assertTrue(all(row[0] is not None and len(row[0])<=4 for row in dense[1]))
+                self.assertEqual(set().union(*(set(r[0]) for r in dense[1])),
+                                 {"auxpow","protocol","engineering","coordinator"})
+                self.assertEqual([r[:2] for r in small[2]],[r[:2] for r in dense[2]])
+                self.assertTrue(all(r[0]<=4 and r[1]<=1 for r in dense[2]))
+                for sparse,loaded in zip(small[1]+small[2],dense[1]+dense[2]):
+                    self.assertLessEqual(loaded[2],2*sparse[2]+128)
+            with self.assertRaises(store.Conflict):
+                cpu.inspect(db,NOW+2,ident+99999,deployment="fixture")
+            with self.assertRaises(store.Conflict):
+                signed(manager,ident+99999)
+            with self.assertRaises(ValueError):
+                signed(manager,0)
+            db.execute("UPDATE org_members SET role='Changed role' WHERE id='auxpow'")
+            with self.assertRaises(store.Conflict):
+                signed(manager)
+            stale=cpu.inspect(db,NOW+2,ident,deployment="fixture")
+            self.assertEqual(stale["request"],before[0][0]["request"])
+            self.assertEqual(stale["output"],"[10,4]")
+            self.assertEqual(stale["grant_state"],"stale")
+
     def test_signed_status_with_other_worker_and_old_receipt(self):
         from studio import org_peer_access
         self.grant()

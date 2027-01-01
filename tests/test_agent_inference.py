@@ -47,6 +47,65 @@ class Personal(TestCase):
         ai.grant(self.db, "alice", **dict(params, **kw))
         self.db.commit()
 
+    def test_peer_limits_follow_only_the_same_actors_current_route(self):
+        def terms(actor="alice"):
+            return next((g["peer_calls"], g["peer_budget_micros"]) for g in ai.discover(self.db, actor)
+                        if g["route"] == OPENAI)
+        self.authorize(private=True, calls=4, peer_calls=1, budget_micros=1000)
+        self.authorize(private=True, calls=8, budget_micros=8000)
+        self.assertEqual(terms(), (1, 250))
+        ai.grant(self.db, "beth", route=OPENAI, private=True, key_env="TEST_MODEL", provider_managed=True,
+                 input_rate=10, output_rate=10)
+        self.assertEqual(terms("beth"), (None, None))
+        self.authorize(private=True, provider_managed=True, calls=None, budget_micros=None)
+        self.assertEqual(terms(), (1, 250))
+        self.authorize(private=True, peer_calls=None)
+        self.assertEqual(terms(), (None, None))
+        self.authorize(private=True, calls=1, peer_calls=1)
+        self.authorize(private=True, calls=4)
+        self.assertEqual(terms(), (1, 0))
+        ai.revoke(self.db, "alice", OPENAI)
+        self.authorize(private=True)
+        self.assertEqual(terms(), (None, None))
+
+    def test_renewal_preserves_fixed_caps_and_only_tightens_calculated_shares(self):
+        def update(total, **changes):
+            self.authorize(private=True, calls=4, budget_micros=total, **changes)
+            return next(g["peer_budget_micros"] for g in ai.discover(self.db, "alice")
+                        if g["route"] == OPENAI)
+
+        self.assertEqual(update(1000, peer_calls=1), 250)
+        self.assertEqual(update(200), 50)
+        self.assertEqual(update(1000), 50)
+        self.assertEqual(update(1000, peer_budget_micros=None), 250)
+        self.assertEqual(update(1000, peer_budget_micros=250), 250)
+        with self.assertRaisesRegex(ValueError, "peer spend"):
+            update(200)
+        self.assertEqual(update(800), 250)
+        self.assertEqual(update(200, peer_budget_micros=None), 50)
+
+    def test_peer_call_pause_preserves_the_separate_spend_limit(self):
+        def update(total, **changes):
+            self.authorize(private=True, calls=4, budget_micros=total,
+                           provider_managed=total is None, **changes)
+            grant = next(g for g in ai.discover(self.db, "alice") if g["route"] == OPENAI)
+            return grant["peer_calls"], grant["peer_budget_micros"], grant["peer_budget_fixed"]
+
+        self.assertEqual(update(8000, peer_calls=1, peer_budget_micros=80), (1, 80, True))
+        self.assertEqual(update(8000, peer_calls=0), (0, 80, True))
+        self.assertEqual(update(8000, peer_calls=1), (1, 80, True))
+        self.assertEqual(update(None, peer_calls=0), (0, 80, True))
+        self.assertEqual(update(None), (0, 80, True))
+        self.assertEqual(update(None, peer_calls=1), (1, 80, True))
+        self.assertEqual(update(50, peer_calls=0), (0, 80, True))
+        with self.assertRaisesRegex(ValueError, "peer spend"):
+            update(50, peer_calls=1)
+        self.assertEqual(update(50), (0, 80, True))
+        self.assertEqual(update(50, peer_calls=1, peer_budget_micros=None), (1, 12, False))
+        self.assertEqual(update(8000, peer_calls=0), (0, 12, False))
+        self.assertEqual(update(8000, peer_calls=1), (1, 12, False))
+        self.assertEqual(update(8000, peer_calls=None), (None, None, False))
+
     def test_two_agents_choose_before_first_call_and_change_after_reopen(self):
         ai.prefer(self.db, "beth", objective="build", route=SECOND, now=2)
         self.db.commit()

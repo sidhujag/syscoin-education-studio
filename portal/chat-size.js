@@ -37,11 +37,14 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const placement=elementPlacement(target);
     return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
   }
-  function save(){
+  function save(restoring=false){
     keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
+    // A taller pane can force a reader to the end. Keep the requested
+    // row and offset until they fit again or the reader moves.
+    if(restoring&&anchor&&!end&&!keepFocus&&atEnd())return;
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
@@ -61,7 +64,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   box.addEventListener("scroll",()=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save();
+    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save(box.scrollTop===top);
   },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
@@ -102,6 +105,12 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // When focus returns to the reader, adopt its current position
     // before a pending resize can restore the old one.
     if(keepFocus||target===box)save();
+  });
+  // A fresh End at the clamp follows the latest message even without
+  // native travel. Its later release must not override a newer wheel choice.
+  box.addEventListener("keydown",e=>{
+    if(e.key==="End"&&e.target===box&&document.activeElement===box&&e.isTrusted&&!e.defaultPrevented&&!e.isComposing&&
+       !e.repeat&&!e.shiftKey&&!e.altKey&&atEnd())save();
   });
   // WebKit may reveal the new target between focusin and Tab release,
   // with its scroll event still pending when a resize starts.
@@ -184,7 +193,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
         else if(rect.bottom>last)box.scrollTop+=Math.ceil(rect.bottom-last);
       }
     }
-    save();
+    save(row&&!moved&&!control);
   });
   resize.observe(box);
   return resize;

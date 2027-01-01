@@ -89,7 +89,11 @@ class LiveNotepadBoundary(IsolatedAsyncioTestCase):
             agent_notepad.write(db,actor.actor,dict(text="Independent work"),now=100)
         self.assertIn("error",await self.invoke("stale",'{"text":""}'))
         self.assertEqual(self.note(),"Independent work")
-        self.assertEqual(self.effect_count(),1)
+        self.assertEqual(self.effect_count(),2)
+        raw=actor.db.execute("SELECT proposed FROM agent_model_runs WHERE request_id='call'").fetchone()[0]
+        failure=json.loads(raw)["own_effects"][-1]
+        self.assertEqual((failure["name"],failure["source"],failure["result"]),
+                         (agent_notepad.NAME,"meet",dict(ok=False)))
 
     async def test_exact_body_limits_and_encoding(self):
         notes=[("nine", "a"*9000, False),("max", "b"*12000, False),("unicode","界"*4000,True),("escaped","c"*12000,True)]

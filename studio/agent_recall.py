@@ -741,6 +741,8 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
             effect=settled[item["name"]]
             ok=effect is not None
             item=effect if ok else dict(item,origins={},result=dict(ok=False))
+        elif isinstance(item,dict) and item.get("result")==dict(ok=False):
+            ok=False  # An admitted live tool's settled private failure.
         if (not isinstance(item,dict) or item.get("source") not in agent_local_effects.SOURCES
                 or type(item.get("at")) is not int or not isinstance(item.get("origins"),dict)
                 or not isinstance(item.get("name"),str) or not isinstance(item.get("result"),dict)):

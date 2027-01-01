@@ -652,9 +652,17 @@ class Grant:
                 keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
                 _require(not contains_key(args,keys))
                 receipt=call["request"]
+                at=int(time.time())
+                source="meet" if self.context=="meet" else "private_call"
                 result=agent_reminders.settle(db,self._agent.actor,self._reminder_generation,
                     "live:"+digest([self.ticket,call_id]),receipt,call_id,name,args,
-                    now=int(time.time()),source="meet" if self.context=="meet" else "private_call",origins={})
+                    now=at,source=source,origins={})
+                if (result is None and (approved:=agent_reminders.approval(db,self._agent.actor))
+                        and approved[0]==self._reminder_generation
+                        and not db.execute("SELECT paused FROM person").fetchone()[0]):
+                    from . import agent_local_effects
+                    agent_local_effects.record(db,self._agent.actor,receipt,call_id,name,
+                        dict(ok=False),at=at,source=source,origins={})
                 return {"result":{k:v for k,v in result.items() if k!="reason"} if result else {"error":"Local reminder is unavailable or no longer pending."}}
         except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
             return {"result":{"error":"Choose a valid future local time or an exact pending reminder."}}
@@ -680,9 +688,16 @@ class Grant:
                 from . import agent_local_effects
                 at=int(time.time())
                 note=_call_note(self)
-                result=agent_notepad.write(db,self._agent.actor,args,now=at,expected=note.get("version",agent_notepad.INITIAL))
+                source="meet" if self.context=="meet" else "private_call"
+                try:
+                    result=agent_notepad.write(db,self._agent.actor,args,now=at,expected=note.get("version",agent_notepad.INITIAL))
+                except agent_notepad.Changed as error:
+                    if not db.execute("SELECT paused FROM person").fetchone()[0]:
+                        agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
+                            agent_notepad.NAME,dict(ok=False),at=at,source=source,origins={})
+                    return {"result":{"error":str(error)}}
                 agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
-                    agent_notepad.NAME,result,at=at,source="meet" if self.context=="meet" else "private_call",origins={})
+                    agent_notepad.NAME,result,at=at,source=source,origins={})
                 after=agent_notepad.stamp(db)
             note.clear()
             note["version"]=after

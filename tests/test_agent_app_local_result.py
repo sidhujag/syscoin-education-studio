@@ -211,7 +211,7 @@ class AppLocalResult(TestCase):
         self.assertEqual((first,second),("waiting","held"))
         self.assertIn("succeeded",page["unfinished_replies"][0]["reason"])
 
-    def _edit_during_receipt(self, state):
+    def _edit_during_receipt(self, state, *, after=False, stop=False):
         agent = self.f.agent
         agent.goal("First private task.")
         for _ in range(3):
@@ -227,7 +227,8 @@ class AppLocalResult(TestCase):
             reply = self.send(packet)
             if packet["action"] != "apps" or packet["data"]["action"] != "receipt":
                 return reply
-            Agent(agent.path).memory(profile="Keep replies brief.")
+            if not after:
+                Agent(agent.path).memory(profile="Keep replies brief.")
             if state == "succeeded":
                 return reply
             signed = wire._verify(wire._public(self.f.signer), b"reply", reply)
@@ -238,7 +239,32 @@ class AppLocalResult(TestCase):
 
         with self.assertRaises(TimeoutError):
             mail.idle(Agent(agent.path), lost, mail_tools=True, apps=True)
-        mail.idle(Agent(agent.path), edited, mail_tools=True, apps=True)
+
+        def receive():
+            return mail.idle(Agent(agent.path), edited, mail_tools=True, apps=True)
+
+        if after:
+            from unittest.mock import patch
+            read = agent_app_turn.Turn._read
+
+            def finished(*args):
+                result = read(*args)
+                if stop:
+                    raise InterruptedError()
+                Agent(agent.path).memory(profile="Keep replies brief.")
+                return result
+
+            with patch.object(agent_app_turn.Turn, "_read", finished):
+                if stop:
+                    with self.assertRaises(InterruptedError):
+                        receive()
+                    Agent(agent.path).memory(profile="Keep replies brief.")
+                else:
+                    receive()
+        else:
+            receive()
+        if stop and state == "failed":
+            self.assertEqual(receive(), "held")
         if state == "unconfirmed":
             self.assertEqual(self.wake(), "held")
         self.assertEqual(mail.idle(Agent(agent.path), self.send, mail_tools=True, apps=True,
@@ -247,7 +273,7 @@ class AppLocalResult(TestCase):
         self.assertEqual(warning["event"], self.f.msg["id"])
         self.assertIn("failed" if state == "failed" else "succeeded", warning["reason"])
         self.assertNotIn(self.f.provider_body, str(warning))
-        self.assertEqual(self.actions.count("receipt"), 3 if state == "unconfirmed" else 2)
+        self.assertEqual(self.actions.count("receipt"), 3 if stop or state == "unconfirmed" else 2)
         self.assertEqual((len(self.f.app_calls), self.f.model.call_count, self.f.delivered), (1, 3, []))
 
     def test_profile_changed_while_reading_success(self):
@@ -258,6 +284,15 @@ class AppLocalResult(TestCase):
 
     def test_profile_changed_while_reading_unconfirmed(self):
         self._edit_during_receipt("unconfirmed")
+
+    def test_profile_changed_after_app_read_before_reporting(self):
+        self._edit_during_receipt("succeeded", after=True)
+
+    def test_profile_changed_after_saved_failure(self):
+        self._edit_during_receipt("failed", after=True, stop=True)
+
+    def test_profile_changed_after_saved_uncertainty(self):
+        self._edit_during_receipt("unconfirmed", after=True, stop=True)
 
     def test_profile_changed_during_lost_call_acknowledgement(self):
         agent = self.f.agent
@@ -338,3 +373,37 @@ class AppLocalResult(TestCase):
         self.assertEqual([m["text"] for m in self.f.delivered],[agent_app_turn._OUTCOMES["private"]])
         self.assertEqual(self.f.model.call_count,4)
         self.assertEqual(len(self.f.app_calls),1)
+
+    def test_replacing_grant_does_not_release_interrupted_paid_app_form(self):
+        import os
+        from unittest.mock import patch
+        from studio import agent_inference as ai, agent_local, cloud_usage
+
+        agent, route = self.f.agent, "openai:small"
+        self.enterContext(patch.dict(os.environ, TEST_MAIL_MODEL="synthetic-local-fixture-only"))
+
+        def grant(payer):
+            with agent.store(write=True) as db:
+                ai.grant(db, agent.actor, route=route, payer=payer, private=True, calls=10,
+                         key_env="TEST_MAIL_MODEL", input_rate=5, output_rate=5, budget_micros=100000)
+
+        def priced(*args, **kwargs):
+            turn, usage = self.model(*args, **kwargs)
+            return turn, cloud_usage.Usage(usage, {}, cost_micros=10)
+
+        grant("first")
+        agent.prefer(route, effort="low")
+        self.f.model.side_effect = priced
+        self.assertEqual([self.wake(), self.wake()], ["ready", "ready"])
+        self.f.model.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.wake()
+        self.assertIn("call_app", {f["name"] for f in self.f.model.call_args.kwargs["functions"]})
+        self.assertEqual(self.wake(), "unknown")
+        grant("replacement")
+        for _ in range(2):
+            self.assertEqual(mail.idle(Agent(agent.path), self.send, mail_tools=True,
+                                       apps=True, distinguish_wait=True), "held")
+        with agent.store() as db:
+            self.assertEqual(ai._window(db, "first", agent_local.now())[2], 1)
+        self.assertEqual((self.f.model.call_count, self.f.app_calls, self.f.delivered), (3, [], []))

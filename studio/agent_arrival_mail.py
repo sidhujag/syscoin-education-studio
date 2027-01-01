@@ -79,9 +79,18 @@ def _operation(reference, event):
     return "mail:" + agent_store.digest([reference, event])
 
 
+def _turn_requests(db, actor, stamp):
+    """The same model calls determine both pending work and its operator view."""
+    from . import agent_mail_archive, agent_outcomes
+    requests = (*agent_mail_archive.requests(stamp), *agent_outcomes.mail_children(db, actor, stamp))
+    if retry := agent_inference.full_answer(db, actor, "mail-choose:"+stamp):
+        requests += ("mail-choose:"+retry,)
+    return requests
+
+
 def unfinished(db, agent, link, messages):
     """Private operator view of the current signed page, never a retry decision."""
-    from . import agent_mail_archive, agent_mail_context, agent_outcomes, model
+    from . import agent_mail_context, model
     reference = link["reference"]
     structured = agent_store.has_table(db, "arrival_reads")
     ordinary = agent_store.has_table(db, "goal_operations")
@@ -102,9 +111,7 @@ def unfinished(db, agent, link, messages):
             if status := agent_mail_context.call_status(turn):
                 yield dict(event=event,reason=f"The operation {status}. Private progress changed. Review before replying.")
                 continue
-            requests = (*agent_mail_archive.requests(stamp), *agent_outcomes.mail_children(db, agent.actor, stamp))
-            if retry := agent_inference.full_answer(db, agent.actor, "mail-choose:"+stamp):
-                requests += ("mail-choose:"+retry,)
+            requests = _turn_requests(db, agent.actor, stamp)
         elif ordinary and (goal := db.execute("""SELECT g.id,g.phase,g.step FROM goal_operations o
                 JOIN goals g ON g.id=o.goal WHERE o.operation=? AND g.phase='answer'
                 AND (g.state='failed' OR g.step=1 AND g.state!='completed')""",
@@ -187,8 +194,8 @@ def _retired_failure(receipt, *, retry=False):
             and receipt["proposal"] is None and not receipt["text"])
 
 
-def _settled(db, turn, *, unspent=False):
-    """A blocked read may still have an unknown or failed provider receipt."""
+def _may_yield(db, turn, *, unspent=False, blocked_message=None):
+    """May independent work run? Never settle, replay or erase a held turn here."""
     stamp = turn["stamp"]
     actor = db.execute("SELECT actor FROM person").fetchone()[0]
     first = agent_inference.receipt(db, actor, "mail-choose:" + stamp)
@@ -196,6 +203,12 @@ def _settled(db, turn, *, unspent=False):
     # when a file was removed in transit. There is no model call to settle.
     if not first:
         return True
+    # A finished selection can have an interrupted child, including an
+    # App form or report. A replacement grant cannot clear its reservation.
+    if db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND state='unknown'
+            AND request_id IN (SELECT value FROM json_each(?)) LIMIT 1""",
+            (actor, agent_store.encode(_turn_requests(db, actor, stamp)))).fetchone():
+        return False
     if first["state"] != "completed":
         # The original stamp remains pinned until its replacement succeeds.
         # A missing or definitively failed replacement has no action in flight.
@@ -222,7 +235,14 @@ def _settled(db, turn, *, unspent=False):
         # A choice alone cannot settle an action. The live turn can confirm
         # a settled receipt even when its report could not be reserved.
         report=agent_resource_turn.report_step(db,actor,selection).saved
-        return (report["state"] == "completed" or _retired_failure(report)) if report else unspent
+        if report:
+            return report["state"] == "completed" or _retired_failure(report)
+        if unspent or blocked_message is None:
+            return unspent
+        # An unresolved operation stays pinned. When the original authority
+        # is gone, no future wake can collect it on behalf of this draft.
+        link = db.execute("SELECT workspace,reference,member,epoch FROM arrival_link,person").fetchone()
+        return agent_mail_context.original(db, actor, link, blocked_message, link["epoch"]) is None
     return True
 
 
@@ -277,7 +297,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
                           and not msg.get("media"))
         eligible = listen or tools or local_memory
         if prior and (not eligible or prior["blocked"]):
-            skipped = hold(msg["id"], prior["blocked"] and _settled(db, prior))
+            skipped = hold(msg["id"], prior["blocked"] and _may_yield(db, prior, blocked_message=msg))
             continue
         mode = "resume" if prior else None
         first_pin = not prior and db.execute("""SELECT 1 FROM arrival_incoming
@@ -311,7 +331,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
             (started=source AND reply_style IS ?))""",
             (style, reference, msg["id"], msg["source"], style)).rowcount:
             skipped = hold(msg["id"], (goal and goal["state"] == "completed")
-                           or (prior and _settled(db, prior)))
+                           or (prior and _may_yield(db, prior)))
             continue
         return msg, skipped, mode, goal, first_pin
     return None, skipped, None, None, False
@@ -902,7 +922,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # A refused reservation leaves this step pinned for another poll.
             # Only yield unused time when earlier receipts are settled.
             with agent.store() as db:
-                if (_settled(db, turn, unspent=True) and not agent_inference._window(
+                if (_may_yield(db, turn, unspent=True) and not agent_inference._window(
                         db, choice["payer"], agent_local.now())[2]):
                     result = unavailable(db, msg, skipped, None, None, result.get("reason"))
         # A receipt check leaves other mail eligible even if the charge is unresolved.

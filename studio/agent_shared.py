@@ -230,10 +230,22 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
     raise ValueError("Unexpected arguments.")
 
 
-def pin_job(db,operation,job):
+def disposition(kind,state):
+    """Only a terminal status may outlive a private draft. Never store a response body."""
+    if kind in ("host","service"):
+        if state=="withheld":
+            return "succeeded"
+        if state=="held" and kind=="service":
+            return "failed"  # Held before dispatch, as in org_requests.report.
+        if state in ("succeeded","failed"):
+            return state
+
+
+def pin_job(db,operation,job,*,receipt=None):
     return type(job) is int and job>0 and db.execute(
-        "UPDATE agent_shared_calls SET job=? WHERE operation=? AND (job IS NULL OR job=?)",
-        (job,operation,job)).rowcount
+        """UPDATE agent_shared_calls SET job=?,receipt=coalesce(receipt,?)
+           WHERE operation=? AND (job IS NULL OR job=?) AND (receipt IS NULL OR receipt=?)""",
+        (job,receipt,operation,job,receipt)).rowcount
 
 
 def receipt_pending(agent,operation):
@@ -358,17 +370,15 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             on_receipt()
         job = item.get("id")
         with agent.store(write=True) as db:
+            receipt=disposition(kind,item.get("state")) if receipt_current else None
             if not current(db):
-                # Pin the job before handing a terminal receipt to the original
-                # mail turn. Keep the response body out of a retired draft.
                 if (kind in ("host","service") and receipt_current and receipt_current(db)
-                        and pin_job(db,operation,job)):
-                    state=item.get("state")
-                    if state in ("succeeded","failed","withheld") or (kind=="service" and state=="held"):
-                        return dict(state="stale",receipt=dict(operation=operation,kind=kind,id=job,state=state))
+                        and pin_job(db,operation,job,receipt=receipt)):
+                    if receipt:
+                        return dict(state="stale",receipt=None)
                     return dict(state="waiting",receipt_only=bool(collecting))
                 return dict(state="held")
-            if kind in ("host","service","cpu") and not pin_job(db,operation,job):
+            if kind in ("host","service","cpu") and not pin_job(db,operation,job,receipt=receipt):
                 return dict(state="held")
             if action in (INVITE, PLAN):
                 # These terminal acknowledgements have no job ID. Only an exact

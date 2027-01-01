@@ -50,6 +50,7 @@ class Turn:
                                         before_submit=self._fresh_current)
         self.evidence = []
         self.dispatched = False
+        self.disposition = None
         self.decisions = {}
         with agent.store() as db:
             self.pointers = (memory.pending(db, self.context_request) or {}).get("pointers", {})
@@ -92,7 +93,10 @@ class Turn:
             if not row:
                 # A hard stop expires the wait, never the no-redispatch rule.
                 with self.agent.store(write=True) as db:
-                    db.execute("UPDATE arrival_app_runs SET until=0 WHERE request=?", (request,))
+                    released = db.execute("UPDATE arrival_app_runs SET until=0 WHERE request=?", (request,)).rowcount
+        if not row and not released:
+            # A later worker delivered and compacted while this one waited.
+            raise agent_arrival.Superseded("Another worker settled this request.")
 
     def _finish(self, request, outcome):
         # A cold retry of a delivery must agree with its outbox checksum even
@@ -271,15 +275,21 @@ class Turn:
                     raise
                 return dict(state="waiting",receipt_only=True), None
             except ValueError:
-                result = dict(state="unknown")
+                # A stale draft can prevent even the receipt read. No signed
+                # disposition arrived to hand off or to settle the call.
+                with self.agent.store() as db:
+                    if not self.current(db):
+                        return dict(state="waiting", receipt_only=not self.dispatched), None
+                return self._finish(request, "unknown"), None
         if not isinstance(result, dict):
             raise ValueError("Review the selected operation receipt.")
-        # The draft can expire during the signed exchange. Keep the original
-        # claim open until mail checks its disposition, without saving a reply.
+        # Keep the signed identity and status until the draft is checked, even
+        # when preparing the report loses its private context.
+        keys = ("request_id", "app", "revision", "tool", "version", "state")
+        self.disposition = {k: result.get(k) for k in keys}
         with self.agent.store() as db:
             if not self.current(db):
-                keys = ("request_id", "app", "revision", "tool", "version", "state")
-                return dict(state="stale", receipt={k: result.get(k) for k in keys}), None
+                return dict(state="stale", receipt=self.disposition), None
         if result.get("state") != "succeeded":
             return self._finish(request, "failed" if result.get("state") == "failed" else "unknown"), None
         if (result["request_id"], result["app"], result["revision"], result["tool"], result["version"]) != (

@@ -541,8 +541,10 @@ def _claim(db,actor,key,request,proposal):
             plan=dict(follow,app=plan["app"],tool=dict(follow["tool"],approval=plan["tool"]["approval"]))
             effect="next"
         operation="app-"+digest([key,effect])
+        # The cached reply can be failed or unknown. It does not retire the
+        # original call or replace a signed disposition for a changed draft.
         row=db.execute("""SELECT until FROM arrival_app_runs
-            WHERE request=? AND checksum=? AND outcome=''""",(operation,digest(plan))).fetchone()
+            WHERE request=? AND checksum=?""",(operation,digest(plan))).fetchone()
         if row:
             return operation,"app",plan,row["until"]
     if agent_store.has_table(db,"agent_shared_calls"):
@@ -552,13 +554,13 @@ def _claim(db,actor,key,request,proposal):
         if plan.get("action")!="use" or agent_resource_turn.report_step(db,actor,selection).saved:
             return
         operation="action-"+digest([selection.request,plan])
-        row=db.execute("""SELECT binding,job FROM agent_shared_calls JOIN arrival_link USING(workspace,reference)
+        row=db.execute("""SELECT binding,job,receipt FROM agent_shared_calls JOIN arrival_link USING(workspace,reference)
             WHERE operation=? AND checksum=?""",(operation,digest([plan["entry"],plan["purpose"],plan["arguments"]]))).fetchone()
         if row:
             binding=json.loads(row["binding"])
             kind=binding.pop("kind")
             if kind in ("host","service"):
-                return operation,kind,binding,row["job"]
+                return operation,kind,binding,(row["job"],row["receipt"])
 
 
 def _collect(agent,transport,msg,claim,authorized,*,received=None):
@@ -576,23 +578,22 @@ def _collect(agent,transport,msg,claim,authorized,*,received=None):
                 revision=plan["app"]["revision"],tool=plan["tool"]["name"],version=plan["tool"]["version"]).items()):
             return
     else:
-        if item is None:
-            client=agent_resources.Client(agent,transport,before_dispatch=authorized)
-            if kind=="host":
-                item=client.resource(dict(action="host_result",operation=operation,grant=plan["grant"],host=plan["host"]))
-            else:
-                item=client.result(grant=plan["grant"],operation=operation)
+        from . import agent_shared
+        prior,saved=prior
+        if received is not None:
+            return
+        if saved is not None:
+            return saved if type(prior) is int and prior>0 and saved in CALL_BLOCKS else None
+        client=agent_resources.Client(agent,transport,before_dispatch=authorized)
+        if kind=="host":
+            item=client.resource(dict(action="host_result",operation=operation,grant=plan["grant"],host=plan["host"]))
+        else:
+            item=client.result(grant=plan["grant"],operation=operation)
         if not isinstance(item,dict) or type(item.get("id")) is not int or item["id"]<1 or prior and item["id"]!=prior:
             return
-        if received is not None and (not prior or (item.get("operation"),item.get("kind"))!=(operation,kind)):
-            return
+        if settled:=agent_shared.disposition(kind,item.get("state")):
+            return settled
     state=item.get("state") or "unknown"
-    # Service and host receipts can confirm success without releasing the body.
-    # An App may withhold even the disposition after permission changes.
-    if kind in ("host","service") and state=="withheld":
-        return "succeeded"
-    if kind=="service" and state=="held":
-        return "failed"  # Held before dispatch, as in org_requests.report.
     # A reserved App request can still settle while its result is unconfirmed.
     if kind=="app" and state=="unconfirmed":
         return "waiting"
@@ -600,7 +601,6 @@ def _collect(agent,transport,msg,claim,authorized,*,received=None):
     # returned by the first poll after a lost acknowledgement.
     if state in ("queued","running","claimed","dispatch","pending") or (kind=="service" and state=="unknown"):
         if kind!="app" and not prior:
-            from . import agent_shared
             with agent.store(write=True) as db:
                 if not authorized(db) or not agent_shared.pin_job(db,operation,item["id"]):
                     return "waiting"
@@ -955,6 +955,11 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         except agent_arrival.Superseded:
             return result("busy")
         except ValueError:
+            # A profile edit during the final review may follow a verified job.
+            # Leave the old turn available to its receipt-only check.
+            with agent.store() as db:
+                if receipt and not current(db) and pending(db):
+                    return result("held")
             return result("held",block=True)
         if receipt.get("confirmed_wait"):
             return dict(result("waiting"),confirmed_wait=True)
@@ -973,18 +978,25 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             answer = app_turn.advance(receipt["proposal"])
             if answer["state"] == "stale":
                 return handoff(answer,dispatched=app_turn.dispatched)
-            receipt = answer
         except agent_arrival.Superseded:
             return result("busy")
         except ValueError:
-            return result("held", block=True)
-        if receipt["state"] != "completed":
-            return unfinished(receipt)
+            if not app_turn:
+                return result("held", block=True)
+            answer = None
+        if answer and answer["state"] != "completed":
+            return unfinished(answer)
     with agent.store() as db:
         substeps=tuple(dict.fromkeys((*substeps,*children(db))))
         live=current(db) and substeps_current(db)
     if not live:
+        if app_turn and (app_turn.disposition or not app_turn.dispatched):
+            return handoff(dict(receipt=app_turn.disposition),dispatched=app_turn.dispatched)
         return result("held",block=True)
+    if app_turn:
+        if not answer:
+            return result("held",block=True)
+        receipt = answer
     proposal = receipt["proposal"] or {}
     delivery = proposal.get("delivery")
     body = receipt["text"]

@@ -134,10 +134,13 @@ class ResourceReports(_Fixture):
 
 
 class StaleReceipts(_Fixture):
-    def _edited_result(self,kind,state,expected,*,interrupted=False):
+    def _edited_result(self,kind,state,expected,*,interrupted=False,edit="during"):
         from studio import agent_messages
         f=self.f
         f.agent.goal("First private task.")
+        if edit=="after":
+            with f.agent.store(write=True) as db:
+                ai.grant(db,f.agent.actor,route=owner.ROUTE,private=True,calls=2,payer="own")
         f.begin_tool("resources")
         service=kind=="service"
         target=dict(grant_id=5,revision=2,target="lab") if service else dict(host="lab")
@@ -145,8 +148,13 @@ class StaleReceipts(_Fixture):
         self.enterContext(patch.object(agent_shared,"_catalog",return_value=[offer]))
         self.choose({})
         calls=[]
+        reviewed=False
         def send(packet):
+            nonlocal reviewed
             req=wire._verify(packet["public_key"],b"request",packet)
+            if edit=="review" and not reviewed and len(calls)==2 and req["action"]=="poll":
+                reviewed=True
+                Agent(f.agent.path).memory(profile="Keep replies brief.")
             if req["action"]!="resource":
                 return f.send(packet)
             data=req["data"]
@@ -162,7 +170,8 @@ class StaleReceipts(_Fixture):
                 item=dict(id=7,state=state)
                 if state=="succeeded":
                     item["response"]=dict(body=f.provider_body)
-                Agent(f.agent.path).memory(profile="Keep replies brief.")
+                if edit=="during":
+                    Agent(f.agent.path).memory(profile="Keep replies brief.")
             return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
                 state="placed",member=f.scope[2],result=item))
         class Interrupted(BaseException):
@@ -173,6 +182,13 @@ class StaleReceipts(_Fixture):
                 self.wake(send)
         else:
             self.assertEqual(self.wake(send),"waiting")
+        if edit=="after":
+            # The signed receipt arrived but there was no budget for a report.
+            self.assertEqual(self.wake(send),"inactive")
+            Agent(f.agent.path).memory(profile="Keep replies brief.")
+        if edit=="review":
+            self.assertEqual(self.wake(send),"held")
+            self.assertTrue(reviewed)
         self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
         self.assertEqual([a for a,_ in calls],[submit,submit if interrupted else read])
         self.assertEqual(len({op for _,op in calls}),1)
@@ -183,6 +199,15 @@ class StaleReceipts(_Fixture):
         self.assertNotIn(f.provider_body,str(page))
         self.assertNotIn("unfinished_replies",page["result"])
         self.assertEqual((f.model.call_count,f.delivered),(2,[]))
+
+    def test_profile_edit_during_final_host_review_keeps_the_first_result(self):
+        self._edited_result("host","succeeded","succeeded",edit="review")
+
+    def test_profile_edit_after_host_failure_does_not_reopen_the_operation(self):
+        self._edited_result("host","failed","failed",edit="after")
+
+    def test_profile_edit_after_service_success_does_not_reopen_the_operation(self):
+        self._edited_result("service","succeeded","succeeded",edit="after")
 
     def test_profile_edit_during_host_failure_keeps_the_first_result(self):
         self._edited_result("host","failed","failed")
@@ -426,7 +451,12 @@ class ServiceReceipts(_Fixture):
             ai.revoke(db,agent.actor,owner.ROUTE)
             ai.grant(db,agent.actor,route=owner.ROUTE,private=True,calls=2,payer="own")
         self.assertEqual(self.wake(read),"held")
+        # The replacement cannot collect or spend for the original turn.
+        # Keep the request visible without starving independent work.
+        self.assertEqual(self.wake(read),"inactive")
         self.assertEqual((self.f.model.call_count,self.f.delivered),(2,[]))
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT blocked FROM arrival_reads").fetchone()[0],1)
 
     def test_profile_edit_preserves_receipt_while_private_text_is_unavailable(self):
         from studio import agent_messages

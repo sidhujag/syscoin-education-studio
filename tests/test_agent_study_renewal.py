@@ -107,3 +107,63 @@ class Renewal(TestCase):
             self.records.append(self.need)
             self.assertEqual([self.step(), self.step()], ["ready", "completed"])
             self.assertEqual(model.call_count, 2)
+
+    def test_late_board_read_cannot_retire_a_newer_receipt(self):
+        from studio import agent_peer_choice as choice
+
+        self.f.ask(steps=1)
+        self.assertEqual(self.f.wake(), "delivered")
+        answer = (agent_models.NativeTurn("ash"), cloud_usage.Usage((15, 5), {}, cost_micros=23))
+        menu = choice._menu
+        def delayed(*args, **kwargs):
+            old = menu(*args, **kwargs)
+            self.assertEqual(json.loads(old[1])["open_need"], "Trees")
+            self.records.clear()
+            # A second worker sees the original page again. Its inference
+            # commits before the first worker acts on its stale board read.
+            with patch.object(choice, "_menu", menu), patch.object(work.Study, "finish", side_effect=InterruptedError):
+                with self.assertRaises(InterruptedError):
+                    self.step()
+            return old
+
+        with patch.object(agent_models, "complete", return_value=answer) as model:
+            self.assertEqual(self.step(), "waiting")
+            self.clock.return_value += 86400
+            self.records.append(self.need)
+            with patch.object(choice, "_menu", side_effect=delayed):
+                self.assertEqual(self.step(), "busy")
+            self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+            model.assert_called_once()
+        done = work.report(self.f.a, "study")
+        self.assertEqual((done["passed"], done["model_calls"], done["cost_micros"]), (1, 1, 23))
+
+    def _renew_with_local_option(self, allow_paid):
+        f = self.f
+        with f.a.store(write=True) as db:
+            payer = db.execute("SELECT payer FROM agent_model_grants WHERE actor=? AND route=?",
+                               (f.a.actor, fixtures.ROUTES[0])).fetchone()[0]
+            ai.grant(db, f.a.actor, route="llama:tree", private=True, payer=payer, calls=1, efforts=["low"])
+        operation = "study"
+        if not allow_paid:
+            work.stop(f.a, operation)
+            operation = "local"
+            work.approve(f.a, operation=operation, objective="Identify a tree.", topic="Trees",
+                         cases=[dict(input="ash", output="ash")], calls=2, batches=0, choose=True,
+                         allow_paid=False, share=True, transport=self.send)
+        f.ask(steps=1)
+        self.assertEqual(f.wake(), "delivered")
+        f.a.prefer(fixtures.ROUTES[0], effort="low", policy="economy")
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("ash"), (15, 5))) as model:
+            self.assertEqual(self.step(), "waiting")
+            self.clock.return_value += 86400
+            self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[0], "llama:tree")
+        done = work.report(f.a, operation)
+        self.assertEqual((done["passed"], done["model_calls"], done["cost_micros"]), (1, 1, 0))
+
+    def test_unfunded_quote_does_not_pick_the_expensive_route(self):
+        self._renew_with_local_option(True)
+
+    def test_unfunded_quote_does_not_disqualify_a_local_study(self):
+        self._renew_with_local_option(False)

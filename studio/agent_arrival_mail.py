@@ -168,12 +168,11 @@ def _settled(db, stamp):
     return True
 
 
-def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False, *, preview=None):
+def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False, *, pin=True):
     """Pin one eligible source. A held answer must not block later requests."""
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone()
     reads = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_reads'").fetchone()
     skipped = fallback
-    before = len(deferred) if preview else None
 
     def hold(event, inactive, **fields):
         result = dict(state="held", event=event, **fields)
@@ -222,13 +221,8 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
         if goal and goal["state"] == "completed" and not _sendable(goal["result"]):
             skipped = hold(msg["id"], True, goal=goal["id"])
             continue
-        if preview and mode == "new" and not goal and (refused := preview(msg, skipped)):
-            skipped = include(refused)
-            continue
-        if preview and len(deferred) > before:
-            # Reopen the signed page after the last refusal. The ordinary
-            # path selects and prices the next request before pinning a turn.
-            return msg, skipped, "refresh", goal, first_pin
+        if not pin:
+            return msg, skipped, mode, goal, first_pin
         # Never transfer an unfinished answer to another audience, workspace
         # or Start. The operator can still answer this refreshed post by hand.
         style = agent_memory.room_stamp(db, msg)
@@ -338,7 +332,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     after, group = scope.get("mail_after"), scope.get("group_after")
     fallback = {"state": "idle"}
     deferred = {} if automatic else None
-    batch = False
+    # Paid attempts and held receipts stay deferred for this wake. An
+    # unaffordable quote only applies to the signed page it was made on.
+    declined = {}
+    checked = set()
+    cached = None
 
     def request(msg, pending):
         sender = _signed_sender(msg, inbox.get("contacts", ()))
@@ -390,33 +388,26 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         deferred[msg["source"]] = result
         return True
 
-    def preview(msg, skipped):
-        # Price only fresh requests on the new signed page. No pin, owner
-        # history, media read or inference until the ordinary turn is taken.
-        if len(deferred) >= _PAGE:
-            return
-        from . import agent_mail_context
-        sender, _, _, options = request(msg, None)
-        peer_reply = msg["sender"] != "owner"
-        if peer_reply:
-            options["peer_reply"] = True
-        choice = agent_inference.choose(db, agent.actor, **options, match_structure=True, match_provider=True)
-        if not (choice["available"] and choice["structured"] and (capped(choice, peer_reply) or "media" in msg)):
-            return
-        offer = agent_mail_context.price(db, agent, msg, link["member"], options, None,
-            route=choice["route"], sender=sender, mail_tools=mail_tools, resources=resources,
-            private_text=msg["id"] in inbox.get("private_text", ()), apps=apps)
-        if not offer["available"]:
-            result = unavailable(db, msg, skipped, None, "new", offer.get("reason"))
-            if defer(msg, result):
-                return result
+    def decline(msg, result):
+        nonlocal cached
+        source = msg["source"]
+        if not automatic or (source not in checked and len(checked | declined.keys() | deferred.keys()) >= _PAGE):
+            return False
+        declined[source] = result
+        cached = inbox
+        return True
 
     while True:
-        # Preserve capability announcements and aged or interrupted turns on the
-        # normal signed path. Only a fresh message can avoid the first poll.
-        inbox = None
-        if automatic and pushed and not (scope or deferred or remember or advertise is False):
-            inbox = _pushed(agent, pushed)
+        inbox, cached = cached, None
+        if inbox is None:
+            checked.update(declined)
+            declined.clear()
+            if automatic and pushed and not (scope or deferred or checked or remember or advertise is False):
+                inbox = _pushed(agent, pushed)
+        # Price successive fresh requests on one page. After any new
+        # refusal, read again before committing a turn or moving the cursor.
+        # Unchanged refusals cannot trigger an endless series of polls.
+        probe = not declined.keys() <= checked
         if inbox is None:
             pushed = None
             inbox = poll(agent, transport, **scope, **({} if "groups_after" in scope else notice),
@@ -424,7 +415,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if not inbox["enabled"]:
             return {"state": "paused"}
         if not any(automatic_reply(m) for m in inbox["messages"]):
-            if after and "groups_after" not in scope and not deferred:
+            if after and "groups_after" not in scope and not deferred and not checked:
                 # Wrap once. Keep the original position until this scan
                 # succeeds so a lost reply does not erase group progress.
                 after, scope = None, {}
@@ -456,11 +447,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     if fallback["state"]=="idle":
                         fallback=dict(state="held",inactive=True,reason="Local observations await consideration.")
                 messages=captured_messages
-            check = preview if batch and not agent_memory.settings(db) else None
-            batch = False
             msg, skipped, mode, pending, first_pin = _next(
-                db, reference, messages, mail_tools, fallback, deferred, decide, preview=check)
-            if mode == "refresh":
+                db, reference, messages, mail_tools, fallback, deferred | declined if declined else deferred,
+                decide, pin=not probe)
+            if probe and (mode != "new" or pending):
                 continue
             if not msg:
                 if automatic and inbox.get("mail_after"):
@@ -483,6 +473,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     scope["group_after"] = group
                 if automatic:
                     deferred.clear()  # One separate bounded, group-only page.
+                    checked.clear()
+                    declined.clear()
                 transport = agent_arrival._bound(transport, link)
                 continue
             event = msg["id"]
@@ -536,6 +528,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             fresh = choice["available"] and unspent
             limited = fresh and capped(choice, peer_reply)
             price = fresh and structured and (limited or "media" in msg)
+            if probe and not price:
+                continue
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
             elif limited and not structured and (automatic or not options["route"]):
@@ -549,6 +543,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                                (reference,event))
                 result = unavailable(db, msg, skipped, pending, mode, choice.get("reason"))
+                if limited and first_pin and not pending and decline(msg, result):
+                    continue
                 if defer(msg, result):
                     continue
                 return result
@@ -605,10 +601,13 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                                   private_text=private_text, apps=apps)
                 if not choice["available"]:
                     result = unavailable(db, msg, skipped, pending, mode, choice.get("reason"))
+                    if not pending and decline(msg, result):
+                        continue
                     if defer(msg, result):
-                        batch = not pushed
                         continue
                     return result
+                if probe:
+                    continue
                 if (not choice["structured"] or choice["payer"] != previous["payer"]
                         or choice["provider"] != previous["provider"]
                         or choice["effort"] != previous["effort"]):

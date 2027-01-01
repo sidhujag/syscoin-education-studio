@@ -370,3 +370,81 @@ class MultipleSignedHelp(unittest.TestCase):
         self.assertEqual(self.wake(peer),"waiting")
         self.assertFalse(any(r["id"]==later and r["state"]=="active" for page in peer.pages(grant=peer.sync()["grant"])
                               for r in page["records"]))
+
+    def _revision_request(self,team,standing):
+        t=setup_fixture(self,board.Tasks())
+        if team:
+            t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-public")
+            t.key=t.post(t.bob,board.need(audience="team"))
+        self.t=t;self.captures=[]
+        self.approve(t.bob,standing=standing)
+        self.approve(t.ada,manager=True)
+        t.act(t.ada,"offer",t.bob)
+        actor=t.bob.sync()["actor"]
+        self.assertEqual(self.wake(t.bob,f"accept_{t.key}",text="I will check the build."),"ready")
+        progress=self.progress("Bob")
+        events=[]
+        def manager_view():
+            return next(c for c in t.view(t.ada)["commitments"] if c["member"]==actor)
+        for cycle in range(3):
+            self.assertEqual(self.wake(t.bob,f"update_continue_{t.key}",text=dict(
+                body="Which runner should I use?",progress=progress)),"ready")
+            own=t.worker(t.bob);current=manager_view()
+            event=own.get("own_help_id")
+            if not event:
+                before=len(self.captures)
+                observed=self.wake(t.ada)
+                print("REVISION_HELP_ADVERSE",json.dumps(dict(team=team,standing=standing,cycle=cycle,
+                    worker=own.get("own_help_id"),manager=current.get("help_id"),prior=events,
+                    progress=own["progress"],manager_state=observed,model_calls=len(self.captures)-before)),flush=True)
+            self.assertTrue(event,"Same help wording after revision must create a new active request.")
+            self.assertEqual(current.get("help_id"),event)
+            self.assertNotIn(event,events)
+            self.assertNotIn("help_id",own)
+            events.append(event)
+            answer=f"Use runner {cycle+1} for the current revision."
+            self.assertEqual(self.wake(t.ada,f"reply_{t.key}",title="Runner",text=answer),"ready")
+            # Same request and unchanged intervention; an unrelated field
+            # must not create a second manager help notice.
+            t.bob.task(**t.request(t.bob,"update"),progress=dict(progress,next_action="Compare logs"))
+            self.assertEqual(t.worker(t.bob)["own_help_id"],event)
+            self.assertEqual(manager_view()["help_id"],event)
+            with t.ada.agent.store() as db:
+                seen={r[0] for r in db.execute("SELECT stamp FROM peer_supervision WHERE operation='participate'")}
+            row=next(r for r in t.ada.sync()["records"] if r["id"]==t.key)
+            self.assertEqual(initiative._pending_help(row,seen,team=team,oversee=True),set())
+            # Read actual exact answer through the worker's signed page and
+            # preserve current native authority; next revision is not a new task.
+            replies=[r for page in t.bob.pages(grant=t.bob.sync()["grant"]) for r in page["records"]
+                     if r.get("reply_to_help")==event]
+            reply,=replies
+            self.assertEqual(reply["body"],answer)
+            self.assertEqual(reply["audience"],"team" if team else "studio")
+            # Withdrawal retires only that answer, not the still-active request.
+            if cycle==1:
+                t.ada.withdraw(reply["id"],grant=t.ada.sync()["grant"],operation="withdraw-revision-answer",
+                    reason="The earlier runner is no longer useful.")
+                self.assertEqual(t.worker(t.bob)["own_help_id"],event)
+                self.assertEqual(manager_view()["help_id"],event)
+            t.act(t.bob,"submit",body="Build tested for this revision.")
+            self.assertNotIn("own_help_id",t.worker(t.bob))
+            self.assertNotIn("help_id",manager_view())
+            with self.assertRaises(ValueError):
+                t.post(t.ada,dict(kind="record",target=t.key,title="Old answer",body="No stale notice.",
+                                   reply_to_help=event))
+            if cycle<2:
+                t.act(t.ada,"changes",t.bob,body="Please revise the existing submission.")
+                self.assertEqual(t.worker(t.bob)["state"],"changes")
+                self.assertNotIn("own_help_id",t.worker(t.bob))
+                self.assertNotIn("help_id",manager_view())
+        t.act(t.ada,"approve",t.bob,body="Verified the final build.")
+        self.assertEqual(t.worker(t.bob)["state"],"approved")
+        self.assertNotIn("own_help_id",t.worker(t.bob))
+        self.assertNotIn("help_id",manager_view())
+        print("REVISION_HELP_CURRENT",json.dumps(dict(team=team,standing=standing,events=events,
+             final=t.worker(t.bob)["state"])),flush=True)
+
+    def test_same_help_after_two_team_revisions(self): self._revision_request(True,False)
+    def test_same_help_after_two_team_revisions_standing(self): self._revision_request(True,True)
+    def test_same_help_after_two_public_revisions(self): self._revision_request(False,False)
+    def test_same_help_after_two_public_revisions_standing(self): self._revision_request(False,True)

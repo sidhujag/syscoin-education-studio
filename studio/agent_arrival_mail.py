@@ -495,7 +495,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if checked and not declined and not after:
                 # Bind this page to the terms in force before repricing.
                 terms = offers(db)
-            if (due and due <= agent_local.now()) or (terms and terms != offers(db)):
+            elif (due and due <= agent_local.now()) or (terms and terms != offers(db)):
                 advance_mail(db, saved_position)
                 return {"state": "held"}
             if saved_position and mail_position(db) != saved_position:

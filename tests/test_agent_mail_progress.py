@@ -253,7 +253,7 @@ class MailProgress(TestCase):
                                   budget_micros=amount,peer_budget_micros=amount-1,
                                   input_rate=20,output_rate=20)
 
-    def _held_group(self,*,prior=0):
+    def _held_group(self,*,prior=0,short_owner=False):
         from studio import agent_chat
         f=self.f
         self._group_budget(90)
@@ -273,7 +273,7 @@ class MailProgress(TestCase):
         for i in range(held):
             peer(i)
         target=peer(held,short=True)
-        earlier=[owner(i) for i in range(prior)]
+        earlier=[owner(i,short=short_owner) for i in range(prior)]
         # Leave the affordable peer in the unvisited suffix.
         for _ in range((prior+held)//MAIL_PAGE):
             self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
@@ -342,6 +342,40 @@ class MailProgress(TestCase):
     def test_unchanged_approval_preserves_group_progress(self):
         _,target,_=self._held_group(prior=1)
         self._first_group_delivery(target,arrive=lambda _:self._group_budget(90))
+
+    def test_new_preference_spends_only_available_call_on_earlier_owner(self):
+        agent=self.f.a
+        with agent.store(write=True) as db:
+            agent_inference.grant(db,agent.actor,route=routing.CHEAP,key_env="TEST_MAIL_PROGRESS",
+                                  payer="alternate",private=True,efforts=["low"],calls=1,
+                                  budget_micros=10,input_rate=1,output_rate=1)
+        earlier,_,_=self._held_group(prior=1)
+        agent.prefer(routing.CHEAP,effort="low")
+        self._first_group_delivery(earlier[0])
+        self.assertEqual(self.model.call_args.args[0],routing.CHEAP)
+
+    def test_cancelled_reminder_reopens_newly_affordable_owner_question(self):
+        from studio import agent_iterative,agent_local,agent_reminders
+        agent=self.f.a
+        with agent.store(write=True) as db:
+            agent_inference.grant(db,agent.actor,route=routing.CHEAP,key_env="TEST_MAIL_PROGRESS",
+                                  payer="alternate",private=True,efforts=["low"],calls=50,
+                                  budget_micros=1000,input_rate=1,output_rate=1)
+            agent_iterative.standing_settings(db,agent.actor,dict(route=routing.CHEAP,effort="low",
+                                                                steps=3,budget_micros=200))
+            generation,_=agent_reminders.approval(db,agent.actor)
+            now=agent_local.now()
+            item=agent_reminders.schedule(db,agent.actor,generation,"review-reminder",
+                dict(at=now+3600,reason="Check the latest report. "+("word "*140).strip()),now=now)
+        earlier,_,_=self._held_group(prior=1,short_owner=True)
+        with agent.store(write=True) as db:
+            self.assertTrue(agent_reminders.cancel(db,agent.actor,generation,dict(id=item)))
+        self._first_group_delivery(earlier[0])
+        self.assertEqual(self.model.call_args.args[0],routing.FAST)
+
+    def test_unchanged_preference_preserves_group_progress(self):
+        _,target,_=self._held_group(prior=1)
+        self._first_group_delivery(target,arrive=lambda _:self.f.a.prefer(routing.FAST,effort="low"))
 
     def test_peer_is_affordable_while_owner_exceeds_remaining_allowance(self):
         self._group_charge_expiry("later")

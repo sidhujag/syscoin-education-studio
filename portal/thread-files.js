@@ -361,23 +361,29 @@ export function threadFiles({root,api,name,jump}){
       if(readerFocus&&row.contains(readerFocus.control))return;
     }
   }
-  function relabel(row,when,day,event,relabels,metadataRelabels){
+  function relabel(row,when,date,day,relabels,metadataRelabels){
     const media=row.mediaName;
     if(media&&media.when!==when){
-      media.when=when;media.day=day;media.open=media.openPrefix+when;
-      relabels.push([media,event]);
+      media.when=when;media.day=day(date);media.open=media.openPrefix+when;
+      relabels.push([media,row.source.id]);
     }
     const metadata=row.shelfTime;
     if(metadata&&metadata.when!==when){
-      metadata.when=when;metadataRelabels.push([metadata,event]);
+      metadata.when=when;metadataRelabels.push([metadata,row.source.id]);
     }
+  }
+  // Each pass picks up timezone changes. Only new or changed media
+  // captions need a day label, and they can all share one formatter.
+  function dayFormatter(){
+    const dayOptions={day:"numeric",month:"short"};
+    let formatDay;
+    return date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
   }
   function render(items,readAt=conversationReadOrder()){
     rememberReaderScroll();
     const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
     const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
-    const relabels=[],metadataRelabels=[],dayOptions={day:"numeric",month:"short"};let formatDay;
-    const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
+    const relabels=[],metadataRelabels=[],day=dayFormatter();
     for(const item of items){
       if(item.held||item.simulated)continue;
       const author=displayAuthor(item,readAt);
@@ -389,7 +395,7 @@ export function threadFiles({root,api,name,jump}){
         rows.set(id,row);
         // Local time or the byline can change while the exact media and reader stay put.
         row.source={id:item.id,member_id:item.member_id,created_at:item.created_at,readAt};
-        relabel(row,when,day(date),item.id,relabels,metadataRelabels);
+        relabel(row,when,date,day,relabels,metadataRelabels);
         if(entries.has(id))return;
         row.dataset.event=item.id;
         const footer=node("div","shelf-meta");
@@ -598,12 +604,12 @@ export function threadFiles({root,api,name,jump}){
           observed.set(key,{at:readAt,byline:Object.hasOwn(list.names||{},item.member_id)?list.names[item.member_id]:null});
       }
       pruneObserved();
-      const relabels=[],metadataRelabels=[];
+      const relabels=[],metadataRelabels=[],day=dayFormatter();
       for(const row of entries.values()){
         const item=row.source,fact=item&&observed.get(sourceKey(item));
         if(!fact||fact.at!==readAt||readAt<=item.readAt)continue;
         const date=new Date(item.created_at*1000),author=displayAuthor(item,item.readAt);
-        relabel(row,author+" · "+date.toLocaleString(),date.toLocaleDateString([],{day:"numeric",month:"short"}),item.id,relabels,metadataRelabels);
+        relabel(row,author+" · "+date.toLocaleString(),date,day,relabels,metadataRelabels);
       }
       if(relabels.length||metadataRelabels.length){
         rememberReaderScroll();

@@ -305,6 +305,38 @@ test("Shared photo retry keeps the corrected chat caption on the same control",a
   assert.match(preview.ariaLabel,/^Open photo · River Park ·/);
 });
 
+test("A caption refresh shares one day formatter only across changed media",async t=>{
+  const {conversationReadOrder}=await import("../portal/thread-files.js");
+  const f=await fixture(t),clip=item(71,{member_id:"ren",media:[file("a"),file("b")]});
+  f.read=()=>page([clip]);await f.open();
+  const captions=f.all(".shelf-jump");
+  const format=Intl.DateTimeFormat,local=Date.prototype.toLocaleDateString;
+  let created=0,native=0;
+  Intl.DateTimeFormat=new Proxy(format,{construct(target,args){
+    if(args[1]?.day==="numeric"&&args[1]?.month==="short")created++;
+    return Reflect.construct(target,args);
+  }});
+  Date.prototype.toLocaleDateString=function(...args){native++;return local.apply(this,args);};
+  try{
+    const observe=(row,ren)=>f.shelf.observe({items:[row],names:{ren}},conversationReadOrder());
+    observe(clip,"Name ren");
+    assert.deepEqual([created,native],[0,0]);
+    observe(clip,"River Park");
+    assert.deepEqual([created,native],[1,0]);
+    assert.equal(captions.length,2);
+    assert(captions.every(b=>b.isConnected&&b.ariaLabel.includes("River Park")));
+    observe(clip,"River Park");
+    const link=item(69,{member_id:"ren",links:["https://guide.invalid/"]});
+    f.read=()=>page([link],"links");await f.tab("links");
+    observe(link,"River Park");
+    assert.match(f.find(".shelf-jump").textContent,/^River Park ·/);
+    assert.deepEqual([created,native],[1,0]);
+  }finally{
+    Date.prototype.toLocaleDateString=local;
+    Intl.DateTimeFormat=format;
+  }
+});
+
 test("Shared retained source captions obey exact cross-reader dispatch order",async t=>{
  const {conversationReadOrder}=await import("../portal/thread-files.js");
  const f=await fixture(t,()=>"Former member"),first=item(71,{member_id:"ren",links:["https://guide.invalid/"]});

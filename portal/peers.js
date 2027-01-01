@@ -317,7 +317,7 @@ export function peerPanel({api,owner,library,contact}){
     seen=user;
     clearTimeout(expiry);
     expiry=setTimeout(clear,user.expires_at*1000-Date.now());
-    showProgress(status,"Loading peer work…","Still loading peer work…");
+    showProgress(status,"Loading peer work…","Still loading peer work…",{announce:false});
     const begin=()=>{
       totals.textContent="";body.replaceChildren();
       reload.disabled=older.disabled=newer.disabled=true;

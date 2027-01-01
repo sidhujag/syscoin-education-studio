@@ -317,13 +317,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             or apps and not mail_tools):
         raise ValueError("Choose whether to allow private Studio reads.")
 
-    preference_memo = {}
-
-    def offers(db, payer_windows=None):
+    def quote_terms(db, payer_windows=None):
         # Keep only a local comparison key. A scan never authorizes a call.
-        return agent_store.digest([route, effort, mail_tools, resources, apps, decide,
-                                   agent_inference.mail_terms(db, agent.actor, agent_local.now(),
-                                       preference_memo=preference_memo, payer_windows=payer_windows)])
+        shared = agent_inference.mail_terms(db, agent.actor, agent_local.now(), payer_windows=payer_windows)
+        return agent_store.digest([route, effort, mail_tools, resources, apps, decide, shared]), shared[0]
+
+    def preference(db, key):
+        pref = agent_inference.preference(db, agent.actor, key)
+        return agent_inference.preferred(routes, pref, effort=effort)
 
     with agent.store() as db:
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
@@ -348,10 +349,18 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     scope = json.loads(saved_position) if saved_position and saved_position.startswith("{") else {}
     terms = scope.pop("offers", None)
     due = scope.pop("retry_at", None)
+    # Only the local cursor holds the opaque IDs of consulted preferences.
+    # Include default lookups so a new objective-specific choice is noticed.
+    objectives = scope.pop("objectives", ())
+    stamp = scope.pop("preferences", None)
+    preferences = {}
     if saved_position:
         with agent.store() as db:
-            if (due and due <= agent_local.now()) or terms != offers(db):
-                scope, due, terms = {}, None, None
+            current, routes = quote_terms(db)
+            preferences = {key: preference(db, key) for key in objectives}
+            if (due and due <= agent_local.now()) or terms != current or stamp != agent_store.digest(preferences):
+                scope, due, terms, preferences = {}, None, None, {}
+    continuing = bool(terms)
     retry_at = due
     after, group = scope.get("mail_after"), scope.get("group_after")
     fallback = {"state": "idle"}
@@ -427,6 +436,17 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         declined[source] = result
         cached = inbox
         return True
+
+    def moved(db):
+        return saved_position and mail_position(db) != saved_position
+
+    def stale(db, payer_windows=None):
+        if automatic and ((retry_at and retry_at <= agent_local.now())
+                          or terms != quote_terms(db, payer_windows)[0]
+                          or any(preference(db, key) != value for key, value in preferences.items())):
+            advance_mail(db, saved_position)
+            return True
+        return False
 
     def authorized(msg):
         if not direct:
@@ -526,17 +546,19 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
-            current_terms = None
             payer_windows = {}
-            if checked and not declined and not after:
-                # Bind this page to the terms in force before repricing.
-                current_terms = terms = offers(db, payer_windows)
-            elif (due and due <= agent_local.now()) or (terms and terms != (current_terms := offers(db, payer_windows))):
-                advance_mail(db, saved_position)
-                return {"state": "held"}
-            if saved_position and mail_position(db) != saved_position:
-                return {"state": "held"}  # The saved scan changed while reading this page.
+            if moved(db):
+                return {"state": "held"}  # Another wake moved the scan, even during a restart.
             if automatic:
+                # Only a full head refresh can replace the earlier quotes.
+                # An interrupted group scan can wrap to a private page with no "after".
+                if not terms or (checked and not declined and not continuing and not deferred
+                                 and ("groups_after" not in scope or direct)):
+                    terms, routes = quote_terms(db, payer_windows)
+                    preferences.clear()
+                    retry_at = due
+                elif not probe and stale(db, payer_windows):
+                    return {"state": "held"}
                 captured_messages=[m for m in messages if captured(db,link,m["id"],m["source"])]
                 if any(automatic_reply(m) and m not in captured_messages for m in messages):
                     if fallback["state"]=="idle":
@@ -554,7 +576,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 if automatic and inbox.get("mail_after"):
                     # All actionable rows on this page have been considered.
                     # Never advance a read cursor or discard a held request.
-                    mark = {"mail_after": inbox["mail_after"], "offers": current_terms or offers(db, payer_windows)}
+                    mark = {"mail_after": inbox["mail_after"], "offers": terms,
+                            "objectives": sorted(preferences), "preferences": agent_store.digest(preferences)}
                     if resume := inbox.get("group_after", group):
                         mark["group_after"] = resume
                     if retry_at:
@@ -621,6 +644,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                             continue
                         return result
                     options.update(route=first[0], effort=first[1])
+            if automatic and not options["route"]:
+                key = options["objective"]
+                if key not in preferences:
+                    preferences[key] = preference(db, key)
             choice = agent_inference.choose(db, agent.actor, **options, match_structure=mode is not None,
                                              match_provider=mode == "new", _payer_windows=payer_windows)
             structured = mode == "new" and choice["available"] and choice["structured"]
@@ -718,6 +745,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     return result
                 if probe:
                     continue
+                # Pricing reopened local context outside the selection transaction.
+                if moved(db) or stale(db):
+                    return {"state": "held"}
                 if (not choice["structured"] or choice["payer"] != previous["payer"]
                         or choice["provider"] != previous["provider"]
                         or choice["effort"] != previous["effort"]):

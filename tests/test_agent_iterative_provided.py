@@ -115,6 +115,124 @@ class IterativeProvided(TestCase):
             links=agent_memory.iteration_context(db,goal,3,_receipt_links=True)
             self.assertIn(first,links["local_records"])
 
+    def test_large_prior_answers_reopen_on_this_goal_with_or_without_memory(self):
+        for enabled in (False,True):
+            with self.subTest(memory=enabled):
+                agent,goal=self.setup(enabled=enabled,steps=12)
+                first=("A λ row with a quoted \"value\". "*1200)
+                latest="C"*33000
+                for n,body in enumerate((first,latest)):
+                    question=self.question(Agent(agent.path),goal,f"Section {n+1}?")
+                    Agent(agent.path).provide(goal,body,question_id=question)
+                received=[]
+                def respond(route,prompt,**kw):
+                    self.assertLessEqual(len(prompt.encode()),64000)
+                    self.assertEqual("local_recall" in [f["name"] for f in kw["functions"]],enabled)
+                    records=[r for r in json.loads(prompt)["observations"] if r.get("source_kind")=="provided_input"]
+                    if not received:
+                        self.assertEqual(records[-1]["text"],latest)
+                        self.assertTrue(records[0]["excerpt"])
+                        received.append("")
+                    else:
+                        item,current=records
+                        self.assertEqual(current["text"],latest)
+                        start,end,total=item["range"]
+                        self.assertEqual((start,total),(len("".join(received)),len(first)))
+                        self.assertEqual(item["text"],first[start:end])
+                        received.append(item["text"])
+                        if end==total:
+                            return agent_models.NativeTurn("Checked."),(30,8)
+                    args=dict(choice="reconsider",text=dict(answer=1,offset=len("".join(received))),next="keep")
+                    return agent_models.NativeTurn("",dict(id="page",name="work_tool",arguments=args)),(30,8)
+                with patch.object(agent_models,"complete",side_effect=respond) as model:
+                    for _ in range(10):
+                        result=Agent(agent.path).run(goal=goal,steps=1)
+                        if result["state"]!="ready":
+                            break
+                    self.assertEqual(result["state"],"completed",result)
+                    self.assertEqual("".join(received),first)
+                    self.assertEqual(Agent(agent.path).run(goal=goal),result)
+                    self.assertEqual(model.call_count,len(received))
+                with agent.store() as db:
+                    self.assertEqual(bool(agent_memory.settings(db)),enabled)
+                    self.assertTrue(agent_recall.iteration_receipt(db,goal))
+                    key,=db.execute("SELECT id FROM memories WHERE provenance=?",(f"goal-input:{goal}:0",)).fetchone()
+                    self.assertIn(key,result["receipt"]["provided_inputs"])
+                self.withdraw(agent,key)
+                with agent.store() as db:
+                    self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+
+    def copy_tool(self,agent):
+        from tests.test_agent_tools import module
+        program=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (local.get 0)")
+        made=agent.author(dict(name="copy",purpose="Read supplied text.",source=program,
+            contract=dict(input="string",output="string"),tests=[dict(input=x,output=x) for x in ("a","line")]),
+            objective="Read supplied text")
+        self.assertTrue(made["ok"])
+
+    def test_fresh_result_precedes_repeating_a_large_answer(self):
+        from tests.test_agent_iterative import native_reply
+        agent,_=self.setup(enabled=False)
+        self.copy_tool(agent)
+        value='"'*3200
+        goal=agent.goal("Check my revision.",args=value,
+                        loop=dict(route=practice.ROUTE,effort="low",steps=4,budget_micros=0))
+        agent.provide(goal,"n"*58000,question_id=self.question(agent,goal))
+        def read(route,prompt,**kw):
+            self.assertEqual(json.loads(prompt)["observations"][-1]["text"],"n"*58000)
+            key=next(k for k,v in json.loads(prompt)["methods"].items() if v.get("source")=="input")
+            return native_reply(key,"Read.")
+        with patch.object(agent_models,"complete",side_effect=read):
+            self.assertEqual(Agent(agent.path).run(goal=goal,steps=2)["state"],"ready")
+        _,prompt=self.finish(Agent(agent.path),goal)
+        self.assertEqual(json.loads(prompt)["observations"][-1]["value"],value)
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+            self.assertTrue(agent_recall.iteration_receipt(db,goal))
+
+    def test_recent_results_make_room_for_new_evidence(self):
+        from tests.test_agent_iterative import native_reply
+        agent,_=self.setup(enabled=True)
+        self.copy_tool(agent)
+        goal=agent.goal("Review these revisions.",args="w"*3200,
+                        loop=dict(route=practice.ROUTE,effort="low",steps=8,budget_micros=0))
+        def read(route,prompt,**kw):
+            body=json.loads(prompt)
+            source="result:1" if body["observations"] else "input"
+            return native_reply(next(k for k,v in body["methods"].items() if v.get("source")==source),"Read.")
+        with patch.object(agent_models,"complete",side_effect=read):
+            self.assertEqual(agent.run(goal=goal,steps=4)["state"],"ready")
+        question=self.question(agent,goal)
+        agent.provide(goal,"n"*58000,question_id=question)
+        _,prompt=self.finish(Agent(agent.path),goal)
+        rows=json.loads(prompt)["observations"]
+        self.assertEqual([r["source"] for r in rows[:-1]],["result:3"])
+        self.assertEqual(rows[-1]["text"],"n"*58000)
+        self.assertEqual(json.loads(prompt)["older_observations"],1)
+        with agent.store() as db:
+            original=agent_recall.exact_record(db,f"work:{goal}:1",agent,current_work=True)
+            self.assertIn("w"*3200,original["text"])
+            self.assertTrue(agent_recall.iteration_receipt(db,goal))
+
+    def test_selected_page_precedes_repeating_a_large_answer(self):
+        agent,goal=self.setup(enabled=True,steps=6)
+        for answer in ("old "*8250,"new "*14750):
+            question=self.question(Agent(agent.path),goal)
+            Agent(agent.path).provide(goal,answer,question_id=question)
+        with agent.store() as db:
+            key,=db.execute("SELECT id FROM memories WHERE provenance=?",(f"goal-input:{goal}:0",)).fetchone()
+        call=agent_models.NativeTurn("",dict(id="read",name="local_recall",arguments=dict(query="",cursor="",open=[key])))
+        with patch.object(agent_models,"complete",return_value=(call,(30,8))) as model:
+            self.assertEqual(Agent(agent.path).run(goal=goal,steps=1)["state"],"ready")
+            self.assertIn("new "*14750,model.call_args.args[1])
+        _,prompt=self.finish(Agent(agent.path),goal)
+        body=json.loads(prompt)
+        page=[r["record"] for r in body.get("your_memory",{}).get("reminders",()) if r.get("source_id")==key]
+        page.extend(body.get("local_history",{}).get("items",()))
+        self.assertEqual(page[0]["id"],key)
+        self.assertTrue(page[0]["text"].startswith("old "*100))
+        self.assertTrue(body["local_history"]["cursor"])
+
     def test_stale_answer_cannot_consume_current_question(self):
         for enabled in (None,False,True):
             with self.subTest(memory=enabled):

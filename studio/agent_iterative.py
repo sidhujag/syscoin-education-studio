@@ -6,7 +6,7 @@ model-fabricated argument. Private authoring uses the same isolated tests.
 The device's allowance and route grants are deliberately not portable.
 """
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from uuid import uuid4
 
@@ -373,6 +373,7 @@ class Choice(agent_decisions.Choices):
     attention_count: int = 0
     memory_history: bool = False
     mailbox: bool = False
+    answer_lengths: tuple = ()
 
     def _operation_contract(self):
         actions=[k for k,v in self.methods.items() if not v.get("authoring") and not v.get("public_proposal")]
@@ -415,6 +416,12 @@ class Choice(agent_decisions.Choices):
                 from . import agent_mailbox
                 fields["text"]["anyOf"].append(agent_mailbox.READ_SCHEMA)
                 guide+=agent_mailbox.read_guide("reconsider, next=keep")
+        if self.answer_lengths:
+            page=agent_authoring._object(answer=dict(type="integer"),offset=dict(type="integer"))
+            fields["text"]=dict(anyOf=[*fields["text"].get("anyOf",[fields["text"]]),page])
+            guide+=(f" To read an earlier operator answer from this goal (1 through {len(self.answer_lengths)}, oldest first),"
+                    " use reconsider with next=keep and text={answer,offset}. Start at character 0."
+                    " For range [start,end,total], continue at end if end<total.")
         if self.pause:
             guide += " Pause saves your decision and resumes on a later eligible work poll."
         if self.standing:
@@ -582,6 +589,13 @@ class Choice(agent_decisions.Choices):
             return super().unpack(value)
         if isinstance(value.get("text"),dict):
             from . import agent_recall
+            page=value["text"]
+            if set(page)=={"answer","offset"}:
+                if (value["action"]!="reconsider" or value["next"]!="keep" or type(page["answer"]) is not int
+                        or not 1<=page["answer"]<=len(self.answer_lengths) or type(page["offset"]) is not int
+                        or not 0<=page["offset"]<self.answer_lengths[page["answer"]-1]):
+                    raise ValueError("Choose a supplied answer on this goal.")
+                return "Supplied answer requested.",dict(action="reconsider",next="keep",local_history=page)
             if not self.memory_history or value["action"]!="reconsider":
                 raise ValueError("Choose an offered private memory read.")
             lookup=value["text"]
@@ -841,7 +855,7 @@ def _source(db, row, actor, cards, public=None):
 def _work_window(goal, observations, values, opened):
     """Project recent work only. Always bind the full receipt chain separately."""
     from . import agent_context, agent_memory, agent_recall
-    # Supplied evidence remains mandatory, even with private memory disabled.
+    # Project direct operator answers separately once the rest of the packet is known.
     fixed={i:item for i,item in enumerate(observations) if item.get("source_kind")=="provided_input"}
     recent=((i,observations[i]) for i in reversed(range(len(observations))) if i not in fixed)
     packed,omitted=agent_context.pack(recent,budget=agent_recall._BUDGET,
@@ -859,6 +873,76 @@ def _work_window(goal, observations, values, opened):
     sources.update(f"result:{key[1]}" for item in opened
                    if (key:=agent_recall._work_observation_key(item["id"])) and key[0]==goal)
     return rows,{key:value for key,value in values.items() if key in sources},digest(rows)
+
+
+def _finish_window(packet,total,goal,choices,page,step):
+    """Bind fresh input and selected pages before packing the rest by encoded size."""
+    from . import agent_context, agent_recall
+    rows=packet["observations"]
+    answers={i:item for i,item in enumerate(rows) if item.get("source_kind")=="provided_input"}
+    # Count all previously omitted work and reserve its lookup guidance.
+    def omitted(count):
+        if count:
+            packet["older_observations"]=count
+            if choices.memory_history and not choices.local_ids:
+                packet["result_lookup"]=f"To reuse an earlier pure result:N, open work:{goal}:N with local_recall."
+        else:
+            packet.pop("older_observations",None)
+            packet.pop("result_lookup",None)
+    if not answers and not page and "local_history" not in packet:
+        omitted(total-len(rows))
+        return ()
+    omitted(total-len(answers))
+    if answers:
+        packet["earlier_answers"]=len(answers)
+    opened={row.get("id"):row for row in packet.get("local_history",{}).get("items",())}
+    # A just-returned result must precede any repeat of earlier inputs.
+    fixed={i:r for i,r in enumerate(rows) if r["source"]==f"result:{step-1}"}
+    def room():
+        return ai.PROMPT_BYTES-len(encode(dict(packet,observations=list(fixed.values()))).encode())
+    def label(item):
+        question=agent_context.objective_text(item["question"])
+        return item if question==item["question"] else dict(item,question=question,question_excerpt=True)
+    if page:
+        number,start=page["answer"],page["offset"]
+        if not 1<=number<=len(answers):
+            raise _Wait("held","Check the original supplied answer.")
+        index,item=list(answers.items())[number-1]
+        item=dict(label(item),answer=number)
+        size=len(item["text"])
+        if not 0<=start<size:
+            raise _Wait("held","Check the supplied answer range.")
+        budget=min(agent_recall._BUDGET,room())
+        view=agent_recall._source_slice(item,start,size) if start else item
+        if agent_context._cost(view)>budget:
+            chunk=agent_recall._fit_source_slice(item,start,budget,lambda v,end:agent_context._cost(v)<=budget)
+            if not chunk:
+                raise _Wait("held","The supplied answer page is too large.")
+            view=chunk[0]
+        fixed[index]=view
+    # Show the latest reply in full whenever it fits. Never drop new input.
+    if answers and (last:=next(reversed(answers))) not in fixed:
+        current=answers[last]
+        if current["step"]+1==step or (current["source"] not in opened and agent_context._cost(current)<=room()):
+            fixed[last]=current
+            prior=packet.get("previous_decision",{})
+            if room()<0 and prior.get("action")=="clarify" and current["question"].startswith(prior["note"]):
+                del packet["previous_decision"]
+            if room()<0:
+                fixed[last]=label(current)
+    # Older answers and work draw from the same available space. A partial
+    # duplicate must never hide the page explicitly selected by the worker.
+    numbered={i:dict(item,answer=n) for n,(i,item) in enumerate(answers.items(),1)}
+    recent=((i,numbered.get(i,rows[i])) for i in reversed(range(len(rows))) if i not in fixed
+            and not opened.get(rows[i]["source"],{}).get("excerpt"))
+    packed,_=agent_context.pack(recent,budget=min(agent_recall._BUDGET,room()))
+    fixed.update((i,item) for i,item in packed if not (item.get("excerpt") and item["source"] in opened))
+    omitted(total-len(answers)-len(fixed.keys()-answers.keys()))
+    packet["observations"]=[fixed[i] for i in sorted(fixed)]
+    if any(i not in fixed or fixed[i].get("excerpt") for i in answers):
+        return tuple(len(item["text"]) for item in answers.values())
+    packet.pop("earlier_answers",None)
+    return ()
 
 
 def _menu(row, cards, values, created=()):
@@ -1051,7 +1135,11 @@ class Iterative(agent_local.Personal):
         history_available=bool(not public and agent_memory.settings(db)
                                and (config.get("local_attention") or agent_recall.iteration_current(db,self.goal)))
         memory_page=memory_page_pin=None
-        if lookup:=self._lookup(db,row):
+        lookup=self._lookup(db,row)
+        answer=lookup if lookup and "answer" in lookup else None
+        if answer:
+            material.append(answer)
+        elif lookup:
             if not history_available:
                 raise _Wait("held","The private history permission changed.")
             if "mailbox" in lookup:
@@ -1248,10 +1336,6 @@ class Iterative(agent_local.Personal):
             return dict(name=v["tool"]["name"],source=v["source"],purpose=v["purpose"],contract=v["contract"])
         prompt.update(observations=observations,remaining_steps=remaining,
                       methods={k:describe(v) for k,v in choices.methods.items() if not v.get("authoring")})
-        if total>len(observations):
-            prompt["older_observations"]=total-len(observations)
-            if choices.memory_history and not choices.local_ids:
-                prompt["result_lookup"]=f"To reuse an earlier pure result:N, open work:{self.goal}:N with local_recall."
         if studio_records:
             # The result projection is local to this private inference and
             # never part of the transferable checkpoint.
@@ -1275,6 +1359,9 @@ class Iterative(agent_local.Personal):
                                           for body in bodies] if choices.local_reply_ids else bodies)
         if memory_page is not None:
             prompt["local_history"]=memory_page
+        lengths=_finish_window(prompt,total,self.goal,choices,answer,row["step"])
+        if lengths and choices.again:
+            choices=replace(choices,answer_lengths=lengths)
         try:
             prompt = text(encode(prompt), 64000)
         except ValueError:
@@ -1422,7 +1509,7 @@ class Iterative(agent_local.Personal):
             result.pop("own_context",None)
             result.pop("own_retired",None)
         if lookup:=result.pop("local_history",None):
-            if action!="reconsider" or not choices.memory_history:
+            if action!="reconsider" or not (choices.answer_lengths if "answer" in lookup else choices.memory_history):
                 raise _Wait("held","Check the original local memory action.")
             # Keep the exact selection in the original model receipt. The
             # checkpoint needs only an opaque link to that selection.

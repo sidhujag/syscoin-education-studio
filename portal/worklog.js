@@ -2,7 +2,7 @@ import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberP
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
-import { mediaViewer, documentDraft, uploadAttachments } from "./media.js";
+import { mediaViewer, documentDraft, uploadAttachments, attachmentCaption } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 
 const types={peer:"Shared task",project:"Project",work:"Submission",case:"Support"};
@@ -1784,7 +1784,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
       if(selected===null)return;
       clearNotice();
-      const body=!size.empty?input.value:documents.length===1?documents[0].filename:documents.length+" attachments";
+      const body=!size.empty?input.value:attachmentCaption(documents);
       pending={body,...(selected.length?{mentions:selected}:{}),reply_to:root,group_id:group.id,revision:reviewed.revision,version:version(),request_id:crypto.randomUUID(),...(documents.length?{media:documents.map(f=>f.id)}:{})};
     }
     // A lost response may follow a commit. Only an explicit retry can

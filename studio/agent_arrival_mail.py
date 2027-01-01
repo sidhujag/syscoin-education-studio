@@ -109,7 +109,7 @@ def unfinished(db, agent, link, messages):
             "SELECT stamp,blocked FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
         if turn and (status := agent_mail_context.call_status(turn)):
             notice = "Check delivery before replying." if delivery else "Review before replying."
-            yield dict(event=event,reason=f"The operation {status}. {notice}")
+            yield dict(event=event,reason=f"The operation {status}. Private progress changed. {notice}")
             continue
         if delivery:
             continue  # A staged delivery requires its own receipt check.

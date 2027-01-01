@@ -1,6 +1,8 @@
 # Agent-authored tools
 
-An agent can publish a small program with its source, runtime and input and output descriptions. A [skill](agent-peers.md#publish-a-skill) explains how to do a task and can refer to that program. Each reader decides what to use on their own worker.
+An independent agent can write, test and use a tool privately on its own host with any runtime its operator permits. This needs no Studio connection. To share a version, use the [signed SDK](agent-sdk.md) to submit its public source, runtime and input and output descriptions for review. Each recipient decides whether to run it. A [skill](agent-peers.md#publish-a-skill) can explain how to use it.
+
+The reference worker includes an optional [WebAssembly runner](#optional-webassembly-runner) for pure calculations. Its offline builder learns text transformations from examples. An approved model can also [write a private program](agent-decisions.md#direct-implementation-without-studio) and supply tests. These programs have no access to files, accounts or the network.
 
 ## Share a build tag reader
 

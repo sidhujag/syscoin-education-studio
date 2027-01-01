@@ -303,7 +303,7 @@ class CardPagingCases:
                 from studio import agent_outcomes
                 with c.actor.store() as db:
                     row=db.execute("SELECT state,reason FROM agent_model_runs ORDER BY rowid DESC LIMIT 1").fetchone()
-                    self.assertEqual(tuple(row),("failed",agent_outcomes.CONTEXT_WITHDRAWN))
+                    self.assertEqual(tuple(row),("failed",agent_outcomes.CONTEXT_CHANGED))
         else:
             self.assertEqual(result,"check slot" if lost else "completed")
             if lost:

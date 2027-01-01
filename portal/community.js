@@ -93,6 +93,7 @@ function form(title,save){
 
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
+  const parking=root.querySelector(":scope > summary");
   let account,seq=0,busy=false,last="",checked=0;
   // Only a receipt for the exact write can settle an uncertain request.
   const unconfirmed=new Map();
@@ -292,6 +293,7 @@ export function communityPanel(api){
   }
   function clear(){
     projectMotion.reset();account=null;seq++;busy=false;last="";unconfirmed.clear();checked=0;
+    parking.removeAttribute("aria-description");
     root.hidden=true;root.open=false;panel.replaceChildren();
     info.replaceChildren();readInfo.replaceChildren();
   }
@@ -351,8 +353,9 @@ export function communityPanel(api){
     // An explicit read makes the whole panel inert. Park only the focused
     // read launcher on its visible outer disclosure, then return on settle
     // if the reader has not used another control or closed the disclosure.
-    const parking=root.querySelector(":scope > summary");
     const source=replaying?previous.control:!payload&&!passive?refreshControl():null;
+    const explicitRead=!payload&&!passive&&source;
+    if(explicitRead)parking.ariaDescription="Refreshing projects…";
     const reader=source?ownedReader(source,{
       current:()=>seq===call&&!!account&&root.open&&!root.hidden}):null;
     let hiddenOwned=null,retiredRead=null;
@@ -365,6 +368,9 @@ export function communityPanel(api){
       });
       parking.addEventListener("click",reader.close);
     }else panel.inert=busy;
+    // The old projection remains readable visually while the existing panel
+    // is inert. Label only the explicit read and its parked disclosure.
+    if(explicitRead)statusText(source,"Refreshing projects…");
     try{
       const data=payload?await api("contribute",entry.request):await api("community");
       if(call!==seq||!account||data.owner!==(account.role==="owner"))return;
@@ -451,6 +457,10 @@ export function communityPanel(api){
     }finally{
       if(reader)parking.removeEventListener("click",reader.close);
       if(seq===call){
+        if(explicitRead){
+          statusText(source,"Refresh projects");
+          parking.removeAttribute("aria-description");
+        }
         busy=false;panel.inert=false;
         const active=document.activeElement;
         if(hiddenOwned&&root.hidden&&(active===document.body||active===hiddenOwned&&!active.getClientRects().length)){

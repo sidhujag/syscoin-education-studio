@@ -145,6 +145,41 @@ class QueueChecks:
                 self.assertEqual(key, expected)
                 self.assertLess(work, 20)
 
+    def test_due_scan_excludes_reserved_and_leased_work_and_skips_deadline_backlog(self):
+        first=self.goal("ready")
+        reserved=self.goal("loop_ready",50)
+        leased=self.goal("loop_ready",150)
+        with self.a.store(write=True) as db:
+            agent_store.reserve_goal(db,reserved)
+            db.execute("UPDATE goals SET lease='working' WHERE id=?", (leased,))
+            self.suffix(db,"loop_ready",deadline=100)
+            for decide in (False,True):
+                key,work=self.candidate(db,decide=decide)
+                self.assertEqual(key,"tail-1")
+                self.assertLess(work,20)
+            self.assertEqual(agent_store.next_goal(db,100,advance=True)["id"],"tail-1")
+            db.execute("UPDATE goals SET state='completed' WHERE id='tail-1'")
+            self.assertEqual(agent_store.next_goal(db,100,decide=True,advance=True)["id"],first)
+            self.assertEqual(agent_store.next_goal(db,100,advance=True)["id"],"tail-2")
+
+    def test_normal_polls_do_not_spend_the_skipped_decision_turn(self):
+        retry = self.goal("decision_retry")
+        normal = self.goal("ready")
+        first = self.goal("loop_ready", 60)
+        second = self.goal("loop_ready", 70)
+        third = self.goal("loop_ready", 80)
+        with self.a.store(write=True) as db:
+            def claim(decide):
+                row = agent_store.next_goal(db, 100, decide=decide, advance=True)
+                db.execute("UPDATE goals SET state='completed',deadline=0 WHERE id=?", (row["id"],))
+                return row["id"]
+
+            self.assertEqual(claim(True), first)
+            self.assertEqual(claim(False), second)
+            self.assertEqual(claim(True), retry)
+            self.assertEqual(claim(False), normal)
+            self.assertEqual(claim(True), third)
+
     def test_many_runnable_goals_do_not_require_sorting_the_full_queue(self):
         first = self.goal("ready")
         with self.a.store(write=True) as db:

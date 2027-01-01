@@ -5,7 +5,7 @@ Only a dispatch consumes a call. Losing an acknowledgment never selects another 
 """
 import asyncio
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import sqlite3
 import os
@@ -242,6 +242,13 @@ class _CallAgent(Agent):
         super()._requested(db,message)
 
 
+def _call_note(grant):
+    # The local handlers may also be bound directly to an adapter.
+    if not hasattr(grant,"_notepad"):
+        grant._notepad={}
+    return grant._notepad
+
+
 @dataclass(frozen=True, repr=False)
 class Grant:
     api_key: str
@@ -258,6 +265,7 @@ class Grant:
     _media_json: str = ""
     _reminder_generation: str = ""
     _reminder_tools: tuple = ()
+    _notepad: dict[str, str | None] = field(default_factory=dict, compare=False)
 
     @property
     def media(self):
@@ -507,8 +515,8 @@ class Grant:
     def local_recall_allowed(self):
         return self.context_access()
 
-    def local_recall(self,arguments):
-        from . import agent_call_memory,agent_context,agent_recall
+    def local_recall(self,arguments,*,defer_note=False):
+        from . import agent_call_memory,agent_context,agent_notepad,agent_recall
         from .agent_studio_turn import read_current
         if not self.current() or not read_current(self.observer_current,self.current):
             # No provider continuation after a known denied visit.
@@ -531,9 +539,32 @@ class Grant:
             pins={item["id"]:agent_context.recall_pin(db,self._agent,approved,item)
                   for item in result["items"]}
             result["items"]=[item for item in result["items"] if pins[item["id"]]]
-        # This is a copy the actor already received. Its local evidence is
-        # pinned above. Only new shared reads require remote source selection.
-        return {"result":result,"pins":pins,"shared":{}}
+            reply={"result":result,"pins":pins,"shared":{}}
+            # The relay still has to admit the page. A discarded read cannot
+            # authorize a replacement based on a version never delivered.
+            observed=None
+            item=next((r for r in result["items"] if r["id"]==agent_notepad.ID and r["source"]=="note"),None)
+            if item:
+                version=agent_notepad.stamp(db)
+                page=item.get("range")
+                note=_call_note(self)
+                if not item.get("excerpt"):
+                    observed=dict(version=version,cursor=None)
+                elif page and (not page[0] or (selector["cursor"]==note.get("cursor") and version==note.get("reading"))):
+                    if page[1]<page[2]:
+                        observed=dict(cursor=result["cursor"],reading=version)
+                    else:
+                        observed=dict(version=version,cursor=None)
+            elif selector["open"]==[agent_notepad.ID] and not pins:
+                if version:=agent_notepad.stamp(db,empty_only=True):
+                    observed=dict(version=version,cursor=None)
+            if observed:
+                note=_call_note(self)
+                if defer_note:
+                    reply["note"]=observed
+                else:
+                    note.update(observed)
+        return reply
 
     def source_snapshot(self,shared,native):
         """One signed voice/selected-source proof; all raw content and turn pins remain local."""
@@ -648,10 +679,16 @@ class Grant:
                 _require(not contains_key(args,keys))
                 from . import agent_local_effects
                 at=int(time.time())
-                result=agent_notepad.write(db,self._agent.actor,args,now=at)
+                note=_call_note(self)
+                result=agent_notepad.write(db,self._agent.actor,args,now=at,expected=note.get("version",agent_notepad.INITIAL))
                 agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
                     agent_notepad.NAME,result,at=at,source="meet" if self.context=="meet" else "private_call",origins={})
-                return {"result":result}
+                after=agent_notepad.stamp(db)
+            note.clear()
+            note["version"]=after
+            return {"result":result}
+        except agent_notepad.Changed as error:
+            return {"result":{"error":str(error)}}
         except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
             return {"result":{"error":"Choose a valid private working note within its size limit."}}
 
@@ -662,7 +699,7 @@ class Grant:
         if name in agent_reminders.FUNCTIONS:
             return self.local_reminder(name,call_id,arguments)
         if name=="local_recall":
-            return self.local_recall(arguments)
+            return self.local_recall(arguments,defer_note=True)
         if not self.current():
             raise ValueError("Check the current call authority.")
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,tool=dict(
@@ -808,7 +845,9 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
-        from . import agent_reminders
+        from . import agent_notepad,agent_reminders
+        # A new call may start an empty pad, but cannot replace unseen text.
+        initial=agent_notepad.empty_stamp(db)
         reminder_generation=""
         reminder_tools=()
         if approved:=agent_reminders.approval(db,agent.actor):
@@ -819,7 +858,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,
                  _connection=connection,_anam=account,_media_json=encode(media) if media else "",
-                 _reminder_generation=reminder_generation,_reminder_tools=reminder_tools)
+                 _reminder_generation=reminder_generation,_reminder_tools=reminder_tools,_notepad=dict(version=initial))
 
 
 def _record(db, actor, call, now, *, refused=False):

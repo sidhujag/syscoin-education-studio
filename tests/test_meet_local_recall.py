@@ -714,6 +714,82 @@ class Recall(TestCase):
         self.assertIsNotNone(final_reads[0][2])
         self.assertIs(final_reads[0][2],final_reads[1][2])
 
+    def test_notepad_pages_must_come_from_one_edit(self):
+        from studio import agent_notepad as pad
+
+        body="界"*4000
+        def save(text):
+            with self.agent.store(write=True) as db:
+                pad.write(db,self.agent.actor,dict(text=text),now=100)
+        def read(cursor=""):
+            return self.grant.local_recall(json.dumps(dict(query="",cursor=cursor,open=[pad.ID])))["result"]
+        with self.agent.store(write=True) as db:
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                VALUES(?,'call','live','private',100,'completed')""",(self.agent.actor,))
+        self.enterContext(patch.object(agent_live,"_row",return_value=dict(request="call",state="open",session="fixture")))
+        save(body)
+        first=read()
+        save("Temporary")
+        save(body)
+        read(first["cursor"])
+        self.assertIn("error",self.grant.local_notepad("stale",'{"text":"Stale replacement"}')["result"])
+        fresh=read()
+        last=read(fresh["cursor"])
+        self.assertEqual(fresh["items"][0]["text"]+last["items"][0]["text"],body)
+        self.assertTrue(self.grant.local_notepad("replace",'{"text":"New decision"}')["result"]["updated"])
+
+    def test_notepad_edit_waits_for_the_delivered_last_page(self):
+        from studio import agent_notepad as pad
+
+        body="界"*4000
+        with self.agent.store(write=True) as db:
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                VALUES(?,'call','live','private',100,'completed')""",(self.agent.actor,))
+            pad.write(db,self.agent.actor,dict(text=body),now=100)
+        self.enterContext(patch.object(agent_live,"_row",return_value=dict(request="call",state="open",session="fixture")))
+        outputs,discarded={},[]
+        case=self
+
+        async def run():
+            advance=asyncio.Event()
+            class Socket:
+                def tool_current(self,call,**kw):
+                    # The second page is withdrawn after its local and signed checks.
+                    return not (call=="discard" and len(case.proofs)==2)
+                def discard_tool(self,call,**kw):
+                    discarded.append(call)
+                    advance.set()
+                async def __aiter__(self):
+                    for call in ("first","partial","discard","stale","last","replace"):
+                        if call in ("first","discard","last"):
+                            cursor="" if call=="first" else outputs["first"]["cursor"]
+                            yield tool("local_recall",call,dict(query="",cursor=cursor,open=[pad.ID]))
+                        else:
+                            yield tool(pad.NAME,call,dict(text="Deliberate replacement"))
+                        await advance.wait()
+                        advance.clear()
+                        if call in ("partial","stale"):
+                            case.assertIn("error",outputs[call],call)
+                    yield NS(type="session.closed",reason="remote_hangup",session=NS(id="fixture"),usage=NS(seconds=3))
+                async def send(self,event):
+                    if item:=event.get("item"):
+                        outputs[item["call_id"]]=json.loads(item["output"])
+                    elif event["type"]=="response.create":
+                        advance.set()
+            async def notice(event):
+                self.assertEqual(event["type"],"session.closed")
+            relay=agent_live_sdk._Relay(self.grant,Socket(),notice,{"local_recall",pad.NAME},"fixture")
+            await asyncio.wait_for(relay.outgoing(),5)
+
+        asyncio.run(run())
+        self.assertEqual(discarded,["discard"])
+        self.assertNotIn("discard",outputs)
+        self.assertEqual("".join(outputs[k]["items"][0]["text"] for k in ("first","last")),body)
+        self.assertEqual(outputs["replace"],dict(id=pad.ID,updated=True))
+        with self.agent.store() as db:
+            saved=db.execute("SELECT text FROM memories WHERE id=?",(pad.ID,)).fetchone()[0]
+        self.assertEqual(saved,"Deliberate replacement")
+
     def test_voice_revoked_after_read_discards_without_completion(self):
         sent,room,completed=[],[],[]
         cut=False

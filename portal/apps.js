@@ -442,7 +442,15 @@ function resultBody(result,choose,restoreDetails=false){
   if(titled(data)&&typeof data.body==="string"&&data.body.trim()&&Object.keys(data).length<=remaining){
     values=div("article");
     reading(values,data,0,[]);
-  }else values=render(data);
+  }else{
+    // Review and approval can be visible even when Knowledge withholds the article.
+    if(knowledgeReceipt&&result.effect==="read"){
+      const review=reviewProgress(data),usage=data.citation===""&&releaseUsage(data);
+      if(review||usage)body.append(hint(line(sourceKind(data),knownEvidence(data),review||usage)));
+      if(usage)body.append(hint("Description and source are unavailable to share."));
+    }
+    values=render(data);
+  }
   if(values.matches?.("dl:empty")&&!actions.length)return body;
   const raw=node("details","ap-json");
   const summary=node("summary","","View JSON");

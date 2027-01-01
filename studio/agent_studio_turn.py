@@ -212,6 +212,18 @@ def menu(db,row,config,records,*,local_page=None):
         if kind in ("catalog","tools") and "apps" in caps:
             field="cursor"
             cursor=data.get("next")
+        elif kind=="call" and "apps" in caps and "studio_inputs" not in typed and not config.get("local_attention"):
+            # Board sync accepts only an optional integer boundary. A filtered
+            # page can be empty and still have an earlier signed boundary.
+            app,tool,page=previous["app"],previous["tool"],data.get("data")
+            if (not isinstance(page,dict) or app.get("native") is not True or not _safe_tool(tool)
+                    or tool.get("source_check") is not True
+                    or tool.get("protocol")!=dict(channel="board",command="sync",operation=False)
+                    or tool.get("inputSchema",{}).get("properties",{}).get("before")!=dict(type="integer",minimum=0)
+                    or not any(r["kind"]=="describe" and r["plan"]["app"]==app and r["value"]==tool for r in records)):
+                continue
+            field="arguments"
+            cursor=page.get("before")
         elif kind in ("channels","invitations") and "channels" in caps:
             field="before"
             cursor=data.get("before")
@@ -227,6 +239,10 @@ def menu(db,row,config,records,*,local_page=None):
         else:
             if type(cursor) is not int or cursor<=0:
                 continue
+            if field=="arguments":
+                if cursor>=(previous["arguments"].get("before") or 2**63):
+                    continue
+                cursor=dict(previous["arguments"],before=cursor)
             plan=dict(previous,**{field:cursor})
         if digest(plan) not in used and plan not in methods.values():
             _offer(methods,kind,**{k:v for k,v in plan.items() if k!="studio"})
@@ -803,8 +819,12 @@ class NativeReader:
                 return {}
             # Only received metadata advances discovery. A later explicit
             # request must read it afresh. Executed operations stay spent.
-            records=[r for r in self.records if r is offering or r["kind"] not in _METADATA
-                     or self._delivery.get(r["call_id"])]
+            records=[]
+            for r in self.records:
+                if r is offering or self._delivery.get(r["call_id"]):
+                    records.append(r)
+                elif r["kind"] not in _METADATA:
+                    records.append(dict(r,value={}))  # Spent, but no cursor from an interrupted answer.
             plans=menu(db,None,self.config,records).values()
             return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p
                     for p in plans if p["studio"] in NATIVE_READS}

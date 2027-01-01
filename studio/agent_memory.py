@@ -37,8 +37,8 @@ def _present(db):
 def _install(db):
     db.execute("""CREATE TABLE agent_mind(
         id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER, profile TEXT, core TEXT,
-        owner TEXT, revision INTEGER)""")
-    db.execute("INSERT INTO agent_mind VALUES(1,0,'','[]','',0)")
+        owner TEXT, revision INTEGER, note_revision INTEGER NOT NULL)""")
+    db.execute("INSERT INTO agent_mind VALUES(1,0,'','[]','',0,0)")
     db.execute("""CREATE TABLE agent_insights(
         id TEXT PRIMARY KEY, scope TEXT, topic TEXT, insight TEXT, summary TEXT,
         importance INTEGER, created INTEGER, last_used INTEGER, uses INTEGER, stage INTEGER,
@@ -173,6 +173,13 @@ def revision(db):
     """Local withdrawal counter. Retrying a draft must respect a changed profile."""
     if _present(db):
         return db.execute("SELECT revision FROM agent_mind").fetchone()[0]
+
+
+def note_revision(db):
+    """The edit counter is available without loading a profile or any notes."""
+    if _present(db):
+        return db.execute("SELECT note_revision FROM agent_mind").fetchone()[0]
+    return 0
 
 
 def _work_reflection_links(db,key,expected):
@@ -1973,7 +1980,7 @@ def work_receipt(db, goal, step, task, request, receipt):
             return receipt
         if not context_current(db, data):
             from . import agent_local, agent_outcomes
-            raise agent_local._Wait("held", agent_outcomes.CONTEXT_WITHDRAWN)
+            raise agent_local._Wait("held", agent_outcomes.CONTEXT_CHANGED)
         recent = data.get("local_records", {})
         # _exposure appends the recent window after the explicit cards. Keep
         # its direct pins for this receipt, and only carry its leaves forward.

@@ -455,7 +455,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if automatic:
             from . import agent_memory
             agent_memory.maintain(db, now)
-            pending = next_goal(db, now, decide=True)
+            pending = next_goal(db, now, decide=True, advance=True)
             if not pending:
                 return dict(state="idle", reason="Add a goal or inspect held work.")
             goal = pending["id"]

@@ -60,7 +60,8 @@
 }
 /* Keep the label on the available inner side when a right-to-left wide
    camera rail places the preview flush at its physical left edge. */
-#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(rtl)::after{left:max(0px,var(--caption-left))}
+#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(rtl)::after{left:max(.5px,var(--caption-left))}
+#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(ltr)::after{left:clamp(-5.5px,min(var(--caption-left),calc(100% - 2em)),5px)}
 #call-presentation{
   min-height:0;max-height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin
 }

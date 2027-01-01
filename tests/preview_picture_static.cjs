@@ -7,7 +7,10 @@ const side="inset-inline-end:calc(100% + 3px);inset-inline-start:auto;bottom:50%
 const original="bottom:min(0px,calc(100% - 1em));left:min(0px,calc((100% - 2em) / 2));padding:0;line-height:1";
 const flow=/\/\* A compact keyboard camera column may be too narrow[\s\S]*?\n(?=@container chat \(min-width:541px\) and \(max-height:520px\))/g;
 assert.equal(css.split(side).length,2);assert.equal([...css.matchAll(flow)].length,1);
-const old=css.replace(side,original).replace(flow,"").replace("/* In the short presentation grid use the interior gutter for the label.\n   A tiny camera tile remains visible instead of sitting under its caption. */","/* A short presentation tile can be only 12px high. Keep its whole\n   ordinary caption inside the picture instead of clipping the label. */");
+const wideCurrent="#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(rtl)::after{left:max(.5px,var(--caption-left))}\n#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(ltr)::after{left:clamp(-5.5px,min(var(--caption-left),calc(100% - 2em)),5px)}";
+const widePrior="#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(rtl)::after{left:max(0px,var(--caption-left))}";
+assert.equal(css.split(wideCurrent).length,2);
+const old=css.replace(wideCurrent,widePrior).replace(side,original).replace(flow,"").replace("/* In the short presentation grid use the interior gutter for the label.\n   A tiny camera tile remains visible instead of sitting under its caption. */","/* A short presentation tile can be only 12px high. Keep its whole\n   ordinary caption inside the picture instead of clipping the label. */");
 const W=process.env.STUDIO_STATIC_WEBKIT==="1";let browser,page;const requests=[];
 before(async()=>{browser=await(W?webkit:chromium).launch(W?{}:{executablePath:process.env.CHROME_PATH});page=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});await page.route("**/*",r=>{requests.push(r.request().url());return r.abort()});});
 after(()=>browser?.close());
@@ -54,7 +57,15 @@ async function check(width,height,mode,dir,kind,attrs,single=false){
   assert.deepEqual(b.hits,a.hits,"native inert control reachability unchanged");assert.ok(b.hits.length&&b.hits.every(x=>x.hit),"every inert control center reachable after scroll");
   assert.deepEqual(stable(b.g),stable(a.g),"peer, stage, visual, controls, bar, scroll and picture radius unchanged");assert.equal(b.g.style[1],"11px");assert.deepEqual(boxSize(b.g.video),boxSize(a.g.video),"picture dimensions unchanged");
   if(mode==="normal"||mode==="wide"){
-    assert.deepEqual(b.g,a.g);assert.deepEqual(b.mask,a.mask,"ordinary layout unchanged");
+    if(mode==="wide"&&(kind==="tiny"||kind==="short18")){
+      // The wide caption moves only into its existing camera gutter.
+      // Its max-content text is independently qualified by the caption
+      // fixture. Preserve the exact picture pixels and contrast here.
+      assert.deepEqual(b.g.video,a.g.video);assert.deepEqual(b.g.preview,a.g.preview);
+      assert.equal(b.mask.picture,a.mask.picture);assert.equal(b.mask.reference,a.mask.reference);
+      assert.equal(b.mask.lost,a.mask.lost);assert.equal(b.mask.visible,a.mask.visible);
+      assert.equal(b.mask.exterior,0);assert.equal(b.mask.neighbor,0);
+    }else{assert.deepEqual(b.g,a.g);assert.deepEqual(b.mask,a.mask,"ordinary layout unchanged");}
   }else{
     assert.ok(b.mask.picture>0&&b.mask.reference>0,"both blank swatches actually visible");assert.equal(b.mask.lost,0,"every strong picture pixel retains its exact two-tone contrast");assert.equal(b.mask.visible,b.mask.reference,"full picture contrast retained");assert.ok(b.mask.glyphs.every(n=>n>0),"each literal caption glyph independently visible");assert.equal(b.mask.pictureOverlap,0);assert.equal(b.mask.exterior,0);assert.equal(b.mask.neighbor,0);
     if(mode==="short"){assert.equal(b.mask.picture,a.mask.picture,"same-origin count of visible picture pixels");assert.deepEqual(b.g.video,a.g.video);assert.deepEqual(b.g.preview,a.g.preview);}
@@ -70,4 +81,4 @@ async function check(width,height,mode,dir,kind,attrs,single=false){
 }
 for(const [w,h,m] of target)for(const dir of ["ltr","rtl"])for(const [kind,attrs] of aspects)test("Picture "+[w,h,m,dir,kind].join(" "),()=>check(w,h,m,dir,kind,attrs));
 for(const [w,h,kind,attrs] of keyboard)for(const dir of ["ltr","rtl"])test("Picture "+[w,h,"keyboard",dir,kind].join(" "),()=>check(w,h,"keyboard",dir,kind,attrs));
-for(const [w,h,m] of regular)for(const dir of ["ltr","rtl"])for(const [kind,attrs] of aspects.slice(1,3))test("Picture "+[w,h,m,dir,kind].join(" "),()=>check(w,h,m,dir,kind,attrs));
+for(const [w,h,m] of regular)for(const dir of ["ltr","rtl"])for(const [kind,attrs] of aspects.slice(1,m==="wide"?4:3))test("Picture "+[w,h,m,dir,kind].join(" "),()=>check(w,h,m,dir,kind,attrs));

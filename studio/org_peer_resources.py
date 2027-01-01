@@ -480,10 +480,14 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action in ("host_offer","hosts","host_request","host_result","host_idle","host_pull","host_check","host_finish"):
         from . import org_peer_hosts
         return org_peer_hosts.exchange(db,now,row,data,signed)
-    # Catalog and public knowledge need only the signer's eligible seat and
-    # its reporting ancestry. Do not give this narrow view a board grant;
-    # review, cross-actor resources and other routes still use the full scope.
-    if not (scope:=_scope(db,now,actor,actor_only=action in ("catalog","knowledge"))) or not scope.direction:
+    # Catalog, public knowledge and ordinary coordinator conversation reads
+    # need only the signer's eligible seat and its reporting ancestry. The
+    # linked-task reader still needs the full work scope.
+    actor_only=action in ("catalog","knowledge")
+    if action=="conversations":
+        from . import org_peer_dialogue
+        actor_only=not org_peer_dialogue.task_lookup(data)
+    if not (scope:=_scope(db,now,actor,actor_only=actor_only)) or not scope.direction:
         if action=="guide_check" and set(data)=={"action","reference"}:
             return dict(current=False)
         raise store.Conflict(_CHANGED)
@@ -503,7 +507,6 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
         params={k:v for k,v in data.items() if k!="action"}
         return view.change(params) if action=="task-link" else view.read(params)
     if action=="conversations":
-        from . import org_peer_dialogue
         return org_peer_dialogue.read(db,actor,now,data,scope=scope)
     if scope.seat(actor).rank=="staff":
         raise store.Conflict(_CHANGED)

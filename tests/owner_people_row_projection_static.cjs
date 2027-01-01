@@ -12,6 +12,10 @@ function fixture(people){
     setAttribute(k,v){this.attrs[k]=v;}
     replaceWith(n){const parent=this.parent,i=parent.children.indexOf(this);parent.children[i]=n;n.parent=parent;this.parent=null;}
     remove(){const parent=this.parent;parent.children.splice(parent.children.indexOf(this),1);this.parent=null;}
+    contains(n){return n===this||this.children.some(child=>child.contains(n));}
+    get parentNode(){return this.parent;}
+    get nextSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+    insertBefore(n,before){if(n===before)return;if(n.parent)n.remove();const i=before?this.children.indexOf(before):this.children.length;assert.ok(i>=0);this.children.splice(i,0,n);n.parent=this;}
     get lastElementChild(){return this.children.at(-1);}
     focus(){}
     shape(){return [this.tagName,this.className,this.own,this.dataset,this.attrs,this.title,this.ariaLabel,this.children.map(n=>n.shape())];}
@@ -20,6 +24,7 @@ function fixture(people){
   const node=(tag,cls="",value="")=>{nodes++;if(tag==="button"&&cls==="person ")cardsBuilt++;return new El(tag,cls,value);};
   const list=new El("div"),roster=new Map(people.map(p=>[p.id,p]));
   const build=Function("node","list","roster","settle","inspect","openTeamTask",`
+    const document={activeElement:null};
     let compact=true,rail=true;const personDirectoryVersions=new WeakMap();
     const $=()=>list,hasRail=()=>rail,operatingRoster=()=>compact,owner=()=>true,chat={focusComposer(){}};
     const directReports=id=>[...roster.values()].filter(p=>p.manager_id===id),rosterRole=p=>p.role||"Worker";

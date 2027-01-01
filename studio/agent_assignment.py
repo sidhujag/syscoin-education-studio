@@ -57,7 +57,7 @@ def offer(db,agent,cfg,row,run):
     # Do not bring unrelated owned/public capabilities into this task.
     pin=digest([cfg["link"],cfg["member"],cfg["grant"],target,stamps[str(target)],
                 stamps["assignment"],run["prompt"],run["key"]])
-    config["assignment"]=dict(pin=pin,deliveries=deliveries)
+    config["assignment"]=dict(pin=pin,deliveries=deliveries,allow_paid=cfg["allow_paid"])
     if remaining is not None:
         config["assignment"]["decisions"]=remaining
     # The acceptance/revision, not the poll or changed allowance, names work.

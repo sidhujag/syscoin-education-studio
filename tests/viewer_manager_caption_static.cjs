@@ -20,6 +20,10 @@ function fixture(people,helpers,compact=false){
   replaceWith(n){const parent=this.parent,i=parent.children.indexOf(this);parent.children[i]=n;n.parent=parent;this.parent=null;}
   remove(){const parent=this.parent;parent.children.splice(parent.children.indexOf(this),1);this.parent=null;}
   setAttribute(k,v){this.attrs[k]=v;}
+  contains(n){return n===this||this.children.some(child=>child.contains(n));}
+  get parentNode(){return this.parent;}
+  get nextSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+  insertBefore(n,before){if(n===before)return;if(n.parent)n.remove();const i=before?this.children.indexOf(before):this.children.length;assert.ok(i>=0);this.children.splice(i,0,n);n.parent=this;}
   get lastElementChild(){return this.children.at(-1);}get childNodes(){return this.children;}get lastChild(){return this.children.at(-1);}get firstElementChild(){return this.children[0];}
   get textContent(){return this.own+this.children.map(n=>n.textContent).join("");}
   get isConnected(){return this===root||this===forest||this===peopleList||!!this.parent&&this.parent.isConnected;}
@@ -33,7 +37,7 @@ function fixture(people,helpers,compact=false){
  }
  const root=new El("div"),forest=new El("div"),peopleList=new El("div"),roster=new Map(people.map(p=>[p.id,p]));
  const node=(tag,cls="",value="")=>{nodes++;if(tag==="button"&&cls.startsWith("person "))cardsBuilt++;return new El(tag,cls,value);};
- const build=Function("node","root","forest","peopleList","roster","compact","helpers",`
+ const build=Function("node","root","forest","peopleList","roster","compact","helpers","document",`
   const branchChoices=new Map(),$=id=>id==="root"?root:id==="branches"?forest:peopleList,
   hasRail=()=>compact,operatingRoster=()=>compact;
   const {memberDisambiguators,memberMatcher,memberRole,memberIdentity,memberDisplayName}=helpers;
@@ -48,7 +52,7 @@ function fixture(people,helpers,compact=false){
     people(term,passive=true){refreshLabels();const people=[...roster.values()].filter(memberMatcher(term)),empty="No matching members.";${directory}},
     contact(id){refreshLabels();return rosterContact(roster.get(id));}};
  `);
- const run=build(node,root,forest,peopleList,roster,compact,helpers);
+ const run=build(node,root,forest,peopleList,roster,compact,helpers,document);
  return {draw(passive=true){run.hierarchy(people[0],passive)},drawPeople(term){run.people(term)},contact:run.contact,peopleList,order(rows){roster.clear();for(const p of rows)roster.set(p.id,p);},root,forest,document,counts:()=>({nodes,cards:cardsBuilt}),
   members(){return [...root.querySelectorAll("[data-member]"),...forest.querySelectorAll("[data-member]")]}};
 }

@@ -74168,7 +74168,16 @@ for(const width of [320,1180])for(const change of ["zone","locale"])for(const mo
  else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
  const after=await expected();assert.notDeepEqual(after.labels,before.labels);
  assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
- await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
+ await passiveCommunityPulse(p);
+ // The passive panel remains non-inert during its read. Wait for the exact
+ // new captions on the original current project before sampling selection.
+ await p.waitForFunction(({summary,expected})=>{
+   const project=summary.parentElement;
+   return summary.isConnected&&project?.matches('#community-panel > [data-project="reading-clock"]')&&
+     project.querySelector(':scope > summary')===summary&&
+     JSON.stringify([...project.querySelectorAll(':scope > small')].map(e=>e.textContent))===JSON.stringify(expected);
+ },{summary:original,expected:after.labels});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
  assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(await oldLabel.evaluate(el=>el.isConnected));const changed=await readSelection();const negative=mode==="changed date"||mode==="mixed";console.log("COMMUNITY_DATE_SELECTION_NATIVE",JSON.stringify({width,change,mode,point,bookmark,changed,before,after,pointer:await p.evaluate(()=>diagDateEvents)}));
  assert.deepEqual(posts,[]);assert.ok(await box.evaluate(e=>e.open));assert.equal(await panel.locator("form,input,textarea,select").count(),0);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.ok(reads.every(x=>["session","snapshot","community"].includes(x)));assert.equal(changed.focused,bookmark.focused);assert.equal(changed.text,negative?"":bookmark.text);if(!negative)assert.deepEqual(changed,bookmark);else assert.ok(changed.collapsed);
  assert.ok(await box.evaluate(el=>el.open));assert.equal(await box.locator(".answer").innerText(),project.brief);
@@ -74213,7 +74222,16 @@ for(const width of [320,1180])for(const change of ["zone","locale"])for(const mo
  else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
  const after=await expected();assert.notDeepEqual(after.labels,before.labels);
  assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
- await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
+ await passiveCommunityPulse(p);
+ // The passive panel remains non-inert during its read. Wait for the exact
+ // new captions on the original current project before sampling selection.
+ await p.waitForFunction(({summary,expected})=>{
+   const project=summary.parentElement;
+   return summary.isConnected&&project?.matches('#community-panel > [data-project="reading-clock"]')&&
+     project.querySelector(':scope > summary')===summary&&
+     JSON.stringify([...project.querySelectorAll(':scope > small')].map(e=>e.textContent))===JSON.stringify(expected);
+ },{summary:original,expected:after.labels});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
  assert.ok(await original.evaluate(el=>el.isConnected));const changed=await readSelection(),negative=mode==="cross mixed",newEnd=after.labels[0].length,expectedBookmark={...bookmark,oldEnd:newEnd};
  if(bookmark.anchor==="first")expectedBookmark.a=newEnd;if(bookmark.end==="first")expectedBookmark.f=newEnd;
  console.log("COMMUNITY_DATE_BOUNDARY_NATIVE",JSON.stringify({width,change,mode,bookmark,changed,expectedBookmark,before,after}));

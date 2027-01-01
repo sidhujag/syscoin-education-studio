@@ -46,6 +46,21 @@
 #call-visual:has(#call-presentation:not([hidden])){
   overflow:clip
 }
+/* A narrow portrait may be smaller than its ordinary caption. Let the
+   label use the surrounding presentation gutter without resizing the
+   tile; the picture itself keeps its rounded clipping. */
+#call-visual:has(#call-presentation:not([hidden])) .call-preview{overflow:visible}
+#call-visual:has(#call-presentation:not([hidden])) .call-preview video{border-radius:inherit}
+#call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
+  --caption-pad:clamp(0px,calc((100% - 2em - 5px) / 2),5px);
+  width:max-content;white-space:nowrap;padding-inline:var(--caption-pad);
+  bottom:min(5px,calc(100% - 1.5em - 4px));
+  --caption-left:min(5px,max(calc((100% - 2em) / 2),calc(100% - 2em - 2 * var(--caption-pad))));
+  left:var(--caption-left)
+}
+/* Keep the label on the available inner side when a right-to-left wide
+   camera rail places the preview flush at its physical left edge. */
+#call-bar.call-pane-wide #call-visual:has(#call-presentation:not([hidden])) .call-preview:dir(rtl)::after{left:max(0px,var(--caption-left))}
 #call-presentation{
   min-height:0;max-height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin
 }
@@ -79,7 +94,7 @@
    ordinary caption inside the picture instead of clipping the label. */
 @container chat (max-width:540px) and (max-height:280px){
   #detail:not(.keyboard) #chat-main #call-bar.live:has(#hangup:not([hidden])) #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
-    bottom:0;left:0;padding:0;line-height:1
+    bottom:min(0px,calc(100% - 1em));left:min(0px,calc((100% - 2em) / 2));padding:0;line-height:1
   }
 }
 @container chat (max-height:560px){
@@ -101,6 +116,11 @@
   }
   #detail.keyboard #call-presentation{grid-area:1/1/-1/2;padding:0}
   #detail.keyboard .call-preview::after{bottom:1px;left:1px;padding:1px 3px}
+  #detail.keyboard #call-visual:has(#call-presentation:not([hidden])) .call-preview::after{
+    --caption-pad:clamp(0px,calc((100% - 2em - 1px) / 2),3px);
+    left:min(1px,max(calc((100% - 2em) / 2),calc(100% - 2em - 2 * var(--caption-pad))));
+    bottom:min(1px,calc(100% - 1.5em - 2px));padding:1px var(--caption-pad)
+  }
 }
 @container chat (min-width:541px) and (max-height:520px){
   /* In landscape keep the main view beside the controls, even with More open. */

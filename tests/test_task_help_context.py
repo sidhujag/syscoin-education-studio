@@ -370,3 +370,101 @@ class MultipleSignedHelp(unittest.TestCase):
         self.assertEqual(self.wake(peer),"waiting")
         self.assertFalse(any(r["id"]==later and r["state"]=="active" for page in peer.pages(grant=peer.sync()["grant"])
                               for r in page["records"]))
+
+    def ready_public_request(self, *, manager_created=False):
+        t=setup_fixture(self,board.Tasks())
+        self.t=t;self.captures=[]
+        peer=t.bob
+        if manager_created:
+            t.key=t.post(t.ada,board.need())
+        self.approve(peer)
+        t.act(t.ada,"offer",peer)
+        self.assertEqual(self.wake(peer,f"accept_{t.key}",text="I will inspect it."),"ready")
+        self.assertEqual(self.wake(peer,f"update_continue_{t.key}",text=dict(
+            body="Which runner?",progress=self.progress("Bob"))),"ready")
+        return t,peer,t.worker(peer)["own_help_id"]
+
+    def public_comments(self,t,count=10,label="Current"):
+        return [t.post(t.ada,dict(kind="record",target=t.key,title="General",
+                    body=f"{label} unrelated general comment {i}.")) for i in range(count)]
+
+    def public_turn(self,t,peer,choice="skip",text=""):
+        count=len(self.captures)
+        state=self.wake(peer,choice,text=text)
+        if state=="waiting":
+            self.assertEqual(len(self.captures),count)
+            return state,[]
+        self.assertEqual(state,"ready")
+        self.assertEqual(len(self.captures),count+1)
+        packet,actions=self.captures[-1]
+        self.assertFalse(packet.get("team_only"))
+        self.assertIn(f"submit_{t.key}",actions)
+        self.assertLessEqual(len(packet["records"]),9)
+        self.assertLessEqual(len(initiative.encode(packet).encode()),64000)
+        return state,[r["id"] for r in packet["records"]]
+
+    def public_buried_answer(self,manager_created):
+        t,peer,event=self.ready_public_request(manager_created=manager_created)
+        answer=self.replies(t,event,1)[0]
+        self.public_comments(t)
+        state,first=self.public_turn(t,peer)
+        later=[self.public_turn(t,peer) for _ in range(2)]
+        print("PUBLIC_BURIED_HELP",manager_created,event,answer,state,first,later,flush=True)
+        self.assertEqual(state,"ready")
+        self.assertIn(answer,first,"Current directed public help answer was buried by general comments")
+        self.assertIn(t.key,first)
+        self.assertTrue(all(s=="waiting" for s,_ in later))
+
+    def test_public_worker_created_buried_answer(self):
+        self.public_buried_answer(False)
+
+    def test_public_manager_created_buried_answer(self):
+        self.public_buried_answer(True)
+
+    def test_public_unseen_answers_survive_full_windows(self):
+        t,peer,event=self.ready_public_request()
+        answers=self.replies(t,event,12,large=True)
+        self.public_comments(t)
+        turns=[]
+        observed=set()
+        checks=[]
+        for _ in range(5):
+            state,visible=self.public_turn(t,peer)
+            if state=="waiting":
+                break
+            own=set(visible)&set(answers)
+            remaining=set(answers)-observed
+            turns.append((state,visible,sorted(own)))
+            if own:
+                checks.append((min(remaining) in own,t.key in visible,not bool(own&observed)))
+            observed.update(own)
+        print("PUBLIC_HELP_WINDOWS",answers,turns,state,flush=True)
+        self.assertEqual(observed,set(answers),"Unseen current public help was lost across full windows")
+        self.assertEqual(state,"waiting")
+        self.assertGreater(len(turns),1)
+        self.assertTrue(all(all(item) for item in checks),checks)
+
+    def test_public_superseded_and_withdrawn_answers_do_not_rearm(self):
+        t,peer,old=self.ready_public_request()
+        earlier=self.replies(t,old,12)
+        self.public_comments(t,label="Earlier")
+        state,visible=self.public_turn(t,peer,f"update_continue_{t.key}",text=dict(
+            body="Which other runner?",progress=self.progress("Bob revised")))
+        self.assertEqual(state,"ready")
+        current=next(c["own_help_id"] for c in t.history(peer)["task"]["commitments"] if c["member"]==peer.sync()["actor"])
+        self.assertNotEqual(current,old)
+        left=set(earlier)-set(visible)
+        self.assertTrue(left)
+        with self.assertRaises(ValueError):
+            t.post(t.ada,dict(kind="record",target=t.key,title="Old",body="Old answer.",reply_to_help=old))
+        withdrawn,current_answer=self.replies(t,current,2)
+        t.ada.withdraw(withdrawn,grant=t.ada.sync()["grant"],operation="withdraw-public-current-help",reason="No current runner.")
+        self.public_comments(t,label="Later")
+        state,new=self.public_turn(t,peer)
+        follow=[self.public_turn(t,peer) for _ in range(2)]
+        print("PUBLIC_HELP_RETIRED",old,current,sorted(left),withdrawn,current_answer,new,follow,flush=True)
+        self.assertEqual(state,"ready")
+        self.assertIn(current_answer,new,"Current replacement public help answer was buried")
+        self.assertNotIn(withdrawn,new)
+        self.assertFalse(left&set(new))
+        self.assertTrue(all(s=="waiting" for s,_ in follow))

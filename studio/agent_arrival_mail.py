@@ -329,6 +329,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     scope = {}
     if saved_position:
         scope = json.loads(saved_position) if saved_position.startswith("{") else {"mail_after":saved_position}
+    due = scope.pop("retry_at", None)
+    if due and due <= agent_local.now():
+        scope, due = {}, None
+    retry_at = due
     after, group = scope.get("mail_after"), scope.get("group_after")
     fallback = {"state": "idle"}
     deferred = {} if automatic else None
@@ -392,11 +396,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         deferred[msg["source"]] = result
         return True
 
-    def decline(msg, result):
-        nonlocal cached
+    def decline(msg, result, choice):
+        nonlocal cached, retry_at
         source = msg["source"]
         if not automatic or (source not in checked and len(checked | declined.keys() | deferred.keys()) >= _PAGE + prefix):
             return False
+        # Reconsider a held request when settled spending leaves the rolling window.
+        if at := choice.get("retry_at"):
+            retry_at = min(at, retry_at or at)
         declined[source] = result
         cached = inbox
         return True
@@ -477,6 +484,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
+            if due and due <= agent_local.now():
+                advance_mail(db, saved_position)
+                return {"state": "held"}
+            if saved_position and mail_position(db) != saved_position:
+                return {"state": "held"}  # The saved scan changed while reading this page.
             if automatic:
                 captured_messages=[m for m in messages if captured(db,link,m["id"],m["source"])]
                 if any(automatic_reply(m) and m not in captured_messages for m in messages):
@@ -496,8 +508,13 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     # All actionable rows on this page have been considered.
                     # Never advance a read cursor or discard a held request.
                     position = inbox["mail_after"]
+                    mark = {"mail_after":position}
                     if resume:=inbox.get("group_after",group):
-                        position = agent_store.encode(dict(mail_after=position,group_after=resume))
+                        mark["group_after"] = resume
+                    if retry_at:
+                        mark["retry_at"] = retry_at
+                    if len(mark)>1:
+                        position = agent_store.encode(mark)
                     advance_mail(db, saved_position, position)
                     return skipped
                 if "groups_after" in scope or not any(m["kind"] == "message" for m in inbox["messages"]):
@@ -587,7 +604,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                                (reference,event))
                 result = unavailable(db, msg, skipped, pending, mode, choice.get("reason"))
-                if limited and first_pin and not pending and decline(msg, result):
+                if limited and first_pin and not pending and decline(msg, result, choice):
                     continue
                 if defer(msg, result):
                     continue
@@ -649,7 +666,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                                   private_text=private_text, apps=apps)
                 if not choice["available"]:
                     result = unavailable(db, msg, skipped, pending, mode, choice.get("reason"))
-                    if not pending and decline(msg, result):
+                    if not pending and decline(msg, result, choice):
                         continue
                     if defer(msg, result):
                         continue

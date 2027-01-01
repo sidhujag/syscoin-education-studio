@@ -245,6 +245,95 @@ class MailProgress(TestCase):
         self.grant(10000)
         self.assertEqual(self.wake(decide=True,mail_tools=True)["event"],arrivals[0])
 
+    def _group_budget(self,amount):
+        f=self.f
+        with f.a.store(write=True) as db:
+            agent_inference.grant(db,f.a.actor,route=routing.FAST,key_env="TEST_MAIL_PROGRESS",
+                                  private=True,efforts=["low"],calls=50,peer_calls=40,
+                                  budget_micros=amount,peer_budget_micros=amount-1,
+                                  input_rate=20,output_rate=20)
+
+    def _held_group(self,*,prior=0):
+        from studio import agent_chat
+        f=self.f
+        self._group_budget(90)
+        self.model.return_value=agent_models.NativeTurn("Amber."),self.usage
+        room=f.owner("create_group",title="Release review",members=[f.member,"coordinator"])["group_id"]
+        channel=agent_chat.Client(f.p.agent,self.send)
+        current=channel.get(room)
+        def question(label,short):
+            return f"Check build {label}?" if short else f"Compare builds {label}?\n"+"word "*210
+        def owner(label,short=False):
+            return f.owner("group_message",group_id=room,revision=1,
+                           body="@Leo Grey "+question(label,short))["event_id"]
+        def peer(i,short=False):
+            return channel.post(current,question(i,short),operation=f"review-{i}",
+                                mentions=[f.member])["event_id"]
+        held=MAIL_PAGE
+        for i in range(held):
+            peer(i)
+        target=peer(held,short=True)
+        earlier=[owner(i) for i in range(prior)]
+        # Leave the affordable peer in the unvisited suffix.
+        for _ in range((prior+held)//MAIL_PAGE):
+            self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"held")
+        self.model.assert_not_called()
+        return earlier,target,owner
+
+    def _first_group_delivery(self,expected,*,arrive=None,send=None):
+        deliveries=[]
+        for i in range(4*MAIL_PAGE):
+            if arrive:
+                arrive(i)
+            self.f.p.sent.clear()
+            result=mail.run_one(Agent(self.f.a.path),send or self.send,automatic=True,decide=True,mail_tools=True)
+            deliveries.extend(p["data"]["event"] for p in self.f.p.sent if p["action"]=="deliver")
+            if deliveries:
+                self.assertEqual((result["state"],result["event"]),("delivered",expected))
+                break
+        self.assertEqual(deliveries,[expected])
+        self.model.assert_called_once()
+
+    def test_group_progress_during_sustained_unaffordable_owner_posts(self):
+        _,target,owner=self._held_group()
+        arrivals=[]
+        self._first_group_delivery(target,arrive=lambda i:arrivals.append(owner(i)))
+        self._group_budget(10000)
+        self.assertEqual(self.wake(decide=True,mail_tools=True)["event"],arrivals[0])
+        self.assertEqual(self.model.call_count,2)
+
+    def test_affordable_owner_precedes_peer_beyond_first_group_page(self):
+        _,_,owner=self._held_group(prior=MAIL_PAGE+1)
+        self._first_group_delivery(owner("current",short=True))
+
+    def test_unaffordable_owner_does_not_hide_peer_beyond_first_group_page(self):
+        _,target,owner=self._held_group(prior=MAIL_PAGE+1)
+        owner("current")
+        self._first_group_delivery(target)
+
+    def test_approved_budget_reopens_earlier_group_question(self):
+        earlier,_,_=self._held_group(prior=1)
+        self._group_budget(10000)
+        self._first_group_delivery(earlier[0])
+
+    def test_budget_increase_during_group_resume_reopens_earlier_question(self):
+        earlier,_,_=self._held_group(prior=1)
+        changed=False
+        def approve(packet):
+            nonlocal changed
+            reply=self.send(packet)
+            if not changed and packet["action"]=="poll" and "mail_after" in packet["data"]:
+                self.model.assert_not_called()
+                self._group_budget(10000)
+                changed=True
+            return reply
+        self._first_group_delivery(earlier[0],send=approve)
+        self.assertTrue(changed)
+
+    def test_unchanged_approval_preserves_group_progress(self):
+        _,target,_=self._held_group(prior=1)
+        self._first_group_delivery(target,arrive=lambda _:self._group_budget(90))
+
     def test_group_progress_under_staggered_owner_arrivals(self):
         self._group_under_arrivals(pages=2,direct=[0,1,1])
 
@@ -348,6 +437,53 @@ class MailProgress(TestCase):
         self.assertEqual(ids(page(mail_after=fresh["mail_after"])),[tail])
         resumed=page(groups_after=scope,group_after=initial["group_after"])
         self.assertEqual(ids(resumed),ids(fresh))
+        self.model.assert_not_called()
+
+    def test_priority_append_keeps_unvisited_ordinary_tail(self):
+        self._ordinary_tail(1)
+
+    def test_full_priority_page_keeps_unvisited_ordinary_tail(self):
+        self._ordinary_tail(MAIL_PAGE)
+
+    def test_private_request_does_not_reopen_unchanged_group_priority(self):
+        self._ordinary_tail(0)
+
+    def _ordinary_tail(self,added):
+        from studio import agent_chat
+        from studio.client_dialogue import _direct_cursor
+        f=self.f
+        room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
+        peer=agent_chat.Client(f.p.agent,self.send)
+        channel=peer.get(room)
+        peers=[peer.post(channel,f"Test {i}?",operation=f"question-{i}",mentions=[f.member])["event_id"]
+               for i in range(MAIL_PAGE+1)]
+        def ask(i):
+            return f.owner("group_message",group_id=room,revision=1,body=f"@Leo Grey Build {i}?")["event_id"]
+        def page(**fields):
+            return mail.poll(Agent(f.a.path),self.send,**fields)["result"]
+        def following(prior):
+            return page(mail_after=prior["mail_after"],group_after=prior["group_after"])
+        def ids(result):
+            return [m["id"] for m in result["messages"]]
+        owners=[ask(i) for i in range(MAIL_PAGE+1)]
+        head=page()
+        self.assertEqual(ids(head),owners[:-1])
+        middle=following(head)
+        self.assertEqual(ids(middle),[owners[-1],*peers[:-2]])
+        extra=[ask(len(owners)+i) for i in range(added)]
+        if extra:
+            tail=following(middle)
+            if added==MAIL_PAGE:
+                self.assertEqual(ids(tail),extra)
+                tail=following(tail)
+                extra=[]
+        else:
+            private=f.owner(body="Separate private question?")["event_id"]
+            self.assertEqual(ids(following(middle)),[])
+            direct=page()
+            self.assertEqual(ids(direct),[private])
+            tail=page(groups_after=_direct_cursor(direct["messages"]),group_after=middle["group_after"])
+        self.assertEqual(ids(tail),extra+peers[-2:])
         self.model.assert_not_called()
 
     def test_new_priority_group_request_precedes_deferred_peer_tail(self):

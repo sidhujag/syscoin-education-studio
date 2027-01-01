@@ -240,10 +240,18 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Use a loopback port.")
     if pools.separate(pin):
         pools.install(db)
+    from .agent_messages import advance_mail, mail_position
+    position = mail_position(db)
+    def terms():
+        row = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor,route)).fetchone()
+        return row and {key: row[key] for key in row.keys() if key != "generation"}
+    previous = terms() if position else None
     db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
                 _json(efforts), _json(tools), delegate, uuid4().hex, peer_calls, peer_budget))
+    if position and previous != terms():
+        advance_mail(db, position)  # Reconsider earlier quotes when an offer changes.
 
 
 def revoke(db, actor, route):

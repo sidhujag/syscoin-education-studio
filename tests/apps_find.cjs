@@ -3390,3 +3390,67 @@ for(const width of [320,1180])test("Find equal references retain exact identity 
  assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),[second.id,second.id]);
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
+
+// Owner discovery returns only six fields per evidence entry. The separate
+// Knowledge read identifies the selected source and, for tools, its release.
+function ownerEvidenceSample(){
+ const common={author:"sam",byline:"Sam Ray",source:"Build instructions",version:"1",checks:3,uses:1,status:"proven"};
+ const method=id=>({...common,id,reference:id,kind:"method",title:"Check release",description:"Verify installed release."});
+ const skill={...common,id:"tool:10",reference:"tool:10",kind:"tool",title:"Review release",description:"Compare package names.",
+   skill:true,release:"peer:10:1",state:"approved"};
+ const first=method("method:111"),second=method("method:112");
+ const evidence=({reference,title,status,checks,uses,version})=>({reference,title,status,checks,uses,version});
+ const person={kind:"person",id:"sam",title:"Sam Ray",description:"Engineering",
+   evidence:[skill,second,first].map(evidence)};
+ return {person,first,second,skill};
+}
+
+for(const width of [320,1180])test("Find verified shared work keeps a matching reference on retry and Back "+width,async t=>{
+ const {panel,directory,find,pick,button,calls,state}=await mount(t,width,760);
+ const {person,first,second,skill}=ownerEvidenceSample(),refs=[first,second,skill];
+ state.rows.splice(0,state.rows.length,person,...refs);
+ const detail=r=>({body:r.description,checks:r.checks,uses:r.uses,revision:1,published:!!r.release});
+ state.knowledgeDetails=Object.fromEntries(refs.map(r=>[r.id,detail(r)]));
+ state.knowledgeDetails[first.id]={key:second.id,body:"Different reference"};
+ await directory();await panel.getByLabel("Filter results").selectOption("people");await find();
+ await pick(person.title).press("Enter");
+ for(const ref of refs){
+   const key=JSON.stringify(["evidence",ref.id,ref.version]);
+   const selected=panel.locator(`.ap-row[data-return-key='${key}']`);
+   await selected.waitFor();
+   const marks=ref===skill?[]:["Reference "+ref.id];
+   assert.deepEqual(await selected.locator("bdi.ap-kind").allTextContents(),marks);
+   await selected.press("Enter");
+   if(ref===first){
+     const retry=button("Try again");await retry.waitFor();
+     assert.equal(await panel.locator(".ap-match-reference,.ap-reading").count(),0);
+     assert.doesNotMatch(await panel.innerText(),/Different reference/);
+     state.knowledgeDetails[first.id]=detail(first);
+     await retry.press("Enter");
+   }
+   const region=panel.locator(".ap-scroll[role=region]");
+   await region.getByText(ref.description,{exact:true}).waitFor();
+   const marker=region.locator(".ap-match-reference");
+   const actual=await marker.allTextContents(),label=await region.getAttribute("aria-label");
+   if(actual.length)await marker.scrollIntoViewIfNeeded();
+   const painted=actual.length?await marker.evaluate(el=>{
+     const n=el.firstChild,r=new Range(),hits=[];
+     for(let i=0;i<n.length;i++){
+       if(/\s/u.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+       for(const box of r.getClientRects())if(box.width&&box.height)
+         hits.push(el.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)));
+     }
+     return hits.length>=17&&hits.every(Boolean);
+   }):false;
+   console.log("EVIDENCE_REFERENCE",JSON.stringify({width,key,expected:marks,actual,label,painted}));
+   assert.deepEqual(actual,marks);
+   assert.equal(label,[ref.title,...marks].join(" · "));
+   if(marks.length)assert.ok(painted&&(await region.ariaSnapshot()).includes(marks[0]));
+   if(ref===skill)await region.getByText("Skill · Used by another operator · Sam Ray",{exact:true}).waitFor();
+   person.evidence.reverse();
+   await button("Back").press("Enter");await selected.waitFor();
+   assert.ok(await selected.evaluate(el=>document.activeElement===el));
+ }
+ assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),[first.id,first.id,second.id,skill.id]);
+ assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
+});

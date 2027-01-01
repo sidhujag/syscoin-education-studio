@@ -244,6 +244,44 @@ class ThreadFiles(TestCase):
         self.f.update("INSERT INTO org_reading(member_id) VALUES('rpc')")
         check(None)
 
+    def test_open_dm_and_retained_history_use_only_the_current_page_author(self):
+        import json
+        from unittest.mock import patch
+        from studio import cloud, org_people_view
+
+        service = cloud.Service.__new__(cloud.Service)
+        service.swarm, service.pool = self.f.swarm, self.f.path.pool
+
+        def read(op, member="rpc", **data):
+            target = member if op == "messages" else "dm:" + member
+            response = service.owner_action(op, data, target)
+            self.assertEqual(response.status_code, 200)
+            return json.loads(response.body)
+
+        question = self.f.ask("rpc", "Check https://owner.test")
+        self.f.ask("engineering", "A separate conversation.")
+        with store.database(self.f.path, write=True) as db:
+            name = store.member(db, "rpc")["name"]
+            answer = store.event(db, self.f.now, "rpc", "owner", "Source", "See https://guide.test")
+
+        self.assertNotIn("names", read("messages"))
+        with store.database(self.f.path, write=True) as db:
+            store.retire(db, self.f.now, store.member(db, "rpc"), "Finished.", False, owner=True)
+            self.assertNotIn("names", org_chat.history(db, self.f.now, "dm:rpc"))
+        with patch.object(org_people_view, "former_names", side_effect=AssertionError("Reuse validation")):
+            for op in ("messages", "conversation"):
+                page = read(op)
+                self.assertEqual(page["names"], {"rpc": name})
+                self.assertEqual(page["items"][-1]["id"], answer)
+                self.assertNotIn("names", read(op, before=str(answer)))
+                self.assertNotIn("names", read(op, before=str(question)))
+                self.assertNotIn("names", read(op, "engineering"))
+        self.assertEqual(self.page("dm:rpc")["items"][0]["byline"], name)
+        self.f.update("INSERT INTO org_reading(member_id) VALUES('rpc')")
+        for op in ("messages", "conversation"):
+            self.assertNotIn("names", read(op))
+        self.assertNotIn("byline", self.page("dm:rpc")["items"][0])
+
     def test_original_media_metadata_only_beyond_first_page(self):
         key, removed = self.messages(["Clips", "Removed"])
         swarm = self.hosted([(key, "a", "image/png", 100), (key, "b", "video/mp4", 200),

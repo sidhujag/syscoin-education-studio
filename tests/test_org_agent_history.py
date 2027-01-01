@@ -95,6 +95,66 @@ class History(TestCase):
         self.assertEqual(self.ids(direct_only=True, person=self.ada), [])
 
 
+    def test_signed_canonical_owner_history_measures_unrelated_current_roster(self):
+        from studio import org_roster
+        events = [self.dm(f"Release check {i}?") for i in range(7)]
+        source = self.f.request(self.f.bob, events[0])
+        answer = self.f.call(self.f.bob, "deliver", dict(source, body="Ready."))["event"]
+        peer = mail.post(self.f.ada.agent, self.bob, "Unrelated peer note.", self.p.exchange,
+                         operation="roster-peer")["result"]["event"]
+        room = self.room()
+        group = self.post(room,"Unrelated group note.")
+        original_names = history._names
+        def measured(label, **fields):
+            full, exact = [], []
+            def observed(db, **kwargs):
+                names = original_names(db, **kwargs)
+                (full if kwargs.get("ids") is None else exact).append(len(names)-1)
+                return names
+            with patch.object(history,"_names",side_effect=observed):
+                result = self.f.call(self.f.bob,"history",agent_history.selector(**fields))
+            print("OWNER_HISTORY_ROSTER",label,fields.get("person"),full,exact,flush=True)
+            if fields.get("person")=="owner" and not fields.get("group"):
+                self.assertEqual(full,[])
+                self.assertEqual(exact,[1])
+            return result,full,exact
+
+        def controls():
+            first,full,exact = measured("canonical",person="owner",limit=3)
+            second,_,_ = measured("canonical-before",person="owner",limit=20,before=first["before"])
+            self.assertEqual([r["id"] for r in first["items"]+second["items"]],
+                             [answer,*events[::-1]])
+            self.assertEqual(first["before"],events[-2])
+            self.assertEqual(second["before"],0)
+            self.assertEqual(first["items"][0]["name"],"Bob")
+            self.assertEqual(first["items"][1]["name"],"Owner")
+            query,_,_ = measured("canonical-query",person="owner",query="release",direction="received",limit=20)
+            self.assertEqual([r["id"] for r in query["items"]],events[::-1])
+            sent,_,_ = measured("canonical-sent",person="owner",direction="sent")
+            self.assertEqual([r["id"] for r in sent["items"]],[answer])
+            peer_page,_,_ = measured("peer-alias",person=" Ada ")
+            self.assertEqual([r["id"] for r in peer_page["items"]],[peer])
+            group_page,_,_ = measured("group",group=str(room),person="owner")
+            self.assertEqual([r["id"] for r in group_page["items"]],[group])
+            everything,_,_ = measured("unscoped",limit=20)
+            self.assertEqual({r["id"] for r in everything["items"]},{answer,*events,peer,group})
+            return (first,second,query,sent,peer_page,group_page,everything),full,exact
+
+        before,small,small_exact=controls()
+        with store.database(self.p.path,write=True) as db:
+            db.executemany(org_roster._INSERT, ((f"other-{i:05d}","coordinator","studio","staff",
+                f"Unrelated {i:05d}","Reviewer","Global","","",self.p.now) for i in range(4096)))
+        after,dense,dense_exact=controls()
+        self.assertEqual(before,after)
+        self.assertEqual(small,dense)
+        self.assertEqual(small_exact,dense_exact)
+        with store.database(self.p.path,write=True) as db:
+            db.execute("UPDATE org_members SET name='Owner' WHERE id='other-00000'")
+        exact_owner,_,_=measured("canonical-duplicate-display",person="owner",limit=3)
+        alias,_,_=measured("ambiguous-display",person="Owner",limit=3)
+        self.assertEqual(exact_owner,before[0])
+        self.assertEqual(alias,dict(items=[],before=0))
+
     def test_group_membership_and_author_filter_even_for_coordinator(self):
         room = self.room()
         first = self.post(room, "Before the interval.", actor=self.ada)

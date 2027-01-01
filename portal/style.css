@@ -2199,6 +2199,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail #chat{container:conversation / inline-size}
 /* Keep message actions clear of overlay scrollbars, including on desktop. */
 #detail #messages{padding:14px 6px 6px;padding-inline-end:16px;scrollbar-color:#395047 transparent;overflow-anchor:none;min-height:75px}
+/* Let the browser keep the reading position while the log itself owns
+   the scrollbar. Focused controls and paging retain their own anchors. */
+#detail #messages:focus{overflow-anchor:auto}
 @media not (forced-colors:active){#detail #messages{scrollbar-color:#668478 transparent}}
 @media(min-width:860px){
  #detail[open][data-side=knowledge] #chat{padding-inline:18px}

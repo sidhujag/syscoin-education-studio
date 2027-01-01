@@ -281,8 +281,12 @@ export function rememberPosition(box,{requireAnchor=false}={}){
     }
     if(end){box.scrollTop=box.scrollHeight;return;}
     const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
-    if(live)box.scrollTop+=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
-      anchors.get(live.dataset.message||live.dataset.threadRoot);
+    if(live){
+      // Measure first. Layout may already have anchored the reader.
+      const delta=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
+        anchors.get(live.dataset.message||live.dataset.threadRoot);
+      if(delta)box.scrollTop+=delta;
+    }
     // A freshly authorized page may cover a different part of history.
     // Let its caller offer paging instead of landing on an unrelated post.
     else if(requireAnchor&&anchors.size)return false;

@@ -41,3 +41,25 @@ test("A delayed handoff respects a focused scrollport after thumb travel",async(
     }
   }finally{Object.assign(global,prior);}
 });
+
+test("Restoring a reader only corrects movement left after native anchoring",async()=>{
+  const {rememberPosition}=await ui;
+  for(const change of [-75,40])for(const native of [0,change,Math.trunc(change/2)]){
+    let offset=300,shift=0,pending=0;
+    const writes=[];
+    const row={dataset:{message:"a"},getBoundingClientRect(){
+      // Layout can apply the browser's own correction during measurement.
+      offset+=pending;pending=0;
+      const top=400+shift-offset;
+      return {top,bottom:top+40};
+    }};
+    const box={clientTop:0,clientHeight:200,scrollHeight:900,children:[row],
+      getClientRects:()=>[],getBoundingClientRect:()=>({top:0,bottom:200}),
+      get scrollTop(){return offset;},set scrollTop(value){writes.push(value);offset=value;}};
+    const restore=rememberPosition(box,{requireAnchor:true});
+    shift=change;pending=native;
+    restore();
+    assert.deepEqual(writes,native===change?[]:[300+change],`shift ${change}, native ${native}`);
+    assert.equal(row.getBoundingClientRect().top,100);
+  }
+});

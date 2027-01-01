@@ -73,7 +73,10 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   // Only a settled, saved row supersedes the gesture that selected it.
   // A reader paused near the end still owns that position.
   box.addEventListener("scrollend",()=>{
-    if(anchor&&!end&&document.activeElement===box&&!changed()&&box.scrollTop===top)motion.settle();
+    if(mediaOnly||navigation||document.activeElement!==box||changed()||atEnd())return;
+    // The final position can be visible at scrollend before its scroll event.
+    if(box.scrollTop!==top)save();
+    if(anchor)motion.settle();
   },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){

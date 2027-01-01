@@ -158,3 +158,21 @@ test("A prior PageUp scrollend arriving after a fresh End still follows End",asy
   box.emit("keydown",{key:"End"});box.emit("scrollend");box.scrollTop=4180;
   assert.equal(box.resize([560,391,4771,4180]),0);
 });
+
+for(const delivered of [true,false])test("The final PageUp position is available at scrollend before final scroll "+delivered,async t=>{
+  const box=await log(t,[760,557,3071,2514],-430.5);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2071;box.emit("scroll");
+  box.scrollTop=2068;box.emit("scrollend");if(delivered)box.emit("scroll");
+  box.grow(96);
+  box.resize([560,399,3151,2164],-12);assert.equal(box.scrollTop,2152);
+  box.resize([760,557,3167,2152],12);assert.equal(box.scrollTop,2164);
+});
+
+for(const delivered of [true,false])test("PageUp settles in history after its first scroll was still near the tail "+delivered,async t=>{
+  const box=await log(t,[760,591,4771,4180],-457.5);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=4158;box.emit("scroll");
+  box.scrollTop=3707;box.emit("scrollend");if(delivered)box.emit("scroll");
+  box.grow(96);
+  box.resize([560,391,4851,3803],-12);assert.equal(box.scrollTop,3791);
+  box.resize([760,591,4867,3791],12);assert.equal(box.scrollTop,3803);
+});

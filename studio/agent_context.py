@@ -220,9 +220,12 @@ def _personal(db,agent,approved,exclude,origins,skipped):
                     skipped[key]=pin.stamp
                     continue
                 admitted+=1
-                yield dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
-                           text=view["topic"]+"\n"+view["thought"],tentative=True,
-                           provenance=view["provenance"]),pin
+                record=dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
+                            text=view["topic"]+"\n"+view["thought"],tentative=True,
+                            provenance=view["provenance"])
+                if "recalled_provenance" in view:
+                    record["recalled_provenance"]=view["recalled_provenance"]
+                yield record,pin
 
 
 def projected_ids(cards, *, complete_only=False):
@@ -412,8 +415,10 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     origins={}
     skipped={}
     excluded=set(prompt_ids).union(exclude or ())
-    for record,pin in _personal(db,agent,approved,excluded,origins,skipped):
-        rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
+    # Private adapters already return newest first within each source.
+    # Preserve their order on same-second ties without ordering opaque IDs.
+    for index,(record,pin) in enumerate(_personal(db,agent,approved,excluded,origins,skipped)):
+        rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],local_order=-index,
                          observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
     # observations even when none of its rows can enter the current prompt.

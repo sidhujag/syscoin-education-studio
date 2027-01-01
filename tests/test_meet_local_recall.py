@@ -105,6 +105,42 @@ class Recall(TestCase):
             agent_inference.revoke(db,self.agent.actor,ROUTE)
         self.assertFalse(self.grant.local_recall_allowed())
 
+    def test_same_second_work_result_follows_the_checkpoint_it_resolves(self):
+        from dataclasses import replace
+        from studio import agent_local, agent_models, agent_recall
+        self.enterContext(patch.object(agent_local, "now", return_value=1_800_000_000))
+        route = "llama:local-native"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=route, private=True, calls=4)
+        loop = dict(route=route, effort="low", steps=4, budget_micros=0)
+        self.agent.prefer(route)
+        self.agent.continuation(loop)
+        goal = self.agent.goal("Compare the two readings.")
+        pause = agent_models.NativeTurn("The second reading is still missing.",
+            dict(id="pause", name="work_tool", arguments=dict(choice="pause", text="Check later.", next="keep")))
+        answer = agent_models.NativeTurn("Both readings now confirm 33.")
+        with patch.object(agent_models, "complete", side_effect=[(pause,(30,8)), (answer,(30,8))]):
+            self.assertEqual(self.agent.run(goal=goal, steps=1)["state"], "ready")
+            current = Agent(self.agent.path)
+            self.assertEqual(current.run(goal=goal, steps=1)["state"], "completed")
+        earlier = agent_recall.work_observation_id(goal, 0)
+        with current.store() as db:
+            recent, omitted = agent_context.recent(db, current, ("work",), limit=1)
+            self.assertTrue(omitted)
+            with self.subTest(view="one slot"):
+                self.assertEqual([item["id"] for item in recent], [goal])
+        for mode in ("meet", "private"):
+            with self.subTest(view=mode):
+                pins = agent_call_memory.ContextPins()
+                replace(self.grant, context=mode).live_context(seen=pins)
+                self.assertEqual([item["id"] for item in pins.bodies], [earlier, goal])
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("Checked."),(30,8))) as model:
+            next_goal = current.goal("Review the notes.")
+            self.assertEqual(current.run(goal=next_goal, steps=1)["state"], "completed")
+        text = json.loads(model.call_args.args[1])["your_memory"]["recent_observations"]
+        with self.subTest(view="text"):
+            self.assertEqual([item["id"] for item in text], [earlier, goal])
+
     def test_meet_without_memory_refreshes_own_current_work(self):
         import time
         self.agent.memory(enabled=False)

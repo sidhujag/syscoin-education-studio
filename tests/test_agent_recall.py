@@ -68,12 +68,12 @@ class Recall(TestCase):
             first,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in first["items"]],[key,*newer[::-1][:5]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),first)
-            self.assertTrue(first["cursor"].startswith("mem6_"))
+            self.assertTrue(first["cursor"].startswith("mem7_"))
             selector["cursor"]=first["cursor"]
             second,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual([r["id"] for r in second["items"]],[newer[0]])
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),second)
-            for prefix in ("mem3_","mem4_","mem5_"):
+            for prefix in ("mem3_","mem4_","mem5_","mem6_"):
                 with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                     agent_recall.page(db,"IT budget",agent=cold,cursor=prefix+first["cursor"][5:])
 
@@ -166,7 +166,7 @@ class Recall(TestCase):
                     agent_recall.page(db,"Syscoin Core",agent=a,cursor=previous,limit=6)
                 with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                     agent_recall.restore_page(db,a,selector,dict(pin,cursor=previous))
-            self.assertTrue(old["cursor"].startswith("mem6_"))
+            self.assertTrue(old["cursor"].startswith("mem7_"))
             more=agent_recall.page(db,"Syscoin Core",agent=a,cursor=old["cursor"],limit=6)
             self.assertEqual(len(more["items"]),2)
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),old)

@@ -854,6 +854,62 @@ class Reminders(TestCase):
             self.assertEqual(cold.run(goal=goal)["state"],"completed")
         self.assertEqual(self.provider.call_count,3)
 
+    def test_same_second_live_results_keep_receipt_order_across_decimal_boundaries(self):
+        from types import SimpleNamespace
+        from studio import agent_context, agent_recall
+        from studio.agent_live import Grant
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        request="live:ordered-outcomes"
+        with self.a.store(write=True) as db:
+            generation,_=agent_reminders.approval(db,self.a.actor)
+            tools=agent_reminders.contract(db,self.a.actor,now,include_cancel=True)
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                        VALUES(?,?,'live','private',?,'completed')""",(self.a.actor,request,now))
+        grant=SimpleNamespace(_agent=self.a,_reminder_generation=generation,_reminder_tools=tools,
+            ticket="synthetic-session",context="meet",current=lambda db=None:True,
+            observer_current=lambda:True,_cfg=None,_anam=None)
+        receipt=dict(request=request,state="open",session="active")
+        expected=[]
+        def invoke(name,args,ok):
+            index=len(expected)
+            result=Grant.local_reminder(grant,name,f"call-{index}",json.dumps(args))["result"]
+            self.assertEqual("error" not in result,ok)
+            expected.append((f"effect:{request}:{index}",name,ok))
+            return result
+        with (patch("studio.agent_live.time.time",return_value=now),
+              patch("studio.agent_live._row",return_value=receipt),
+              patch("studio.agent_live._private_keys",return_value=())):
+            for boundary in (10,20):
+                while len(expected)<boundary-1:
+                    invoke("schedule_reminder",dict(at=now-1,reason="Expired check"),False)
+                timer=invoke("schedule_reminder",dict(at=now+60,reason="Check inventory"),True)
+                invoke("cancel_reminder",dict(id=timer["id"]),True)
+                invoke("cancel_reminder",dict(id=timer["id"]),False)
+                self.assertFalse(self.pending())
+                cold=Agent(self.path)
+                with cold.store() as db, self.subTest(boundary=boundary):
+                    rows,omitted=agent_context.recent(db,cold,("work",))
+                    self.assertTrue(omitted)
+                    self.assertEqual([(r["id"],r["body"]["tool"],r["body"]["ok"]) for r in rows],
+                                     list(reversed(expected[-4:])))
+                    full=agent_recall.recent_work(db,cold,limit=len(expected),authored=True)
+                    self.assertEqual([r["id"] for r,_ in full],[key for key,_,_ in reversed(expected)])
+                    for query in ("","inventory"):
+                        ids=[key for key,_,ok in reversed(expected) if not query or ok]
+                        actual=[]
+                        selector=dict(query=query,cursor="",open=[])
+                        for _ in ids:
+                            page,pin=agent_recall.capture_page(db,cold,selector)
+                            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),page)
+                            actual.extend(r["id"] for r in page["items"])
+                            if not page.get("cursor"):
+                                break
+                            selector["cursor"]=page["cursor"]
+                        self.assertEqual(actual,ids)
+        self.assertEqual(self.provider.call_count,0)
+
     def test_many_actual_local_effects_share_one_session_without_truncating_or_rearming(self):
         from studio import agent_inference, agent_local_effects, agent_recall
         self.approve()

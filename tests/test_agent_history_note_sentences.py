@@ -107,7 +107,7 @@ class NoteLocale:
             self.assertLessEqual(len(row["text"].encode()),1000)
             seen.append(row)
             cursor=page.get("cursor","")
-            if key!=weaker:self.assertTrue(cursor.startswith("mem6_"))
+            if key!=weaker:self.assertTrue(cursor.startswith("mem7_"))
         self.assertFalse(cursor)
         self.assertEqual(cold.history(query.upper())["personal"]["items"],seen)
         original={row["id"]:row["text"] for row in cold.recall(query)}
@@ -118,7 +118,7 @@ class NoteLocale:
         with cold.store() as db:
             selected,pin=agent_recall.capture_page(db,cold,selector)
             self.assertEqual(selected["items"],seen)
-            self.assertEqual(pin["ranking"],6)
+            self.assertEqual(pin["ranking"],7)
             self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),selected)
             exact=dict(query="",cursor="",open=[omitted])
             full,proof=agent_recall.capture_page(db,cold,exact)
@@ -143,8 +143,8 @@ class NoteLocale:
             old,pin=agent_recall.capture_page(db,a,selector)
             self.assertEqual([r["id"] for r in old["items"]],[visible,*earlier[::-1][:5]])
             self.assertEqual(old["items"][0]["text"],last)
-            self.assertTrue(old["cursor"].startswith("mem6_"))
-            self.assertEqual(pin["ranking"],6)
+            self.assertTrue(old["cursor"].startswith("mem7_"))
+            self.assertEqual(pin["ranking"],7)
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),old)
         with patch.object(agent_local,"now",return_value=1800000001):
             added=a.remember(first+" Orchid budget details "+neutral)

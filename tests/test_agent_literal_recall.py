@@ -104,7 +104,7 @@ class LiteralRecall(TestCase):
             self.assertTrue(page["items"][0]["excerpt"])
             self.assertIn("IT budget line.",page["items"][0]["text"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
-            self.assertTrue(page["cursor"].startswith("mem6_"))
+            self.assertTrue(page["cursor"].startswith("mem7_"))
             next_selector=dict(selector,cursor=page["cursor"])
             second,second_pin=agent_recall.capture_page(db,a,next_selector)
             self.assertEqual([r["id"] for r in second["items"]],others[:2][::-1])

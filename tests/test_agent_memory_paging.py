@@ -797,7 +797,7 @@ class IterativePageRecoveryCases:
                 self.cold().run(goal=goal)
             receipt=None
         pin=self.offer(goal)["history_page"]
-        self.assertEqual(pin["ranking"],6)
+        self.assertEqual(pin["ranking"],7)
         self.assertIn("view",pin)
         self.assertEqual(pin["linked"],[])
         self.assertEqual(self.receipt(goal),receipt)

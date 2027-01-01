@@ -11,7 +11,7 @@ from . import agent_store, client_terms
 
 _BUDGET = 9000
 _FIELD = 1000
-_RANKING = 6
+_RANKING = 7
 # Authored response types that the decision drivers return without a completed answer.
 _WORK_RESPONSE_TYPES = {
     "clarify": ("clarification", "Own clarification"),
@@ -697,6 +697,14 @@ def effect_observation_key(ident):
         request,sep,index=ident.removeprefix("effect:").rpartition(":")
         if sep and model_observation_key("model:"+request) and re.fullmatch(r"0|[1-9][0-9]{0,9}",index):
             return request,int(index)
+
+
+def _order_key(key):
+    # A single receipt can settle many results in one second. Sort its
+    # decimal ordinal at the full accepted width, keeping public IDs intact.
+    if effect:=effect_observation_key(key):
+        return f"effect:{effect[0]}:{effect[1]:010d}"
+    return key
 
 
 def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
@@ -1414,7 +1422,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
             if settled:=effect_order.get(request):
                 rank=(*min((at,order),settled),False)
         found.append((rank, record, pin))
-    found.sort(key=lambda item: (*item[0],item[1]["id"]),reverse=True)
+    found.sort(key=lambda item: (*item[0],_order_key(item[1]["id"])),reverse=True)
     if skipped is not None:
         skipped.update((record["id"],pin) for _,record,pin in found[limit:])
     return [(record, pin) for _, record, pin in found[:limit]]
@@ -1849,7 +1857,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None,c
             return ()
         # Rows from different tables have unrelated row numbers. At equal
         # relevance and time, prefer a direct note to a prior answer.
-        rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
+        rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, _order_key(key), source
         if before is not None and rank>=before or len(candidates)==capacity and rank<=candidates[0][0]:
             return None
         return rank, key, source, parts, parts != fields, meta

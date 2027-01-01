@@ -6,25 +6,32 @@ async function fixture(){
  const {channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,memberDisplayName,setMemberName,line,statusText}=await helpers;
  const label=source.match(/^function decisionLabel\(title\)\{[\s\S]*?^\}/m)?.[0];assert.ok(label);
  const decisionLabel=Function(label+";return decisionLabel")();
- let made=0,buttons=0;const visits=[];
+ let made=0,buttons=0,moves=0;const visits=[];
  class El{
   constructor(tag,cls="",value=""){this.tagName=tag;this.className=cls;this.own=value;this.children=[];this.dataset={};this.parent=null;this.style={};this.scrollTop=0;}
   append(...nodes){
    for(const value of nodes){
     const n=typeof value==="string"?new MockText(value):value;
-    n.parent=this;this.children.push(n);
+    if(n.parent)n.remove();n.parent=this;this.children.push(n);
    }
   }
   replaceChildren(...nodes){this.textContent="";this.append(...nodes);}
   remove(){if(this.parent){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;}}
-  replaceWith(n){const p=this.parent,i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
+  replaceWith(n){const p=this.parent;if(n===this)return;if(n.parent)n.remove();const i=p.children.indexOf(this);p.children[i]=n;n.parent=p;this.parent=null;}
+  get parentElement(){return this.parent;}
+  get firstElementChild(){return this.children.find(n=>n.tagName!=="#text")||null;}
+  get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
+  get previousElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)-1]||null;}
+  insertBefore(n,before){if(n===before)return;if(n.parent===this)moves++;if(n.parent)n.remove();const i=before?this.children.indexOf(before):this.children.length;assert.ok(i>=0);this.children.splice(i,0,n);n.parent=this;}
+  before(n){this.parent.insertBefore(n,this);}
+  after(n){this.parent.insertBefore(n,this.nextElementSibling);}
   get lastElementChild(){return this.children.filter(n=>n.tagName!=="#text").at(-1);}
-  get firstChild(){return this.own?new MockText(this.own,this):this.children[0]||null;}
+  get firstChild(){return this.own?(this.ownNode||=new MockText(this.own,this)):this.children[0]||null;}
   get lastChild(){return this.children.at(-1)||this.firstChild;}
   get data(){return this.own;}
   set data(v){assert.equal(this.tagName,"#text");this.own=String(v);}
   get textContent(){return this.own+this.children.map(n=>n.textContent).join("");}
-  set textContent(v){for(const n of this.children)n.parent=null;this.children=[];this.own=String(v);}
+  set textContent(v){for(const n of this.children)n.parent=null;this.children=[];this.own=String(v);this.ownNode=null;}
   setAttribute(key,value){this[key]=value;}
   removeAttribute(key){delete this[key];}
   contains(n){return n===this||!!n?.parent&&this.contains(n.parent);}
@@ -66,7 +73,7 @@ async function fixture(){
  ${source.slice(a,b)}
  return rows=>{current=rows;render(rows.length);};`);
  const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,statusText,name,row=>visits.push(row));
- return {list,draw,names,document,visits,counts:()=>({made,buttons})};
+ return {list,draw,names,document,visits,counts:()=>({made,buttons}),moves:()=>moves};
 }
 const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:10000-10*i,kind:"dm",sender:"agent-"+i,count:1}));
 test("One changed unread head does not recreate 63 attached equivalent Inbox rows",async()=>{
@@ -138,4 +145,49 @@ test("Count-only receipt retains the exact marker and held message",async()=>{
  assert.equal(subtitle.querySelector("bdi"),marker);assert.equal(marker.textContent,"Message #21");assert.equal(marker.dir,"ltr");
  assert.equal(held.querySelector(":scope > .count").textContent,"2");
  held.onclick();assert.equal(f.visits[0].thread,rows[1].thread);assert.equal(f.visits[0].id,rows[1].id);
+});
+
+
+// Existing lawful ordinary 64-conversation page: one positive latest event
+// per distinct group, descending event IDs, immutable group titles. A new
+// unread event changes one head and its order; all other exact heads and
+// displayed data are unchanged. No actual row activation.
+for(const held of [false,true])test("New latest Inbox head builds only its changed row, held="+held,async()=>{
+ const f=await fixture(),rows=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ f.names.set("eng","Sam");
+ f.draw(rows);const initial=f.counts(),old=[...f.list.children],before=new Map(old.map(row=>[row.dataset.thread,row]));
+ if(held)old[30].focus();
+ const text=old[12].querySelector(".copy small").querySelector("bdi").firstChild,handlers=old.map(row=>row.onclick);
+ f.draw(structuredClone(rows));const equal=f.counts();assert.deepEqual(equal,initial);assert.deepEqual(f.list.children,old);
+ rows[41]={...rows[41],count:2};f.draw(rows);const badge=f.counts();assert.deepEqual(badge,equal);assert.equal(f.list.children[41],old[41]);assert.equal(f.list.children[41].querySelector(":scope > .count").textContent,"2");
+ const newest={...rows.pop(),id:101,count:2};rows.unshift(newest);
+ assert.ok(rows.every((r,i)=>i===0||r.id<rows[i-1].id));
+ const moves=f.moves();f.draw(rows);const end=f.counts(),retained=f.list.children.filter(row=>before.get(row.dataset.thread)===row).length;
+ assert.deepEqual(f.list.children.map(r=>r.dataset.thread),rows.map(r=>r.thread));
+ assert.equal(f.list.children[0].querySelector(":scope > .count").textContent,"2");
+ assert.equal(f.list.children[0].querySelector(".copy small").textContent,"Mentioned you in Group 64");
+ assert.equal(f.document.activeElement,held?old[30]:f.document.body);assert.deepEqual(f.visits,[]);
+ console.log("INBOX_NEW_HEAD_REORDER",JSON.stringify({held,initial,equalDelta:{nodes:equal.made-initial.made,rows:equal.buttons-initial.buttons},countOnlyDelta:{nodes:badge.made-equal.made,rows:badge.buttons-equal.buttons},newHeadDelta:{nodes:end.made-badge.made,rows:end.buttons-badge.buttons},retained,moves:f.moves()-moves}));
+ assert.equal(end.buttons-badge.buttons,1);assert.equal(end.made-badge.made,6);assert.equal(retained,63);assert.equal(f.moves()-moves,0);
+ assert.notEqual(f.list.children[0],old[63]);assert.notEqual(f.list.children[0].onclick,handlers[63]);
+ for(let i=0;i<63;i++){assert.equal(f.list.children[i+1],old[i]);assert.equal(f.list.children[i+1].onclick,handlers[i]);}
+ // The title Text's owner is the same actual attached modeled node.
+ assert.equal(f.list.children[13].querySelector(".copy small").querySelector("bdi").firstChild,text);
+ f.draw([]);assert.match(f.list.children[0].textContent,/caught up/);assert.deepEqual(f.visits,[]);
+});
+
+test("Retained same-title ordinary group marker and exact focused row survive a new head",async()=>{
+ const f=await fixture(),rows=[
+  {thread:"group:7",id:100,title:"Review",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:25",id:99,title:"Review",sender:"eng",count:1,kind:"mention"},
+  {thread:"group:32",id:98,title:"Independent notes",sender:"eng",count:1,kind:"reply"}
+ ];
+ f.names.set("eng","Sam");f.draw(rows);const old=[...f.list.children],before=f.counts(),marker=old[0].querySelector(".copy small").children.at(-1);old[0].focus();
+ assert.equal(marker.textContent,"Channel #7");const text=marker.firstChild;
+ const next=[{...rows[1],id:101,count:2},rows[0],rows[2]];const moved=f.moves();f.draw(next);
+ assert.equal(f.list.children[1],old[0]);assert.equal(f.list.children[2],old[2]);assert.notEqual(f.list.children[0],old[1]);assert.equal(f.document.activeElement,old[0]);
+ assert.equal(f.list.children[1].querySelector(".copy small").children.at(-1),marker);assert.equal(marker.firstChild,text);
+ assert.equal(f.list.children[1].querySelector(".copy small").textContent,"Mentioned you in Review · Channel #7");
+ assert.equal(f.list.children[0].querySelector(".copy small").textContent,"Mentioned you in Review · Channel #25");
+ assert.equal(f.counts().buttons-before.buttons,1);assert.equal(f.moves()-moved,0);assert.deepEqual(f.visits,[]);
 });

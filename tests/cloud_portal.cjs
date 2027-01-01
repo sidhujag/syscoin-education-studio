@@ -27628,6 +27628,80 @@ for(const width of [320,1180])test("Work passive · removed deliberately clipped
   assert.equal(after.focus,"initiatives-title");assert.deepEqual(after.reveals,[]);assert.ok(after.y>100,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const via of ["periodic","visibility"])
+for(const outcome of ["confirmed","refused","uncertain"])
+test("DM recipient leaves during send · "+width+" "+via+" "+outcome,async t=>{
+  const {p,handlers,open,posts,reads}=await portal(t,{width});
+  const base=handlers.snapshot(),member="dev-1",sent=Promise.withResolvers(),answer=Promise.withResolvers();
+  const original="Please check the release note.",next="Separate draft to keep.";
+  const refused="The workspace changed. The original message was not sent. Refresh and review before sending again.";
+  const uncertain="Delivery could not be confirmed.";
+  const confirmed=outcome==="confirmed",newer=via==="visibility";
+  let left=false;
+  t.after(()=>answer.resolve({status:503,error:uncertain}));
+  // A leaf can leave without transferring team reports. The old DM remains readable.
+  handlers.snapshot=()=>({...base,version:base.version+Number(left),
+    members:base.members.filter(m=>!left||m.id!==member).map(m=>m.id===member?{...m,independent:true}:m),
+    activity:left?[]:base.activity});
+  handlers.messages=id=>({member:id,items:[
+    {id:78,member_id:id,body:"Please review the note.",created_at:now-10},
+    ...(left&&confirmed?[{id:79,member_id:"owner",body:original,created_at:now}]:[])
+  ]});
+  handlers.message=body=>{sent.resolve(structuredClone(body));return answer.promise;};
+  await pauseBeforeOpen(p,3);
+  await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
+  await p.waitForSelector('#messages article[data-message="78"]');
+  await p.fill("#draft",original);await p.press("#draft","Enter");
+  const submitted=await within(sent.promise,"DM did not dispatch");
+  assert.equal(submitted.member_id,member);assert.equal(submitted.version,base.version);assert.equal(submitted.body,original);
+  assert.ok(submitted.request_id);
+  if(newer)await p.fill("#draft",next);
+  await p.clock.fastForward(2001);await p.waitForSelector("#receipt .still-loading");
+  const last=reads.length;
+  left=true;
+  if(via==="visibility"){
+    await p.evaluate(()=>{
+      for(const hidden of [true,false]){
+        Object.defineProperty(document,"hidden",{value:hidden,configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      delete document.hidden;
+    });
+  }else await p.clock.fastForward(3500);
+  await p.waitForSelector("#former-note:visible");
+  const sample=()=>p.evaluate(()=>{
+    const receipt=document.getElementById("receipt"),draft=document.getElementById("draft");
+    return {receipt:receipt.textContent,slow:!!receipt.querySelector(".still-loading"),
+      former:!document.getElementById("former-note").hidden,draft:draft.value,readOnly:draft.readOnly,
+      disabled:document.getElementById("post").disabled,alerts:Array.from(document.querySelectorAll(".delivery-notice"),n=>n.textContent)};
+  });
+  const pending=await sample(),retirementReads=reads.slice(last);
+  for(const op of ["session","snapshot","messages"])assert.ok(retirementReads.includes(op),JSON.stringify(retirementReads));
+  assert.ok(pending.former&&pending.readOnly&&pending.disabled&&pending.slow,JSON.stringify(pending));
+  assert.equal(pending.draft,newer?next:original);
+  const fresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+  answer.resolve(confirmed?{ok:true,event_id:79,version:base.version}:outcome==="refused"?
+    {status:409,code:"owner_message_version_changed",error:refused}:{status:503,error:uncertain});
+  // change() schedules a new refresh only after it has handled the send outcome.
+  await (await fresh).finished();
+  const settled=await sample();
+  console.log("DM_RECIPIENT_LEFT",JSON.stringify({width,via,outcome,retirementReads,pending,settled,
+    dispatches:posts.filter(r=>r.op==="message").length}));
+  assert.deepEqual(posts.filter(r=>r.op==="message").map(r=>r.body),[submitted]);
+  assert.ok(settled.former&&settled.readOnly&&settled.disabled);
+  assert.ok(!settled.slow&&!/Sending|Still sending/.test(settled.receipt),JSON.stringify(settled));
+  assert.equal(settled.draft,newer?next:confirmed?"":original);
+  assert.equal(settled.receipt,confirmed?(newer?"Previous message saved.":"Message saved."):outcome==="refused"?refused:uncertain);
+  if(outcome==="uncertain"){
+    const prompt=Promise.withResolvers();
+    p.once("dialog",async d=>{const message=d.message();await d.dismiss();prompt.resolve(message);});
+    await p.click("#close");
+    assert.match(await within(prompt.promise,"Expected unresolved delivery guard"),/delivery is unconfirmed/i);
+    assert.equal((await sample()).draft,newer?next:original);
+  }
+  assert.equal(posts.filter(r=>r.op==="message").length,1);
+});
+
 for(const width of [320,1180])test("Slow operations · a delayed DM receipt belongs only to the first draft at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();

@@ -98,7 +98,12 @@
     /* Let the stacked grid scroll before it shrinks a camera to a sliver. */
     --visual-limit:clamp(108px,57cqh,470px);
     display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);grid-template-rows:min-content minmax(0,1fr);
-    justify-items:center
+    justify-items:center;
+    /* Keep a readable lesson below the camera row even when a caption
+       makes that row taller. The compact call bar owns any overflow. */
+    @container chat (max-height:280px){
+      #detail:not(.keyboard) &{min-height:min-content;grid-template-rows:min-content minmax(4em,1fr)}
+    }
   }
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
     width:fit-content;max-width:100%;grid-row:1
@@ -162,16 +167,20 @@
   /* In landscape keep the main view beside the controls, even with More open. */
   #detail #call-bar.live.call-pane-wide:has(#call-visual>:not([hidden])){
     position:relative;height:calc(100cqh - 116px);max-height:none;
-    padding:6px calc(50% + 6px) 6px 6px;gap:4px;justify-content:center
+    padding:6px calc(50% + 6px) 6px 6px;gap:4px;justify-content:safe center
   }
   #call-bar.call-pane-wide #call-tools{gap:5px}
   #detail #call-bar.call-pane-wide #call-tools button{width:44px;height:44px}
-  #detail #call-bar.call-pane-wide #call-tools #hangup{width:56px}
+  #detail #call-bar.call-pane-wide #call-tools #hangup{width:56px;flex-shrink:1}
   #detail #call-bar.call-pane-wide #call-controls{flex-wrap:nowrap}
   #detail #call-bar.call-pane-wide #call-controls button{padding-inline:6px;flex:1}
   #call-bar.call-pane-wide #call-media:has(#call-presentation[hidden]),#call-bar.call-pane-wide #call-presentation{
     position:absolute;inset:0 0 0 50%;padding:4px 6px
   }
+  /* Let More scroll the bar before it squeezes an active camera away. */
+  #call-bar.call-pane-wide #call-media:has(:is(.call-room,.call-preview):not([hidden])){min-height:44px}
+  /* Resolve a text lesson against the bar even before its player has a height. */
+  #call-bar.call-pane-wide #call-presentation{height:100%;max-height:none}
   #call-bar.call-pane-wide #call-presentation .stage-text{padding:6px}
   #call-bar.call-pane-wide #call-presentation .stage-text li{padding-block:2px}
   #call-bar.call-pane-wide #call-presentation .stage-text :is(strong,ol){margin-top:4px}
@@ -204,11 +213,19 @@
   }
 }
 
-/* The absolute portrait/screen occupies the landscape side of the whole bar,
-   not the first grid track used for controls on a very short viewport. */
+/* The compact grid sizes notice rows from their content. Keep video in
+   the reserved half of the bar so its aspect ratio cannot enlarge a row. */
 @container chat (min-width:541px) and (max-height:280px){
-  #detail #chat-main #call-bar.call-pane-wide:has(#hangup:not([hidden])) > #call-media:has(#call-presentation[hidden]){
-    grid-column:auto
+  #detail #chat-main #call-bar.live.call-pane-wide:has(#hangup:not([hidden])) > #call-media{
+    grid-column:auto;
+    &:has(#call-presentation:not([hidden])){
+      position:absolute;top:0;right:0;width:50%;height:100%;padding:1px 6px;
+      & #call-presentation{position:static;padding:3px 0}
+      & :is(.call-room,.call-preview){
+        flex:0 0 24%;min-width:calc(44px * 16 / 9);grid-template:minmax(0,1fr)/minmax(0,1fr)
+      }
+      & .call-preview:has(>canvas){flex-basis:34%}
+    }
   }
 }
 

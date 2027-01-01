@@ -373,7 +373,7 @@ function sharing({display,member,events,screenNote},preview){
             if(current!==version)return;
           }
           const output=composite(left,right);
-          mix={...output,stop(){output.stop();stop();}};
+          mix={...output,inputs:{screen:left.video,camera:right.video},stop(){output.stop();stop();}};
           mix.track.onended=()=>{
             if(current!==version)return;
             release();
@@ -392,6 +392,24 @@ function sharing({display,member,events,screenNote},preview){
         return;
       }
       if(current!==version)return;
+      if(both){
+        // Until the switch succeeds, rejection keeps the original sender.
+        // Then release each failed decoder's device, including errors that
+        // arrived during replacement. Pauses and empty frames can recover.
+        const {inputs}=mix;
+        const failed=()=>{
+          if(current!==version)return;
+          const lost=Object.keys(inputs).filter(kind=>inputs[kind].error);
+          if(!lost.length)return;
+          for(const kind of lost)drop(kind);
+          const label=lost.length===2?"Video":lost[0]==="camera"?"Camera":"Screen";
+          note=label+" sharing stopped.";
+          sync();
+        };
+        for(const video of Object.values(inputs))video.onerror=failed;
+        failed();
+        if(current!==version)return;
+      }
       attached(camera,screen);
     });
   }
@@ -436,12 +454,19 @@ function sharing({display,member,events,screenNote},preview){
       };
       if(camera)source.showPreview=()=>{
         const view=source.preview=player(preview,source);
-        view.ready.catch(()=>{
+        function failed(starting=false){
           if(picked.camera!==source||source.preview!==view)return;
-          if(!source.triedMix)return end("Video playback interrupted. Try again.");
+          if(starting&&!source.triedMix)return end("Video playback interrupted. Try again.");
           view.stop();source.preview=null;
           show();
-        });
+        }
+        view.ready.then(()=>{
+          // A hidden mirror can fail after play resolves. Retire it so a
+          // return to camera-only can rebuild the preview without stopping capture.
+          if(picked.camera!==source||source.preview!==view)return;
+          view.video.onerror=()=>failed();
+          if(view.video.error)failed();
+        },()=>failed(true));
       };
       note="";
       sync(kind);

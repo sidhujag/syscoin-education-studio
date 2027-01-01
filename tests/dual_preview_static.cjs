@@ -316,8 +316,41 @@ test("a failed monitor with buffered data cannot supply a frame, "+first+" first
     assert.equal(f.canvases.length,0);
   }else{
     f.paint();
-    assert.deepEqual(f.display.track.canvas.ctx.draws.map(d=>d[0]),["camera"]);
+    assert.equal(f.display.track,f.controls.camera.track);
+    assert.equal(f.controls.screen.track.readyState,"ended");
   }
+  await f.close();
+});
+
+for(const first of ["camera","screen"])for(const failed of ["camera","screen"])
+for(const phase of ["active","accept","decline"])
+test(first+" first, "+failed+" monitor error during "+phase,async()=>{
+  const f=fixture(),next=first==="camera"?"screen":"camera";
+  await f.toggle(first);
+  const gate=f.controls.accept=phase==="active"?null:Promise.withResolvers();
+  await f.toggle(next);
+  const player=f.players.find(v=>v.parent!==f.preview&&v.srcObject===f.controls[failed]);
+  const stale=player.onerror;
+  if(phase==="active"){
+    const output=f.dual();
+    player.readyState=1;player.onstalled();f.paint();await f.flush();
+    assert.equal(f.controls[failed].track.readyState,"live");
+    player.readyState=4;f.paint();assert.equal(f.dual(),output);
+  }
+  player.error={code:3};player.onerror();await f.flush();
+  if(gate){
+    if(phase==="decline")gate.reject(Error("switch refused"));else gate.resolve();
+    await f.flush();
+  }
+  const lost=phase==="decline"?next:failed,kept=lost==="screen"?"camera":"screen";
+  assert.equal(f.controls[lost].track.readyState,"ended");
+  assert.equal(f.display.track,f.controls[kept].track);assert.equal(f.display.track.readyState,"live");
+  assert.equal(f.preview.hidden,kept==="screen");
+  assert.notEqual(f.preview["aria-label"],"Your shared screen and camera");
+  if(phase!=="decline")assert.match(f.status.textContent,lost==="camera"?/Camera sharing stopped/:/Screen sharing stopped/);
+  assert.ok(!f.canvases[0].isConnected);
+  f.controls.accept=null;f.controls[lost]=media(lost);await f.toggle(lost);
+  const restored=f.dual();stale();await f.flush();assert.equal(f.dual(),restored);
   await f.close();
 });
 
@@ -341,4 +374,30 @@ test("delayed "+decision+" after "+first+" starts and "+renew+" restarts paused"
   if(survivor==="camera")assert.equal(f.preview.children[0].srcObject,f.controls.camera);
   fresh.track.muted=false;fresh.track.onunmute();await f.flush();
   f.dual();await f.close();
+});
+
+for(const phase of ["screen fails","switch declined","camera only"])for(const retry of [false,true])
+test("a settled camera mirror fails, "+phase+", retry "+retry,async()=>{
+  const f=fixture();await f.toggle("camera");
+  const old=f.preview.children[0],stale=old.onerror,track=f.controls.camera.track;
+  const gate=f.controls.accept=phase==="switch declined"?Promise.withResolvers():null;
+  if(phase!=="camera only")await f.toggle("screen");
+  f.controls.refuseMirror=!retry;
+  old.error={code:3};old.onerror();await f.flush();
+  if(gate)gate.reject(Error("switch declined"));
+  else if(phase==="screen fails"){
+    f.dual();
+    const screen=f.players.find(v=>v.srcObject===f.controls.screen);
+    screen.error={code:3};screen.onerror();
+  }
+  await f.flush();stale();await f.flush();
+  assert.equal(f.display.track,track);assert.equal(track.readyState,"live");
+  assert.ok(old.paused&&!old.isConnected&&!old.srcObject);
+  if(retry&&phase!=="camera only"){
+    assert.equal(f.preview.children[0].srcObject,f.controls.camera);assert.equal(f.preview.hidden,false);
+  }else{
+    assert.equal(f.preview.hidden,true);
+    assert.match(f.status.textContent,/Camera preview unavailable.*Still sharing your camera/);
+  }
+  await f.close();
 });

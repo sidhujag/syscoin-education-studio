@@ -1,4 +1,5 @@
 """Ordinary private work uses completed native provider text and actual optional functions."""
+from tests.local_result_fixture import local_status
 from tests.provide_fixture import current_question
 import json
 from pathlib import Path
@@ -78,7 +79,7 @@ class Ordinary(TestCase):
                         ("schedule_reminder",dict(at=now+60,reason="Recheck Olivine calibration"))]
                 if self.client.request.call_count==2:
                     packet=json.loads(payload["messages"][-1]["content"])
-                    self.assertEqual(packet["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    self.assertEqual(local_status(packet["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
                     return "Olivine was stable.",None
                 self.assertIn("The original calibration was stable.",str(payload))
                 self.assertIn("Recheck Olivine calibration",str(payload))
@@ -165,7 +166,7 @@ class Ordinary(TestCase):
                         packet=json.loads(args[1])
                         if "previous_local_results" in packet:
                             self.assertNotIn("fictional-provider",str(packet))
-                            self.assertEqual(packet["previous_local_results"],dict(schedule_reminder=dict(ok=False)))
+                            self.assertEqual(local_status(packet["previous_local_results"]),dict(schedule_reminder=dict(ok=False)))
                             return agent_models.NativeTurn("No reminder set."),cloud_usage.Usage((30,8),{},cost_micros=17)
                         return agent_models.NativeTurn("",dict(id="local-guard",name="schedule_reminder",
                             arguments=dict(at=now+60,reason="Remember "+form))),cloud_usage.Usage((30,8),{},cost_micros=17)
@@ -394,7 +395,7 @@ class Ordinary(TestCase):
                         result=actor.run(goal=goal,route=ROUTE,decide=True)
                         self.assertEqual(result["state"],"failed",result)
                         self.assertFalse(result.get("text"))
-                        self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=accepted)))
+                        self.assertEqual(local_status(result["local_results"]),dict(write_notepad=dict(ok=accepted)))
                     self.assertEqual(self.client.request.call_count,before+1)
 
     def test_explicit_intermediate_reflection_is_own_memory_before_work_finishes(self):

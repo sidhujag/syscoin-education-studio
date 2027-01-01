@@ -1,4 +1,5 @@
 """Independent cold turns see actual private outcomes after the original action settles."""
+from tests.local_result_fixture import local_status
 from dataclasses import replace
 import json
 from unittest import TestCase
@@ -19,7 +20,7 @@ ANSWER="The library opens at nine."
 class LocalOutcomeMemory(TestCase):
     def mixed(self,route,prompt,**kw):
         task=json.loads(prompt)
-        if results:=task.get("previous_local_results"):
+        if results:=local_status(task.get("previous_local_results")):
             self.assertEqual(results,dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
             self.assertIn(PREAMBLE,prompt)
             self.assertNotIn(REJECTED,prompt)
@@ -66,7 +67,7 @@ class LocalOutcomeMemory(TestCase):
                 return commit(worker,step,*args,**kw)
             cold=Agent(a.path)
             with cold.store() as db:
-                status=agent_inference.receipt(db,cold.actor,step.key)["local_results"]
+                status=local_status(agent_inference.receipt(db,cold.actor,step.key)["local_results"])
                 self.assertEqual(status,{"schedule_reminder":dict(ok=False)})
             self.assertFalse(cold.history("write_notepad")["personal"]["items"])
             return commit(worker,step,*args,**kw)
@@ -97,7 +98,7 @@ class LocalOutcomeMemory(TestCase):
         def choose(route,prompt,**kw):
             if f.model.call_count==1:
                 return self.mixed(route,prompt,**kw)
-            results=json.loads(prompt)["previous_local_results"]
+            results=local_status(json.loads(prompt)["previous_local_results"])
             return agent_models.NativeTurn(ANSWER if results["write_notepad"]["ok"] else "Nothing saved."),(30,8)
         f.model.side_effect=choose
         self.assertEqual(f.advance()["state"],"ready")
@@ -177,7 +178,7 @@ class LocalOutcomeMemory(TestCase):
     def test_signed_direct_reader_sees_both_failures_without_a_committed_sibling(self):
         f=self.direct()
         def reject(route,prompt,**kw):
-            if results:=json.loads(prompt).get("previous_local_results"):
+            if results:=local_status(json.loads(prompt).get("previous_local_results")):
                 self.assertEqual(results,dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=False)))
                 self.assertIn(PREAMBLE,prompt)
                 return agent_models.NativeTurn(ANSWER),(30,8)
@@ -210,7 +211,7 @@ class LocalOutcomeMemory(TestCase):
                 turn,_=self.mixed(route,prompt,**kw)
             else:
                 self.assertIn(PREAMBLE,prompt)
-                self.assertEqual(task["previous_local_results"],
+                self.assertEqual(local_status(task["previous_local_results"]),
                                  dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
                 turn=agent_models.NativeTurn("Checked.")
             return turn,cloud_usage.Usage((8,2),{},cost_micros=10)
@@ -248,7 +249,7 @@ class LocalOutcomeMemory(TestCase):
             result=worker.run(goal=goal)
             self.assertEqual(result["state"],"failed")
             self.assertEqual(result["request_id"],key)
-            self.assertEqual(result["local_results"],expected)
+            self.assertEqual(local_status(result["local_results"]),expected)
             self.assertNotIn(PREAMBLE,str(result))
         f.model.assert_called_once()
         with f.agent.store() as db:

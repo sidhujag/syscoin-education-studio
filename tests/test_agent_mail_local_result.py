@@ -1,4 +1,5 @@
 """Signed local actions may precede the agent's own first outward words."""
+from tests.local_result_fixture import local_status
 import json
 from unittest import TestCase
 from unittest.mock import patch
@@ -26,7 +27,7 @@ class MailLocalResult(TestCase):
                 self.assertNotIn("previous_local_results",data)
                 note=dict(id="pad",name="write_notepad",arguments=dict(text="Private scratch"))
                 return agent_models.NativeTurn("",(self.timer(False),note)),(30,8)
-            results=data["previous_local_results"]
+            results=local_status(data["previous_local_results"])
             self.assertEqual(results,dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
             reply="Scheduled." if results["schedule_reminder"]["ok"] else "I could not schedule that."
             return agent_models.NativeTurn(reply),(30,8)
@@ -56,7 +57,7 @@ class MailLocalResult(TestCase):
                 props=next(t["parameters"]["properties"] for t in kw["functions"] if t["name"]=="remember_reflection")
                 thought=dict(id="idea",name="remember_reflection",arguments={k:fields[k] for k in props})
                 return agent_models.NativeTurn("",(self.timer(False),thought)),(30,8)
-            self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=False)))
+            self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(schedule_reminder=dict(ok=False)))
             return agent_models.NativeTurn("I could not schedule that."),(30,8)
         f.model.side_effect=model
         self.assertEqual(mail.idle(f.agent,f.send,mail_tools=True),"ready")
@@ -85,7 +86,7 @@ class MailLocalResult(TestCase):
             self.assertEqual(data["sender"]["id"],msg["sender"])
             if provider.call_count==1:
                 return agent_models.NativeTurn("",self.timer(True)),(30,8)
-            results=data["previous_local_results"]
+            results=local_status(data["previous_local_results"])
             self.assertEqual(results,dict(schedule_reminder=dict(ok=True)))
             return agent_models.NativeTurn("Checked." if results["schedule_reminder"]["ok"] else "Not yet."),(30,8)
         with patch.object(agent_models,"complete",side_effect=model) as provider,patch.object(
@@ -121,7 +122,7 @@ class MailLocalResult(TestCase):
                     self.assertNotIn("local_history",data)
                     if f.model.call_count==2:
                         return agent_models.NativeTurn("",self.timer(True)),(30,8)
-                    self.assertEqual(data["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    self.assertEqual(local_status(data["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
                     return agent_models.NativeTurn("I set it."),(30,8)
                 f.model.side_effect=model
                 def wake():
@@ -162,7 +163,7 @@ class MailLocalResult(TestCase):
                     usage=cloud_usage.Usage((8,2),{},cost_micros=10)
                     if provider.call_count==1:
                         return agent_models.NativeTurn("",self.timer(valid)),usage
-                    self.assertEqual(json.loads(prompt)["previous_local_results"],outcome)
+                    self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),outcome)
                     return agent_models.NativeTurn("Checked."),usage
                 with patch.object(agent_models,"complete",side_effect=model) as provider:
                     self.assertEqual(f.wake(),"ready")
@@ -174,7 +175,7 @@ class MailLocalResult(TestCase):
                 cold=Agent(f.a.path)
                 with cold.store() as db:
                     root,=db.execute("SELECT request_id FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
-                    self.assertEqual(ai.receipt(db,cold.actor,root)["local_results"],outcome)
+                    self.assertEqual(local_status(ai.receipt(db,cold.actor,root)["local_results"]),outcome)
                 path=f.root/"backup"
                 cold.export(path)
                 restored=Agent.restore(f.root/"restored",path)

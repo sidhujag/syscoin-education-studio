@@ -1,4 +1,5 @@
 """One optional working note in the existing local memory and exact recall."""
+from tests.local_result_fixture import local_status
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -137,7 +138,7 @@ class Notepad(TestCase):
         initial=self.agent.goal("Inspect original result",text="The first result is available.")
         first=self.agent.run(goal=initial,route=ROUTE)
         self.assertEqual((first["state"],first.get("text","")),("failed",""))
-        self.assertEqual(first["local_results"],dict(write_notepad=dict(ok=True)))
+        self.assertEqual(local_status(first["local_results"]),dict(write_notepad=dict(ok=True)))
         self.assertEqual(self.page()["items"][0]["text"],"Orchard next step: blue.")
         later=self.agent.goal("Continue the previous work",loop=dict(route=ROUTE,effort="low",steps=4,budget_micros=0))
         final=self.agent.run(goal=later,steps=4)
@@ -285,7 +286,7 @@ class Notepad(TestCase):
         def response(route,prompt,**kwargs):
             packet=json.loads(prompt)
             if "previous_local_results" in packet:
-                self.assertEqual(packet["previous_local_results"],dict(write_notepad=dict(ok=False)))
+                self.assertEqual(local_status(packet["previous_local_results"]),dict(write_notepad=dict(ok=False)))
                 return agent_models.NativeTurn("Independent answer."),(30,8)
             for body in changes:
                 self.write(body)
@@ -304,7 +305,7 @@ class Notepad(TestCase):
                             self.assertEqual((result["state"],result["text"]),("completed","Independent answer."))
                         else:
                             self.assertEqual((result["state"],result.get("text","")),("failed",""))
-                            self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=False)))
+                            self.assertEqual(local_status(result["local_results"]),dict(write_notepad=dict(ok=False)))
                         self.assertEqual(self.page()["items"][0]["text"],changes[-1])
         effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]
         self.assertEqual([r["ok"] for r in effects],[False]*6)
@@ -329,7 +330,7 @@ class Notepad(TestCase):
         goal=self.agent.goal("A separate useful result")
         second=self.agent.run(goal=goal,route=ROUTE)
         self.assertEqual((second["state"],second.get("text","")),("failed",""))
-        self.assertEqual(second["local_results"],dict(write_notepad=dict(ok=False)))
+        self.assertEqual(local_status(second["local_results"]),dict(write_notepad=dict(ok=False)))
         self.assertEqual(self.page()["items"][0]["text"],"Private next step.")
         self.assertEqual(client.request.call_count,2)
         effects=[r for r in self.agent.history("write_notepad")["personal"]["items"] if r.get("tool")==agent_notepad.NAME]

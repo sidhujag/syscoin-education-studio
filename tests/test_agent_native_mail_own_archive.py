@@ -1,4 +1,5 @@
 """Signed reply settlement retains the actual private words, not tool drafts."""
+from tests.local_result_fixture import local_status
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -177,7 +178,7 @@ class OwnArchive(TestCase):
         results=[]
         def model(route,prompt,**kw):
             task=json.loads(prompt)
-            results.append(task.get("previous_local_results"))
+            results.append(local_status(task.get("previous_local_results")))
             if "operation" in task:
                 return agent_models.NativeTurn(later,dict(id="call",name="call_app",arguments=dict(arguments_json=json.dumps(dict(probe=INPUT))))),(30,10)
             if "receipt" in task:

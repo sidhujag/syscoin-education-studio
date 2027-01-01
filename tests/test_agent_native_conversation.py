@@ -1,4 +1,5 @@
 """Natural provider responses across signed communication and private attention."""
+from tests.local_result_fixture import local_status
 import json
 from unittest import TestCase
 from unittest.mock import patch
@@ -512,7 +513,7 @@ class Conversations(TestCase):
         menu = json.loads(replayed[-1]["messages"][-1]["content"])
         self.assertTrue(menu["choices"]["inspect:1"]["used_before"])
         self.assertEqual(menu["previous_action_text"]["text"], prior)
-        self.assertEqual(menu["previous_local_results"], dict(write_notepad=dict(ok=True)))
+        self.assertEqual(local_status(menu["previous_local_results"]), dict(write_notepad=dict(ok=True)))
         self.assertEqual(len(f.app_calls), 1)
         self.assertNotIn(prior, str(f.requests))
         self.assertNotIn("Private draft.", str(f.requests))

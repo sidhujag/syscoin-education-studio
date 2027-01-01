@@ -1,4 +1,5 @@
 """Cold private app decisions over a signed owner exchange. No external service."""
+from tests.local_result_fixture import local_status
 import json
 from unittest import TestCase
 
@@ -96,7 +97,7 @@ class AppLocalResult(TestCase):
             else:
                 if self.f.model.call_count==local_step+1:
                     self.assertEqual(form,self.stage=="form")
-                    self.assertEqual(body["previous_local_results"],self.expected)
+                    self.assertEqual(local_status(body["previous_local_results"]),self.expected)
                 if form:
                     add("call_app",arguments_json="{}")
                 else:

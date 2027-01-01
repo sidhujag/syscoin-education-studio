@@ -1,4 +1,5 @@
 """Signed owner conversation, private cognition independent of outward receipt."""
+from tests.local_result_fixture import local_status
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -372,7 +373,7 @@ class OwnerUnified(TestCase):
                 note=dict(id="note",name="write_notepad",arguments=dict(text="Private draft."))
                 timer=dict(id="timer",name="schedule_reminder",arguments=dict(at=1,reason="Private attempt."))
                 return agent_models.native_turn("",(note,timer),kw["functions"]),(30,8)
-            self.assertEqual(task["previous_local_results"],
+            self.assertEqual(local_status(task["previous_local_results"]),
                              dict(write_notepad=dict(ok=True),schedule_reminder=dict(ok=False)))
             self.assertNotIn("Private attempt.",prompt)
             return agent_models.NativeTurn("The note was saved. The reminder failed."),(30,8)
@@ -429,7 +430,7 @@ class OwnerUnified(TestCase):
                 if n==2:
                     call=dict(id="later",name="schedule_reminder",arguments=dict(at=now+3600,reason="Private calibration follow-up"))
                 else:
-                    self.assertEqual(data["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    self.assertEqual(local_status(data["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
                     call=dict(id="run",name="use_resource",arguments=dict(
                         choice=entry["key"],purpose="Check calibration",arguments_json="{}"))
             else:
@@ -443,7 +444,7 @@ class OwnerUnified(TestCase):
                     expected=dict(schedule_reminder=dict(ok=False))
                     if with_note:
                         expected["write_notepad"]=dict(ok=True)
-                    self.assertEqual(data["previous_local_results"],expected)
+                    self.assertEqual(local_status(data["previous_local_results"]),expected)
                     call=None
             return agent_models.native_turn("" if call else reply,call,kw["functions"]),cloud_usage.Usage((8,2),{},cost_micros=10)
         self.model.side_effect=model

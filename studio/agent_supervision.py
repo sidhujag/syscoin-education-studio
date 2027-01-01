@@ -1,14 +1,7 @@
 """Private resource review under the personal worker's existing initiative limit."""
-from .agent_decisions import Choices, native_calls, native_function
+from .agent_decisions import Initiative, native_function
 from .agent_store import digest, encode
 from .peer_participation import REVIEW_REASONS
-
-
-class Initiative(Choices):
-    def native_local_result(self, text, reflection):
-        # A private tool call ended this generation before the agent chose
-        # a board action or finished considering a resource review.
-        return text, dict(action="reconsider"), reflection
 
 
 class Review(Initiative):
@@ -28,8 +21,7 @@ class Review(Initiative):
             {"target":dict(type="string",enum=list(self.methods)),
              "reason":dict(type="string",enum=list(REVIEW_REASONS))}),)
 
-    def native_unpack(self,turn):
-        call,reflection=native_calls(turn)
+    def _choice(self, call, words, reflection):
         value=dict(action="skip",reason="")
         if call:
             if call["name"]!="restrict_resource":
@@ -37,7 +29,7 @@ class Review(Initiative):
             value=dict(action=call["arguments"]["target"],reason=call["arguments"]["reason"])
         if reflection is not None:
             value["reflected"]=True
-        return turn.text,value,reflection
+        return value
 
 
 def install(db):

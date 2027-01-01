@@ -319,3 +319,54 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(self.wake(self.timer()), "ready")
         self.assertEqual(self.wake(), "waiting")
         self.assertEqual(self.model.call_count, 1)
+
+    def test_reflection_is_private_and_leaves_both_questions_open(self):
+        self.agent.memory(enabled=True)
+        self.pair(False)
+        note = dict(topic="Build log", insight="Check the last build before advising.",
+                    summary="Compare the last build.", feeling="", performance=None, importance="normal")
+        self.assertEqual(self.wake(("remember_reflection", note)), "ready")
+        self.assertFalse(self.writes)
+        self.assertEqual(self.wake(self.board("reply_1_help_5", "Bo")), "ready")
+        self.assertEqual(self.wake(self.board("reply_1_help_6", "Kai")), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.writes, [(1,"Bo"), (1,"Kai")])
+        self.assertEqual(self.agent.reflections("Build log")[0]["insight"], note["insight"])
+
+    def test_team_opening_still_offers_its_review_after_a_timer(self):
+        self.add(team=True, offers={"useful":[""]})
+        self.assertEqual(self.wake(self.timer()), "ready")
+        self.assertEqual(self.wake(self.board("useful_1")), "ready")
+        self.assertEqual(self.writes, [(1,"useful")])
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_private_attempt_leaves_a_future_public_check_due_once(self):
+        from studio import agent_local
+
+        initiative.status(self.agent, "test", stop=True)
+        with self.agent.store(write=True) as db:
+            initiative._save(db, "check", dict(member="me", grant="board", goal="build",
+                objective="Check the build", focus="Read the log", oversee=True, calls=4,
+                allow_paid=False, link=["workspace","slot"], revisit=True))
+        check = ("schedule_revisit", dict(minutes=30, purpose="Check the log again"))
+        self.assertEqual(self.wake(check), "ready")
+        due = initiative.status(self.agent, "check")["revisit_at"]
+        self.assertEqual(due, 1800001800)
+        self.add(offers={"useful":[""]})
+        self.assertEqual(self.wake(("schedule_reminder", {})), "ready")
+        self.assertEqual(initiative.status(self.agent, "check")["revisit_at"], due)
+        self.assertEqual(self.wake(), "waiting")
+        with patch.object(agent_local, "now", return_value=due):
+            self.assertEqual(self.wake(), "ready")
+            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.writes)
+
+    def test_private_turns_cannot_extend_the_board_limit(self):
+        self.pair(True)
+        self.assertEqual([self.wake(self.timer()) for _ in range(6)], ["ready"] * 5 + ["completed"])
+        self.assertEqual(self.wake(self.board("reply_1_help_6", "Kai")), "idle")
+        self.assertEqual(self.model.call_count, 6)
+        self.assertEqual(initiative.status(self.agent, "test")["calls"], 6)
+        self.assertFalse(self.writes)

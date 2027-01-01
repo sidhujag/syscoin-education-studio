@@ -156,6 +156,19 @@ class Choices:
         return text(body, 64000,empty=action in ("use","practice","ask","pause","local_attention","reconsider")), proposal
 
 
+class Initiative(Choices):
+    """A private operation spends one turn without deciding the pending offer."""
+
+    def native_unpack(self, turn):
+        call, reflection = native_calls(turn)
+        if call is None and reflection is not None:
+            return self.native_local_result(turn.text, reflection)
+        return turn.text, self._choice(call, turn.text, reflection), reflection
+
+    def native_local_result(self, text, reflection):
+        return text, dict(action="reconsider"), reflection
+
+
 def _methods(db, actor, row, value):
     ranked = agent_discovery.ranked(db, actor, row, value, choosing=True)
     options = agent_discovery.offered(row, ranked, value, agent_discovery.selection(db, row))

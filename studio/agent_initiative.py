@@ -10,7 +10,7 @@ import re
 
 from . import agent_arrival, agent_inference as ai, agent_local, agent_memory, agent_observation_turn as attention, agent_peer_work as work
 from . import agent_store, agent_supervision as supervision, client_expenses, client_json, peer_participation as tasks
-from .agent_decisions import native_calls, native_function
+from .agent_decisions import Initiative, native_function
 from .agent_store import digest, encode, identifier, text
 
 
@@ -21,7 +21,7 @@ def _knowledge_key(entries):
 
 
 @dataclass(frozen=True)
-class _Offer(supervision.Initiative):
+class _Offer(Initiative):
     opportunities = "records"
     conversation = True
     remember_own_text = True
@@ -89,8 +89,7 @@ class _Offer(supervision.Initiative):
                 {"purpose":dict(type="string"),"minutes":dict(type="integer")}),)
         return result
 
-    def native_unpack(self,turn):
-        call,reflection=native_calls(turn)
+    def _choice(self, call, words, reflection):
         value=dict(action="skip",title="",text="")
         if isinstance(self,_Revisit):
             value["revisit"]=None
@@ -103,7 +102,7 @@ class _Offer(supervision.Initiative):
                 raise ValueError("Choose an offered board operation.")
         if reflection is not None:
             value["reflected"]=True
-        return turn.text,value,reflection
+        return value
 
 
 
@@ -1308,7 +1307,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 from . import agent_assignment
                 agent_assignment.hold(db,agent,run,"The original assigned work is no longer active.")
             agent_memory.commit(db,key,now,accepted=False)
-            if (public and not separate or exhausted) and _has_checks(db):
+            if (public and not separate and decision!="local" or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
             if not exhausted:
                 if result_check:

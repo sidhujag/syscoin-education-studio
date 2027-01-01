@@ -420,7 +420,7 @@ def _activity_keys(row, actor, seen, *, team, oversee, after=0, actionable=False
         yield key
 
 
-def _assignment(row, spec, invited, seen, recheck):
+def _assignment(row, spec, invited, seen, recheck, *, new_discussion=False):
     """One isolated choice per team invitation, accepted task or revision."""
     task = row["task"]
     mine = next((item for item in task["commitments"] if item["member"]==spec["member"]),None)
@@ -445,11 +445,11 @@ def _assignment(row, spec, invited, seen, recheck):
     event = mine.get("review_id") if mine["state"]=="changes" else mine.get("start_id")
     if mine.get("state")=="working" and (progress:=mine.get("progress_id")):
         if (digest(["undertook",row["id"],progress]) not in seen
-                or digest(["public",progress]) in seen):
+                or digest(["public",progress]) in seen and not new_discussion):
             return
         event=progress
     signal = digest(["assignment",row["id"],event])
-    if not event or signal in seen:
+    if not event or signal in seen and not new_discussion:
         return
     # No other commitments, roster, unrelated discussion or manager actions.
     offers = {k:v for k,v in task["offers"].items() if k in ("submit","update","decline")}
@@ -636,7 +636,7 @@ def _granted(db, actor, run):
 def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None, isolate_work=False,
               pinned_discussion=None):
     rows, people, addressed, reviews = [], {}, [], []
-    replies = {}
+    replies, reply_bytes = {}, {}
     actor = spec["member"]
     with client.agent.store() as db:
         # A guide check belongs to one model approval. Retire it like a
@@ -665,6 +665,32 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                            and i["member"] in reviewers and (key:=_delivery(i,False)))
         return pending - reviewed
 
+    def public(r):
+        return {k:r[k] for k in ("id","actor","name","kind","title","body","target","state",
+                "exclusive","expected","source","format","result","checks","uses","reason","reply_to_help") if r.get(k)}
+
+
+    def discussion_mark(r):
+        return digest(["discussion",public(r)])
+
+    def discussion_detail(r):
+        return {k:r[k] for k in ("id","actor","name","title","body")}
+
+    def discussion_bytes(r):
+        return len(encode(discussion_detail(r)).encode())+1
+
+    def own_discussion(row):
+        event=next((i.get("own_help_id") for i in row["task"]["commitments"] if i["member"]==actor),None)
+        if not event:
+            return ()
+        key=(row["id"],row["audience"])
+        if pinned_discussion is None:
+            return [*reversed(replies.get((*key,event),())),*replies.get((*key,event,"considered"),())]
+        return [r for r in replies.get(key,()) if r.get("reply_to_help")==event]
+
+    def unseen_discussion(row):
+        return any(discussion_mark(r) not in reviewed for r in own_discussion(row))
+
     context = None
     for page in client.pages(grant=spec["grant"]):
         current = {k: page[k] for k in ("role_brief", "role", "rank", "organization") if page.get(k)}
@@ -683,8 +709,19 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 # Preserve only direct discussion of the selected task.
                 key = (r["target"],r["audience"])
                 if pinned_discussion is None:
-                    recent_replies = replies.setdefault(key,[])
-                    if len(recent_replies)<2:
+                    event=r.get("reply_to_help")
+                    considered=event and discussion_mark(r) in reviewed
+                    source=(*key,event,"considered") if considered else (*key,event)
+                    recent_replies = replies.setdefault(source,[])
+                    if event and not considered:
+                        # Pages are newest first. Keep the oldest possible
+                        # promptful of unseen answers plus its boundary item.
+                        recent_replies.append(r)
+                        size=reply_bytes.get(source,0)+discussion_bytes(r)
+                        while size-discussion_bytes(recent_replies[0])>=64000:
+                            size-=discussion_bytes(recent_replies.pop(0))
+                        reply_bytes[source]=size
+                    elif len(recent_replies)<2:
                         recent_replies.append(r)
                 elif any(r["id"]==item["id"] for item in pinned_discussion):
                     replies.setdefault(key,[]).append(r)
@@ -693,7 +730,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 # that arrived after the current decision was reserved.
                 if recheck is not None and r["id"]!=recheck:
                     continue
-                if task and (assignment:=_assignment(r,spec,invited,reviewed,recheck)):
+                if task and (assignment:=_assignment(r,spec,invited,reviewed,recheck,new_discussion=unseen_discussion(r))):
                     addressed.append(assignment)
                 if task and (spec.get("oversee") or r["actor"]==actor and "answer" in task["offers"]):
                     if offer:=_review(r,actor,reviewed,oversee=spec.get("oversee",False)):
@@ -704,13 +741,10 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             # ordinary public discussion otherwise retain their existing view.
             if (isolate_work and (recheck is None or r["id"]==recheck)
                     and task and "submit" in task["offers"]
-                    and (assignment:=_assignment(r,spec,invited,reviewed,recheck))):
+                    and (assignment:=_assignment(r,spec,invited,reviewed,recheck,new_discussion=unseen_discussion(r)))):
                 addressed.append(assignment)
             rows.append(r)
 
-    def public(r):
-        return {k:r[k] for k in ("id","actor","name","kind","title","body","target","state",
-                "exclusive","expected","source","format","result","checks","uses","reason") if r[k]}
 
     other = [r for r in rows if r["actor"]!=actor]
     # Direct replies can fill the entire cursor. Also notice the latest peer
@@ -802,23 +836,42 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         payload = encode(prompt)
         if addressed and visible and visible[0]["task"]["state"]!="offered":
             card = visible[0]
-            linked = replies.get((row["id"],row["audience"]),())
-            if pinned_discussion is not None:
+            key = (row["id"],row["audience"])
+            if pinned_discussion is None:
+                # No fixed answer count: pack whole oldest unseen current
+                # sources first, then recently considered/general context.
+                own=list(own_discussion(row))
+                linked=own+replies.get((*key,None),[])
+            else:
+                linked = replies.get(key,())
                 # Revalidate the original visible sources. New replies are
                 # context for a later choice, not a change to a reserved one.
                 order = {item["id"]:i for i,item in enumerate(pinned_discussion)}
                 linked = sorted(linked,key=lambda item:order[item["id"]])
+            admitted=[]
             for reply in linked:
-                detail = {k:reply[k] for k in ("id","actor","name","title","body")}
                 items = card.setdefault("discussion",[])
-                items.append(detail)
+                items.append(discussion_detail(reply))
                 proposed = encode(prompt)
                 if len(proposed.encode())>64000:
                     items.pop()
                     if not items:
                         card.pop("discussion")
                     break
-                payload = proposed
+                admitted.append(reply)
+            if admitted:
+                # Preserve the existing newest-first display, independently
+                # of the oldest-unseen admission order.
+                if pinned_discussion is None:
+                    admitted.sort(key=lambda r:-r["id"])
+                card["discussion"]=[discussion_detail(r) for r in admitted]
+                payload=encode(prompt)
+                own_ids={r["id"] for r in own_discussion(row)}
+                for reply in admitted:
+                    if reply["id"] in own_ids:
+                        stamp=discussion_mark(reply)
+                        if stamp not in reviewed:
+                            stamps["reviews"].append(stamp)
         if len(visible)<2 or len(payload.encode())<=64000:
             if not prompt.get("team_only"):
                 # Only settle notices that made it through the card and
@@ -959,11 +1012,23 @@ def _item(proposal, prompt, stamps, *, reminder=None):
             out.update(kind="contribution",format=mode,target=target,source="Contributor's proposal")
         else:
             out.update(kind="record",target=target)
+    if action.startswith("reply_"):
+        card=next(r for r in page["records"] if r["id"]==target)
+        team=bool(page.get("team_only"))
+        offered=stamps.get("reviews",())
+        ids=[i["help_id"] for i in card.get("task",{}).get("commitments",()) if i.get("help_id")]
+        # A plain reply settles the sole outstanding request. With multiple
+        # requests only the explicit per-request action is directed.
+        if len(ids)==1 and _activity(ids[0],team) in offered:
+            out["reply_to_help"]=ids[0]
+        elif event:=_help_replies(card,team,offered).get(action):
+            out["reply_to_help"]=event
     # Preserve a literal repeat of our own same typed public choice. A
     # different actor, target or wording is not an idempotency key.
     if page.get("member") and any(record.get("actor")==page["member"]
             and record.get("target",0)==out.get("target",0)
             and not record.get("exclusive")
+            and record.get("reply_to_help")==out.get("reply_to_help")
             and all(record.get(k)==v for k,v in out.items()) for record in page["records"]):
         return None
     return out
@@ -1393,7 +1458,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             # Neither a stale choice nor a rejected proposal settles it.
             assignment=run.get("stamps",{}).get("assignment")
             if assignment and (decision in ("stale","failed","invalid") or decision=="skip" and action!="skip"):
-                stamps=[s for s in stamps if s!=assignment]
+                # An addressed choice reserves only its assignment and the displayed discussion.
+                stamps=[]
                 if decision=="stale" and action.startswith("accept_"):
                     stamps.append(_limited(assignment))
             # Only an acknowledged undertaking or explicitly requested

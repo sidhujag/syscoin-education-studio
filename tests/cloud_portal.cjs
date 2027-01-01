@@ -71850,3 +71850,49 @@ for(const width of [320,1180])for(const mode of ["pointer","departed"])test("Pas
  assert.ok(await links.evaluate(e=>e===document.activeElement));
  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
 });
+
+
+for(const [width,input] of [[320,"tap"],[320,"click"],[1180,"click"]])for(const departed of [false,true])
+test("Pass291 Shared trusted category pointer completion "+width+" "+input+" "+(departed?"departed":"owned"),async t=>{
+ const {p,handlers,item,page,tab:links,posts,reads}=await keyboardLinkIndex(t,width,"empty");
+ const media=p.locator('.shelf-tab[data-category="media"]'),status=p.locator(".shelf-status"),outside=p.locator("#side-close");
+ const old=Promise.withResolvers(),oldEntered=Promise.withResolvers(),current=Promise.withResolvers(),currentEntered=Promise.withResolvers();
+ let categories=[];
+ handlers.thread_files=(thread,_prior,_job,q)=>{
+  const category=q.get("category");categories.push(category);
+  if(category==="media"){oldEntered.resolve();return old.promise;}
+  currentEntered.resolve();return current.promise;
+ };
+ t.after(()=>{old.resolve({status:503,error:"Obsolete synthetic media metadata unavailable"});current.resolve(page("dm:eng",[]));});
+ const activate=target=>input==="tap"?target.tap():target.click();
+ await outside.focus();
+ await activate(media);await oldEntered.promise;
+ const firstFocus=await media.evaluate(e=>document.activeElement===e);
+ await activate(links);await currentEntered.promise;
+ const secondFocus=await links.evaluate(e=>document.activeElement===e&&e.ariaSelected==="true");
+ if(departed)await outside.focus();
+ current.resolve(page("dm:eng",[item(81)]));await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const selector=".shelf-status[role=status], .shelf-status [role=status]";
+ const done=await exactPassiveLiveRoots(p,selector);
+ old.resolve({status:503,error:"Obsolete synthetic media metadata unavailable"});await p.clock.fastForward(100);
+ assert.deepEqual(await exactPassiveLiveRoots(p,selector),done);
+ assert.equal(await p.locator(".shelf-entry").count(),1);
+ const copy=departed?"":"1 link on this page.";
+ assert.equal(done.length,1);assert.equal(done[0].role,"status");assert.equal(done[0].text,copy);
+ // A blank departed status is intentionally display:none. The stable
+ // DOM role remains, but Chromium must not expose an accessible live node.
+ if(done[0].native){
+  if(departed){
+   assert.ok(done[0].native.role==="none"||done[0].native.role==null);
+   assert.equal(done[0].native.live,undefined);
+  }else assert.deepEqual(done[0].native,{role:"status",live:"polite"});
+ }
+ assert.equal(await status.evaluate(e=>getComputedStyle(e).display==="none"),departed);
+ assert.equal(await status.evaluate(e=>e.classList.contains("sr")),!departed);
+ assert.ok(await (departed?outside:links).evaluate(e=>e===document.activeElement));
+ assert.ok(firstFocus&&secondFocus,JSON.stringify({firstFocus,secondFocus,width,input,departed}));
+ await activate(links);await p.clock.fastForward(100);
+ assert.deepEqual(categories,["media","links"]);
+ assert.deepEqual(await exactPassiveLiveRoots(p,selector),done);
+ assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+});

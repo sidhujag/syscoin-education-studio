@@ -34094,7 +34094,7 @@ test("Team filters · preserve department, focus and working scope across a resi
    return r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
  }));
  assert.equal(await menu.inputValue(),"engineering");
- assert.equal(await count.innerText(),"engineering · Working · 2 of 10");
+ assert.equal(await count.innerText(),"engineering · Reported working · 2 of 10");
  await captureTeam(p,"team-filtered-320");
  const fits=()=>p.evaluate(()=>{
    const bar=document.querySelector("#roster-query"),filters=document.querySelector("#filters");
@@ -71736,4 +71736,46 @@ for(const width of [320,1180])test("Profile passive initial review status has ex
    assert.match(roots[0].text,new RegExp(text));
    if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
  }
+});
+
+for(const width of [320,1180])test("Team filtered activity caption states actual displayed mix "+width,async t=>{
+ const {p,ready,members,handlers,reads,posts}=await boardDesk(t,width);
+ const snapshot=handlers.snapshot;
+ for(const m of members){m.working=false;m.activity_status=null;delete m.live;}
+ const observed=members.find(m=>m.id==="eng"),reported=members.find(m=>m.id==="com1");
+ observed.working=true;reported.activity_status={source:"reported",state:"working",at:now-5,expires:now+180};
+ await ready();await p.locator("#team-working").press("Enter");
+ const count=p.locator("#directory-count"),query=p.locator("#find"),rows=p.locator("#people .person");
+ const states=[];
+ async function capture(){
+   await count.scrollIntoViewIfNeeded();
+   const caption=await count.evaluate(el=>{
+     const n=el.firstChild,r=new Range(),glyphs=[];
+     for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);
+       for(const b of r.getClientRects())if(b.width&&b.height)glyphs.push(el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));}
+     return {text:el.textContent,hit:glyphs.length>0&&glyphs.every(Boolean),focus:document.activeElement.id,role:el.getAttribute("role")};
+   });
+   states.push({...caption,keys:await rows.evaluateAll(es=>es.map(e=>e.dataset.member)),
+     labels:await rows.locator(".time").allTextContents(),query:await query.inputValue()});
+ }
+ await capture();await query.fill("Kit");await capture();
+ await query.fill("Sam");await capture();
+ await query.fill("Tess");await capture();
+ await query.fill("Kit");await capture();
+ handlers.snapshot=()=>({status:503,error:"Synthetic workspace unavailable"});
+ await p.clock.fastForward(5200);await p.locator("#team-working").getByText("Activity unavailable").waitFor();await capture();
+ handlers.snapshot=snapshot;
+ await p.clock.fastForward(5200);await p.locator("#team-working").getByText(/reported working/).waitFor();await capture();
+ console.log("TEAM_FILTERED_ACTIVITY_KIND",JSON.stringify({width,states}));
+ assert.deepEqual(states.map(x=>x.keys),[["eng","com1"],["com1"],["eng"],[],["com1"],[],["com1"]]);
+ assert.deepEqual(states.map(x=>x.labels),[["Working now","Working (reported)"],["Working (reported)"],["Working now"],[],["Working (reported)"],[],["Working (reported)"]]);
+ assert.deepEqual(states.map(x=>x.text),[
+   "Active or reported working · 2 of 10 members","Reported working · 1 of 10 members",
+   "Active · 1 of 10 members","Working · 0 of 10 members","Reported working · 1 of 10 members",
+   "Active members","Reported working · 1 of 10 members"]);
+ assert.ok(states.every(x=>x.hit&&x.role==="status"));
+ assert.ok(states.slice(1).every(x=>x.focus==="find"));
+ assert.deepEqual(states.map(x=>x.query),["","Kit","Sam","Tess","Kit","Kit","Kit"]);
+ assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });

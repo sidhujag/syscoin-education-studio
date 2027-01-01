@@ -1519,7 +1519,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     loading=true;
     const slow=access?"Still loading access…":"Still loading experiments…";
     const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",slow,movingPage):null;
-    controls();if(!progress)showProgress(message,"Loading…",slow);
+    controls();if(!progress)showProgress(message,"Loading…",slow,{announce:false});
     let clearMessage=false,deniedRead=false,readingY,serviceVisit,summaryVisit,retiredReadFocus;const readingAnchors=[];
     try{
       const readAt=performance.now(),data=await studyRead(before);

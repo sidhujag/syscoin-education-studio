@@ -3212,6 +3212,52 @@ function titleProjectPage(){
   const title=projectPage===1?"Work updates":"Work updates · page "+projectPage;
   if($("initiatives-title").textContent!==title)text("initiatives-title",title);
 }
+// Compare exact native Text contributions, not just copied words. A
+// passive History reorder can leave both endpoint rows attached while a
+// replaced or moved row silently changes what is in the selected passage.
+function historyReadingGuard(list){
+  const owner=list.closest("dialog"),localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
+  if(!document.hasFocus()||!localFocus())return;
+  const selection=document.getSelection(),inside=node=>node&&list.contains(node);
+  if(selection?.rangeCount!==1||!selection.toString()||!inside(selection.anchorNode)||!inside(selection.focusNode))return;
+  const snapshot=range=>{
+    const walker=document.createTreeWalker(list,NodeFilter.SHOW_TEXT),parts=[];
+    for(let n=walker.nextNode();n;n=walker.nextNode())if(range.intersectsNode(n)){
+      const start=range.startContainer===n?range.startOffset:0,end=range.endContainer===n?range.endOffset:n.length;
+      if(end>start)parts.push([n,start,end,n.data.slice(start,end)]);
+    }
+    const rows=[...list.children].filter(row=>row.contains(range.startContainer)||row.contains(range.endContainer)||parts.some(([n])=>row.contains(n)));
+    return {parts,rows};
+  };
+  const range=selection.getRangeAt(0),{startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
+  const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection,copy=selection.toString(),before=snapshot(range);
+  if(!before.parts.length)return;
+  return ()=>{
+    if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
+    // A newer nonempty external selection is not owned by this draw. A
+    // collapsed native Range can still contain copied unrelated text.
+    if(selection.rangeCount&&selection.toString()){
+      if(!inside(selection.anchorNode)||!inside(selection.focusNode))return;
+      const local=node=>node===list||before.rows.some(row=>row.contains(node));
+      if(!selection.isCollapsed&&!local(selection.anchorNode)&&!local(selection.focusNode))return;
+    }
+    let same=false;
+    if(inside(start)&&inside(end))try{
+      const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
+      const after=snapshot(next);
+      same=!next.collapsed&&next.startContainer===start&&next.startOffset===from&&next.endContainer===end&&next.endOffset===to&&
+        before.rows.length===after.rows.length&&before.rows.every((row,i)=>row===after.rows[i])&&
+        before.parts.length===after.parts.length&&before.parts.every((part,i)=>part.every((value,j)=>value===after.parts[i][j]));
+    }catch{}
+    if(!same){selection.removeAllRanges();return;}
+    // Re-inserting an exact surviving row can collapse native endpoints.
+    // Reconstruct only the verified unchanged passage after focus repair.
+    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+      selection.setBaseAndExtent(anchor,a,focus,f);
+    if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+      selection.removeAllRanges();
+  };
+}
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -3296,15 +3342,27 @@ function drawBriefing(next){
   const historyKey=JSON.stringify([chatPage,chatKind,maxChats,filterRemote,next.stale_groups||0,
     next.archived_groups||0,!!next.more_threads,filtered.length,presented]);
   if(historyProjection===historyKey&&!revealChats&&$("conversations").childElementCount){
-    for(const stamp of $("conversations").querySelectorAll("[data-work-conversation-at]")){
+    const list=$("conversations");let sampled=false,retireReading;
+    for(const stamp of list.querySelectorAll("[data-work-conversation-at]")){
       const age=elapsed(Number(stamp.dataset.workConversationAt));
-      if(stamp.textContent!==age)stamp.textContent=age;
+      if(stamp.textContent!==age){
+        // The same page can change its copied passage when an embedded age
+        // caption advances. Sample only before the first actual text write.
+        if(!sampled){
+          sampled=true;const active=document.activeElement;
+          if(active===document.body||$("chat-history").contains(active))retireReading=historyReadingGuard(list);
+        }
+        stamp.textContent=age;
+      }
     }
+    retireReading?.();
     return;
   }
   historyProjection=historyKey;
   const {dialog,focused,rect,bounds,visible,restoreHistoryFocus}=captureHistoryFocus();
   const keep=dialog.contains(focused)&&!revealChats,top=keep&&rect.top;
+  const list=$("conversations"),previous=[...list.children];
+  const retireReading=prior&&!revealChats&&(keep||focused===document.body)?historyReadingGuard(list):null;
   let hiddenFocus=false;
   for(const kind of ["stale","archived"]){
     const count=next[kind+"_groups"]||0,filter=$(kind+"-filter");
@@ -3314,16 +3372,32 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const list=$("conversations"),previous=[...list.children];
   let retained=false;
   // A sibling's read must not interrupt a held current row or its native
-  // text selection. Reuse only exact same-index rows of a passive projection.
-  // A retiring focused row keeps the existing replacement/reader handoff.
+  // text selection. Reconcile exact unique threads when a passive page
+  // changes order; a retiring focused row keeps the existing handoff.
   const marks=prior&&keep?presented.map(({row,identity,title})=>JSON.stringify([row,identity,title])):[];
-  const at=previous.indexOf(focused),sameFocus=at<0||historyRowMarks.get(focused)===marks[at];
+  const reordered=prior&&keep&&presented.some(({row},i)=>previous[i]?.dataset.thread!==row.thread);
+  let byThread,counts;
+  if(reordered){
+    byThread=new Map();counts=new Map();
+    for(const old of previous){
+      const key=old.dataset.thread;
+      if(key)byThread.set(key,byThread.has(key)?null:old);
+    }
+    for(const {row} of presented)counts.set(row.thread,(counts.get(row.thread)||0)+1);
+  }
+  const priorRow=(row,i)=>{
+    const old=previous[i];
+    if(!reordered||old?.dataset.thread===row.thread)return old;
+    return counts.get(row.thread)===1?byThread.get(row.thread):null;
+  };
+  const at=previous.indexOf(focused),focusIndex=reordered&&at>=0?
+    presented.findIndex(({row},i)=>priorRow(row,i)===focused):at;
+  const sameFocus=at<0||focusIndex>=0&&historyRowMarks.get(focused)===marks[focusIndex];
   const retainRows=prior&&keep&&sameFocus;
   const rows=presented.map(({row,identity,title},i)=>{
-    const old=previous[i];
+    const old=priorRow(row,i);
     if(retainRows&&old&&historyRowMarks.get(old)===marks[i]){
       const stamp=old.lastElementChild,age=row.created_at?elapsed(row.created_at):"New";
       if(stamp.textContent!==age)stamp.textContent=age;
@@ -3371,7 +3445,26 @@ function drawBriefing(next){
   const pageScope=!filterRemote&&(next.more_threads||chatPage>1)?" on this page.":".";
   const empty=({archived:"No archived channels.",stale:"No stale channels.",dm:"No direct conversations"+pageScope,
       group:"No channel conversations"+pageScope,pair:"No conversations between agents"+pageScope})[chatKind]||"Team chats will appear here.";
-  if(retained){
+  if(retained&&reordered){
+    const current=new Set(rows);
+    for(const old of previous)if(!current.has(old))old.remove();
+    const held=rows.indexOf(focused);
+    if(held>=0){
+      // Move surrounding rows, never the exact focused reader itself.
+      for(let i=held-1,after=focused;i>=0;i--){
+        const row=rows[i];
+        if(row.nextElementSibling!==after)list.insertBefore(row,after);
+        after=row;
+      }
+      for(let i=held+1,before=focused;i<rows.length;i++){
+        const row=rows[i];
+        if(row.previousElementSibling!==before)list.insertBefore(row,before.nextElementSibling);
+        before=row;
+      }
+    }else for(const [i,row] of rows.entries()){
+      if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
+    }
+  }else if(retained){
     for(const [i,row] of rows.entries()){
       const old=previous[i];
       if(old===row)continue;
@@ -3419,6 +3512,7 @@ function drawBriefing(next){
       next?.focus({preventScroll:true});next?.scrollIntoView({block:"nearest"});
     }
   }
+  retireReading?.();
 }
 for(const b of $("chat-filter").children)b.onclick=()=>{
   if(!historyOpen())return;

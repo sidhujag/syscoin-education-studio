@@ -42,9 +42,16 @@ def contract(db, actor, now, *, approved=None, include_cancel=False):
     from .agent_decisions import native_function
     if not (approved or approval(db, actor)):
         return ()
-    result = (native_function("schedule_reminder",
-        f"Later work uses your allowance. Unix seconds (now {now}).",
-        {"at": dict(type="integer"), "reason": dict(type="string")}),)
+    # A voice session can keep this offer for many minutes. Its timestamp
+    # describes the offer, not the time of a later user request.
+    optional_time=dict(anyOf=[dict(type="integer"),dict(type="null")])
+    timer=native_function("schedule_reminder",
+        f"Later work uses your allowance. Set at (Unix UTC; offer {now}) or after_seconds from scheduling, not both.",
+        {"at":optional_time,"after_seconds":optional_time,"reason":dict(type="string")})
+    # Strict provider serialization requires nullable choices; local native
+    # validation also accepts an omitted unused selector.
+    timer["parameters"]["required"]=["reason"]
+    result=(timer,)
     # A cancellation targets an exact ordinary queued goal. Only describe
     # a bounded current page in the model's existing context window.
     page = []
@@ -107,7 +114,38 @@ def schedule(db, actor, generation, request_id, args, *, now, offered_at=None):
 def settle(db,actor,generation,operation,receipt,call,name,args,*,now,source,origins,offered_at=None):
     """Apply the ordinary local operation and record only its actual outcome."""
     from . import agent_local_effects
+    proof=None
     if name=="schedule_reminder":
+        if (not isinstance(args,dict) or "reason" not in args or set(args)-{"at","after_seconds","reason"}
+                or (args.get("at") is None)==(args.get("after_seconds") is None)):
+            return None
+        if (delay:=args.get("after_seconds")) is not None:
+            if type(delay) is not int or delay<=0:
+                return None
+            # Reuse the actual original call timestamp, not the later retry
+            # clock. The argument digest is private receipt metadata.
+            proof=agent_store.digest([delay,args["reason"]])
+            row=db.execute("SELECT proposed FROM agent_model_runs WHERE actor=? AND request_id=?",
+                           (actor,receipt)).fetchone()
+            proposal=json.loads(row[0] or "{}") if row else {}
+            if not isinstance(proposal,dict):
+                raise ValueError("Check the original private local tool request.")
+            previous=next((effect for effect in proposal.get(agent_local_effects.FIELD,())
+                           if effect["key"]==agent_store.digest(call)),None)
+            basis=now
+            if previous:
+                if previous["name"]!=name:
+                    raise agent_local_effects.AlreadyHandled("This local tool call was already handled.")
+                if previous["result"].get("ok") is False:
+                    return None
+                if previous["result"].get("_request")!=proof:
+                    raise agent_local_effects.AlreadyHandled("This local tool call was already handled.")
+                basis=offered_at=previous["at"]
+            if delay>2**63-1-basis:
+                return None
+            args=dict(at=basis+delay,reason=args["reason"])
+        else:
+            args=dict(at=args["at"],reason=args["reason"])
         goal=schedule(db,actor,generation,operation,args,now=now,offered_at=offered_at)
         if not goal:
             return None
@@ -121,7 +159,8 @@ def settle(db,actor,generation,operation,receipt,call,name,args,*,now,source,ori
     else:
         raise ValueError("Choose an offered local operation.")
     if origins is not None:
-        agent_local_effects.record(db,actor,receipt,call,name,result,at=now,source=source,origins=origins)
+        saved=dict(result,_request=proof) if proof else result
+        agent_local_effects.record(db,actor,receipt,call,name,saved,at=now,source=source,origins=origins)
     return result
 
 

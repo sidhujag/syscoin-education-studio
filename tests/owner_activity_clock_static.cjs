@@ -5,7 +5,7 @@ const fs=require('node:fs'),path=require('node:path'),{chromium,webkit}=require(
 const source=fs.readFileSync(process.env.STUDIO_OWNER_AGE_APP||path.join(__dirname,'../portal/app.js'),'utf8');
 const css=fs.readFileSync(path.join(__dirname,'../portal/style.css'),'utf8'),ui=fs.readFileSync(path.join(__dirname,'../portal/ui.js'),'utf8');
 const between=(start,end,from=0)=>{const a=source.indexOf(start,from),b=source.indexOf(end,a);assert.ok(a>=0&&b>a);return source.slice(a,b);};
-const render=between('function listRow(', '// A refresh can replace the member buttons.');
+const render=between('function sharedRowMember(', '// A refresh can replace the member buttons.');
 const elapsed=between('function elapsed(t){','function avatar(');
 const restore=between('  if(anchor.row){','  if(view!=="team")return;',source.indexOf('function restoreMemberFocus('));
 const contact=between('const rosterContact=','const coordinatorId=');

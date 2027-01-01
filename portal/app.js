@@ -1475,6 +1475,9 @@ function selectDepartment(group){
   }
   directory();
 }
+function sharedRowMember(key,p){
+  return p?.name?rosterContact(p,true):!p&&key.startsWith("event:")?"Member not listed":"Unassigned";
+}
 function listRow(key,p,title,when){
   const row=node(p?"button":"div","lineitem");
   row.dataset.sharedRow=key;
@@ -1483,7 +1486,7 @@ function listRow(key,p,title,when){
     row.onclick=()=>inspect(p.id);row.dataset.sector=p.sector;row.append(avatar(p));
   }
   const copy=node("span","copy");
-  copy.append(node("strong","",title),setMemberName(node("small"),p?.name?rosterContact(p,true):"Unassigned"));
+  copy.append(node("strong","",title),setMemberName(node("small"),sharedRowMember(key,p)));
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
@@ -1492,7 +1495,7 @@ function listRow(key,p,title,when){
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap(),ownerSharedMarks=new WeakMap();
 const sharedRowMark=([key,person,title])=>JSON.stringify([
-  key,person?.id,person?.name,person?.name?rosterContact(person,true):"Unassigned",person?.sector,person?.portrait,title]);
+  key,person?.id,person?.name,sharedRowMember(key,person),person?.sector,person?.portrait,title]);
 function sharedAge(row,at){
   // Keep the same text node when it is the reader's scroll anchor.
   const age=row.lastElementChild.firstChild,label=elapsed(at);
@@ -3505,11 +3508,22 @@ function fitProfileWork(){
   followChannelAction();
 }
 function profileAssignment(task){
-  const summary=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n"+task.title:"";
+  // The age can tick while the reader is copying an unchanged title.
+  const line=$("profile-assignment");
+  const parts=task?[(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n",task.title]:[];
+  if(task&&!line.firstChild)line.append(...parts);
+  else if(line.firstChild){
+    for(const [i,text] of line.childNodes.entries()){
+      if(text.data===parts[i])continue;
+      const selection=profileSelection(line);
+      if(selection?.getRangeAt(0).intersectsNode(text))selection.removeAllRanges();
+      if(task)text.data=parts[i];
+    }
+    if(!task)line.replaceChildren();
+  }
   profileLabels=!task?["View tasks","Tasks"]:task.active?
     ["View assigned task","Assigned task","Task"]:["View last task","Last task","Task"];
   const [label]=profileLabels;
-  statusText($("profile-assignment"),summary);
   setButtonDestination(profileWork,JSON.stringify([selected,task?.key,label]));
   if(profileWork.ariaLabel!==label){
     profileWork.ariaLabel=label;
@@ -3539,6 +3553,13 @@ function updateMemberStatus(){
   const p=roster.get(selected);
   portraits.show(p);
   $("profile-methods").hidden=!(apps&&owner()&&!thread&&p);
+  if(!thread&&!p&&selected&&profileDescriptionMember===selected){
+    // The history can stay open. Retire the selected passage before its
+    // assignment or reports disappear, only on the member's withdrawal.
+    const box=$("description"),selection=profileSelection(box);
+    if(selection?.getRangeAt(0).intersectsNode(box))selection.removeAllRanges();
+    profileDescriptionMember=undefined;
+  }
   profileAssignment(owner()&&!thread?p?.assignment:null);
   if(thread||!p)return clearSchedule();
   drawMemberDescription(p);
@@ -3604,38 +3625,49 @@ function openRelatedMember(from,id,name,manager=false,focus=manager){
     else $("close").focus({preventScroll:true});
   }
 }
-const profileActivity=node("span","profile-activity");
+const profileActivity=node("span","profile-activity"),reportingLine=node("span");
 let profileDescriptionMember;
+function profileSelection(box){
+  const reader=$("person-more")||box,selection=document.getSelection();
+  return selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
+    reader.contains(selection.focusNode)?selection:null;
+}
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
-  const same=profileDescriptionMember===person.id;
+  const same=profileDescriptionMember===person.id&&box.lastChild===profileActivity;
   profileDescriptionMember=person.id;
   const prior=box.querySelector("[data-manager]");
   // Sample the old keyboard stop before the new role or activity reflows it.
   const focused=document.activeElement===prior&&!!prior;
   const wasVisible=same&&focused&&prior.dataset.from===person.id&&prior.matches(":focus-visible")&&elementPlacement(prior)?.full;
-  const prefix=rosterRole(person)+(manager?" · Reports to ":"");
-  const suffix=" · "+(activityLabel(person)||lastActivity(person));
+  const role=rosterRole(person),suffix=" · "+(activityLabel(person)||lastActivity(person));
+  const keep=same&&prior&&prior.dataset.from===person.id&&prior.dataset.manager===manager?.id;
+  const label=manager&&rosterContact(manager);
+  // Keep the role and activity mounted independently. A new reporting line
+  // changes an existing selection only when it crosses the insertion point.
+  const selection=same?profileSelection(box):null,range=selection?.getRangeAt(0);
+  if(range&&(box.firstChild.data!==role&&range.intersectsNode(box.firstChild)||
+     profileActivity.textContent!==suffix&&range.intersectsNode(profileActivity)||
+     prior&&!keep&&range.intersectsNode(reportingLine)||
+     keep&&range.intersectsNode(prior)&&prior.textContent!==memberDisplayName(label)||
+     !prior&&manager&&range.intersectsNode(box.firstChild)&&range.intersectsNode(profileActivity)))
+    selection.removeAllRanges();
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
-  if(manager&&prior?.dataset.manager===manager.id&&prior.dataset.from===person.id){
-    setMemberName(prior,rosterContact(manager));
-    if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
-    prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
-    prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
-    if(wasVisible&&document.activeElement===prior)revealChannelAction(prior);
-    return;
-  }
+  if(!same)box.replaceChildren(role,profileActivity);
+  else if(box.firstChild.data!==role)box.firstChild.data=role;
   if(manager){
-    const contact=setMemberName(node("button","quiet manager-contact"),rosterContact(manager));
+    const contact=keep?prior:node("button","quiet manager-contact");
+    setMemberName(contact,label);
+    contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+label;
+    contact.onclick=()=>{if(box.contains(contact))openRelatedMember(person.id,manager.id,manager.name,true);};
+    if(keep){
+      if(wasVisible&&document.activeElement===prior)revealChannelAction(prior);
+      return;
+    }
     contact.type="button";contact.dataset.manager=manager.id;contact.dataset.from=person.id;
-    contact.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
-    contact.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
-    box.replaceChildren(prefix,contact,profileActivity);
-  }else if(same&&!prior&&box.childNodes.length===2&&box.firstChild instanceof Text&&box.lastChild===profileActivity){
-    // A caption update beside the same activity must not detach its text
-    // selection. A different member or reporting-line structure still replaces it.
-    if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
-  }else box.replaceChildren(prefix,profileActivity);
+    reportingLine.replaceChildren(" · Reports to ",contact);
+    if(!same||!prior)profileActivity.before(reportingLine);
+  }else reportingLine.remove();
   if(focused){
     box.tabIndex=-1;box.focus({preventScroll:true});
     if(wasVisible&&document.activeElement===box){

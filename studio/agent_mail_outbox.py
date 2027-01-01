@@ -65,8 +65,7 @@ def _silent_read(db, reference, event, checksum):
         return False
     from . import agent_inference, agent_mail_context
     stamp, check, actor, _ = row
-    request = (agent_mail_context._memory_request(stamp,check) if check.startswith("local1|")
-               else ("mail-answer:" if check else "mail-choose:")+stamp)
+    request = agent_mail_context._answer_request(db,actor,stamp,check)[0] if check else "mail-choose:"+stamp
     receipt = agent_inference.receipt(db,actor,request)
     return receipt and receipt["state"] == "completed" and receipt["proposal"] == {"action":"read"}
 

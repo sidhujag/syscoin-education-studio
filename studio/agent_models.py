@@ -380,6 +380,18 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     try:
         if doc.get("model") != name:
             raise ValueError
+        # A cutoff ends the whole turn, even if one tool call looks complete.
+        if provider == "anthropic":
+            limited = (doc.get("type") == "message" and doc.get("role") == "assistant"
+                       and doc.get("stop_details") is None and doc.get("stop_reason") == "max_tokens"
+                       and isinstance(doc.get("content"), list))
+        else:
+            choice, = doc["choices"]
+            msg = choice["message"]
+            limited = (isinstance(msg, dict) and msg.get("role") == "assistant"
+                       and not msg.get("refusal") and choice.get("finish_reason") == "length")
+        if limited:
+            raise model.StepError(model.OUTPUT_LIMIT_REACHED, usage=model._usage(counts), output_limited=True)
         if functions:
             turn=_generated_native(doc,provider,functions)
             if key and key in _json(turn):

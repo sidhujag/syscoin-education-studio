@@ -188,9 +188,9 @@ class MailProgress(TestCase):
         def ask(body):
             return f.owner("group_message", group_id=room, revision=1, body="@Leo Grey "+body)["event_id"]
 
-        # Native group reservation is 69 for the short question and 90
-        # for each long one. Leave room for the intervening owner charge.
-        self.grant(80)
+        # Hold long questions even at 16 output tokens, leaving room
+        # for the short question after the intervening owner charge.
+        self.grant(70)
         self.model.return_value = json.dumps(dict(action="answer", text="Amber.")), self.usage
         before = [ask(f"Review case {i}.\n" + "word " * 210) for i in range(2*MAIL_PAGE)]
         target = ask("Which release?")
@@ -207,14 +207,31 @@ class MailProgress(TestCase):
         self.assertEqual([m["id"] for m in self.inbox(f.a)], before[:MAIL_PAGE])
         self.assertEqual(self.model.call_count, 2)
 
-    def _group_under_arrivals(self, *, pages, direct, lose=False):
+    def _group_questions(self):
         f=self.f
         room=f.owner("create_group",title="Builds",members=[f.member,"coordinator"])["group_id"]
         def ask(body):
             return f.owner("group_message",group_id=room,revision=1,body="@Leo Grey "+body)["event_id"]
-        self.grant(80)
         self.model.return_value=agent_models.NativeTurn("Amber."),self.usage
         long="\n".join(f"Release {m} // compiler test: {['passed','failed'][m%2]}" for m in range(71,101))
+        return ask, long
+
+    def test_long_group_message_fits_with_a_shorter_answer(self):
+        self.grant(80)
+        ask, long = self._group_questions()
+        body = "Which compiler builds failed (set 0)?\n" + long
+        first = ask(body)
+        result = self.wake(decide=True, mail_tools=True)
+        self.assertEqual((result["state"], result["event"]), ("delivered", first))
+        self.model.assert_called_once()
+        self.assertIn(json.dumps(body)[1:-1], self.model.call_args.args[1])
+        self.assertTrue(16 <= self.model.call_args.kwargs["limit"] < 1024)
+
+    def _group_under_arrivals(self, *, pages, direct, lose=False):
+        f = self.f
+        # Keep the long questions beyond even the minimum reply allowance.
+        self.grant(70)
+        ask, long = self._group_questions()
         for i in range(pages*MAIL_PAGE):
             ask(f"Which compiler builds failed (set {i})?\n"+long)
         target=ask("What is the release name?")
@@ -256,7 +273,7 @@ class MailProgress(TestCase):
     def _held_group(self,*,prior=0,short_owner=False):
         from studio import agent_chat
         f=self.f
-        self._group_budget(90)
+        self._group_budget(70)
         self.model.return_value=agent_models.NativeTurn("Amber."),self.usage
         room=f.owner("create_group",title="Release review",members=[f.member,"coordinator"])["group_id"]
         channel=agent_chat.Client(f.p.agent,self.send)
@@ -341,7 +358,7 @@ class MailProgress(TestCase):
 
     def test_unchanged_approval_preserves_group_progress(self):
         _,target,_=self._held_group(prior=1)
-        self._first_group_delivery(target,arrive=lambda _:self._group_budget(90))
+        self._first_group_delivery(target,arrive=lambda _:self._group_budget(70))
 
     def test_new_preference_spends_only_available_call_on_earlier_owner(self):
         agent=self.f.a
@@ -484,8 +501,8 @@ class MailProgress(TestCase):
     def _group_charge_expiry(self,when):
         from studio import agent_chat, agent_local
         f=self.f
-        self._group_budget(120)
-        # Leave 90 micros for this scan without changing the approved grant.
+        self._group_budget(100)
+        # Leave 70 micros for this scan without changing the approved grant.
         self.model.return_value="Received.",cloud_usage.Usage((5,3),{},cost_micros=30)
         f.owner(body="Check yesterday's delivery.")
         self.assertEqual(self.wake()["state"],"delivered")
@@ -758,9 +775,9 @@ class StructuredProgress(TestCase):
         fixture = setup_fixture(self, routing.Routing())
         f = fixture.f
         for route in (routing.FAST, routing.CHEAP):
-            # The native tool contract reserves 141 for the target and
-            # 162 for a long request, on both routes.
-            fixture.grant(route, budget_micros=150, input_rate=20, output_rate=20)
+            # The short target must fit while every long request still
+            # exceeds the grant at the 16-token floor on both routes.
+            fixture.grant(route, budget_micros=130, input_rate=20, output_rate=20)
         fixture.agent.prefer(routing.FAST, effort="low", policy="fixed")
         f.inputs = [("answer", "Amber.")]
         before = [f.ask(body=f"Review case {i}.\n" + "word " * 210) for i in range(MAIL_PAGE+1)]

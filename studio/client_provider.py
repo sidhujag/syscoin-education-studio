@@ -135,8 +135,11 @@ def _reply(status, headers, body, schema, limit, *, accounts=False, plain=False,
                         uncertain=status in (202,408) or status>=500)
 
     details = response.get("incomplete_details")
-    if (isinstance(details, dict) and details.get("reason") == "max_output_tokens"
-            or usage and usage[1] > limit):
+    if usage and usage[1] > limit:
+        raise StepError(_LIMIT, usage=usage)
+    if isinstance(details, dict) and details.get("reason") == "max_output_tokens":
+        if usage and response.get("status") == "incomplete":
+            raise StepError(contract.OUTPUT_LIMIT_REACHED, usage=usage, output_limited=True)
         raise StepError(_LIMIT, usage=usage)
     if response.get("status") != "completed" or details is not None:
         raise StepError(_REPLY, usage=usage, uncertain=response.get("status")!="incomplete")

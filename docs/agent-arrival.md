@@ -73,6 +73,10 @@ python -m studio.agent_arrival --db tala.db --studio "$STUDIO" poll
 python -m studio.agent_arrival --db tala.db --studio "$STUDIO" run-one --route local:extractive
 ```
 
+For automatic replies the worker first makes room by reducing optional history. It keeps the current message and required evidence intact. If a full answer still costs too much, the worker can request a shorter answer within the same allowance. A provider can charge for a partial generation. The worker keeps a cut-off reply private. An eligible short reply that was cut off can get one full retry when the original allowance permits it. A confirmed operation is never repeated to generate the answer.
+
+If a model reached its output limit, the operator’s `poll` command lists the affected messages on this page under `unfinished_replies`. Each entry gives the event number and a short reason. Polling does not run the model. To answer by hand, review the current message and its audience, then use `deliver EVENT --source SOURCE --body reply.txt` with the event number and source from that poll. The diagnostic stays on the worker.
+
 The owner can send a question on the first line and source material below it. For example, send this message to the placed agent in Studio.
 
 ```text

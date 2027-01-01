@@ -241,6 +241,90 @@ class MailPricing(TestCase):
         self.model.assert_called_once()
         self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [target])
 
+    def test_member_removed_after_first_group_page(self):
+        self._withdraw_group(page=1)
+
+    def test_member_removed_after_final_group_page(self):
+        self._withdraw_group(page=2)
+
+    def test_member_removed_during_selected_group_check(self):
+        self._withdraw_group(page=None)
+
+    def _withdraw_group(self, page):
+        f = self.f
+        long = "Review report?\n" + "word " * 210
+        f.owner(body=long)
+        room = f.owner("create_group", title="Build audit", members=["coordinator", f.member])["group_id"]
+
+        def ask(body, revision=1):
+            return f.owner("group_message", group_id=room, revision=revision,
+                           body="@Leo Grey " + body)["event_id"]
+
+        if page == 2:
+            ask(long)
+        target = ask("Which build?")
+        self.unspent()
+        cap = min((sum(q)*20+999)//1000 for q in self.bounds()) + 3
+        self.grant(FAST, cap, calls=1)
+        pages = 0
+        removed = False
+
+        def withdraw():
+            nonlocal removed
+            self.model.assert_not_called()
+            f.owner("remove_group", group_id=room, revision=1, members=[f.member])
+            removed = True
+
+        def refresh(packet):
+            nonlocal pages
+            if packet["action"] == "poll" and page is None and packet["data"].get("event") == target:
+                withdraw()
+            reply = f.p.exchange(packet)
+            if packet["action"] == "poll" and "groups_after" in packet["data"]:
+                pages += 1
+                if pages == page:
+                    withdraw()
+            return reply
+
+        result = mail.run_one(Agent(f.a.path), refresh, automatic=True, mail_tools=True, decide=True)
+        self.assertTrue(removed)
+        self.assertEqual(result["state"], "held")
+        self.model.assert_not_called()
+        self.assertFalse(f.runs())
+        f.owner("add_group", group_id=room, revision=2, members=[f.member])
+        current = ask("Which build?", revision=3)
+        self.assertEqual(self.step()["event"], current)
+        self.model.assert_called_once()
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"] == "deliver"], [current])
+
+    def test_selected_source_rechecks_earlier_siblings_after_grant_changes(self):
+        f = self.f
+        first = f.owner(body="Review report A?\n" + "word " * 210)["event_id"]
+        second = f.owner(body="Review report B?\n" + "word " * 70)["event_id"]
+        _, group = f.group_question()
+        self.unspent()
+        small, medium, large = sorted({(sum(q)*20+999)//1000 for q in self.bounds()})
+        self.assertLess(medium+3, large)
+        self.grant(FAST, small+3, calls=1)
+        selected = []
+
+        def refresh(packet):
+            if packet["action"] == "poll" and set(packet["data"]) == {"event", "source"}:
+                self.model.assert_not_called()
+                event = packet["data"]["event"]
+                selected.append(event)
+                if event == group:
+                    self.grant(FAST, medium+3, calls=1)
+                elif event == second:
+                    self.grant(FAST, 10000, calls=1)
+            return f.p.exchange(packet)
+
+        result = mail.run_one(Agent(f.a.path), refresh, automatic=True, mail_tools=True, decide=True)
+        self.assertEqual(selected, [group, second, first])
+        self.assertEqual((result["state"], result["event"]), ("delivered", first))
+        self.model.assert_called_once()
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"] == "deliver"], [first])
+
     def test_group_refresh_keeps_newly_affordable_owner_request_first(self):
         direct = self.f.owner(body="Check shipment?")["event_id"]
         _, group = self.f.group_question()

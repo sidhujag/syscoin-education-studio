@@ -168,7 +168,7 @@ def _settled(db, stamp):
     return True
 
 
-def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False, *, pin=True):
+def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False, *, pin=None):
     """Pin one eligible source. A held answer must not block later requests."""
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone()
     reads = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_reads'").fetchone()
@@ -221,7 +221,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
         if goal and goal["state"] == "completed" and not _sendable(goal["result"]):
             skipped = hold(msg["id"], True, goal=goal["id"])
             continue
-        if not pin:
+        if pin and not pin(msg):
             return msg, skipped, mode, goal, first_pin
         # Never transfer an unfinished answer to another audience, workspace
         # or Start. The operator can still answer this refreshed post by hand.
@@ -302,7 +302,7 @@ def _saved(db, goal):
 def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tools=False, resources=False,
             pushed=None, mail_policy=None, apps=False, decide=False):
     """Answer one request. Optional mail_policy(brief, choices, default) selects a local (route, effort) pair."""
-    from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor
+    from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, reply_current
     from . import agent_mail_media, agent_mail_outbox
     if (type(mail_tools) is not bool or type(resources) is not bool or type(apps) is not bool
             or apps and not mail_tools):
@@ -338,6 +338,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     checked = set()
     direct = None
     prefix = 0
+    verifying = None
+    confirmed = []
     cached = None
 
     def request(msg, pending):
@@ -399,7 +401,28 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         cached = inbox
         return True
 
+    def authorized(msg):
+        if not direct:
+            return True
+        return msg["source"] == confirmed[-1] if confirmed else msg["kind"] != "group"
+
     while True:
+        if verifying and cached is None:
+            # Reopen a selected source outside the local transaction. Reprice
+            # earlier refusals too, without chasing a changing price forever.
+            if verifying["source"] in confirmed:
+                return {"state": "held"}
+            data = dict(event=verifying["id"], source=verifying["source"])
+            latest = agent_arrival.call(agent, "poll", data, transport)
+            if latest["state"] != "placed" or not reply_current(verifying, latest["result"]["messages"]):
+                return {"state": "held"}
+            if verifying.get("reply_card") != latest["result"]["messages"][0].get("reply_card"):
+                return {"state": "held"}
+            confirmed.append(verifying["source"])
+            checked.update(declined)
+            declined.clear()
+            cached = inbox
+        verifying = None
         inbox, cached = cached, None
         if inbox is None:
             checked.update(declined)
@@ -415,6 +438,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             inbox = poll(agent, transport, **scope, **({} if "groups_after" in scope else notice),
                          **({"observe":True} if automatic else {}))["result"]
             if inbox["enabled"] and prefix:
+                confirmed.clear()
                 # The group-only reply cannot itself authorize a direct answer.
                 # Reopen the exact direct prefix, including current local context.
                 direct = poll(agent, transport, mail_after=after)["result"]
@@ -461,8 +485,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 messages=captured_messages
             msg, skipped, mode, pending, first_pin = _next(
                 db, reference, messages, mail_tools, fallback, deferred | declined if declined else deferred,
-                decide, pin=not probe)
-            if probe and (mode != "new" or pending):
+                decide, pin=lambda item: not probe and authorized(item))
+            if not probe and msg and not authorized(msg):
+                verifying = msg
+                probe = True
+            if probe and (mode != "new" and not (verifying and first_pin) or pending):
                 continue
             if not msg:
                 if automatic and inbox.get("mail_after"):
@@ -544,7 +571,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             fresh = choice["available"] and unspent
             limited = fresh and capped(choice, peer_reply)
             price = fresh and structured and (limited or "media" in msg)
-            if probe and not price:
+            if probe and not price and not verifying:
                 continue
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
@@ -553,7 +580,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     match_provider="media" in msg,
                     now=agent_local.now(), input_bound=_plain_bound(db, objective, material, note), output_limit=1024)
             if not choice["available"]:
-                if mode == "new" or first_pin and peer_reply and not pending:
+                verifying = None  # No offer can be reserved or sent.
+                if not probe and (mode == "new" or first_pin and peer_reply and not pending):
                     # Release only this transaction's first selection. A
                     # later grant can still allow a structured read decision.
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
@@ -564,6 +592,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 if defer(msg, result):
                     continue
                 return result
+            if probe and not price:
+                continue
             generation = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                                     (agent.actor, choice["route"])).fetchone()[0]
             if override:
@@ -578,12 +608,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if mode != "resume" and not (mode == "new" and choice["structured"]):
                 break
             from . import agent_mail_context
-            private_text = event in view.get("private_text", ())
+            permission = latest["result"] if confirmed and msg["source"] == confirmed[-1] else view
+            private_text = event in permission.get("private_text", ())
             if price:
                 # Do not commit an unpriced alternative, or hold a local write
                 # lock while reopening the owner's signed context.
-                db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
-                           (reference, event))
+                if not probe:
+                    db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
+                               (reference, event))
             else:
                 turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
         prepared = None

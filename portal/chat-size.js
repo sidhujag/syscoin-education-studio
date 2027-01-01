@@ -482,7 +482,11 @@ export function sizeChat({resize,fitQuotes}){
   follow($("side-shared"),{mediaOnly:true});
   follow($("rail-scroll"),{navigation:true});
   let width;
-  const observer=new ResizeObserver(()=>{
+  const observer=new ResizeObserver(entries=>{
+    for(const entry of entries)if(entry.target===body){
+      const h=entry.contentRect.height;
+      main.style.setProperty("--chat-body-height",h?h+"px":"");
+    }
     if(side.offsetWidth){
       bar.ariaValueMin=String(minSide);
       bar.ariaValueMax=String(maxSide());

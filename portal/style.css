@@ -1935,6 +1935,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open].with-rail.maximized{width:100vw;height:100dvh}
  .with-rail>.chat-head{grid-area:head}
  .with-rail>#chat-body{grid-area:body}
+ /* Let the header and composer reflow before the log grows. A temporary
+    taller scrollport can clamp the reader above the final message. */
+ #detail[open].with-rail:not(.view-only,[data-side=knowledge])>#chat-body>#chat-main{
+  max-height:var(--chat-body-height,none)
+ }
  #detail[open].with-rail:not(.maximized,[data-side=knowledge]) #chat{padding-inline:clamp(14px,1.6vw,28px)}
 }
 @media(min-width:860px) and (max-width:1160px){

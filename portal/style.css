@@ -1400,6 +1400,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-meta{display:flex;gap:3px;align-items:center}
 .shelf-meta button{padding:3px 0;min-height:32px;border:none;font-size:12px;background:transparent;color:var(--muted)}
 .shelf-jump{flex:1;text-align:left}
+/* Keep the Links byline focus ring inside its target, clear of the URL above. */
+.shelf-list[data-category=links] .shelf-jump{padding-inline:4px}
+.shelf-list[data-category=links] .shelf-jump:focus-visible{outline-offset:-2px}
 .shelf-meta button:hover:enabled,.shelf-meta button:focus-visible{color:var(--mint);text-decoration:underline}
 .shelf-link{display:block;text-decoration:none}
 .shelf-link:hover strong{text-decoration:underline}

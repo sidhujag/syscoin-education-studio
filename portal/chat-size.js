@@ -141,12 +141,19 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // before a pending resize can restore the old one.
     if(keepFocus||target===box)save();
   });
+  // Native End can lose to an earlier wheel animation during a resize.
+  // Handle it once on the focused log. A later gesture can precede keyup.
+  if(!mediaOnly&&!navigation)box.addEventListener("keydown",e=>{
+    if(e.key!=="End"||e.target!==box||document.activeElement!==box||!e.isTrusted||!e.cancelable||
+       e.defaultPrevented||e.isComposing||e.keyCode===229||e.shiftKey||e.altKey||e.ctrlKey||e.metaKey)return;
+    e.preventDefault();
+    if(!atEnd())box.scrollTop=box.scrollHeight;
+    save();
+  });
   // WebKit may reveal the new target between focusin and Tab release,
   // with its scroll event still pending when a resize starts.
   box.addEventListener("keyup",e=>{
     if(e.key==="Tab"&&e.target===focusedControl()){tabbed=e.target;save();}
-    // End also follows the latest message when the clamp left no room to scroll.
-    if(e.key==="End"&&e.target===box&&e.isTrusted&&!e.shiftKey&&!e.altKey&&atEnd())save();
   });
   box.addEventListener("focusout",({target})=>{
     // Losing keyboard focus can shrink the pane before focusout runs.

@@ -294,3 +294,39 @@ test("Returning focus to a replacement preserves a held row until a new Tab or E
     else assert.ok(next.getBoundingClientRect().bottom<=box.clientHeight);
   }
 });
+
+test("End on the focused log chooses latest during earlier travel and a resize",async t=>{
+  const reader=await readers(t);
+  for(const thread of [false,true])for(const first of [false,true]){
+    const {box,move,resize,draw}=reader(2068,thread);
+    box.emit("keydown",{key:"PageUp"});move(2057);box.emit("scroll");
+    box.emit("wheel",{deltaY:-240});
+    const shrink=()=>{box.clientHeight=399;box.scrollHeight=3055;};
+    if(first)shrink();
+    let handled=false;
+    box.emit("keydown",{key:"End",cancelable:true,preventDefault(){handled=true;}});
+    assert.ok(handled);
+    assert.equal(box.scrollTop,box.scrollHeight-box.clientHeight);
+    if(!first)shrink();
+    resize();draw(76);
+    assert.equal(box.scrollTop,2732);
+    // A new wheel gesture wins even if the pane clamps before key release.
+    box.emit("wheel",{deltaY:-80});move(2652);box.emit("scroll");
+    box.clientHeight+=140;move(2592);box.emit("scroll");resize();
+    box.emit("keyup",{key:"End"});
+    box.clientHeight-=140;resize();
+    assert.equal(box.scrollTop,2652);
+  }
+});
+test("End leaves child controls, newer focus and modified or cancelled input alone",async t=>{
+  const reader=await readers(t);
+  for(const extra of [{shiftKey:true},{altKey:true},{ctrlKey:true},{metaKey:true},{isComposing:true},
+    {keyCode:229},{isTrusted:false},{cancelable:false},{defaultPrevented:true},{key:"Home"},"child","blur"]){
+    const {box,button,focus,writes}=reader(2068);
+    if(extra==="child")focus(button);
+    if(extra==="blur")document.activeElement={};
+    box.emit("keydown",{key:"End",cancelable:true,preventDefault(){assert.fail("Consumed another command");},
+      ...(extra==="child"?{target:button}:extra==="blur"?{}:extra)});
+    assert.deepEqual(writes,[]);
+  }
+});

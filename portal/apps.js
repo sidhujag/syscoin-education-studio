@@ -2191,6 +2191,7 @@ export function createApps(host){
         // Installation and enabled state identify the actual opening.
         // Only the description is a lossy preview.
         const entry=row(hit.name,line(appSource(hit),appPreference(hit)),()=>openApp(hit),hit.name);
+        entry.dataset.returnKey=JSON.stringify(["catalog",hit.id]);
         if(typeof hit.id==="string"&&hit.id&&typeof hit.revision==="string"&&hit.revision)
           catalogRowIdentity.set(entry,JSON.stringify([hit.id,hit.revision]));
         const copy=entry.querySelector(".ap-copy");

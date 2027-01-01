@@ -588,7 +588,7 @@ export function selectedChildRange(parent,accepts){
 
 // A surviving focused control may gain a longer current identity during a
 // read. Keep its initial ownership and actual reader motion until rendering.
-export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false}={}){
+export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false,anchored=()=>false}={}){
   const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
   let owned=true,press=null;
   // A focused scrollport can keep focus through a native thumb drag, even
@@ -623,7 +623,8 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
       if(height===press.height&&sample.to!==press.y)owned=false;
       press.y=sample.to;press.height=height;
     }});
-  return {reveal:()=>owned&&current()&&document.activeElement===focused&&port.scrollTop===start&&!reader.focused(),
+  return {reveal:()=>owned&&current()&&document.activeElement===focused&&
+      (port.scrollTop===start||anchored())&&!reader.focused(),
     close(){guard.abort();reader.close();}};
 }
 

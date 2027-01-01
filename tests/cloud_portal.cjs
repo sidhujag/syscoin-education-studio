@@ -30868,6 +30868,90 @@ test("Edit message · keyboard Save with "+(nativeScrollbar?"a held scrollbar"+(
   assert.equal(posts.filter(q=>q.op==="message").length,1);
 });
 
+// A late size change can move scrollTop while leaving the reading line still.
+// Only a later reader choice should cancel the return to the saved action.
+for(const width of [320,1180])for(const forced of [false,true])for(const mode of ["below","above","above then scroll"])
+test("Edit message · pending Save growth "+mode+" at "+width+" forced="+forced,async t=>{
+  const {p,handlers,items,posts}=await editFullPage(t,width);
+  await p.emulateMedia({forcedColors:forced?"active":"none"});
+  const log=p.locator("#messages"),last=log.locator('article[data-current="42"]');
+  const changing=mode==="below"?41:8,scroll=mode==="above then scroll";
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))));
+  items.push({id:41,member_id:"eng",body:"Incoming",created_at:now+41});
+  await p.clock.fastForward(4500);await log.locator('article[data-message="41"]').waitFor();
+  await log.locator('article[data-message="20"]').evaluate(row=>{
+    const e=row.parentElement;
+    e.scrollTop+=row.getBoundingClientRect().top-e.getBoundingClientRect().top-e.clientHeight/3;
+  });
+  await paint();
+  const held=Promise.withResolvers(),started=Promise.withResolvers(),read=handlers.messages;
+  let arrivals=0;
+  t.after(()=>held.resolve());
+  handlers.messages=async(member,before,...args)=>{
+    if(!before&&items.at(-1).id===42){arrivals++;started.resolve();await held.promise;}
+    return read(member,before,...args);
+  };
+  await p.locator("#edit-save").press("Enter");
+  await within(started.promise,"Expected held page after Save");
+  await p.waitForSelector("#messages:focus");await paint();
+  assert.equal(await log.evaluate(e=>{
+    e.inputs=[];
+    for(const type of ["pointerdown","keydown","wheel","touchstart","touchmove"])
+      e.addEventListener(type,event=>{if(event.isTrusted)e.inputs.push(event.key||type);},{passive:true});
+    e.addEventListener("scrollend",()=>{e.scrollEnd=e.scrollTop;});
+    return matchMedia("(forced-colors: active)").matches;
+  }),forced);
+  const sample=()=>log.evaluate(async(e,changing)=>{
+    const {elementPlacement}=await import("/ui.js"),row=id=>e.querySelector('article[data-message="'+id+'"]');
+    const point=el=>{
+      const q=elementPlacement(el);if(!q)return null;
+      const {rect:r,full}=q;
+      return {full,focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    };
+    const mark=row(20),bubble=mark.querySelector(".bubble");
+    return {focused:document.activeElement===e,top:e.scrollTop,total:e.scrollHeight,gap:e.scrollHeight-e.clientHeight-e.scrollTop,
+      marker:mark.getBoundingClientRect().top-e.getBoundingClientRect().top,text:bubble.innerText,line:point(bubble),
+      changedHeight:row(changing).getBoundingClientRect().height,edited:point(e.querySelector('article[data-current="42"] .message-more')),
+      draft:document.querySelector("#draft").value,page:[scrollX,scrollY],inputs:e.inputs};
+  },changing);
+  const before=await sample(),absent=await last.count();
+  await log.evaluate((e,id)=>{
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/style.css"));
+    sheet.insertRule('#messages article[data-message="'+id+'"] .bubble{padding-block-end:86px!important}',sheet.cssRules.length);
+  },changing);
+  await paint();
+  const grown=await sample(),stillPending=await last.count();
+  assert.deepEqual(grown.inputs,[]);
+  if(scroll){
+    await scrollUp(p);
+    await p.waitForFunction(top=>{
+      const e=document.querySelector("#messages");
+      return e.scrollTop<top&&(!("onscrollend" in e)||e.scrollEnd===e.scrollTop);
+    },grown.top);
+    await paint();
+  }
+  const chosen=scroll?await sample():grown;
+  if(scroll)assert.ok(chosen.inputs.includes("ArrowUp")&&chosen.focused&&chosen.top<grown.top&&chosen.marker>grown.marker);
+  held.resolve();await last.waitFor();await paint();
+  const first=await sample();await paint();const settled=await sample();
+  assert.deepEqual([absent,stillPending,arrivals],[0,0,1]);
+  assert.ok(before.focused&&before.top>1&&before.gap>1&&before.line?.full&&before.line.hit);
+  assert.ok(grown.focused&&grown.total>before.total&&grown.changedHeight>before.changedHeight);
+  if(!scroll)assert.deepEqual(settled.inputs,[]);
+  assert.deepEqual(posts.map(x=>x.op),["message"]);assert.equal(posts[0].body.supersedes,1);
+  assert.equal(items.filter(x=>x.supersedes===1).length,1);
+  assert.equal(await last.locator(".bubble").innerText(),"Please update the deadline.");
+  for(const state of [before,grown,chosen,first,settled]){
+    assert.equal(state.draft,"Unrelated draft");assert.deepEqual(state.page,before.page);
+  }
+  for(const state of [first,settled]){
+    if(scroll)assert.ok(state.focused&&Math.abs(state.marker-chosen.marker)<=1,JSON.stringify({chosen,state}));
+    else assert.ok(state.edited?.focus&&state.edited.full&&state.edited.hit,"Stationary Save should reach the exact visible action "+JSON.stringify(state.edited));
+  }
+  assert.equal(grown.text,before.text);
+  assert.ok(grown.line?.full&&grown.line.hit&&Math.abs(grown.marker-before.marker)<=1,"Pending line moved before readback "+JSON.stringify({before,grown}));
+});
+
 for(const incoming of [false,true])test("Edit message · original rolls off a full page before Save "+incoming,async t=>{
   const {p,items,posts}=await editFullPage(t);
   if(incoming){

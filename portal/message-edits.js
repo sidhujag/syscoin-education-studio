@@ -1,4 +1,4 @@
-import { $, node, text, watchFocusedReader, ownedReader, elementPlacement, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, readablePosts, watchFocusedReader, ownedReader, elementPlacement, trimUnicodeWhitespace } from "./ui.js";
 
 // Display one bubble per authorized chain, in the first slot on this page.
 // Keep the event IDs for quote jumps and the original thread. Only the server
@@ -94,6 +94,12 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     if(s.covered){s.covered.inert=false;delete s.covered;}
     if(s.modal.open)s.modal.close();
   }
+  // A browser can move scrollTop to keep the same line in place when an
+  // earlier message grows. Check that line before applying the saved page.
+  function readingPost(log){
+    const bounds=log.getBoundingClientRect();
+    for(const {id,rect} of readablePosts(log,bounds))return {id,y:rect.top-bounds.top};
+  }
   function close(restore=true,saved){
     const s=active;
     if(!s)return;
@@ -111,8 +117,14 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     if(target===s.log&&!target.hasAttribute("tabindex"))target.tabIndex=-1;
     target.focus({preventScroll:true});
     if(document.activeElement===target)target.scrollIntoView({block:"nearest",inline:"nearest"});
-    if(saved&&!row&&document.activeElement===s.log)
-      returning={id:saved,log:s.log,reader:watchFocusedReader(s.log,{port:s.log})};
+    if(saved&&!row&&document.activeElement===s.log){
+      const log=s.log,post=readingPost(log);
+      const anchored=()=>{
+        const next=readingPost(log);
+        return !!post&&next?.id===post.id&&Math.abs(next.y-post.y)<=.5;
+      };
+      returning={id:saved,log,reader:watchFocusedReader(log,{port:log,anchored})};
+    }
   }
   function same(s,now){
     return now?.key===s.key&&(!s.group||now.group&&sameAudience(s.group,now.group));

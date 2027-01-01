@@ -1168,6 +1168,28 @@ class ConversationIdentity(TestCase):
                     self.assertEqual(detail["audience"],"group" if thread.startswith("group:") else "direct")
                     self.assertEqual(detail["direction"],"incoming")
 
+    def test_explicit_history_can_reopen_a_labelled_superseded_record(self):
+        key=next(k for k,v in self.exact.items() if v["thread"]=="group:8")
+        selector=dict(query="",cursor="",open=[key])
+        approved=("studio_chat",)
+        with self.agent.store() as db:
+            original,=recall.model_page(db,self.agent,selector)["items"]
+            before=agent_context.recall_pin(db,self.agent,approved,original)
+            self.assertTrue(before)
+        self.replay([dict(self.events[-1],id=5,at=1800000005,text="Inspect another crate.",supersedes=4)])
+        with self.agent.store() as db:
+            old,=recall.model_page(db,self.agent,selector)["items"]
+            self.assertTrue(old["superseded"])
+            self.assertIsNone(agent_context.recall_pin(db,self.agent,approved,original))
+            self.assertIsNone(agent_context.private_pin(db,self.agent,approved,key))
+            self.assertIsNone(agent_context.recall_pin(db,self.agent,(),old))
+            pin=agent_context.recall_pin(db,self.agent,approved,old)
+            self.assertEqual(pin,recall.record_pin(db,key,self.agent))
+            self.assertNotEqual(before,pin)
+        self.agent.consume_observations([key],retain=False)
+        with self.agent.store() as db:
+            self.assertIsNone(agent_context.recall_pin(db,self.agent,approved,old))
+
     def test_correction_then_withdrawal_keeps_the_other_room_distinct(self):
         selector=dict(query="crate",cursor="",open=[])
         with self.agent.store() as db:

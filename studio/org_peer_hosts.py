@@ -84,7 +84,7 @@ def _authorized(db, now, host, *, scope=None):
     offer = db.execute(_PROVIDERS + " AND h.host=%s", (host,)).fetchone()
     if offer:
         if not scope or scope.db is not db or scope.now!=now or scope.actor!=offer["member"]:
-            scope=uses._scope(db,now,offer["member"])
+            scope=uses._scope(db,now,offer["member"],actor_only=True)
         if _binding(db,scope)==offer["binding"]:
             return offer
 
@@ -129,7 +129,7 @@ def _requester(db, now, offer, job, *, requesters=None):
     if requesters is not None and actor in requesters:
         scope=requesters[actor]
     else:
-        scope=uses._scope(db,now,actor,actor_only=requesters is not None)
+        scope=uses._scope(db,now,actor,actor_only=True)
         if requesters is not None:
             requesters[actor]=scope
     binding=_binding(db,scope)
@@ -142,7 +142,7 @@ def _requester(db, now, offer, job, *, requesters=None):
             or job["state"]!="queued" and row["result_digest"]!=job["outcome"]):
         raise store.Conflict(_CHANGED)
     # Queue-local scopes check a seat and receipt, never issue a board grant.
-    return row,scope.grant if requesters is None else None
+    return row,scope.seat(actor).grant if requesters is None else None
 
 
 def _pending(db, now, offer, job, *, requesters=None):
@@ -349,7 +349,7 @@ def exchange(db, now, row, data, signed):
         targets=_queue_targets(db,row["id"],data["host"])
         scope=uses._scope(db,now,row["member"],targets=targets)
     else:
-        scope=None if action in ("host_finish","host_check") else uses._scope(db,now,row["member"])
+        scope=None if action in ("host_finish","host_check") else uses._scope(db,now,row["member"],actor_only=action!="hosts")
     lookup=_authorized if action in ("host_finish","host_request","host_result") else _live
     offer=lookup(db,now,data["host"],scope=scope) if "host" in data else None
     if action=="host_finish":

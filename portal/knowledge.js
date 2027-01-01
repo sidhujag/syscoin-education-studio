@@ -635,7 +635,22 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A selection can run from the body into the example. Leave its native
     // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
-    let rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
+    let rows=selectedChildRange(detail,row=>row.matches(".kb-intro,.kb-text,.kb-example"));
+    let heading;
+    // The heading is also ordinary copyable text. Keep only its exact
+    // static node for a same-version selection; the new intro and controls
+    // still carry the current metadata and callbacks.
+    if(rows.length===1&&rows[0].matches(".kb-intro")){
+      const held=rows[0].querySelector(":scope > h3"),text=held?.firstChild,selection=document.getSelection();
+      if(same&&held?.isEqualNode(title)&&held.childNodes.length===1&&text?.nodeType===Node.TEXT_NODE&&
+         selection.anchorNode===text&&selection.focusNode===text){
+        heading={selection,text,from:selection.anchorOffset,to:selection.focusOffset,
+          copied:selection.toString(),active:document.activeElement};
+        if(heading.copied)title.replaceWith(held);
+        else heading=undefined;
+      }
+      rows=[];
+    }
     const start=same&&rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
     const unchanged=rows=>start>=0&&rows.every((row,i)=>parts[start+i]?.isEqualNode(row));
     let boundary;
@@ -667,6 +682,18 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       // only a selection still owned by the prose being replaced.
       if(rows.length)document.getSelection().removeAllRanges();
       detail.replaceChildren(...parts);
+      // Reparenting even the identical heading can collapse a live Range.
+      // Repair that local collapse after the fresh intro is connected, but
+      // never replace a newer/external selection or a newer focus choice.
+      if(heading&&heading.text.isConnected&&intro.contains(heading.text)&&
+         document.hasFocus()&&document.activeElement===heading.active){
+        const {selection,text,from,to,copied}=heading;
+        if(selection===document.getSelection()&&(!selection.rangeCount||
+           selection.isCollapsed&&detail.contains(selection.anchorNode))){
+          selection.setBaseAndExtent(text,from,text,to);
+          if(selection.toString()!==copied)selection.removeAllRanges();
+        }
+      }
       return;
     }
     for(const row of [...detail.children])if(!rows.includes(row))row.remove();

@@ -60,7 +60,8 @@ class PublicMenus(TestCase):
 class AppMenus(TestCase):
     def test_presentable_operations_reach_the_first_page_and_only_they_are_scored(self):
         profile = dict(id="office", revision="1", native=False, name="Office", provider="Team")
-        rows = [dict(name=f"office_{i}", version="1", title="Record", description="Routine", inputSchema={})
+        rows = [dict(name=f"office_{i}", version="1", title="Record", description="Routine", inputSchema={},
+                     native=True, source_check=True, protocol=dict(operation=True))
                 for i in range(49)]
         names = [r["name"] for r in rows]
         access = org_apps.Access(org_apps.Installation(profile, {}, {}), "agent", (),
@@ -74,6 +75,7 @@ class AppMenus(TestCase):
             private = request.resolve(session)
             self.assertEqual(len(private["items"]), 12)
             self.assertTrue(all(not item["present"] for item in private["items"]))
+            self.assertTrue(all(not item.get("native") and not {"source_check","protocol"}.intersection(item) for item in private["items"]))
             session.question = dict(event=1)
             guided = request.resolve(session)
         self.assertEqual([row["name"] for row in session.scores.call_args.args[0]], names[-1:])
@@ -100,6 +102,24 @@ class AppMenus(TestCase):
         self.assertEqual([r.get("operation") for r in directory(True)], [None, "status"])
         self.assertEqual(directory(True, choices[:-1]), [])
         self.assertEqual([r["kind"] for r in directory(True, choices[:-1], follow=True)], ["app"])
+
+
+    def test_unchecked_audited_operations_are_not_offered(self):
+        from studio import app_discovery, agent_studio_turn
+        # Keep all existing ordinary read consumers' conservative boundary.
+        for write,fresh,recheck,expected in ((False,False,None,False),(True,False,lambda *_:True,False),
+                                            (False,True,lambda *_:True,False),(False,False,lambda *_:True,True)):
+            tool=app_native.Tool("audit","Audit","Fixture",lambda *_:None,
+                write=write,fresh=fresh,channel="board",command="fetch",operation=True,recheck=recheck)
+            self.assertFalse(tool.readable)
+            self.assertEqual(agent_studio_turn._safe_tool(tool.describe()),expected)
+        # Provider metadata is never an attestation by Studio. The normal
+        # directory also filters third-party catalog rows before native plans.
+        fake=dict(name="external",native=False,effect="read",fresh=False,
+                  source_check=True,protocol=dict(operation=True))
+        self.assertNotIn("source_check",app_discovery._public(fake))
+        self.assertNotIn("protocol",app_discovery._public(fake))
+        self.assertNotIn("source_check",app_discovery._public(dict(fake,native=True,source_check="true")))
 
 
 class ResourceContracts(TestCase):

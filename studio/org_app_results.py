@@ -52,7 +52,7 @@ def check_sources(db, access, row, event, *, query=None):
 def _checked_tool(access, data):
     require(access.native)
     tool=access.native.tools.get(data["tool"])
-    require(tool and tool.readable and tool.recheck)
+    require(tool and tool.checkable)
     return tool
 
 
@@ -207,7 +207,7 @@ def prepare(db, access, data, *, session=None):
             item=access.native.selected(data)
             if data.get("source_check"):
                 tool=access.native.tools[data["tool"]]
-                item=dict(item,source_check=bool(tool.recheck and tool.readable))
+                item=dict(item,source_check=tool.checkable)
             return _schema(access, data,item)
     else:
         raise ValueError("Choose a supported app action.")

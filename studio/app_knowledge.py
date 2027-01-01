@@ -158,6 +158,16 @@ def _opportunities_current(c, sources):
     return digest(_opportunities(result)) == sources["page"]
 
 
+def _acquisition_current(c, proof):
+    scope = _worker(c)
+    if not isinstance(proof, dict) or proof.get("grant") != digest(scope.grant):
+        return False
+    # The existing exact-release projection checks current approval, audience,
+    # dependencies and tools access. Rechecking never fetches or records a use.
+    row = library.release(scope, proof["release"])
+    return row["fingerprint"] == proof["fingerprint"]
+
+
 def _board(name, c, args):
     scope = _worker(c)
     command = {"opportunities": "sync", "publish_method": "publish",
@@ -209,7 +219,10 @@ def _board(name, c, args):
                       sources=dict(before=args.get("before", 0), page=digest(page)))
     if command == "fetch":
         kind = "skill" if result["record"].get("skill") else "tool"
-        return _reply(f"Public {kind} retrieved. Check it locally before use.", result)
+        record = result["record"]
+        return _reply(f"Public {kind} retrieved. Check it locally before use.", result,
+                      sources=dict(release=record["release"], fingerprint=record["fingerprint"],
+                                   grant=digest(scope.grant)))
     if command == "claim" and not org_peers._live_receipt(scope,result).get("lease"):
         return _reply("The original reservation ended.", dict(id=result["id"], state="ended"))
     if name == "publish_method" and result["state"] == "pending":
@@ -286,9 +299,9 @@ def offer(c):
                    command="history", scope=binding, recheck=_references_current)
         if resources._token(c.db, scope, "tools"):
             yield Tool("acquire_tool", "Retrieve a tool or skill", "Read one approved release by its peer:ID:version key or contribution ID. Record its purpose.",
-                       partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=dict(oneOf=[_ID, _RELEASE]), purpose=_text(240)),
+                       partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=dict(anyOf=[_ID, _RELEASE]), purpose=_text(240)),
                        required=("grant", "target", "purpose"), channel="board", command="fetch",
-                       operation=True, scope=binding)
+                       operation=True, scope=binding, recheck=_acquisition_current)
 
     yield Tool("opportunities", "Find public requests", "Read a page of public opportunities and your current board grant.",
                partial(_board, "opportunities"), inputs=dict(before=dict(type="integer", minimum=0)),

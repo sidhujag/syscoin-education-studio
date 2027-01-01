@@ -103,10 +103,19 @@ class Tool:
     def readable(self):
         return not (self.write or self.fresh or self.operation)
 
+    @property
+    def checkable(self):
+        return not (self.write or self.fresh) and self.recheck is not None
+
     def describe(self):
-        return agent_apps.native_tool_profile(self.name,self.title,self.description,inputs=self.inputs,
+        row = agent_apps.native_tool_profile(self.name,self.title,self.description,inputs=self.inputs,
             required=self.required,write=self.write,fresh=self.fresh,channel=self.channel,
             command=self.command,operation=self.operation,revision=self.revision,scope=self.scope)
+        # An explicitly source-checkable, audited read can be selected by a
+        # private native turn. The ordinary unaudited read boundary is unchanged.
+        if self.operation and self.checkable:
+            row["source_check"] = True
+        return row
 
 
 @dataclass(frozen=True)

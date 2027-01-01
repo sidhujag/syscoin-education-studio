@@ -95,10 +95,10 @@ def _offer(methods,kind,**data):
 
 
 def _safe_tool(tool):
-    # No provider calls or operation-bearing resource/compute methods. A
-    # native read's domain adapter is already signed and validated by Studio.
+    # A signed native read may record an acquisition audit only when its
+    # server advertises and verifies the existing source-check contract.
     return (tool.get("effect")=="read" and not tool.get("fresh")
-            and not tool.get("protocol",{}).get("operation"))
+            and (not tool.get("protocol",{}).get("operation") or tool.get("source_check") is True))
 
 
 def _allowed_args(typed,app,tool):
@@ -580,7 +580,7 @@ def _compact(plan,result):
         result=dict(items=[{k:a[k] for k in ("id","revision","native","name","description")} for a in result["items"]
              if a.get("enabled") and a.get("permissions",{}).get("invoke")],next=result.get("next"))
     elif kind=="tools":
-        result=dict(items=[{k:t[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol") if k in t}
+        result=dict(items=[{k:t[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol","source_check") if k in t}
                            for t in result["items"] if t.get("native")],next=result.get("next"))
     elif kind=="describe":
         result={k:result[k] for k in ("name","title","description","version","inputSchema","effect","fresh","protocol","source_check") if k in result}

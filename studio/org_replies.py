@@ -151,13 +151,16 @@ def branch_reader(db, now, *, committed=False, retain_authors=False):
         if not branches:
             return {}
         if names is None:
-            names = view._names(view._members(db))
+            # Exact branch checks resolve only the authors of selected
+            # source events, using the same current active/reader predicate.
+            names = view._names({})
         result = {}
         for scope, parents in branches.items():
             room, after = scope
             if scope not in rooms:
                 rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names,
-                                          committed=committed, retain_authors=retain_authors)
+                                          committed=committed, retain_authors=retain_authors,
+                                          resolve_members=True)
             result[scope] = rooms[scope].discussion.visible(parents)
         return result
     return visible

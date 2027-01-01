@@ -140,6 +140,56 @@ class ChannelStateUpdates(TestCase):
                 self.assertFalse(db.execute("SELECT 1 FROM org_coord_events WHERE event=%s",(rolled,)).fetchone())
             publish.assert_not_called()
 
+    def test_exact_branch_author_projection_matches_current_roster_and_private_reader(self):
+        from studio import org_people_view, org_replies
+        from tests.test_agent_chat import Channels
+
+        f=setup_fixture(self,Channels())
+        p=f.team
+        room=f.create()
+        f.join(room,f.ada,f.bob)
+        bob,cam=f.ids["Bob"],f.ids["Cam"]
+        root=f.ada.chat.post(f.ada.chat.get(room),"Earlier fictional root.",operation="author-root")["event_id"]
+        f.join(room,f.ada,f.cam,"author-cam")
+        with p.db() as db:
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+            child=org_chat.post(db,p.now,dict(group_id=room,revision=rev,body="Later child.",
+                reply_to=root),answer=True)["event_id"]
+            floors=dict(db.execute("SELECT member_id,joined_after FROM org_chat_members WHERE group_id=%s",(room,)))
+        current=f.cam.chat.post(f.cam.chat.get(room),"Current fictional root.",operation="author-current")["event_id"]
+        branches={(room,floors[bob]):[root,child,current],(room,floors[cam]):[root,child,current]}
+
+        def compare(*,retain=False):
+            with store.database(p.path) as db:
+                # The old complete current-roster view is the exact oracle
+                # inside this same read transaction, not a guessed recipient.
+                names=org_people_view._names(org_people_view._members(db))
+                expected={scope:org_people_view._Room(db,p.now,dict(id=scope[0],joined_after=scope[1]),
+                    names,committed=True,retain_authors=retain).discussion.visible(ids)
+                    for scope,ids in branches.items()}
+                actual=org_replies.visible_branches(db,p.now,branches,committed=True,retain_authors=retain)
+                self.assertEqual(actual,expected)
+                return actual
+
+        initial=compare()
+        self.assertEqual(initial[room,floors[bob]],{root,child,current})
+        self.assertEqual(initial[room,floors[cam]],{current})
+        with p.db() as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(%s)",(cam,))
+        denied=compare()
+        self.assertEqual(denied[room,floors[bob]],{root,child})
+        self.assertEqual(denied[room,floors[cam]],set())
+        self.assertEqual(compare(retain=True),denied)
+        with p.db() as db:
+            db.execute("DELETE FROM org_reading WHERE member_id=%s",(cam,))
+            store.retire(db,p.now,store.member(db,cam),"Retired.",False,owner=True)
+        # Cam's retired placement is no longer a current recipient. Compare
+        # only Bob's surviving stay; retained-author history is distinct from
+        # an actionable current-source reply.
+        del branches[room,floors[cam]]
+        self.assertEqual(compare(),{(room,floors[bob]):{root,child}})
+        self.assertEqual(compare(retain=True),{(room,floors[bob]):{root,child,current}})
+
     def test_signed_agreement_callback_batches_exact_current_room_recipients(self):
         from studio import org_coord_events as coord
         from tests.test_agent_chat import Channels

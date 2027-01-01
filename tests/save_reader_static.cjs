@@ -148,3 +148,83 @@ test("A restored tail or replacement page becomes the basis of the next resize",
     assert.equal(box.scrollTop,tail?2559:2514);
   }
 });
+test("A poll before resize observer delivery keeps End across a mobile viewport shrink",async t=>{
+  const reader=await readers(t);
+  for(const thread of [false,true]){
+    const {box,draw,resize}=reader(2514,thread);
+    box.clientWidth=288;box.clientHeight=591;box.scrollHeight=4771;resize();
+    box.emit("keyup",{key:"End"});
+    assert.equal(box.scrollTop,4180);
+    box.clientHeight=391;draw(0);resize();
+    assert.equal(box.scrollTop,4380);
+  }
+});
+test("Polling before the desktop body cap catches up keeps the latest post visible",async t=>{
+  const reader=await readers(t);
+  const {box,draw,resize}=reader(2514);
+  box.clientHeight=399;box.scrollHeight=3055;resize();
+  assert.equal(box.scrollTop,2656);
+  box.clientHeight=382;box.scrollHeight=3071;draw(0);resize();
+  assert.equal(box.scrollTop,2689);
+  box.clientHeight=557;resize();
+  assert.equal(box.scrollTop,2514);
+});
+test("A poll during padding restoration keeps the same row and offset after growth above",async t=>{
+  const reader=await readers(t);
+  const {box,draw,resize}=reader(2068);
+  let shift=0;
+  for(const row of box.children.slice(1)){
+    const rect=row.getBoundingClientRect;
+    row.getBoundingClientRect=()=>{const r=rect();return {...r,top:r.top+shift,bottom:r.bottom+shift};};
+  }
+  const position=()=>box.children[27].getBoundingClientRect().top;
+  assert.equal(position(),15.5);
+  const restore=(await ui).rememberPosition(box);
+  shift=96;box.scrollHeight+=96;restore();
+  assert.equal(box.scrollTop,2164);
+  shift-=12;box.clientHeight=399;box.scrollHeight-=16;resize();
+  assert.equal(box.scrollTop,2152);
+  shift+=12;box.clientHeight=382;box.scrollHeight+=16;draw(0);resize();
+  assert.equal(position(),15.5);
+  box.clientHeight=557;resize();
+  assert.equal(position(),15.5);
+});
+test("A taller reader needs no scroll write at the native clamp",async t=>{
+  const reader=await readers(t);
+  for(const thread of [false,true])for(const early of [true,false])for(const gap of [0,1,20,117]){
+    const {box,move,resize,draw,writes}=reader(2514,thread);
+    if(thread)box.emit("keydown",{key:"PageUp"});else box.emit("wheel",{deltaY:-20});
+    if(gap){move(2514-gap);box.emit("scroll");}
+    box.clientHeight+=158;move(2356);
+    if(early)box.emit("scroll");
+    resize();draw(0);
+    assert.deepEqual(writes,[]);
+    box.clientHeight-=158;resize();
+    assert.equal(box.scrollTop,2514-gap);
+  }
+});
+test("A direct scroll after a shrink supersedes latest before a poll",async t=>{
+  const reader=await readers(t);
+  for(const thread of [false,true])for(const early of [false,true])for(const step of [-20,12]){
+    const {box,move,draw,resize}=reader(2514,thread);
+    box.clientHeight-=64;move(2514+step);
+    if(early)box.emit("scroll");
+    draw(90);resize();
+    assert.equal(box.scrollTop,2514+step);
+  }
+});
+test("Travel visible at passive input survives a clamp before scroll delivery",async t=>{
+  const reader=await readers(t);
+  for(const thread of [false,true])for(const early of [true,false])for(const gap of [1,20,117])for(const touch of [false,true]){
+    const {box,move,resize,draw}=reader(2514,thread);
+    if(touch)box.emit("touchstart",{touches:[{clientY:60}]});
+    move(2514-gap);
+    if(touch)box.emit("touchmove",{touches:[{clientY:60+gap}]});
+    else box.emit("wheel",{deltaY:-gap});
+    box.clientHeight+=158;move(2356);
+    if(early)box.emit("scroll");
+    resize();draw(0);
+    box.clientHeight-=158;resize();
+    assert.equal(box.scrollTop,2514-gap);
+  }
+});

@@ -260,19 +260,24 @@ export function readerAtEnd(box){
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
 export function rememberPosition(box,{requireAnchor=false}={}){
+  // Use the same geometry for a poll and a resize, whichever runs first.
+  const reader=readerPositions.get(box);
+  reader?.sync?.();
   const atEnd=readerAtEnd(box);
   // A focused action is a more precise reading position than either
   // the first visible post or the tail. Earlier messages can grow and
   // new ones can arrive together. Never pull a scrolled-away action back.
   const active=!requireAnchor&&focusedPostControl(box);
   const focus=active&&elementPlacement(active);
-  const reader=readerPositions.get(box);
   const held=atEnd&&!focus?.full&&reader?.clamped();
   const end=atEnd&&!held;
   // A redraw can change the scroll range without moving the reader or firing
   // a scroll event. Publish the final position on every successful restore.
   const record=(restoring=false)=>{if(reader&&box.clientHeight)reader.save(restoring);};
-  const latest=()=>{box.scrollTop=box.scrollHeight;record();};
+  const latest=()=>{
+    if(box.scrollHeight-box.clientHeight!==box.scrollTop)box.scrollTop=box.scrollHeight;
+    record();
+  };
   if(end&&!focus?.full)return latest;
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
@@ -303,7 +308,7 @@ export function rememberPosition(box,{requireAnchor=false}={}){
       // Measure first. Layout may already have anchored the reader.
       const delta=Math.round(live.getBoundingClientRect().top-box.getBoundingClientRect().top)-
         (requested?Math.round(held.offset):anchors.get(id(live)));
-      if(delta)box.scrollTop+=delta;
+      if(delta&&(delta<0||!readerAtEnd(box)))box.scrollTop+=delta;
     }
     // A freshly authorized page may cover a different part of history.
     // Let its caller offer paging instead of landing on an unrelated post.

@@ -15,7 +15,10 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   // Wheel and touch can move the log before its scroll event, even when
   // the draft or the log itself has focus.
   const motion=watchReaderScroll({events:box,focused:()=>focusedControl()||(navigation||mediaOnly?null:box),
-    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
+    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight),
+    // A passive input can expose actual travel before its scroll event.
+    // Keep that position if the next layout clamps it out of reach.
+    sampled:(scroll,owner)=>{if(!scroll&&owner===box&&!changed())save(false,true);}});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
   const changed=()=>pendingClamp||paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
@@ -40,15 +43,16 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const placement=elementPlacement(target);
     return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
   }
-  function save(restoring=false){
+  function save(restoring=false,sampling=false){
     pendingClamp=false;
     keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
     lastLimit=box.scrollHeight-height;
-    // Only a focused child keeps its scroll ownership beyond this sample.
-    if(!focusedControl())motion.reset();
+    // Avoid resetting an input while its movement is being sampled.
+    // After that, only a focused child retains scroll ownership.
+    if(!sampling&&!focusedControl())motion.reset();
     // A taller pane can force a reader to the end. Keep the requested
     // row and offset until they fit again or the reader moves.
     if(restoring&&anchor&&!end&&!keepFocus&&atEnd()){
@@ -60,9 +64,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
-    // Even at the end, distinguish a direct scroll from native anchoring
-    // before revealing a focused control during reflow.
-    if(end&&!keepFocus)return;
+    // The pane may shrink before a direct scroll reaches the next poll.
+    // Keep a reference row even at the end to distinguish it from reflow.
     const bounds=box.getBoundingClientRect();
     for(const {id,rect} of readablePosts(box,bounds)){
       anchor=id;
@@ -74,7 +77,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       break;
     }
   }
-  if(!mediaOnly&&!navigation)readerPositions.set(box,{save,clamped(){
+  if(!mediaOnly&&!navigation)readerPositions.set(box,{save,sync,clamped(){
     // A poll can run before the resize observer or the scroll event.
     // Keep only an unchanged position or a new clamp, never a scroll down.
     if(!anchor||end||keepFocus||box.scrollTop!==top&&(!paneResized()||box.scrollTop>top))return;
@@ -149,9 +152,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     if(article)resize.unobserve(article);
     article=articleHeight=tabbed=undefined;
   });
-  const resize=new ResizeObserver(entries=>{
-    // A source label can move the reader even if the pane did not resize.
-    const marked=fitQuotes?.(entries,resize);
+  // A redraw can need the new reading position before observer delivery.
+  function sync(marked=false){
     if(!box.clientHeight||!marked&&!changed())return;
     // The top-layer menu places its own command. Moving the log now can
     // hide its trigger, closing the menu while the reader is using it.
@@ -203,13 +205,15 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
-      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped))
+      if(box.scrollTop!==limit&&(box.scrollTop>=top||(width!==box.clientWidth&&clamped)))
         box.scrollTop=box.scrollHeight;
     }else if(rect&&!moved){
       // A wider column can make the current reply much shorter. Keep
       // its last line visible if the old offset would hide it completely.
       const target=offset+rect.height<=0?22-rect.height:offset;
-      box.scrollTop+=rect.top-edge-target;
+      // A write at the clamp can interrupt ongoing native scrolling.
+      const delta=rect.top-edge-target;
+      if(delta&&(delta<0||away))box.scrollTop+=delta;
     }
     // While reading history, its first row can stay put while a focused
     // control moves past an edge. Preserve deliberate following of the
@@ -225,7 +229,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       }
     }
     save(row&&!moved&&!control);
-  });
+  }
+  const resize=new ResizeObserver(entries=>sync(fitQuotes?.(entries,resize)));
   resize.observe(box);
   return resize;
 }

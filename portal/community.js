@@ -71,8 +71,8 @@ function field(form,title,name,limit=0,choices=null,required=true){
 // Titles are authored independently of the exact project identifier.
 // The selected cohort leads with its marker, unlike the option and summary.
 // Reserve all three forms so authored text cannot imitate a generated label.
-function projectLabels(projects,stamp=date){
-  const rows=projects.filter(p=>typeof p.id==="string"&&p.id).map(p=>({id:p.id,label:p.label,when:stamp(p.start)}));
+function projectLabels(projects){
+  const rows=projects.filter(p=>typeof p.id==="string"&&p.id).map(p=>({id:p.id,label:p.label,when:date(p.start)}));
   const marks=identitySuffixes(rows,p=>p.label,p=>"Project "+p.id,{
     labels:(p,mark)=>[line(p.label,mark),line(p.label,p.when,mark),line(mark,p.label,p.when)]
   });
@@ -101,16 +101,6 @@ function baselineContext(select,projectNames){
   select.addEventListener("input",sync);
   select.addEventListener("change",sync);
   sync();return sync;
-}
-// Read-only projects often share phase boundaries. Format a local instant
-// once per current draw; the next draw can observe a changed local format.
-function projectDateReader(passive){
-  if(!passive)return date;
-  const dates=new Map();
-  return seconds=>{
-    if(!dates.has(seconds))dates.set(seconds,date(seconds));
-    return dates.get(seconds);
-  };
 }
 function section(title,authored=false,marker){
   const box=node("details","trace"),summary=node("summary","",authored?undefined:title);
@@ -438,7 +428,7 @@ export function communityPanel(api){
       const fieldReading=!payload&&passive&&(redraw||readInfo.isConnected)?parkedFieldReading(motionOwner):null;
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
-        last=tag;draw(data,payload,!payload&&passive,motionOwner,fieldReading,JSON.stringify(format));
+        last=tag;draw(data,payload,!payload&&passive,motionOwner,fieldReading);
       }else if(fieldReading)restoreParkedField(fieldReading,fieldReading.field);
       if(restoreRead)restoreFocus(refreshControl());
       else if(restoreRefresh)restoreFocus(refreshControl(),document.body,bounds.top>=0&&bounds.bottom<=innerHeight);
@@ -632,7 +622,7 @@ export function communityPanel(api){
     }
     return box;
   }
-  function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null,parkedReading=null,formatKey){
+  function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null,parkedReading=null){
     root.hidden=!can_invite&&!projects.length;
     const passiveReader=passive&&!owner&&!can_invite;
     // Rebuild current controls before deciding whether a focused action
@@ -669,7 +659,7 @@ export function communityPanel(api){
       sent?.action==="answer"?"Reply shared with the contributor.":"");
     const children=[info,refreshButton()];
     if(readInfo.textContent)children.unshift(readInfo);
-    const date=projectDateReader(passiveReader),projectNames=projectLabels(projects,date);
+    const projectNames=projectLabels(projects);
     // Replacing a button between press and release cancels native activation.
     // Keep its row only for one unchanged action in the same current projection.
     function actionRow(box,same,project){
@@ -697,29 +687,22 @@ export function communityPanel(api){
       children.push(actionRow(box,same,null));
     }
     for(const p of projects){
-      const readOnly=!owner&&!can_invite&&!p.members.length;
-      const id=String(p.id),same=!sent&&currentProjects.get(id)===p&&priorProjects.get(id);
-      const known=readOnly&&same&&readingProjects.has(same)?same:null;
-      const prior=passiveReader&&known;
-      const projection=readOnly&&account?.role==="viewer"?JSON.stringify(p):null;
-      const marker=projectNames.get(p.id)?.marker,previousReader=prior&&readerRows.get(prior);
-      // Only the exact passive viewer row, its current collision marker and
-      // the already sampled local format may skip detached reconstruction.
-      if(projection!==null&&previousReader?.projection===projection&&
-         previousReader.marker===marker&&previousReader.formatKey===formatKey){
-        children.push(prior);continue;
-      }
       const box=section(p.label,true,projectNames.get(p.id)?.marker);
       box.dataset.project=p.id;
+      const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
+      const id=box.dataset.project,same=!sent&&currentProjects.get(id)===p&&priorProjects.get(id);
+      const known=readOnly&&same&&readingProjects.has(same)?same:null;
+      const prior=passiveReader&&known;
       // A sole new project opens initially. Preserve a surviving unique
       // project's deliberate disclosure state on a read, even
       // when the participant's current answers or membership are changing.
       const choice=same;
       box.open=choice?choice.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
-      box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+date(p.initial_end)),
-        node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));
+      const initialEnd=date(p.initial_end);
+      box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+initialEnd),
+        node("small","","Follow-up · "+initialEnd+" – "+date(p.end)));
       if(owner){
         if(can_invite&&now<p.initial_end){
           const invite=invitation(p,projects,now,projectNames),old=forms.get(invite.dataset.key);
@@ -738,10 +721,10 @@ export function communityPanel(api){
         }
       }
       for(const m of p.members)box.append(member(p,m,owner,now,forms));
-      if(projection!==null){
-        const nextReader={projection,marker,formatKey};
-        readerRows.set(box,nextReader);
-        if(prior&&previousReader?.projection===projection){
+      if(readOnly&&account?.role==="viewer"){
+        const projection=JSON.stringify(p);
+        readerRows.set(box,projection);
+        if(prior&&readerRows.get(prior)===projection){
           // A new local format changes only the projected dates when the
           // exact project and its current disambiguated summary agree.
           if(projectSummary(prior).isEqualNode(projectSummary(box))){
@@ -750,7 +733,7 @@ export function communityPanel(api){
               if(old[i])updateScheduleCaption(old[i],label.textContent,["Initial week · ","Follow-up · "][i]);
             });
           }
-          if(prior.isEqualNode(box)){readerRows.set(prior,nextReader);children.push(prior);continue;}
+          if(prior.isEqualNode(box)){children.push(prior);continue;}
         }
       }
       children.push(readOnly?box:actionRow(box,same,p));

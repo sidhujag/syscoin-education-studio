@@ -105,6 +105,114 @@ class Recall(TestCase):
             agent_inference.revoke(db,self.agent.actor,ROUTE)
         self.assertFalse(self.grant.local_recall_allowed())
 
+    def test_explicit_recall_keeps_corrected_history_out_of_current_context(self):
+        from dataclasses import replace
+        from studio import agent_messages, agent_recall
+        from tests.test_agent_history_corrections import HistoryCorrections
+
+        def current(grant, page):
+            return grant.current_recall(page["result"], page["pins"], page["shared"])
+
+        event = HistoryCorrections.event
+        scope = ("studio", "reference", "worker")
+        dm, room = "dm:worker", "group:5"
+        with self.agent.store(write=True) as db:
+            agent_arrival.seed(db)
+            db.execute("UPDATE arrival_link SET workspace=?,reference=?,member=?,state='placed'", scope)
+            agent_messages._store_observations(db, scope, [
+                event(1, "message", dm), event(2, "group", room),
+                dict(event(3, "progress", dm, reply_to=1), sender="worker", name="Worker")])
+        ids = [item["id"] for item in self.agent.observations()["items"]]
+        lookup = dict(query="", cursor="", open=ids)
+        args = json.dumps(lookup)
+        before = self.grant.local_recall(args)
+        self.assertEqual(len(current(self.grant, before)["items"]), 3)
+        with self.agent.store(write=True) as db:
+            agent_messages._store_observations(db, scope, [
+                event(4, "message", dm, supersedes=1), event(5, "group", room, supersedes=2)])
+            recent, _ = agent_context.recent(db, self.agent, ("studio_chat",))
+            self.assertEqual({row["source_id"] for row in recent}, {4, 5})
+            expected = agent_recall.model_page(db, self.agent, lookup)
+        self.assertFalse(current(self.grant, before)["items"])
+        rows = expected["items"]
+        self.assertCountEqual([r["audience"] for r in rows if r.get("superseded")], ["direct", "group"])
+        self.assertEqual([r["superseded_sources"] for r in rows if "superseded_sources" in r], [[1]])
+        grants = self.grant, replace(self.grant, context="private")
+        pages = [(grant, grant.local_recall(args)) for grant in grants]
+        for grant, page in pages:
+            with self.subTest(context=grant.context):
+                self.assertEqual(current(grant, page), expected)
+                reply = next(row for row in rows if "superseded_sources" in row)
+                wrong = dict(page, result=dict(expected, items=[dict(reply, superseded_sources=[2])]))
+                self.assertFalse(current(grant, wrong)["items"])
+        self.agent.consume_observations([ids[0]], retain=False)
+        for grant, page in pages:
+            self.assertEqual(current(grant, page)["items"], rows[1:])
+
+    def test_same_second_work_result_follows_the_checkpoint_it_resolves(self):
+        from dataclasses import replace
+        from studio import agent_local, agent_models, agent_recall
+        self.enterContext(patch.object(agent_local, "now", return_value=1_800_000_000))
+        route = "llama:local-native"
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=route, private=True, calls=4)
+        loop = dict(route=route, effort="low", steps=4, budget_micros=0)
+        self.agent.prefer(route)
+        self.agent.continuation(loop)
+        goal = self.agent.goal("Compare the two readings.")
+        pause = agent_models.NativeTurn("The second reading is still missing.",
+            dict(id="pause", name="work_tool", arguments=dict(choice="pause", text="Check later.", next="keep")))
+        answer = agent_models.NativeTurn("Both readings now confirm 33.")
+        with patch.object(agent_models, "complete", side_effect=[(pause,(30,8)), (answer,(30,8))]):
+            self.assertEqual(self.agent.run(goal=goal, steps=1)["state"], "ready")
+            current = Agent(self.agent.path)
+            self.assertEqual(current.run(goal=goal, steps=1)["state"], "completed")
+        earlier = agent_recall.work_observation_id(goal, 0)
+        with current.store() as db:
+            recent, omitted = agent_context.recent(db, current, ("work",), limit=1)
+            self.assertTrue(omitted)
+            with self.subTest(view="one slot"):
+                self.assertEqual([item["id"] for item in recent], [goal])
+        for mode in ("meet", "private"):
+            with self.subTest(view=mode):
+                pins = agent_call_memory.ContextPins()
+                replace(self.grant, context=mode).live_context(seen=pins)
+                self.assertEqual([item["id"] for item in pins.bodies], [earlier, goal])
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("Checked."),(30,8))) as model:
+            next_goal = current.goal("Review the notes.")
+            self.assertEqual(current.run(goal=next_goal, steps=1)["state"], "completed")
+        text = json.loads(model.call_args.args[1])["your_memory"]["recent_observations"]
+        with self.subTest(view="text"):
+            self.assertEqual([item["id"] for item in text], [earlier, goal])
+
+    def test_empty_filtered_window_warns_once_without_inventing_a_source(self):
+        from dataclasses import replace
+        from tests.anam_local import MEDIA
+        async def check(renderer):
+            grant=replace(self.grant,_media_json=json.dumps(MEDIA)) if renderer else self.grant
+            frames=[]
+            async def send(frame):
+                self.assertEqual(frame["type"],"session.thinking.append")
+                frames.append(frame["content"])
+            live=NS(send=send)
+            relay=agent_live_sdk._Relay(grant,live,None,{"local_recall"},"fixture")
+            for gap,expected in ((False,0),(True,1),(True,1),(False,1),(True,2)):
+                with patch.object(agent_context,"recent",return_value=([],gap)):
+                    await relay.refresh_context()
+                    if renderer:
+                        _,_,admit=live.private_input_context("",set())
+                        self.assertEqual(admit()[0].count(agent_context.HISTORY_HINT),int(gap))
+                        self.assertFalse(frames)
+                    else:
+                        self.assertEqual("".join(frames).count(agent_context.HISTORY_HINT),expected)
+                self.assertFalse(relay.context_seen)
+            if renderer:
+                self.agent.memory(enabled=False)
+                self.assertNotIn(agent_context.HISTORY_HINT,admit()[0])
+        for renderer in (False,True):
+            with self.subTest(renderer=renderer):
+                asyncio.run(check(renderer))
+
     def test_meet_without_memory_refreshes_own_current_work(self):
         import time
         self.agent.memory(enabled=False)

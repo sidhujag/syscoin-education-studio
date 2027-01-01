@@ -294,3 +294,13 @@ class ServiceReceipts(_Fixture):
         send=self.other_mail(read)
         self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
         self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))
+
+    def test_lost_ack_and_result_reads_yield_without_restarting_the_operation(self):
+        read=self.service(None,None,None,None,dict(id=7,state="unknown"),dict(id=7,state="failed"),calls=3)
+        self.assertEqual([self.wake(read),self.wake(read)],["waiting","waiting"])
+        send=self.other_mail(read)  # A third miss leaves the same wake free for another DM.
+        self.assertEqual(self.wake(send),"unknown")
+        with Agent(self.f.agent.path).store() as db:
+            self.assertEqual(tuple(db.execute("SELECT job,misses FROM agent_shared_calls").fetchone()),(None,3))
+        self.assertEqual([self.wake(send),self.wake(send)],["held","inactive"])
+        self.assertEqual((self.f.model.call_count,len(self.f.delivered)),(3,1))

@@ -654,7 +654,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         state=receipt["state"]
         if not full and state=="failed" and receipt.get("reason")==model.OUTPUT_LIMIT_REACHED:
             return dict(result("held"),reason=receipt["reason"])
-        if state=="waiting" and receipt.get("receipt_only"):
+        # Losing a read cannot settle the original operation. Even after
+        # submission retries stop, a later wake can still read its receipt.
+        if state in ("waiting","unknown") and receipt.get("receipt_only"):
             return dict(result(state),receipt_only=True)
         if state=="held" and "usage_ref" in receipt and receipt["usage_ref"] is None:
             held = dict(result(state),unspent=receipt.get("unspent", True),

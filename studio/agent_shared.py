@@ -252,7 +252,7 @@ def _disconnected(agent, row):
         return dict(state="waiting",job=row["job"],receipt_only=True)
     with agent.store(write=True) as db:
         db.execute("""UPDATE agent_shared_calls SET misses=misses+1
-            WHERE operation=? AND checksum=? AND misses=? AND job IS NULL""",
+            WHERE operation=? AND checksum=? AND misses=? AND misses<3 AND job IS NULL""",
                    (row["operation"], row["checksum"], row["misses"]))
         current = db.execute("SELECT misses,job FROM agent_shared_calls WHERE operation=?",
                              (row["operation"],)).fetchone()

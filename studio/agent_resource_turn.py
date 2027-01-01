@@ -196,9 +196,10 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     outcome = agent_shared.use(agent,transport,entry,proposal["purpose"],args,operation,current=current,owner=True,
         on_receipt=collected,
         before_submit=lambda db:agent_memory.pending_context_current(db,request,operational=True))
+    if not fresh and outcome.get("receipt_only"):
+        return dict(state=outcome["state"],receipt_only=True)
     if outcome["state"] in ("queued","waiting"):
-        return dict(state="waiting", confirmed_wait=bool(collecting and outcome.get("job")),
-                    receipt_only=not fresh and outcome.get("receipt_only",False))
+        return dict(state="waiting", confirmed_wait=bool(collecting and outcome.get("job")))
     # A lost network reply stays on the same operation. Unknown financial
     # outcomes must never trigger a replacement session or a fresh request.
     if outcome["state"]=="unknown" and "job" not in outcome:

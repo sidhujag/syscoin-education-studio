@@ -27628,6 +27628,80 @@ for(const width of [320,1180])test("Work passive · removed deliberately clipped
   assert.equal(after.focus,"initiatives-title");assert.deepEqual(after.reveals,[]);assert.ok(after.y>100,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const via of ["periodic","visibility"])
+for(const outcome of ["confirmed","refused","uncertain"])
+test("DM recipient leaves during send · "+width+" "+via+" "+outcome,async t=>{
+  const {p,handlers,open,posts,reads}=await portal(t,{width});
+  const base=handlers.snapshot(),member="dev-1",sent=Promise.withResolvers(),answer=Promise.withResolvers();
+  const original="Please check the release note.",next="Separate draft to keep.";
+  const refused="The workspace changed. The original message was not sent. Refresh and review before sending again.";
+  const uncertain="Delivery could not be confirmed.";
+  const confirmed=outcome==="confirmed",newer=via==="visibility";
+  let left=false;
+  t.after(()=>answer.resolve({status:503,error:uncertain}));
+  // A leaf can leave without transferring team reports. The old DM remains readable.
+  handlers.snapshot=()=>({...base,version:base.version+Number(left),
+    members:base.members.filter(m=>!left||m.id!==member).map(m=>m.id===member?{...m,independent:true}:m),
+    activity:left?[]:base.activity});
+  handlers.messages=id=>({member:id,items:[
+    {id:78,member_id:id,body:"Please review the note.",created_at:now-10},
+    ...(left&&confirmed?[{id:79,member_id:"owner",body:original,created_at:now}]:[])
+  ]});
+  handlers.message=body=>{sent.resolve(structuredClone(body));return answer.promise;};
+  await pauseBeforeOpen(p,3);
+  await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');
+  await p.waitForSelector('#messages article[data-message="78"]');
+  await p.fill("#draft",original);await p.press("#draft","Enter");
+  const submitted=await within(sent.promise,"DM did not dispatch");
+  assert.equal(submitted.member_id,member);assert.equal(submitted.version,base.version);assert.equal(submitted.body,original);
+  assert.ok(submitted.request_id);
+  if(newer)await p.fill("#draft",next);
+  await p.clock.fastForward(2001);await p.waitForSelector("#receipt .still-loading");
+  const last=reads.length;
+  left=true;
+  if(via==="visibility"){
+    await p.evaluate(()=>{
+      for(const hidden of [true,false]){
+        Object.defineProperty(document,"hidden",{value:hidden,configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+      }
+      delete document.hidden;
+    });
+  }else await p.clock.fastForward(3500);
+  await p.waitForSelector("#former-note:visible");
+  const sample=()=>p.evaluate(()=>{
+    const receipt=document.getElementById("receipt"),draft=document.getElementById("draft");
+    return {receipt:receipt.textContent,slow:!!receipt.querySelector(".still-loading"),
+      former:!document.getElementById("former-note").hidden,draft:draft.value,readOnly:draft.readOnly,
+      disabled:document.getElementById("post").disabled,alerts:Array.from(document.querySelectorAll(".delivery-notice"),n=>n.textContent)};
+  });
+  const pending=await sample(),retirementReads=reads.slice(last);
+  for(const op of ["session","snapshot","messages"])assert.ok(retirementReads.includes(op),JSON.stringify(retirementReads));
+  assert.ok(pending.former&&pending.readOnly&&pending.disabled&&pending.slow,JSON.stringify(pending));
+  assert.equal(pending.draft,newer?next:original);
+  const fresh=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+  answer.resolve(confirmed?{ok:true,event_id:79,version:base.version}:outcome==="refused"?
+    {status:409,code:"owner_message_version_changed",error:refused}:{status:503,error:uncertain});
+  // change() schedules a new refresh only after it has handled the send outcome.
+  await (await fresh).finished();
+  const settled=await sample();
+  console.log("DM_RECIPIENT_LEFT",JSON.stringify({width,via,outcome,retirementReads,pending,settled,
+    dispatches:posts.filter(r=>r.op==="message").length}));
+  assert.deepEqual(posts.filter(r=>r.op==="message").map(r=>r.body),[submitted]);
+  assert.ok(settled.former&&settled.readOnly&&settled.disabled);
+  assert.ok(!settled.slow&&!/Sending|Still sending/.test(settled.receipt),JSON.stringify(settled));
+  assert.equal(settled.draft,newer?next:confirmed?"":original);
+  assert.equal(settled.receipt,confirmed?(newer?"Previous message saved.":"Message saved."):outcome==="refused"?refused:uncertain);
+  if(outcome==="uncertain"){
+    const prompt=Promise.withResolvers();
+    p.once("dialog",async d=>{const message=d.message();await d.dismiss();prompt.resolve(message);});
+    await p.click("#close");
+    assert.match(await within(prompt.promise,"Expected unresolved delivery guard"),/delivery is unconfirmed/i);
+    assert.equal((await sample()).draft,newer?next:original);
+  }
+  assert.equal(posts.filter(r=>r.op==="message").length,1);
+});
+
 for(const width of [320,1180])test("Slow operations · a delayed DM receipt belongs only to the first draft at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
@@ -45683,7 +45757,7 @@ test("Chats · short desktop keeps both exits readable at triple text",async t=>
 });
 
 test("Chats · enlarged desktop search fits the typed text beside the magnifier",async t=>{
-  const {p,open,channel,posts}=await chatDesk(t,860);
+  const {p,open,channel,posts}=await chatDesk(t,860,{nativeClock:true,wheel:true});
   await p.setViewportSize({width:860,height:120});await open();
   await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);
   await p.locator("#chat-rail,#chat-rail *").evaluateAll(nodes=>{
@@ -45691,6 +45765,12 @@ test("Chats · enlarged desktop search fits the typed text beside the magnifier"
     nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");
   });
   const search=p.getByRole("searchbox",{name:"Find chats: channels and people",exact:true});
+  const immediate=await search.evaluate(async e=>({focus:document.activeElement===e,full:(await import("/ui.js")).elementPlacement(e)?.full}));
+  console.log("RAIL_ENLARGED_IMMEDIATE",JSON.stringify(immediate));
+  // A real ResizeObserver is delivered between rendering frames, not
+  // synchronously during the synthetic style mutation. Check the same
+  // strict geometry and actual focus after native layout has settled.
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await chatTargets(p,["#rail-search:focus"]);assert.ok(await p.isVisible(".rail-search svg"));
   await p.keyboard.insertText("Ég");assert.equal(await search.inputValue(),"Ég");
   assert.ok(await search.evaluate(el=>{
@@ -73178,6 +73258,22 @@ test("Pass291 Shared trusted category pointer completion "+width+" "+input+" "+(
  assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
 });
 
+for(const [width,height] of [[360,640],[820,640],[1180,760]])for(const mode of ["earlier role","later role"])
+test("Pass350 Team local current caption reader through accepted neighboring card metadata "+[width,height,mode].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});const snap=handlers.snapshot();handlers.snapshot=()=>snap;
+ const people=["A","B","C"].map((suffix,i)=>({id:"fictional-"+i,name:"Fictional reader "+suffix,sector:"Public notes",manager_id:"eng",role:"Local reference reader"}));snap.members.push(...people);
+ await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await open();const field=p.locator("#find");await field.focus();await p.keyboard.insertText("fictional reader");
+ const row=i=>p.locator('#people [data-member="fictional-'+i+'"]'),current=row(1),caption=current.locator(".copy > small");
+ await row(0).waitFor();await row(0).focus();await p.keyboard.press("Tab");assert.ok(await current.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await caption.evaluate(e=>{const n=e.firstChild,s=getSelection();s.setBaseAndExtent(n,n.length,n,0);window.pass350={n,row:e.closest("[data-member]")};});
+ const sample=()=>caption.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),row=e.closest("[data-member]"),at=elementPlacement(row),r=at.rect,s=getSelection(),n=e.firstChild,q=new Range(),glyphs=[];for(const m of n.textContent.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs.push(e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)));}return {text:e.textContent,selected:s.toString(),anchor:s.anchorOffset,offset:s.focusOffset,same:n===pass350.n&&row===pass350.row&&s.anchorNode===n&&s.focusNode===n,focus:row===document.activeElement,keyboard:row.matches(":focus-visible"),full:at.full,hit:row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:glyphs.length,glyphHit:glyphs.filter(Boolean).length};});
+ const geom=()=>current.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect;return {rect:r.toJSON(),clip:a.clip,scrollY,full:a.full,visible:a.visible};});const cardGlyphs=()=>current.evaluate(e=>{const walk=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),q=new Range(),groups=[];let n;while(n=walk.nextNode()){const owner=n.parentElement,part={text:n.textContent,tag:owner.tagName,klass:owner.className,glyphs:0,hit:0,miss:[]};for(const m of n.textContent.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const r=q.getBoundingClientRect();part.glyphs++;if(owner.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))part.hit++;else part.miss.push({glyph:m[0],rect:r.toJSON()});}if(part.glyphs)groups.push(part);}return groups;});const before=await sample(),geometryBefore=await geom(),glyphsBefore=await cardGlyphs();await p.evaluate(()=>{window.pass350Input=[];for(const type of ["wheel","pointerdown","touchmove","keydown","focusin"])document.addEventListener(type,e=>{if(e.isTrusted)pass350Input.push({type,key:e.key||""});},true);});assert.ok(before.same&&before.focus&&before.keyboard&&before.full&&before.hit&&before.glyphs===before.glyphHit,JSON.stringify(before));assert.ok(glyphsBefore.every(g=>g.glyphs===g.hit));assert.equal(glyphsBefore.find(g=>g.klass==="time").text,"No shared updates");assert.equal(before.selected,people[1].role+" · "+people[1].sector);
+ const ix=mode==="earlier role"?0:2;people[ix].role="Fictional document reader reviewing current project reference material and monthly planning notes";const count=reads.filter(op=>op==="snapshot").length;await passiveReadingPulse(p);await row(ix).locator(".copy > small").getByText(people[ix].role+" · "+people[ix].sector,{exact:true}).waitFor();
+ const glyphsAfter=await cardGlyphs(),input=await p.evaluate(()=>pass350Input);console.log("PASS350_GEOMETRY",JSON.stringify({width,mode,geometryBefore,geometryAfter:await geom(),glyphsBefore,glyphsAfter,input,before,after:await sample()}));assert.deepEqual(input,[]);assert.deepEqual(glyphsAfter,glyphsBefore);assert.deepEqual(await sample(),before);await p.keyboard.press("Tab");assert.ok(await row(2).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.keyboard.press("Shift+Tab");assert.ok(await current.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+ console.log("PASS350_TEAM_CAPTION_READER",JSON.stringify({width,height,mode,before,after:await sample()}));
+});
+
 async function operationStatusObservation(p,selector,phase){
  const rows=p.locator(selector+", "+selector+" [role=status]");
  const actual=await rows.evaluateAll(els=>els.map(e=>({role:e.getAttribute("role"),explicitLive:e.getAttribute("aria-live"),hidden:!!e.closest("[hidden],dialog:not([open])"),text:e.innerText})));
@@ -73201,3 +73297,29 @@ function expectOperationStatus(samples){
    if(one.native){assert.equal(one.native.role,"status");assert.equal(one.native.live,"polite");}
  }
 }
+
+for(const [width,height,mode] of [[860,120,"stationary"],[1180,160,"stationary"],[860,120,"parked"],[1180,120,"parked"]])test("Chat search text growth follows only owned visible reader · "+width+" "+mode,async t=>{
+ const {p,open,channel,posts,queries}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ await p.setViewportSize({width,height});await open();await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);
+ const search=p.locator("#rail-search"),rail=p.locator("#chat-rail");
+ await p.keyboard.insertText("Café");await p.waitForFunction(()=>document.querySelector("#rail-channels [data-thread='group:25']"));
+ await search.evaluate(e=>e.setSelectionRange(1,3));
+ const sample=()=>search.evaluate(async e=>{const place=(await import("/ui.js")).elementPlacement(e),r=place.rect,outer=document.getElementById("chat-rail"),inner=document.getElementById("rail-scroll");return {focus:e===document.activeElement,full:place.full,hit:[r.y+2,r.y+r.height/2,r.bottom-2].every(y=>e.contains(document.elementFromPoint(r.x+r.width/2,y))),outer:outer.scrollTop,inner:inner.scrollTop,page:scrollY,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip:place.clip};});
+ const initial=await sample();assert.ok(initial.focus&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode==="parked"){
+   const point=await search.boundingBox();await p.evaluate(()=>{window.railNativeWheel=0;document.getElementById("chat-rail").addEventListener("wheel",e=>{if(e.isTrusted)railNativeWheel++;});});
+   await p.mouse.move(point.x+point.width/2,point.y+point.height/2);await p.mouse.wheel(0,500);
+   await p.waitForFunction(()=>document.getElementById("chat-rail").scrollTop>20);await p.waitForTimeout(250);
+   assert.ok(await p.evaluate(()=>railNativeWheel>0));
+ }
+ const before=await sample();if(mode==="parked")assert.ok(before.focus&&!before.full&&before.outer>0,JSON.stringify(before));
+ const count=queries.length;
+ await p.evaluate(()=>{window.searchGrowthWrites=[];const by=Element.prototype.scrollBy,into=Element.prototype.scrollIntoView;Element.prototype.scrollBy=function(...args){if(this.id==="chat-rail")searchGrowthWrites.push("rail");return by.apply(this,args);};Element.prototype.scrollIntoView=function(...args){if(this.id==="rail-search")searchGrowthWrites.push("input");return into.apply(this,args);};});
+ await p.locator("#chat-rail,#chat-rail *").evaluateAll(nodes=>{const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");});
+ await p.waitForTimeout(250);
+ const after=await sample();console.log("RAIL_TEXT_GROWTH_OWNERSHIP",JSON.stringify({width,height,mode,initial,before,after,count,afterQueries:queries.length}));
+ assert.ok(after.focus);assert.equal(after.value,"Café");assert.deepEqual(after.selection,[1,3]);assert.equal(after.page,before.page);assert.equal(after.inner,before.inner);
+ if(mode==="stationary")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ else {assert.ok(!after.full&&!after.hit,JSON.stringify(after));assert.deepEqual(await p.evaluate(()=>searchGrowthWrites),[],"no corrective reveal for the trusted parked reader");}
+ assert.equal(queries.length,count);assert.deepEqual(posts,[]);console.log("RAIL_GROWTH_WRITES",JSON.stringify({width,height,mode,writes:await p.evaluate(()=>searchGrowthWrites)}));
+});

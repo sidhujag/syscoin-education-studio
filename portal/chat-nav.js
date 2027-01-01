@@ -122,6 +122,27 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(refreshBoard&&!start.hidden&&(!open||!narrow)&&$("rail-board").hasChildNodes())tools.board();
     if(refreshRail&&open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
+  let queryReader;
+  function followQuery(){
+    queryReader?.close();queryReader=null;
+    if(visible()&&document.activeElement===query&&elementPlacement(query)?.full)
+      queryReader=watchFocusedReader(query,{port:rail,current:visible});
+  }
+  query.addEventListener("focus",followQuery);
+  query.addEventListener("blur",()=>{queryReader?.close();queryReader=null;});
+  // Text size can change the focused field without resizing the rail.
+  // Follow only the previously visible reader; a deliberate scroll wins.
+  new ResizeObserver(()=>{
+    if(!queryReader?.reveal())return;
+    const place=elementPlacement(query);
+    if(!place||place.full||place.rect.height>place.clip.bottom-place.clip.top)return;
+    const {rect,clip}=place,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):
+      rect.bottom>clip.bottom?Math.ceil(rect.bottom-clip.bottom):0;
+    if(delta){
+      rail.scrollBy({top:delta,behavior:"instant"});
+      followQuery();
+    }
+  }).observe(query.closest(".rail-find"));
   function focusList(keyboard){
     // A tap should reveal the available chats without a software keyboard.
     const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
@@ -132,6 +153,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     target.focus({preventScroll:true});
     if(document.activeElement===target&&!elementPlacement(target)?.full)
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    if(target===query)followQuery();
   }
   function toggleList(value,keyboard=false){
     if(value&&phone.matches)sharedReturn=tools.rememberSharedReader();

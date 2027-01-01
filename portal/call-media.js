@@ -268,6 +268,7 @@ function sharing({display,member,events,screenNote},preview){
     if(!source?.track)return;
     mix?.stop();mix=null;
     const {track,video}=source;
+    source.visibility?.disconnect();
     track.onended=track.onmute=track.onunmute=null;
     track.stop();
     video.pause();video.srcObject=null;
@@ -282,6 +283,10 @@ function sharing({display,member,events,screenNote},preview){
       const both=camera?.track&&screen?.track;
       try{
         if(both){
+          // The outgoing composite needs the camera even while its local
+          // preview is out of view.
+          camera.start();
+          if(current!==version)return;
           mix=composite(screen,camera);
           mix.track.onended=()=>{
             if(current!==version)return;
@@ -336,15 +341,30 @@ function sharing({display,member,events,screenNote},preview){
       const video=source.video=node("video");
       source.track=track;
       video.muted=video.defaultMuted=video.playsInline=true;
-      video.srcObject=stream;
-      if(camera)preview.replaceChildren(video);
       const end=reason=>{
         if(picked[kind]!==source)return;
         note=reason;drop(kind);sync();
       };
       track.onended=()=>end("");
       track.onmute=track.onunmute=()=>{show();if(source.attached)notice();};
-      video.play().catch(()=>end("Video playback interrupted. Try again."));
+      source.start=async()=>{
+        if(picked[kind]!==source||video.srcObject)return;
+        source.visibility?.disconnect();
+        try{
+          video.srcObject=stream;
+          await video.play();
+        }catch{end("Video playback interrupted. Try again.");}
+      };
+      if(camera){
+        // A player started outside the scrolling call bar can stay blank
+        // after reveal. The sender uses the raw track immediately.
+        preview.replaceChildren(video);
+        source.visibility=new IntersectionObserver(()=>{
+          if(elementPlacement(video)?.visible)source.start();
+        },{threshold:Number.EPSILON});
+        source.visibility.observe(video);
+      }else source.start();
+      if(picked[kind]!==source)return;
       note="";
       sync(kind);
     }catch(error){

@@ -28710,6 +28710,76 @@ test("Call controls · compact five-button row "+width+" "+dir,async t=>{
   assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
 });
 
+test("Private video · show a replacement camera after scrolling the compact call bar",async t=>{
+  const width=240,{p,open,handlers,posts}=await portal(t,{width,nativeClock:true});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this question");
+  // This standalone panel has no server call. Hold background refreshes until it closes.
+  const done=Promise.withResolvers();
+  for(const op of ["session","messages","snapshot"]){
+    const read=handlers[op];handlers[op]=async(...args)=>{await done.promise;return read(...args);};
+  }
+  await p.evaluate(async()=>{
+    const {callMedia,callButton}=await import("/call-media.js"),get=id=>document.getElementById(id);
+    const bar=get("call-bar");bar.classList.add("live");bar.hidden=false;
+    get("call-status").textContent="Connected";get("mute").hidden=get("hangup").hidden=false;
+    callButton(get("mute"),"Mute","mic");callButton(get("hangup"),"End call","end");
+    const probe=window.previewProbe={tracks:[],track:null,async replaceTrack(track){this.track=track;}};
+    Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{
+      getSupportedConstraints:()=>({width:true}),
+      async getDisplayMedia(){throw Error("Unexpected display request");},
+      async getUserMedia(){
+        const first=!probe.tracks.length;
+        if(probe.tracks.length===1)await new Promise(resolve=>probe.allow=resolve);
+        const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+        canvas.width=first?640:480;canvas.height=first?480:640;
+        const stream=canvas.captureStream(10),[track]=stream.getVideoTracks();
+        probe.tracks.push(track);
+        function paint(){
+          if(track.readyState==="ended")return;
+          ctx.fillStyle=first?"#302020":"#20b050";ctx.fillRect(0,0,canvas.width,canvas.height);
+          track.requestFrame?.();requestAnimationFrame(paint);
+        }
+        paint();return stream;
+      }
+    }});
+    const call=probe.call=callMedia({member:{name:"Sam"},display:probe,events:{readyState:"closed"}});
+    call.connected(true);
+    if(!call.offer("demo-1",{title:"Studio",steps:[{title:"Camera",text:"Check the preview."}]}))
+      throw Error("Expected a presentation");
+  });
+  const camera=p.locator("#share-camera"),tile=p.locator(".call-preview");
+  try{
+    await camera.click();
+    await p.waitForFunction(()=>document.querySelector(".call-preview video")?.videoWidth===640);
+    await p.setViewportSize({width,height:118});
+    await camera.click();await p.waitForFunction(()=>previewProbe.tracks[0].readyState==="ended");
+    await camera.click();await p.waitForFunction(()=>!!previewProbe.allow);
+    await p.evaluate(()=>{previewProbe.call.connected(false);previewProbe.allow();});
+    await p.waitForFunction(()=>previewProbe.tracks[1]?.readyState==="ended");
+    assert.equal(await p.evaluate(()=>previewProbe.track),null);
+    await p.evaluate(()=>previewProbe.call.connected(true));
+    await camera.click();
+    await p.waitForFunction(()=>previewProbe.track===previewProbe.tracks[2]&&!document.querySelector(".call-preview").hidden);
+    assert.ok(await tile.evaluate(async el=>!(await import("/ui.js")).elementPlacement(el).visible));
+    await tile.scrollIntoViewIfNeeded();
+    await p.waitForFunction(()=>{
+      const v=document.querySelector(".call-preview video");
+      if(v?.videoWidth!==480||v.videoHeight!==640||v.paused||v.readyState<2||
+         v.srcObject?.getVideoTracks()[0]!==previewProbe.track||previewProbe.track.readyState!=="live")return false;
+      const ctx=document.createElement("canvas").getContext("2d");
+      ctx.drawImage(v,0,0,1,1);
+      const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;
+      return r<60&&g>145&&b<110&&a===255;
+    });
+    await camera.click();
+    await p.waitForFunction(()=>previewProbe.track===null&&previewProbe.tracks[2].readyState==="ended");
+    assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+  }finally{
+    await p.evaluate(()=>previewProbe.call.close());done.resolve();
+  }
+});
+
 // Do not let Playwright scroll a covered control into view before measuring.
 async function checkCallBar(p){
   const bar=await p.locator("#call-tools").evaluate(el=>{

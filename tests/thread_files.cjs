@@ -85,7 +85,6 @@ async function fixture(t,name=id=>"Name "+id){
   global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
     allocations.set(tag,(allocations.get(tag)||0)+1);
     const el=new Element(tag);
-    if(tag==="audio"||tag==="video")el.getClientRects=()=>el.isConnected&&!el.hidden?[{}]:[];
     if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.({isTrusted:false,target:el,currentTarget:el});};
     return el;
@@ -431,8 +430,8 @@ test("Wrong receipts, loops, unavailable items and unsupported media stay out",a
   assert(!f.find(".shelf-retry").hidden);assert(f.find(".shelf-older").hidden);
 });
 
-for(const type of ["audio","video"])for(const first of ["delayed","buffering"])
-test("Shared "+type+" keeps a pending replacement during "+first+" playback",async t=>{
+for(const type of ["audio","video"])for(const action of ["delayed","buffering","earlier resume","later resume"])
+test("Shared "+type+" respects pending playback across "+action,async t=>{
   const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t);
   const clip=file("clip",type+"/webm"),message=item(77,{media:[clip]});
   const main=mediaViewer(f.api,()=>{}),frame=main.render(message,clip);
@@ -440,19 +439,22 @@ test("Shared "+type+" keeps a pending replacement during "+first+" playback",asy
   try{
     f.read=()=>page([message]);await f.open();
     await frame.querySelector(".preview").click();
-    const original=frame.querySelector(type);
-    original.dispatchEvent(new Event("play"));
-    if(first==="buffering")original.dispatchEvent(new Event("playing"));
-    await f.find(".preview").click();
+    const first=frame.querySelector(type);
+    if(action!=="delayed")first.dispatchEvent(new Event("play"));
+    if(action==="buffering")first.dispatchEvent(new Event("waiting"));
+    if(action.endsWith("resume")){first.pause();first.dispatchEvent(new Event("pause"));}
+    if(action==="earlier resume")await first.play();
+    const held=Promise.withResolvers();f.media=()=>held.promise;
+    const opening=f.find(".preview").click();
+    if(action==="later resume")await first.play();
+    if(action!=="buffering")first.dispatchEvent(new Event("play"));
+    first.dispatchEvent(new Event("playing"));
+    held.resolve({data:"YWJj"});await opening;
     const copy=f.find(type);
-    copy.dispatchEvent(new Event("play"));
-    if(first==="buffering")original.dispatchEvent(new Event("waiting"));
-    original.dispatchEvent(new Event("playing"));
-    assert(!original.paused&&!copy.paused,"An earlier start must not cancel a pending replacement");
-    copy.dispatchEvent(new Event("playing"));
-    assert(original.paused&&!copy.paused,"Only the accepted replacement should play");
-    await original.play();original.dispatchEvent(new Event("play"));original.dispatchEvent(new Event("playing"));
-    assert(!original.paused&&copy.paused,"A deliberate resume can take over again");
+    assert.equal(copy.paused,action==="later resume");
+    if(!copy.paused){copy.dispatchEvent(new Event("play"));copy.dispatchEvent(new Event("playing"));}
+    assert(!first.paused,"Loading a second copy must not pause the first");
+    assert.equal(copy.paused,action==="later resume");
   }finally{frame.release();main.reset();}
 });
 

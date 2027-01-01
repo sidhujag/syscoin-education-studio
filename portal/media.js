@@ -401,13 +401,12 @@ export function validMedia(file){
 
 // The latest local recording action owns automatic playback across Chats,
 // threads and Shared. Older valid reads may still mount a paused player.
-let recordingIntent,playOrder=0;
-const playingRecordings=new WeakMap();
-const recordings=()=>document.querySelectorAll(".chat-file :is(audio,video)");
+let recordingIntent;
 function chooseRecording(){
-  // A native resume changes paused before its queued play event arrives.
-  // Record that state at the choice, independent of event delivery order.
-  return recordingIntent=new WeakSet([...recordings()].filter(player=>!player.paused));
+  // Native resume changes paused before its queued play event arrives.
+  // Those earlier resumes do not cancel the new request.
+  const players=document.querySelectorAll(".chat-file :is(audio,video)");
+  return recordingIntent=new WeakSet([...players].filter(player=>!player.paused));
 }
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
@@ -622,29 +621,15 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           const choose=e=>{if(e.isTrusted&&currentPlayer())recordingIntent=null;};
           player.addEventListener("pointerdown",choose);
           player.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter")choose(e);});
-          const source=JSON.stringify([item.id,file.id]);
-          let initialPlay=false,order=0;
+          // Native controls can consume input internally. A later resume
+          // still supersedes a pending start. Our own play() is not a resume.
+          let initialPlay=false;
           player.addEventListener("pause",()=>{
             if(player.paused)recordingIntent?.delete(player);
           });
           player.addEventListener("play",()=>{
-            const earlier=initialPlay?intent!==recordingIntent:recordingIntent?.has(player);
-            initialPlay=false;
-            if(!currentPlayer()||player.paused)return;
-            playingRecordings.delete(player);
-            if(!earlier){recordingIntent=null;order=++playOrder;}
-          });
-          // A request can fail to decode. Compare only copies that really
-          // started, in request order. Buffering can repeat "playing".
-          player.addEventListener("playing",()=>{
-            if(!currentPlayer()||player.paused)return;
-            playingRecordings.set(player,{source,order});
-            for(const other of recordings()){
-              const peer=playingRecordings.get(other);
-              if(other===player||other.paused||peer?.source!==source)continue;
-              if(peer.order>order){player.pause();break;}
-              other.pause();
-            }
+            if(initialPlay){initialPlay=false;return;}
+            if(currentPlayer()&&!player.paused&&!recordingIntent?.has(player))recordingIntent=null;
           });
           const recording=readOnly?recordingName:attachment;
           player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");
@@ -652,7 +637,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           const reveal=placed&&(placed.full||placed.visible&&reader?.reveal()&&placed.rect.height>launch.rect.height);
           button.replaceWith(player);
           if(focused)player.focus({preventScroll:!reveal});
-          if(intent===recordingIntent&&currentPlayer()&&!document.hidden&&player.getClientRects().length){
+          if(intent===recordingIntent&&currentPlayer()){
             initialPlay=true;
             player.play().catch(()=>{initialPlay=false;});
           }
@@ -681,7 +666,10 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           if(action)button.ariaLabel=action;
         }
       }catch{failed();}
-      finally{guard.abort();opening=null;progress.replaceWith(label);button.removeAttribute("aria-disabled");}
+      finally{
+        if(intent===recordingIntent)recordingIntent=null;
+        guard.abort();opening=null;progress.replaceWith(label);button.removeAttribute("aria-disabled");
+      }
     };
     return frame;
   }

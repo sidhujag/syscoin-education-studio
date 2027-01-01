@@ -73149,7 +73149,7 @@ test("Shared latest recording intent during "+mode,async t=>{
    assert.ok(await chat.isHidden());
    const selected=await p.evaluateHandle(()=>document.activeElement);
    held.resolve();await a.waitFor({state:"attached"});
-   assert.ok(await a.evaluate(e=>e.paused&&e.controls&&!recordingCalls.length));
+   assert.ok(await a.evaluate(e=>e.controls&&recordingCalls.length===1&&recordingCalls[0]===e));
    assert.ok(await selected.evaluate(e=>e===document.activeElement));
  }else if(same){
    assert.ok(await a.evaluate(e=>!e.paused));
@@ -73160,9 +73160,9 @@ test("Shared latest recording intent during "+mode,async t=>{
      assert.ok(await a.evaluate(e=>!e.paused));
      await play.press("Enter");
    }
-   await p.waitForFunction(()=>recordingCalls.at(-1)?.currentTime>0&&recordingCalls[0].paused);
+   await p.waitForFunction(()=>recordingCalls.length>1&&recordingCalls.at(-1)?.currentTime>0);
    assert.equal(await p.evaluate(()=>recordingCalls.length),broken?3:2);
-   assert.ok(await a.evaluate(e=>e.paused));
+   assert.ok(await a.evaluate(e=>!e.paused),"A second explicit Play must leave existing controls alone.");
  }else{
    await a.evaluate(e=>{e.addEventListener("pause",()=>{window.pausedA=true;},{once:true});e.pause();});
    await p.waitForFunction(()=>window.pausedA);

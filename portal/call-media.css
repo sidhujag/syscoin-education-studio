@@ -17,6 +17,16 @@
 }
 #call-tools svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
 #call-tools #call-more svg{stroke-width:3.6}
+/* The video in the active tool shows the source being shared. Keep the
+   stop icon and the entire button target available over either picture. */
+#call-tools button:has(>video){position:relative}
+#call-tools button>video{
+  position:absolute;inset:3px;width:calc(100% - 6px);height:calc(100% - 6px);
+  border-radius:inherit;object-fit:cover;pointer-events:none
+}
+#call-tools button:has(>video) svg{
+  position:relative;z-index:1;background:var(--mint);color:#0c2c21;border-radius:4px
+}
 #detail #call-tools button:hover{background:#40534c}
 #detail #call-tools :is(button[aria-pressed=true],button[aria-expanded=true]){background:var(--mint);color:#0c2c21}
 #detail #call-tools button[data-symbol=micOff]{background:#fee2dd;color:#78231f}

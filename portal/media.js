@@ -401,8 +401,8 @@ export function validMedia(file){
 
 // The latest local recording action owns automatic playback across Chats,
 // threads and Shared. Older valid reads may still mount a paused player.
-let recordingIntent;
-const recordingSources=new WeakMap();
+let recordingIntent,playOrder=0;
+const playingRecordings=new WeakMap();
 const recordings=()=>document.querySelectorAll(".chat-file :is(audio,video)");
 function chooseRecording(){
   // A native resume changes paused before its queued play event arrives.
@@ -623,21 +623,28 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           player.addEventListener("pointerdown",choose);
           player.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter")choose(e);});
           const source=JSON.stringify([item.id,file.id]);
-          recordingSources.set(player,source);
-          let initialPlay=false,older=false;
-          player.addEventListener("pause",()=>{if(player.paused)recordingIntent?.delete(player);});
+          let initialPlay=false,order=0;
+          player.addEventListener("pause",()=>{
+            if(player.paused)recordingIntent?.delete(player);
+          });
           player.addEventListener("play",()=>{
-            older=initialPlay?intent!==recordingIntent:recordingIntent?.has(player);
+            const earlier=initialPlay?intent!==recordingIntent:recordingIntent?.has(player);
             initialPlay=false;
             if(!currentPlayer()||player.paused)return;
-            if(!older)recordingIntent=null;
+            playingRecordings.delete(player);
+            if(!earlier){recordingIntent=null;order=++playOrder;}
           });
-          // A play request can still fail to decode. Hand over only
-          // when the other copy of this same attachment actually starts.
+          // A request can fail to decode. Compare only copies that really
+          // started, in request order. Buffering can repeat "playing".
           player.addEventListener("playing",()=>{
             if(!currentPlayer()||player.paused)return;
-            for(const other of recordings())if(other!==player&&!other.paused&&recordingSources.get(other)===source)
-              (older?player:other).pause();
+            playingRecordings.set(player,{source,order});
+            for(const other of recordings()){
+              const peer=playingRecordings.get(other);
+              if(other===player||other.paused||peer?.source!==source)continue;
+              if(peer.order>order){player.pause();break;}
+              other.pause();
+            }
           });
           const recording=readOnly?recordingName:attachment;
           player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");

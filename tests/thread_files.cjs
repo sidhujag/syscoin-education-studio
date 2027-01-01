@@ -109,7 +109,7 @@ async function fixture(t,name=id=>"Name "+id){
   const root=get("shelf");
   document.querySelectorAll=selector=>{
     assert.equal(selector,".chat-file :is(audio,video)");
-    return root.querySelectorAll("audio,video").filter(el=>el.closest(".chat-file"));
+    return [root,get("messages")].flatMap(area=>area.querySelectorAll("audio,video")).filter(el=>el.closest(".chat-file"));
   };
   const f={get,root,saved,blobs,jumps,calls,observers,measured,allocations,find:s=>root.querySelector(s),all:s=>root.querySelectorAll(s)};
   f.api=async(op,body,query,_,signal)=>{
@@ -429,6 +429,31 @@ test("Wrong receipts, loops, unavailable items and unsupported media stay out",a
   f.read=()=>page([photo],"media",64);await f.shelf.refresh();
   f.read=()=>page([],"media",64);await f.find(".shelf-older").click();
   assert(!f.find(".shelf-retry").hidden);assert(f.find(".shelf-older").hidden);
+});
+
+for(const type of ["audio","video"])for(const first of ["delayed","buffering"])
+test("Shared "+type+" keeps a pending replacement during "+first+" playback",async t=>{
+  const {mediaViewer}=await import("../portal/media.js"),f=await fixture(t);
+  const clip=file("clip",type+"/webm"),message=item(77,{media:[clip]});
+  const main=mediaViewer(f.api,()=>{}),frame=main.render(message,clip);
+  f.get("messages").append(frame);
+  try{
+    f.read=()=>page([message]);await f.open();
+    await frame.querySelector(".preview").click();
+    const original=frame.querySelector(type);
+    original.dispatchEvent(new Event("play"));
+    if(first==="buffering")original.dispatchEvent(new Event("playing"));
+    await f.find(".preview").click();
+    const copy=f.find(type);
+    copy.dispatchEvent(new Event("play"));
+    if(first==="buffering")original.dispatchEvent(new Event("waiting"));
+    original.dispatchEvent(new Event("playing"));
+    assert(!original.paused&&!copy.paused,"An earlier start must not cancel a pending replacement");
+    copy.dispatchEvent(new Event("playing"));
+    assert(original.paused&&!copy.paused,"Only the accepted replacement should play");
+    await original.play();original.dispatchEvent(new Event("play"));original.dispatchEvent(new Event("playing"));
+    assert(!original.paused&&copy.paused,"A deliberate resume can take over again");
+  }finally{frame.release();main.reset();}
 });
 
 test("Partial media can retry, and hiding the shelf leaves an ordinary chat image open",async t=>{

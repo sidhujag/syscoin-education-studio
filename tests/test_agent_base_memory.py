@@ -41,7 +41,7 @@ def answer(model,prompt,**kwargs):
     assert 'The unverified SDK-source marker ZXQF 802' not in prompt
     assert 'ZXQF signed-derived reflection only while its source qualifies.' not in prompt
     functions={f['name']:f['parameters'] for f in kwargs['functions']}
-    assert set(functions)=={'remember_reflection','write_notepad'}
+    assert set(functions)=={'remember_reflection','write_notepad','local_file'}
     values=dict(topic='Olivine calibration',insight='The Olivine calibration result is blue.',
                 summary='',importance='normal',feeling='',performance=None,used=[1],replaces=0)
     args={k:values[k] for k in functions['remember_reflection']['properties']}

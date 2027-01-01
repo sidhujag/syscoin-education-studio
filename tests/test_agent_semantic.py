@@ -392,6 +392,8 @@ class SemanticFiles(TestCase):
             self.assertIn("semantic",tool["parameters"]["properties"]["action"]["enum"])
             self.assertIn(ROUTE+"=1000",tool["description"])
             self.assertIn("USD micros/1k input tokens",tool["description"])
+            self.assertIn("literal case-insensitive, no provider",tool["description"])
+            self.assertIn("meaning-based paid bounded selected-file page",tool["description"])
         self.assertEqual(self.posts,[])
 
 

@@ -177,7 +177,7 @@ class NativeAttention(TestCase):
             self.assertIn(words[i-1],rows[0]['text'])
             self.assertEqual(str(body).count(words[i-1]),1)
             self.assertIn(note,str(body))
-            self.assertEqual(set(functions),{'remember_reflection','write_notepad',('review_appearance','study_operation','use_resource')[i-1]})
+            self.assertEqual(set(functions),{'remember_reflection','write_notepad','local_file',('review_appearance','study_operation','use_resource')[i-1]})
         self.assertEqual(replies[1]['proposal'],dict(action='defer',text=''))
         self.assertEqual(replies[2]['proposal'],dict(action='wait'))
         # Same private cognition does not add any field to the actual operation.

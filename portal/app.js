@@ -1721,7 +1721,12 @@ function teamDirectoryFocus(){
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
   const moved=directoryReaders.map(reader=>reader.snapshot()).includes(focused)||directoryMotion.has(focused);
-  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved,
+  // A native Tab can leave a viewer member card within fractional-pixel
+  // rounding of the viewport edge, while every glyph is still readable.
+  // Treat that prior landing as fully visible; keep the strict reveal below.
+  const placement=id&&!owner()&&!hasRail()?elementPlacement(focused):null;
+  const visible=placement?placement.visible&&placement.full:directoryFocusVisible(focused);
+  return {focused,group,id,clear,moved,visible:visible&&!moved,
     reading:!owner()&&!hasRail()&&id&&moved?directoryReadingMarker(focused):null};
 }
 function restoreTeamDirectoryFocus(anchor){
@@ -4695,8 +4700,10 @@ $("send").onsubmit=e=>{
   const request=pendingPost;
   request.draft=draft;
   request.interrupted=false;
-  const valid=()=>!retired&&selected===member&&request===pendingPost&&(thread||roster.has(member));
-  const canDispatch=()=>valid()&&!request.interrupted;
+  // A member leaving blocks further dispatch. The original request still
+  // owns its outcome while this exact conversation remains open.
+  const current=()=>!retired&&selected===member&&request===pendingPost;
+  const canDispatch=()=>current()&&(thread||roster.has(member))&&!request.interrupted;
   // A later draft may already have been delivered. Restore the earlier
   // request ID only in its own chat, with the original recipient revision.
   const failed=()=>draft.failed(request.uncertain,()=>{
@@ -4716,7 +4723,7 @@ $("send").onsubmit=e=>{
       for(let attempt=0;;attempt++){
         try{
           if(!await draft.upload(canDispatch)||!canDispatch()){
-            if(valid()){
+            if(current()){
               failed();
               if(!request.uncertain)pendingPost=null;
               if(request.interrupted)text("receipt",request.uncertain?
@@ -4731,7 +4738,7 @@ $("send").onsubmit=e=>{
           saved=await api(op,request.payload);
           break;
         }catch(error){
-          if(error.code!=="expired"||attempt||!valid()||!draft.fields.media)throw error;
+          if(error.code!=="expired"||attempt||!canDispatch()||!draft.fields.media)throw error;
           request.dispatched=!!request.uncertain;
           draft.restart();
         }
@@ -4740,7 +4747,7 @@ $("send").onsubmit=e=>{
       // Uploading an attachment cannot publish a message. A lost receipt
       // for the actual send, including on an earlier try, is different.
       if(!request.dispatched){
-        if(!valid())return;
+        if(!current())return;
         pendingPost=null;
         failed();
         text("receipt","Message not sent. "+(e.status?e.message:draft.fields.media?"Retry the attachment upload.":"Try again."));
@@ -4750,7 +4757,7 @@ $("send").onsubmit=e=>{
       // under the server's writer lock. Generic/media conflicts do not.
       const refused=(!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408)||
         (e.status===409&&e.code==="owner_message_version_changed"&&!request.payload.media);
-      if(!valid()){
+      if(!current()){
         if(retired)return;
         const name=request.channelLabel||memberDisplayName(roster.get(member)?.name||"the previous conversation");
         const warning=refused?"The message to "+name+" was not sent.":
@@ -4767,8 +4774,9 @@ $("send").onsubmit=e=>{
       if(!e.status&&draft.fields.media)text("receipt","Delivery unconfirmed. Retry to check.");
       throw e;
     }
-    if(!valid())return;
+    if(!current())return;
     pendingPost=null;draft.saved();
+    if(!thread&&!roster.has(member)){workReceipt(null);return;}
     if(messageCursor&&!privateResponse($("messages")))openPage(null);
     // A paused mailbox delays signed workers, not people or a current Live session.
     if(sharedPaused()&&!voice.active()&&!request.payload.meet_reference&&

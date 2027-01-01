@@ -171,11 +171,16 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // Native anchoring can also adjust for earlier rows, the pane height
     // or the viewport height before the rest of the layout settles.
     const y=box.scrollTop;
-    const reached=y>top&&y===previousLimit&&rect&&rect.top-edge<offset-.5;
+    const oldEnd=y>top&&y===previousLimit;
+    const arrived=oldEnd&&y+height===box.scrollHeight;
+    const reached=oldEnd&&rect&&rect.top-edge<offset-.5;
     const pinned=end&&previousLimit-top<1&&(y+height===box.scrollHeight||
-      y+box.clientHeight===top+height||y+innerHeight===top+viewportHeight);
-    const resized=logHeightChanged(),followEnd=resized&&(reached||pinned);
-    if(resized&&(end||reached)&&motion.snapshot())return save();
+      y+box.clientHeight===top+height||y+innerHeight===top+viewportHeight||
+      y-growth()+innerHeight===top+viewportHeight);
+    const resized=logHeightChanged(),followEnd=resized&&(arrived||reached||pinned);
+    // With unchanged content, reaching the previous limit is the reader's
+    // return to the end. A coincident move during growth still wins.
+    if(resized&&!arrived&&(end||reached)&&motion.snapshot())return save();
     if(end||followEnd){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.

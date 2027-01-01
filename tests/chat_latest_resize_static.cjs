@@ -81,3 +81,32 @@ test("A keyboard reader owns the log through resize · "+mode,async t=>{
   box.resize([600,340,3096,y]);
   assert.equal(box.scrollTop,mode==="return to end"?2756:y);
 });
+
+// First arrival and replay with supplied native height-only coordinates.
+// The key and scroll samples below exercise event order, not native input.
+test("First End at the bottom stays pinned across a height-only shrink",async t=>{
+  const box=await log(t,[760,591,4771,4180]);
+  box.emit("keydown",{key:"End"});
+  assert.equal(box.resize([560,391,4771,4180]),0);
+});
+for(const start of [3707,4160])test("First End reaches the old limit before the resize scroll event from "+start,async t=>{
+  const box=await log(t,[760,591,4771,start]);
+  box.emit("keydown",{key:"End"});box.scrollTop=4180;
+  assert.equal(box.resize([560,391,4771,4180]),0);
+});
+for(const key of [null,"PageUp"])test("Viewport and content resize together with "+(key||"a pinned keyboard reader"),async t=>{
+  const box=await log(t,[560,399,3055,2656]);
+  if(key)box.emit("keydown",{key});
+  assert.equal(box.resize([760,557,3071,2472],16),key?42:0);
+});
+test("A keyboard move to a previous limit while the content grows is still a reader choice",async t=>{
+  const box=await log(t,[760,591,4771,3707]);
+  box.emit("keydown",{key:"PageDown"});box.scrollTop=4180;
+  assert.equal(box.resize([560,391,4867,4180]),296);
+});
+test("Upward travel offset by growth at the previous limit still belongs to the reader",async t=>{
+  const box=await log(t,[760,591,4771,4160]);
+  box.emit("keydown",{key:"ArrowUp"});box.scrollTop=4084;
+  box.grow(96);
+  assert.equal(box.resize([560,391,4867,4180]),296);
+});

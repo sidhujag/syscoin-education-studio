@@ -74563,7 +74563,7 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dar
    assert.ok(state.focus&&state.hit&&state.horizontal.every(v=>v<=1)&&state.labels.filter(l=>l.own).every(l=>l.glyphs.length&&l.glyphs.every(g=>g.contrast>=4.5&&g.fragments.length&&g.fragments.every(f=>f.hit))),JSON.stringify(state));
    const paint=await shot(),prior=await target.evaluate(e=>{const s=e.style.cssText;e.style.setProperty("outline","none","important");return s;});let bare;
    try{bare=await shot();}finally{await target.evaluate((e,v)=>e.style.cssText=v,prior);}
-   const ink=await raster(paint,bare,state);require("node:fs").writeFileSync("pass584-mounted-"+width+"-"+scale+"-"+scheme+"-"+i+"-focus.png",paint);
+   const ink=await raster(paint,bare,state);
    assert.ok(Math.abs(state.rect.width-footprint[i].width)<.1&&Math.abs(state.rect.height-footprint[i].height)<.1);
    if(width<500)assert.ok(state.rect.width>=44&&state.rect.height>=44,JSON.stringify(state.rect));
    assert.ok(ink.labels.filter(l=>l.own).every(l=>l.glyphs.every(g=>g.original>0&&g.replaced===0)),JSON.stringify(ink.labels));

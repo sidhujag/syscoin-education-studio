@@ -311,6 +311,15 @@ class MailProgress(TestCase):
         owner("current")
         self._first_group_delivery(target)
 
+    def test_cursor_without_local_quotes_rechecks_the_owner(self):
+        from studio import agent_messages
+        earlier,_,_=self._held_group(prior=MAIL_PAGE)
+        position=mail.poll(self.f.a,self.send)["result"]["mail_after"]
+        with self.f.a.store(write=True) as db:
+            agent_messages.advance_mail(db,agent_messages.mail_position(db),position)
+        self._group_budget(10000)
+        self._first_group_delivery(earlier[0])
+
     def test_approved_budget_reopens_earlier_group_question(self):
         earlier,_,_=self._held_group(prior=1)
         self._group_budget(10000)
@@ -350,7 +359,7 @@ class MailProgress(TestCase):
         # Leave 90 micros for this scan without changing the approved grant.
         self.model.return_value=agent_models.NativeTurn("Received."),cloud_usage.Usage((5,3),{},cost_micros=30)
         f.owner(body="Check yesterday's delivery.")
-        self.assertEqual(self.wake(decide=True,mail_tools=True)["state"],"delivered")
+        self.assertEqual(self.wake()["state"],"delivered")
         charge,=f.runs()
         self.assertEqual((charge["state"],charge["cost"]),("completed",30))
         self.model.reset_mock()

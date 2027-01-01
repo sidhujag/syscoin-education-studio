@@ -333,7 +333,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     notice = {} if advertise is None else dict(media_previews=advertise)
     # Keep the group anchor across an interruption, even when the new
     # direct requests themselves span multiple pages. Neither is a receipt.
-    scope = json.loads(saved_position) if saved_position else {}
+    # A cursor alone cannot justify skipping earlier quotes.
+    scope = json.loads(saved_position) if saved_position and saved_position.startswith("{") else {}
     terms = scope.pop("offers", None)
     due = scope.pop("retry_at", None)
     if saved_position:

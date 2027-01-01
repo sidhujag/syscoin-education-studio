@@ -74953,3 +74953,176 @@ for(const [width,height,scale,dir,scheme,forcedColors] of [[390,844,1,"ltr","dar
  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.ok(await p.locator("#detail").isHidden());
  assert.ok(observations.every(x=>[x.ring,x.repeatRing].every(ring=>Object.values(ring).every(n=>n>0))),JSON.stringify(observations));
 });
+
+// Local synthetic ordinary Inbox heads only. No activation of a row, message
+// read, alert action or mutation; preserve current keyboard/reader state.
+for(const width of [390,1180])for(const mode of ["focused held row","outside list focus"])
+test("Pass586 ordinary Inbox actual new head allocation and retained reader "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:640});await p.emulateMedia({reducedMotion:"reduce"});
+ let latest=Array.from({length:64},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:i===6||i===24?"Reference review":"Group "+(i+1),sender:"eng",count:1,kind:"mention"})),calls=0;
+ handlers.inbox=()=>{calls++;return {unread:latest.reduce((n,row)=>n+row.count,0),latest};};
+ for(const op of ["messages","conversation","seen"])handlers[op]=()=>{throw Error("Unexpected Inbox row activation "+op);};
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),rows=list.locator(":scope > button[data-thread]"),held=mode==="focused held row",target=rows.nth(24),close=p.locator("#inbox-close");
+ await rows.nth(63).waitFor();assert.equal(await rows.count(),64);
+ assert.match(await rows.nth(6).innerText(),/Reference review.*Channel #7/);assert.match(await target.innerText(),/Reference review.*Channel #25/);
+ await target.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ if(held)await target.evaluate(e=>e.focus({preventScroll:true}));else await close.evaluate(e=>e.focus({preventScroll:true}));
+ const originalFocus=await (held?target:close).elementHandle();assert.ok(await originalFocus.evaluate(e=>e.isConnected&&e===document.activeElement));
+ await wheelReader(p,list,420);await p.waitForTimeout(200);
+ const before=await list.evaluate(el=>{
+   const b=el.getBoundingClientRect(),top=Math.max(0,b.top+el.clientTop),bottom=Math.min(innerHeight,b.top+el.clientTop+el.clientHeight),focus=document.activeElement;
+   const rows=[...el.children],marker=rows.find(e=>{const r=e.getBoundingClientRect();return r.top>=top&&r.bottom<=bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   const label=marker?.querySelector('.copy small bdi')?.firstChild,s=getSelection();if(!label)throw Error('No visible ordinary heading marker');
+   s.setBaseAndExtent(label,label.length,label,0);
+   window.pass586Inbox={list:el,rows,handlers:rows.map(e=>e.onclick),focus,marker,label,copied:s.toString(),top:marker.getBoundingClientRect().top,scroll:el.scrollTop,outer:el.closest("dialog").scrollTop,groupMark:rows[24].querySelector('.copy small bdi:last-child')};
+   const f=focus.getBoundingClientRect();return {copied:s.toString(),title:label.data,focus:focus.dataset.thread||focus.id,marker:marker.dataset.thread,top:marker.getBoundingClientRect().top,scroll:el.scrollTop,parked:f.bottom<top};
+ });
+ assert.equal(before.copied,before.title);assert.ok(before.scroll>0);assert.equal(before.focus,held?"group:25":"inbox-close");if(held)assert.ok(before.parked);
+ // Track actual constructed detached/live buttons and list changes only.
+ // Existing periodic page work outside the Inbox is not part of this count.
+ const probe=()=>list.evaluate(el=>{const saved=window.pass586Inbox,created=[],mutations=[],original=document.createElement;
+   document.createElement=function(...args){const e=original.apply(this,args);created.push(e);return e;};
+   const observer=new MutationObserver(records=>mutations.push(...records));observer.observe(el,{subtree:true,childList:true,characterData:true,attributes:true});
+   window.pass586Probe={original,created,mutations,observer};
+ });
+ const observe=()=>list.evaluate(el=>{
+   const q=window.pass586Probe,saved=window.pass586Inbox;q.mutations.push(...q.observer.takeRecords());q.observer.disconnect();document.createElement=q.original;
+   const rows=[...el.children],built=q.created.filter(e=>e.matches?.('button.lineitem[data-thread]')),s=getSelection();
+   const changed=saved.rows.filter(row=>row!==rows.find(e=>e.dataset.thread===row.dataset.thread));
+   const sameRows=saved.rows.filter(row=>rows.includes(row));
+   const mutationTargets=q.mutations.map(m=>({type:m.type,cls:m.target.nodeType===Node.ELEMENT_NODE?m.target.className:m.target.parentElement?.className}));
+   return {buttons:built.length,rowElements:q.created.filter(e=>built.some(b=>b===e||b.contains(e))).length,mutationTargets,
+    samePane:el===saved.list,sameFocus:document.activeElement===saved.focus,unchanged:sameRows.length,changed:changed.map(e=>e.dataset.thread),
+    callbacks:sameRows.every(e=>e.onclick===saved.handlers[saved.rows.indexOf(e)]),ordered:rows.map(e=>e.dataset.thread),
+    marker:saved.marker.isConnected,offset:saved.marker.getBoundingClientRect().top-saved.top,outer:el.closest("dialog").scrollTop-saved.outer,
+    sameTitle:s.anchorNode===saved.label&&s.focusNode===saved.label,copied:s.toString(),backward:s.anchorOffset===saved.label.length&&s.focusOffset===0,
+    groupMarker:saved.groupMark.isConnected&&saved.groupMark.textContent==="Channel #25",count:rows[0].querySelector(':scope > .count')?.textContent};
+ });
+ async function pulse(update,wait){await probe();const beforeCalls=calls;update?.();await p.clock.fastForward(5500);await wait?.();await p.waitForTimeout(180);assert.ok(calls>beforeCalls,'actual local mock read observed');return observe();}
+ const equal=await pulse(null),badge=await pulse(()=>{latest=[{...latest[0],count:2},...latest.slice(1)];},()=>p.waitForFunction(()=>document.querySelector("#inbox-items > button > .count")?.textContent==="2"));
+ const newHead=await pulse(()=>{latest=[{...latest.at(-1),id:101,count:2},...latest.slice(0,-1)];},()=>p.waitForFunction(()=>document.querySelector("#inbox-items > button")?.dataset.thread==="group:64"));
+ console.log("PASS586_INBOX_NATIVE_CACHE",JSON.stringify({width,mode,before,equal,badge,newHead}));
+ const exact=v=>v.samePane&&v.sameFocus&&v.callbacks&&v.marker&&v.sameTitle&&v.copied===before.copied&&v.backward&&v.groupMarker&&Math.abs(v.offset)<=1&&Math.abs(v.outer)<=1;
+ assert.ok(exact(equal)&&exact(badge)&&exact(newHead),JSON.stringify({before,equal,badge,newHead}));
+ assert.equal(equal.buttons,0);assert.equal(equal.rowElements,0);assert.equal(equal.mutationTargets.length,0);assert.equal(equal.unchanged,64);
+ assert.equal(badge.buttons,0);assert.equal(badge.rowElements,0);assert.equal(badge.unchanged,64);assert.equal(badge.count,"2");assert.ok(badge.mutationTargets.length>0&&badge.mutationTargets.every(x=>x.cls==="count"),JSON.stringify(badge.mutationTargets));
+ assert.equal(newHead.buttons,1);assert.equal(newHead.rowElements,6);assert.equal(newHead.unchanged,63);assert.deepEqual(newHead.changed,["group:64"]);assert.deepEqual(newHead.ordered,["group:64",...Array.from({length:63},(_,i)=>"group:"+(i+1))]);assert.equal(newHead.count,"2");
+ assert.ok(await originalFocus.evaluate(e=>e.isConnected&&e===document.activeElement));assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
+});
+
+
+// Native Range continuity on the exact lawful ordinary Inbox projection.
+// All accepted rows are local fictional metadata. No row/message activation,
+// notification settings, external communications or writes.
+for(const width of [390,1180])for(const backward of [false,true])for(const mode of ["changed endpoint","crossed retained endpoints","unchanged exact sequence","unrelated heading"])
+test("Inbox passive native multirow selection "+width+" "+(backward?"backward":"forward")+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});
+ await p.setViewportSize({width,height:760});await p.emulateMedia({reducedMotion:"reduce"});
+ let latest=[100,99,98,97].map((id,i)=>({thread:"group:"+(i+1),id,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"})),calls=0;
+ handlers.inbox=()=>{calls++;return {unread:latest.reduce((sum,row)=>sum+row.count,0),latest};};
+ for(const op of ["messages","conversation","seen"])handlers[op]=()=>{throw Error("No Inbox row activation "+op);};
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),rows=list.locator(":scope > button[data-thread]");
+ await rows.nth(3).waitFor();assert.equal(await rows.count(),4);
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>[e.dataset.thread,e.querySelector(".copy small bdi").textContent])),latest.map(row=>[row.thread,row.title]));
+ const crossed=mode==="crossed retained endpoints",unrelated=mode==="unrelated heading",changed=mode==="changed endpoint";
+ const held=list.locator('[data-thread="group:'+(crossed?4:2)+'"]');await held.focus();
+ const heldHandle=await held.elementHandle();assert.ok(await heldHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ const before=await list.evaluate((el,{crossed,unrelated,backward})=>{
+   const rows=[...el.children],title=rows.map(row=>row.querySelector(".copy small bdi").firstChild),heading=document.getElementById("inbox-title").firstChild;
+   const start=unrelated?heading:title[0],end=unrelated?heading:title[crossed?3:1],s=document.getSelection(),focus=document.activeElement;
+   if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+   window.inboxNativeRange={rows,title,focus,selection:s,anchor:s.anchorNode,anchorOffset:s.anchorOffset,focusNode:s.focusNode,focusOffset:s.focusOffset,copied:s.toString()};
+   return {text:s.toString(),collapsed:s.isCollapsed,direction:s.anchorNode===end&&s.anchorOffset===end.length?"backward":"forward",active:focus===document.activeElement,hasFocus:document.hasFocus(),rangeCount:s.rangeCount};
+ },{crossed,unrelated,backward});
+ assert.ok(before.active&&before.hasFocus&&!before.collapsed&&before.rangeCount===1);assert.equal(before.direction,backward?"backward":"forward");
+ if(unrelated)assert.equal(before.text,"Inbox");else {assert.ok(before.text.startsWith("Group 1"));assert.ok(before.text.endsWith(crossed?"Group 4":"Group 2"));}
+ const sample=()=>list.evaluate(el=>{
+   const saved=window.inboxNativeRange,s=document.getSelection(),rows=[...el.children];
+   const owner=n=>n===el?"list":n?.parentElement?.closest("button[data-thread]")?.dataset.thread||n?.parentElement?.id||"other";
+   return {text:s.toString(),collapsed:s.isCollapsed,rangeCount:s.rangeCount,sameSelection:s===saved.selection,
+    anchor:owner(s.anchorNode),focusNode:owner(s.focusNode),sameAnchor:s.anchorNode===saved.anchor&&s.anchorOffset===saved.anchorOffset,
+    sameFocusNode:s.focusNode===saved.focusNode&&s.focusOffset===saved.focusOffset,
+    active:document.activeElement===saved.focus&&saved.focus.isConnected,keys:rows.map(row=>row.dataset.thread),
+    originalRows:saved.rows.map(row=>row.isConnected&&rows.includes(row)),originalTitles:saved.title.map(n=>n.isConnected),
+    titles:rows.map(row=>row.querySelector(".copy small bdi").textContent)};
+ });
+ const baseline=await sample();assert.ok(baseline.sameAnchor&&baseline.sameFocusNode&&baseline.active&&baseline.sameSelection&&baseline.originalRows.every(Boolean));
+ const pulse=async()=>{
+   const prior=calls;await p.clock.fastForward(5500);await p.waitForFunction(expected=>{
+     const rows=[...document.querySelectorAll("#inbox-items > button[data-thread]")];
+     return rows.length===expected.length&&rows.every((row,i)=>row.dataset.thread===expected[i].thread&&row.querySelector(":scope > .count")?.textContent===String(expected[i].count));
+   },latest);await p.waitForTimeout(180);assert.ok(calls>prior,"Accepted fictional Inbox pulse");
+ };
+ if(changed||unrelated)latest=[{...latest[0],id:102,count:2},{...latest[2],id:101,count:2},latest[1],latest[3]];
+ else if(crossed)latest=[{...latest[1],id:101,count:2},latest[0],latest[2],latest[3]];
+ else latest=[{...latest[3],id:101,count:2},latest[0],latest[1],latest[2]];
+ assert.ok(latest.every((r,i)=>!i||r.id<latest[i-1].id));await pulse();
+ const after=await sample(),expected=changed||unrelated?[false,true,false,true]:crossed?[true,false,true,true]:[true,true,true,false];
+ console.log("INBOX_NATIVE_MULTIROW",JSON.stringify({width,backward,mode,before,after}));
+ assert.ok(after.active&&after.sameSelection);assert.deepEqual(after.keys,latest.map(row=>row.thread));assert.deepEqual(after.titles,latest.map(row=>row.title));assert.deepEqual(after.originalRows,expected);assert.deepEqual(after.originalTitles,expected);
+ assert.ok(await heldHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ if(changed||crossed){assert.ok(after.collapsed&&after.text==="","Changed/crossed exact range must retire, rather than copy drifted text");}
+ else {assert.ok(!after.collapsed&&after.rangeCount===1&&after.sameAnchor&&after.sameFocusNode);assert.equal(after.text,before.text);}
+ await pulse();const again=await sample();
+ if(changed||crossed)assert.ok(again.collapsed&&again.text==="","No resurrection on unchanged accepted read");
+ else {assert.ok(again.sameAnchor&&again.sameFocusNode&&!again.collapsed);assert.equal(again.text,before.text);}
+ assert.ok(again.active);assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
+});
+
+
+// The open Inbox still owns a local text selection when Close has the
+// keyboard focus. All displayed data is fictional; never activate any row.
+for(const width of [390,1180])for(const backward of [false,true])for(const mode of ["insert between","selected count","unchanged sequence","unrelated heading"])
+test("Inbox passive Close focus native selected reading "+width+" "+(backward?"backward":"forward")+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});
+ await p.setViewportSize({width,height:760});await p.emulateMedia({reducedMotion:"reduce"});
+ let latest=[100,98,97,96].map((id,i)=>({thread:"group:"+(i+1),id,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"})),calls=0;
+ handlers.inbox=()=>{calls++;return {unread:latest.reduce((n,row)=>n+row.count,0),latest};};
+ for(const op of ["messages","conversation","seen"])handlers[op]=()=>{throw Error("No Inbox activation "+op);};
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),rows=list.locator(":scope > button[data-thread]"),close=p.locator("#inbox-close");
+ await rows.nth(3).waitFor();assert.equal(await rows.count(),4);
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>[e.dataset.thread,e.querySelector(".copy small bdi").textContent])),latest.map(row=>[row.thread,row.title]));
+ await close.focus();const closeHandle=await close.elementHandle();assert.ok(await closeHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ const unrelated=mode==="unrelated heading",count=mode==="selected count",changed=mode==="insert between"||count;
+ const initial=await list.evaluate((el,{unrelated,backward})=>{
+  const rows=[...el.children],titles=rows.map(row=>row.querySelector(".copy small bdi").firstChild),badge=rows[0].querySelector(":scope > .count").firstChild,
+    heading=document.getElementById("inbox-title").firstChild,s=getSelection(),start=unrelated?heading:titles[0],end=unrelated?heading:titles[1];
+  if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+  window.closeInboxReading={list:el,rows,titles,badge,s,anchor:s.anchorNode,anchorOffset:s.anchorOffset,focus:s.focusNode,focusOffset:s.focusOffset,copied:s.toString(),active:document.activeElement};
+  return {text:s.toString(),collapsed:s.isCollapsed,rangeCount:s.rangeCount,direction:s.anchorNode===end&&s.anchorOffset===end.length?"backward":"forward",active:document.activeElement.id,focused:document.hasFocus()};
+ },{unrelated,backward});
+ assert.equal(initial.active,"inbox-close");assert.ok(initial.focused&&!initial.collapsed&&initial.rangeCount===1);assert.equal(initial.direction,backward?"backward":"forward");
+ if(unrelated)assert.equal(initial.text,"Inbox");else {assert.ok(initial.text.startsWith("Group 1"));assert.ok(initial.text.endsWith("Group 2"));assert.ok(initial.text.includes("\n1\n"),"Selected range actually includes the old count");}
+ const sample=()=>list.evaluate(el=>{
+  const saved=window.closeInboxReading,s=getSelection(),rows=[...el.children];
+  return {text:s.toString(),collapsed:s.isCollapsed,rangeCount:s.rangeCount,sameSelection:s===saved.s,
+   sameAnchor:s.anchorNode===saved.anchor&&s.anchorOffset===saved.anchorOffset,sameFocus:s.focusNode===saved.focus&&s.focusOffset===saved.focusOffset,
+   active:document.activeElement===saved.active&&saved.active.isConnected,originalRows:saved.rows.map(row=>row.isConnected&&rows.includes(row)),
+   originalTitles:saved.titles.map(n=>n.isConnected),badgeRetained:rows[0]?.querySelector(":scope > .count")?.firstChild===saved.badge,
+   keys:rows.map(row=>row.dataset.thread),counts:rows.map(row=>row.querySelector(":scope > .count").textContent)};
+ });
+ const before=await sample();assert.ok(before.sameAnchor&&before.sameFocus&&before.sameSelection&&before.active&&before.badgeRetained);
+ const pulse=async()=>{
+  const prior=calls;await p.clock.fastForward(5500);
+  await p.waitForFunction(expected=>{const rows=[...document.querySelectorAll("#inbox-items > button[data-thread]")];return rows.length===expected.length&&rows.every((row,i)=>row.dataset.thread===expected[i].thread&&row.querySelector(":scope > .count")?.textContent===String(expected[i].count));},latest);
+  await p.waitForTimeout(180);assert.ok(calls>prior,"Accepted local mock Inbox read");
+ };
+ if(count)latest=[{...latest[0],count:2},...latest.slice(1)];
+ else if(mode==="unchanged sequence")latest=[{...latest[3],id:101,count:2},latest[0],latest[1],latest[2]];
+ else latest=[latest[0],{...latest[2],id:99,count:2},latest[1],latest[3]];
+ assert.ok(latest.every((row,i)=>!i||row.id<latest[i-1].id));await pulse();const after=await sample();
+ console.log("INBOX_CLOSE_NATIVE_SELECTION",JSON.stringify({width,backward,mode,initial,after}));
+ assert.ok(after.active&&after.sameSelection);assert.deepEqual(after.keys,latest.map(row=>row.thread));assert.deepEqual(after.counts,latest.map(row=>String(row.count)));
+ const expected=count?[true,true,true,true]:mode==="unchanged sequence"?[true,true,true,false]:[true,true,false,true];
+ assert.deepEqual(after.originalRows,expected);assert.deepEqual(after.originalTitles,expected);if(count)assert.ok(after.badgeRetained,"Count changes in the exact same attached Text node");
+ assert.ok(await closeHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ if(changed)assert.ok(after.collapsed&&after.text==="","Changed selected contribution must not silently copy new data");
+ else {assert.ok(!after.collapsed&&after.rangeCount===1&&after.sameAnchor&&after.sameFocus);assert.equal(after.text,initial.text);}
+ await pulse();const again=await sample();assert.ok(again.active);
+ if(changed)assert.ok(again.collapsed&&again.text==="","No old range resurrection on another accepted read");
+ else {assert.ok(again.sameAnchor&&again.sameFocus&&!again.collapsed);assert.equal(again.text,initial.text);}
+ assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
+});

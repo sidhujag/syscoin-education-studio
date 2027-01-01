@@ -71737,3 +71737,82 @@ for(const width of [320,1180])test("Profile passive initial review status has ex
    if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
  }
 });
+
+// Passive owner message reads already have the polite conversation log.
+// Check its actual DOM and native AX roots, not synthesized speech.
+for(const width of [320,1180])test("Chat passive message loading has exactly one live root at "+width,async t=>{
+ const {p,handlers,start,posts}=await chatDesk(t,width);
+ const first=Promise.withResolvers(),firstEntered=Promise.withResolvers(),second=Promise.withResolvers(),secondEntered=Promise.withResolvers();
+ const accepted={member:"eng",items:[{id:78,member_id:"eng",body:"Fictional accepted message",created_at:now}]};
+ const refusal={status:503,error:"Fictional read unavailable."};
+ t.after(()=>{first.resolve(refusal);second.resolve(accepted);});
+ let n=0;
+ handlers.messages=member=>{
+   assert.equal(member,"eng");
+   if(++n===1){firstEntered.resolve();return first.promise;}
+   if(n===2)secondEntered.resolve();
+   return second.promise;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");await firstEntered.promise;
+ const log=p.locator("#messages"),selector="#messages[aria-live],#messages [role=status],#messages [aria-live]";
+ await log.getByText("Loading messages…",{exact:true}).waitFor();
+ const initial=await exactPassiveLiveRoots(p,selector);
+ await p.clock.fastForward(2200);await log.getByText("Still loading messages…",{exact:true}).waitFor();
+ const slow=await exactPassiveLiveRoots(p,selector);
+ first.resolve(refusal);
+ const retry=log.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ const failed=await exactPassiveLiveRoots(p,selector);
+ await retry.press("Enter");await secondEntered.promise;
+ await log.getByText("Loading messages…",{exact:true}).waitFor();
+ const pendingRetry=await exactPassiveLiveRoots(p,selector);
+ assert.ok(await log.evaluate(el=>el===document.activeElement),"Retry keeps its current local log focus");
+ await p.clock.fastForward(2200);await log.getByText("Still loading messages…",{exact:true}).waitFor();
+ const slowRetry=await exactPassiveLiveRoots(p,selector);
+ second.resolve(accepted);
+ await log.getByText("Fictional accepted message",{exact:true}).waitFor();
+ const settled=await exactPassiveLiveRoots(p,selector);
+ assert.deepEqual(posts,[]);
+ console.log("CHAT_PASSIVE_LIVE_ROOTS",JSON.stringify({width,initial,slow,failed,pendingRetry,slowRetry,settled}));
+ for(const [roots,text] of [[initial,"Loading messages…"],[slow,"Still loading messages…"],[failed,"Couldn’t load messages."],[pendingRetry,"Loading messages…"],[slowRetry,"Still loading messages…"],[settled,"Fictional accepted message"]]){
+   assert.equal(roots.length,1,JSON.stringify({width,text,roots}));
+   assert.ok(roots[0].text.includes(text));
+   assert.equal(roots[0].role,"log");
+   if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
+ }
+});
+
+for(const width of [320,1180])test("Chat loading delay applies only to passive hints at "+width,async t=>{
+ const {p,handlers,start,posts}=await chatDesk(t,width);
+ const first=Promise.withResolvers(),older=Promise.withResolvers();
+ const messages=Array.from({length:41},(_,i)=>({id:77+i,member_id:"eng",body:"Current note "+i,created_at:now-40+i}));
+ const page={member:"eng",before:messages[1].id,items:messages.slice(1)};
+ const failure={status:503,error:"Older messages unavailable."};
+ t.after(()=>{first.resolve(page);older.resolve(failure);});
+ handlers.messages=(_member,before)=>before?older.promise:first.promise;
+ await p.emulateMedia({reducedMotion:"no-preference"});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ const hint=p.locator("#messages > .chat-loading > span");
+ await hint.waitFor();
+ // Check the configured delay even when the first frame has already passed.
+ assert.deepEqual(await hint.evaluate(el=>{
+   const style=getComputedStyle(el);
+   return [style.animationName,style.animationDuration];
+ }),["chatLoading","0.15s"]);
+ await p.emulateMedia({reducedMotion:"reduce"});
+ await p.clock.fastForward(2200);
+ await p.locator("#messages .still-loading").waitFor();
+ assert.equal(await hint.evaluate(el=>getComputedStyle(el,"::before").animationName),"none");
+ assert.equal(await p.locator("#messages[role=log][aria-live=polite]").count(),1);
+ assert.equal(await p.locator("#messages [role=status],#messages [aria-live]").count(),0);
+ first.resolve(page);
+ await p.locator('#messages [data-message="78"]').waitFor();
+ await p.emulateMedia({reducedMotion:"no-preference"});
+ await p.locator("#older").press("Enter");
+ await hint.waitFor();
+ assert.ok(await hint.evaluate(el=>el===document.activeElement&&getComputedStyle(el).animationName==="none"));
+ older.resolve(failure);
+ const retry=p.locator("#messages .read-retry");
+ await retry.waitFor();
+ assert.ok(await retry.evaluate(el=>el.contains(document.activeElement)&&getComputedStyle(el).animationName==="none"));
+ assert.deepEqual(posts,[]);
+});

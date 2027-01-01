@@ -607,30 +607,48 @@ def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=N
 def inspect_grants(db, actor, now):
     """Local operator view only. Never add payer balances to a signed reply."""
     grants = discover(db, actor)
+    paid = [g for g in grants if g["input_rate"] and g["private"]]
+    if not paid:
+        return grants
+
+    # Standalone inference stores have no personal pause switch.
+    paused = (db.execute("SELECT 1 FROM sqlite_master WHERE name='person'").fetchone()
+              and db.execute("SELECT 1 FROM person WHERE actor=? AND paused", (actor,)).fetchone())
+    # Cooldowns follow the account pool, even across different payers.
+    accounts = {route: pool for route, pool, pin in db.execute(
+        "SELECT route,key_env,pin FROM agent_model_grants WHERE actor=? AND private=1 AND input_rate>0",
+        (actor,)) if pools.separate(pin)}
+    cooling = {pool for pool in set(accounts.values()) if pools.cooling(db, actor, pool, now)}
     windows = {}
-    for grant in grants:
-        if not grant["input_rate"] or not grant["private"]:
-            continue
-        if grant["peer_calls"] is None:
-            grant["peer_replies"] = "Uses the model's ordinary call and spend limits."
-            continue
+
+    def status(grant):
         if grant["peer_calls"] == 0:
-            grant["peer_replies"] = _PEER_OFF
-            continue
-        payer = grant["payer"]
-        if payer not in windows:
-            windows[payer] = _window(db, payer, now), _window(db, payer, now, paid_peers=True)
-        total, peers = windows[payer]
-        calls, money = _peer_capacity(grant, total, peers)
+            return _PEER_OFF
+        if paused:
+            return "This agent is paused."
         if not grant["available"]:
-            reason = "Check the current model grant."
-        elif total[2]:
-            reason = "Reconcile the previous provider request first."
-        elif not calls or money is not None and money <= 0:
-            reason = _PEER_LIMIT
+            return "Check the current model grant."
+        payer = grant["payer"]
+        total = _payer_window(db, payer, now, cache=windows)
+        if total[2]:
+            return "Reconcile the previous provider request first."
+        if grant["peer_calls"] is None:
+            remaining = _allowance(grant, total, 0, 0)
+            if remaining["remaining_calls"] == 0 or remaining["remaining_micros"] == 0:
+                return "The rolling call or spend allowance is exhausted."
         else:
-            reason = "Paid peer replies are approved within the remaining limits."
-        grant["peer_replies"] = reason
+            peers = _payer_window(db, payer, now, paid_peers=True, cache=windows)
+            calls, money = _peer_capacity(grant, total, peers)
+            if calls == 0 or money is not None and money <= 0:
+                return _PEER_LIMIT
+        if accounts.get(grant["route"]) in cooling:
+            return "Wait for the provider cooldown before starting more work."
+        if grant["peer_calls"] is None:
+            return "Uses the model's ordinary call and spend limits."
+        return "Paid peer replies are approved within the remaining limits."
+
+    for grant in paid:
+        grant["peer_replies"] = status(grant)
     return grants
 
 

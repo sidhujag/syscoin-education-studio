@@ -307,6 +307,81 @@ class ModelPool(TestCase):
             self.assertEqual(reply("three"), "held")
             self.assertEqual(send.call_count, 2)
 
+    def test_peer_status_follows_pause_renewal_and_the_shared_payer_window(self):
+        now = 1800000000
+        self.enterContext(patch("studio.agent_local.now", return_value=now))
+        self.grant(self.a, private=True, calls=2)
+        self.grant(self.a, OTHER, private=True, calls=2, peer_calls=1)
+        self.grant(self.a, "openai:off", private=True, peer_calls=0)
+        self.grant(self.a, "openai:public")
+
+        def status():
+            models = Agent(self.a.path).inspect()["models"]
+            self.clean(models)
+            return {g["route"]: g["peer_replies"] for g in models if "peer_replies" in g}
+
+        with patch.object(agent_models, "complete", return_value=("Checked.", USAGE)) as send:
+            ready = status()
+            self.assertEqual(set(ready), {MODEL, OTHER, "openai:off"})
+            self.assertIn("ordinary", ready[MODEL])
+            self.assertIn("approved", ready[OTHER])
+            self.assertIn("off", ready["openai:off"])
+            self.cli("pause")
+            paused = status()
+            self.assertIn("paused", paused[MODEL])
+            self.assertEqual(paused[MODEL], paused[OTHER])
+            self.assertEqual(paused["openai:off"], ready["openai:off"])
+            self.cli("resume")
+            self.assertEqual(status(), ready)
+            with patch.dict(os.environ, AGENT_MODEL_POOLS=""):
+                unavailable = status()
+                self.assertIn("Check", unavailable[MODEL])
+                self.assertEqual(unavailable[MODEL], unavailable[OTHER])
+            send.assert_not_called()
+            self.assertEqual(self.invoke(self.a, "peer", context="private", peer_reply=True)["state"], "completed")
+            self.grant(self.a, OTHER, private=True, calls=2, input_rate=5)
+            with patch.object(ai, "_window", wraps=ai._window) as windows:
+                first = status()
+                self.assertEqual(windows.call_count, 2)
+            self.assertEqual(first[MODEL], ready[MODEL])
+            self.assertIn("reserved", first[OTHER])
+            self.assertEqual(self.invoke(self.a, "peer2", OTHER, context="private", peer_reply=True)["state"], "held")
+            send.assert_called_once()
+            self.assertEqual(self.invoke(self.a, "owner", context="private")["state"], "completed")
+            self.assertIn("exhausted", status()[MODEL])
+            with patch("studio.agent_local.now", return_value=now + 86401):
+                self.assertEqual(status(), ready)
+            self.assertEqual(send.call_count, 2)
+
+    def test_peer_status_prioritizes_unsettled_usage_then_reports_spend_exhaustion(self):
+        now = 1800000000
+        self.enterContext(patch("studio.agent_local.now", return_value=now))
+        self.grant(self.a, private=True, budget_micros=20)
+        self.grant(self.a, OTHER, private=True, calls=2, peer_calls=1)
+        self.grant(self.a, "openai:separate", private=True, payer="other", provider_managed=True,
+                   calls=None, budget_micros=None)
+
+        def status():
+            return {g["route"]: g["peer_replies"] for g in Agent(self.a.path).inspect()["models"]
+                    if "peer_replies" in g}
+
+        with patch.object(agent_models, "complete", side_effect=TimeoutError("lost")) as send:
+            self.assertEqual(self.invoke(self.a, "lost", context="private", peer_reply=True)["state"], "unknown")
+            self.assertEqual(self.invoke(self.a, "waiting", context="private", peer_reply=True)["state"], "held")
+            waiting = status()
+            self.assertIn("Reconcile", waiting[MODEL])
+            self.assertEqual(waiting[MODEL], waiting[OTHER])
+            self.assertIn("ordinary", waiting["openai:separate"])
+            with self.a.store(write=True) as db:
+                ai.reconcile(db, self.a.actor, "lost", now=now, evidence="bill", spent_micros=20)
+            settled = status()
+            self.assertIn("exhausted", settled[MODEL])
+            self.assertIn("reserved", settled[OTHER])
+            self.assertEqual(self.invoke(self.a, "waiting", context="private", peer_reply=True)["state"], "held")
+            self.grant(self.a, private=True, budget_micros=100)
+            self.assertIn("ordinary", status()[MODEL])
+            send.assert_called_once()
+
     def test_pool_cli_updates_peer_terms_independently(self):
         args = ("grant-model", MODEL, "--pool", LABEL, "--private", "--calls", "4",
                 "--input-rate", "5", "--output-rate", "5", "--budget-micros", "10000")

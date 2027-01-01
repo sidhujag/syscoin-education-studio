@@ -39,6 +39,7 @@ async function fixture(){
    fullyVisible=()=>false,elementPlacement=()=>null,innerHeight=500,restoreRowFocus=el=>el.focus();
  ${["heading","taskTitle","taskRow","taskButton","directoryTaskRows","taskPager","renderInfo"].map(extract).join("\n")}
  const updateRows=${source.match(/^function updateRows\(feed,rows\)\{[\s\S]*?^\}/m)[0]};
+ const preserveTaskSelection=${source.match(/^function preserveTaskSelection\(pane,rows\)\{[\s\S]*?^\}/m)?.[0]||"()=>{}"};
  const retainPager=${source.match(/^function retainPager\(pager,next\)\{[\s\S]*?^\}/m)[0]};
  const uniqueAnchors=${source.match(/^function uniqueAnchors\(rows\)\{[\s\S]*?^\}/m)[0]};
  const retainActions=${source.match(/^function retainActions\(container,rows\)\{[\s\S]*?^\}/m)[0]};

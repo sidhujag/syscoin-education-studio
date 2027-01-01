@@ -9581,3 +9581,49 @@ for(const width of [390,1180])test("Pass585 public Tasks shared directory helper
  assert.deepEqual(await search.evaluate(e=>({value:e.value,selection:[e.selectionStart,e.selectionEnd,e.selectionDirection],focused:e===document.activeElement})),before);
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
 });
+
+
+// Passive public task list: native selection must never copy unrelated rows
+// after an ordinary ordered read-only snapshot changes one task timestamp.
+for(const width of [390,1180])for(const backward of [false,true])
+for(const mode of ["one-moved","one-stationary","unchanged-passage","contaminated-passage","changed-endpoint","outside"])
+test("Pass593 public Tasks exact selection after reorder "+[width,backward?"backward":"forward",mode].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height:640,mouse:true,passiveDirectory:["Ana Cruz","Kai Lee"]});await menu(p,width);await p.emulateMedia({reducedMotion:"reduce"});
+ await p.evaluate(async()=>{
+  fixture.info.members[0].id="ana";fixture.info.members[1].id="kai";
+  const rows=Array.from({length:41},(_,i)=>({key:"peer:"+(41-i),title:"Public reading "+(41-i),updated:1800000000,state:"open",workers:[],links:[]}));
+  fixture.info.tasks=rows.slice(0,40);fixture.info.before="1800000000:2";fixture.pages={first:{tasks:fixture.info.tasks,before:fixture.info.before},"1800000000:2":{tasks:rows.slice(40)}};await home.refresh();
+ });
+ await p.locator('[data-anchor="tasks"]').press("Enter");
+ const pane=p.locator(".ph-main .ph-content"),rows=pane.locator(":scope > button.ph-task");
+ await rows.nth(39).waitFor({state:"attached"});assert.equal(await rows.count(),40);
+ const before=await pane.evaluate((el,{backward,mode})=>{
+  const find=id=>el.querySelector('[data-anchor="task:peer:'+id+'"]'),focused=find(33),
+   ids=mode==="one-moved"?[41,41]:(mode==="one-stationary"||mode==="changed-endpoint")?[36,36]:mode==="unchanged-passage"?[38,37]:[36,34],
+   first=find(ids[0]),last=find(ids[1]),start=first.querySelector("strong").firstChild,end=last.querySelector("strong").firstChild,
+   selection=getSelection(),outside=el.parentElement.querySelector(".ph-heading h2").firstChild,
+   anchorStart=mode==="outside"?outside:start,anchorEnd=mode==="outside"?outside:end;
+  first.scrollIntoView({block:"center",behavior:"instant"});focused.focus({preventScroll:true});
+  if(backward)selection.setBaseAndExtent(anchorEnd,anchorEnd.length,anchorStart,0);else selection.setBaseAndExtent(anchorStart,0,anchorEnd,anchorEnd.length);
+  window.pass593Tasks={el,focused,first,last,start,end,anchor:selection.anchorNode,focus:selection.focusNode,a:selection.anchorOffset,f:selection.focusOffset,copy:selection.toString()};
+  return {copy:selection.toString(),exact:selection.anchorNode===(backward?anchorEnd:anchorStart)&&selection.focusNode===(backward?anchorStart:anchorEnd),focused:document.activeElement===focused,collapsed:selection.isCollapsed};
+ },{backward,mode});
+ assert.ok(before.copy&&before.exact&&before.focused&&!before.collapsed);
+ const after=await p.evaluate(async mode=>{
+  const old=window.pass593Tasks,records=[],observer=new MutationObserver(r=>records.push(...r));observer.observe(old.el,{childList:true});fixture.calls.length=0;
+  const row=fixture.info.tasks.find(t=>t.key==="peer:36");row.updated=1800000001;if(mode==="changed-endpoint"){row.state="working";row.workers=["ana"];}
+  fixture.info.tasks.sort((a,b)=>b.updated-a.updated||Number(b.key.slice(5))-Number(a.key.slice(5)));
+  await home.refresh();records.push(...observer.takeRecords());observer.disconnect();
+  const s=getSelection(),moved=records.some(r=>[...r.removedNodes].includes(old.first)&&[...records].some(q=>[...q.addedNodes].includes(old.first)));
+  return {first:old.el.firstElementChild.dataset.anchor,focus:document.activeElement===old.focused,
+   rows:old.first.isConnected&&old.last.isConnected&&old.el.contains(old.first)&&old.el.contains(old.last),
+   texts:old.first.querySelector("strong").firstChild===old.start&&old.last.querySelector("strong").firstChild===old.end,
+   moved,copy:s.toString(),exact:s.anchorNode===old.anchor&&s.focusNode===old.focus&&s.anchorOffset===old.a&&s.focusOffset===old.f,collapsed:s.isCollapsed,calls:fixture.calls.map(c=>c.op)};
+ },mode);
+ console.log("PASS593_PUBLIC_TASKS_SELECTION",JSON.stringify({width,backward,mode,before,after}));
+ assert.equal(after.first,"task:peer:36");assert.ok(after.focus);if(mode==="changed-endpoint")assert.ok(!after.rows);else assert.ok(after.rows&&after.texts);assert.deepEqual(after.calls,["channel-list"]);await noParticipantWrites(p);
+ if(mode==="one-moved")assert.ok(after.moved);
+ if(mode==="one-stationary")assert.ok(!after.moved);
+ if(mode==="contaminated-passage"||mode==="changed-endpoint"){assert.ok(after.collapsed);assert.equal(after.copy,"");}
+ else{assert.ok(after.exact&&!after.collapsed);assert.equal(after.copy,before.copy);}
+});

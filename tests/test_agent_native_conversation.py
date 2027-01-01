@@ -116,6 +116,25 @@ class Conversations(TestCase):
         self.assertEqual(row["cost"], 40)
         self.assertEqual(row["reserve"], ((len(payload.encode()) + 512 + 1024) * 20 + 999) // 1000)
 
+    def test_card_guidance_names_the_wire_fields_even_for_action_only_replies(self):
+        from studio.agent_mail_context import _Mail
+        offer = _Mail(methods={"task": True, "worklog": True}, peers={}, preferences={},
+                      practice=0, lines=0, pin="fixture", card="a"*64)
+        descriptions = {t["name"]: t["description"] for t in offer.native_contract()}
+        # A JSON string bypasses provider-side verification of its inner keys.
+        card = descriptions["reply_card"]
+        self.assertRegex(card, r"(?i)required.*title.*text.*data")
+        for prefix in ("peer:", "project:"):
+            self.assertIn(prefix, descriptions["read_worklog"])
+            self.assertIn("task:" + prefix, descriptions["read_task"])
+        for data in ([4,1,3,2], {"columns":["City","Total"],"rows":[["Madrid",3]]}, {}):
+            body = dict(title="Forecast", text="", data=data)
+            if not data:
+                schema = dict(type="object", properties={}, required=[], additionalProperties=False)
+                body["actions"] = [dict(id="details", label="More", inputSchema=schema)]
+            turn = agent_models.NativeTurn("", dict(name="reply_card", arguments=dict(card_json=json.dumps(body))))
+            self.assertEqual(offer.native_unpack(turn)[1]["attachment"], body)
+
     def test_owner_dm_natural_text_with_and_without_memory(self):
         for memory in (True,False):
             with self.subTest(memory=memory):

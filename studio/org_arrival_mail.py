@@ -365,7 +365,7 @@ def _thread_receipt(db,now,applicant,event,checksum,placed):
     params=dict(placed=placed,placed_after=applicant["placed_after"],now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=thread,direction="both",author="",before=2**63-1,
                 exclude=0,after=0,wire=True,replay=True,ids=store.compact([key]))
-    observation=next(history._items(db,now,params,history._names(db),()),None)
+    observation=next(history._items(db,now,params,history._names(db,actor=actor,ids=[key]),()),None)
     if not observation or observation.get("reply_to")!=event or observation["sender"]!=actor:
         return {"event":0}
     if org_interactive.available(db) and db.execute(

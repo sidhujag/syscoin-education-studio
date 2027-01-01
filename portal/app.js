@@ -1094,7 +1094,7 @@ function workingNow(p){
 function cardState(p){
   const reports=directReports(p.id).length,manager=roster.get(p.manager_id);
   return {id:p.id,name:p.name,sector:p.sector,role:rosterRole(p),manager:p.manager_id,
-    managerName:manager&&operatingRoster()?rosterContact(manager):manager?.name,
+    managerName:manager&&rosterContact(manager),
     portrait:p.portrait,reports,detail:activityLabel(p)||lastActivity(p),
     active:workingNow(p),phase:p.live?.[0]?.label,
     status:p.live?.length?"live":p.working?"working":reportedActivity(p)||"history",

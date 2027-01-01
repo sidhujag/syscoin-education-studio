@@ -367,8 +367,7 @@ def own_post(db,now,applicant,event,kind,*,admission=None):
             placed=_placement(db,now,actor,communication=True)
         except (ValueError,PermissionError):
             return
-        names={"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
-            AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,row["peer_id"])))}
+        names=_pair_names(db,actor,row["peer_id"])
     params=dict(placed=placed,placed_after=applicant["placed_after"],now=now,search=False,actor=actor,direct="dm:"+actor,
                 thread=row[0],direction="sent",author=actor,before=2**63-1,
                 exclude=0,after=0,wire=True,replay=True,ids=store.compact([event]))
@@ -387,6 +386,11 @@ def own_post(db,now,applicant,event,kind,*,admission=None):
             except (ValueError,PermissionError):
                 pass
     return item
+
+def _pair_names(db, actor, peer):
+    return {"owner":"Owner",**dict(db.execute("""SELECT id,name FROM org_members m WHERE id IN (%s,%s) AND active=1
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,peer)))}
+
 
 def _names(db, *, actor=None, ids=None):
     if ids is None:
@@ -531,9 +535,16 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     terms = dialogue._key(store.clean(query, 200, "search", optional=True)).split()
     person = store.clean(person, 100, "person", optional=True)
     group = store.clean(group, 72, "group", optional=True)
-    # An exact owner ID selects only this actor's owner conversation. Keep
-    # the full directory for every ambiguous display-name or group selector.
-    names = _names(db, actor=actor, ids=[]) if person=="owner" and not group else _names(db)
+    # Exact current IDs select one conversation. A missing ID can still
+    # be a display name, so retain the original full ambiguity resolution.
+    if person=="owner" and not group:
+        names = _names(db, actor=actor, ids=[])
+    elif person and not group:
+        names = _pair_names(db,actor,person)
+        if person not in names:
+            names = _names(db)
+    else:
+        names = _names(db)
     room = _room(db, actor, group, wire=wire) if group else ""
     if person and room:
         # Participant names are meaningful within this channel, never as

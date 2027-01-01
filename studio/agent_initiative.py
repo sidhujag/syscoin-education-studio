@@ -360,6 +360,14 @@ def _notices(row, actor, settled=(), *, oversee=False):
         yield note["id"]
 
 
+def _invitation(scope, ticket, options, seen):
+    """A decision covers only choices that were available to the recipient."""
+    full = digest([scope,ticket])
+    if "accept" in options or full in seen:
+        return full
+    return digest([scope,ticket,"decline-only"])
+
+
 def _assignment(row, spec, invited, seen, recheck):
     """One isolated choice per team invitation, accepted task or revision."""
     task = row["task"]
@@ -368,15 +376,9 @@ def _assignment(row, spec, invited, seen, recheck):
         return
     if mine["state"]=="offered" and "decline" in task["offers"]:
         ticket = mine.get("offer_id",0)
-        signal = digest(["invitation",ticket])
+        signal = _invitation("invitation",ticket,task["offers"],seen)
         if ticket>invited and signal not in seen:
             options = {k:v for k,v in task["offers"].items() if k in ("accept","decline")}
-            # Skipping a decline-only offer leaves one decision if acceptance
-            # becomes possible. A full decision stays final across lease changes.
-            if "accept" not in options:
-                signal = digest(["invitation",ticket,"decline-only"])
-                if signal in seen:
-                    return
             return ticket,row,signal,dict(id=row["id"],task=dict(state="offered",offers=options))
         return
     if "submit" not in task["offers"]:
@@ -554,7 +556,15 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     def unseen(card):
         pending = {_activity(i,False) for i in _notices(card,actor,reviewed,oversee=spec.get("oversee",False)) if i>seen}
         task = card.get("task",{})
-        reviewers = _reviewable(task.get("offers",{}))
+        options = task.get("offers",{})
+        if pending and "decline" in options:
+            # Who can accept may change while the public card stays claimed.
+            ticket = next((i.get("offer_id") for i in task["commitments"]
+                           if i["member"]==actor and i["state"]=="offered"),None)
+            if ticket and (key:=_activity(ticket,False)) in pending:
+                pending.remove(key)
+                pending.add(_invitation("public",ticket,options,reviewed))
+        reviewers = _reviewable(options)
         if reviewers:
             pending.update(key for i in task["commitments"] if i["member"]!=actor
                            and i["member"] in reviewers and (key:=_delivery(i,False)))
@@ -1244,6 +1254,12 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                         if reviewing and member.get("help_id"):
                             remaining.add(_activity(member["help_id"],team))
                         who=member["member"]
+                        # A stale response did not settle this invitation. Keep the
+                        # exact choice open without replaying a previous decision.
+                        if (decision=="stale" and not team and who==cfg["member"]
+                                and (ticket:=member.get("offer_id"))
+                                and action in (f"accept_{card['id']}",f"decline_{card['id']}")):
+                            remaining.add(_invitation("public",ticket,task["offers"],()))
                         if who not in task.get("offers",{}).get("changes",()):
                             continue
                         if (decision=="posted" and action in (f"approve_{card['id']}",f"changes_{card['id']}")

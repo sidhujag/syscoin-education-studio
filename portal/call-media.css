@@ -99,10 +99,10 @@
     --visual-limit:clamp(108px,57cqh,470px);
     display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);grid-template-rows:min-content minmax(0,1fr);
     justify-items:center;
-    /* Keep a readable lesson below the camera row even when a caption
-       makes that row taller. The compact call bar owns any overflow. */
+    /* Allow a 44px picture control plus the presentation's 3px insets.
+       Text lessons size their own reader below. */
     @container chat (max-height:280px){
-      #detail:not(.keyboard) &{min-height:min-content;grid-template-rows:min-content minmax(4em,1fr)}
+      #detail:not(.keyboard) &{min-height:min-content;grid-template-rows:min-content minmax(50px,1fr)}
     }
   }
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){

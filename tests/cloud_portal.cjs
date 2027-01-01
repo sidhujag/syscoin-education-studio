@@ -28877,11 +28877,21 @@ async function compactLesson(t,dir,portrait,wideCamera,short=false){
       const stage=p.locator("#call-presentation:focus");await stage.waitFor();
       assert.ok(await stage.evaluate(el=>el.tabIndex===0&&el.getAttribute("role")==="region"&&
         el.clientHeight<=el.closest("#call-bar").clientHeight&&el.scrollHeight>el.clientHeight));
+      // The final coordinate can precede the end of native key scrolling.
+      // Pressing End during Home's last frame can leave the stage at the top.
+      await stage.evaluate(el=>{
+        layoutProbe.homeSettled=el.scrollTop<1||!("onscrollend" in el);
+        if(!layoutProbe.homeSettled)el.addEventListener("scrollend",function settled(event){
+          if(!event.isTrusted||event.target!==el||el.scrollTop>=1)return;
+          el.removeEventListener("scrollend",settled);
+          layoutProbe.homeSettled=true;
+        });
+      });
       for(const key of ["Home","End"]){
         await p.keyboard.press(key);
         await p.waitForFunction(key=>{
           const el=document.getElementById("call-presentation");return document.activeElement===el&&el.scrollHeight>el.clientHeight&&
-            (key==="Home"?el.scrollTop<1:el.scrollHeight-el.clientHeight-el.scrollTop<1);
+            (key==="Home"?el.scrollTop<1&&layoutProbe.homeSettled:el.scrollHeight-el.clientHeight-el.scrollTop<1);
         },key);
         for(const selector of key==="Home"?["small","strong"]:["li:last-child"]){
           const full=await stage.locator(".stage-text "+selector).evaluate(async e=>{

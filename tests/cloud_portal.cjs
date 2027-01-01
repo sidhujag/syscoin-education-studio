@@ -61449,7 +61449,8 @@ test("Chat keyboard · focus through passive refresh · "+(shared?"Shared":"Mess
 });
 
 test("Chat keyboard · focus through passive refresh · docked Knowledge to member review",async t=>{
- const {p,state,enter,handlers,posts}=await channelFixture(t,1180);
+ const {p,state,enter,handlers,posts,user}=await channelFixture(t,1180);
+ user.conversations=true;
  handlers.knowledge=()=>({items:[],total:0,disputed:0,before:""});
  await enter();await p.fill("#draft","Check the recipients.");
  await p.press("#draft","Control+k");

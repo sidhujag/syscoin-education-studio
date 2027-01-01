@@ -2055,7 +2055,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       // Park on the surviving pane before its old controls are removed.
       if(next==="profile"&&targets[panel]?.contains(document.activeElement))focusSide();
       if(panel==="knowledge")undock();
-      work.reset();gallery.reset(next==="profile"?side:null);
+      work.reset();gallery.reset(next==="profile"?side:undefined);
       if(panel==="profile"){clearInspection();clearStanding();}
     }
     const opener=document.activeElement;

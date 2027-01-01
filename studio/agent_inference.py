@@ -50,7 +50,7 @@ _SCHEMA = (
     _WINDOW_INDEX,
     agent_usage.INDEX,
     """CREATE INDEX IF NOT EXISTS agent_model_own_effects ON agent_model_runs(actor,started)
-       WHERE json_type(proposed,'$.own_effects')='array'""",
+       WHERE json_type(proposed,'$.own_effects')='array' OR json_type(proposed,'$.own_requests')='array'""",
     """CREATE INDEX IF NOT EXISTS agent_model_own_text ON agent_model_runs(actor,scope,started)
        WHERE state='completed' AND text!='' AND json_type(proposed,'$.own_context')='object'
        AND coalesce(json_extract(proposed,'$.own_retired'),0)=0""",
@@ -1713,8 +1713,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                 state,reason,text,proposal="failed","Check the original private action.", "", None
         if requested:
-            # Names alone survive adapter rejection. No failed arguments or invented results.
-            proposal=_json(dict(json.loads(proposal) if proposal else {},own_requests=requested))
+            # Keep the source and time of the attempt, never rejected arguments.
+            attempts=[dict(name=name,source=local_effect_source,at=now+elapsed//1000) for name in requested]
+            proposal=_json(dict(json.loads(proposal) if proposal else {},own_requests=attempts))
         updated = db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,proposed=?,elapsed_ms=?,
                  inputs=?,outputs=?,cost=?,estimate=?,reserve=max(reserve,?) WHERE actor=? AND request_id=?
                  AND state='unknown' AND ended IS NULL""",

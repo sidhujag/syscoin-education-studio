@@ -9,13 +9,18 @@ FIELD="own_effects"
 LIVE_SOURCES=("private_call","meet")
 SOURCES=("work","direct","group",*LIVE_SOURCES)
 
-def outcomes(proposal):
-    """One request per function per native turn. Only committed effects count."""
+def settled(proposal):
+    """One entry per settled native request. A missing effect means it failed."""
     if not isinstance(proposal,dict) or not proposal.get("own_requests"):
         return {}
-    committed={effect["name"] for effect in proposal.get(FIELD,())}
+    committed={effect["name"]:effect for effect in proposal.get(FIELD,())}
     pending=proposal.get("own_pending_effect",{}).get("name")
-    return {name:dict(ok=name in committed) for name in proposal["own_requests"] if name!=pending}
+    return {item["name"]:committed.get(item["name"]) for item in proposal["own_requests"]
+            if item["name"]!=pending}
+
+
+def outcomes(proposal):
+    return {name:dict(ok=effect is not None) for name,effect in settled(proposal).items()}
 
 
 def for_step(db, usage):

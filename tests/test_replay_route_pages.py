@@ -107,3 +107,33 @@ class ChronologicalRoutes(TestCase):
         self.assertTrue(rows)
         self.assertLessEqual(max(rows),2,"Chronological replay materialized the full open route queue")
 
+    def test_small_replay_batches_past_long_ineligible_prefix(self):
+        f=self.fixture()
+        room=f.room(["coordinator",f.member])
+        with f.team.db() as db:
+            old=self.seed(db,f,room,1000)
+        f.act("remove_group",group_id=room,revision=1,members=[f.member])
+        f.act("add_group",group_id=room,revision=2,members=[f.member])
+        with f.team.db() as db:
+            parent=org_chat.post(db,f.team.now,dict(group_id=room,revision=3,
+                body="Original request.",mentions=["coordinator"]))["event_id"]
+            linked=self.seed(db,f,room,1000,sender="coordinator")
+            db.execute("""UPDATE org_chat_routes SET question=%s
+                WHERE member=%s AND event BETWEEN %s AND %s""",(parent,f.member,linked[0],linked[-1]))
+            org_chat.post(db,f.team.now,dict(group_id=room,revision=3,
+                body="Updated request.",supersedes=parent),passive=True)
+            current=self.seed(db,f,room,2)
+        after=old[0]-1
+        # The signed one-event page asks its streams for one extra visible row.
+        with old_replay():
+            expected=self.incoming(f,after,2)
+        self.assertEqual([item["id"] for item in expected],current)
+        with patch.object(org_replies,"pending",wraps=org_replies.pending) as check:
+            self.assertEqual(self.incoming(f,after,2),expected)
+        batches=[call.kwargs["events"] for call in check.call_args_list]
+        self.assertEqual([key for batch in batches for key in batch],linked+current)
+        self.assertLessEqual(max(map(len,batches)),64)
+        self.assertLessEqual(len(batches),24)
+        with patch.object(org_replies,"pending",wraps=org_replies.pending) as check:
+            self.assertEqual(self.incoming(f,linked[-1],2),expected)
+        self.assertEqual([call.kwargs["events"] for call in check.call_args_list],[current])

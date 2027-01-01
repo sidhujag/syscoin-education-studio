@@ -483,7 +483,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     # Catalog, public knowledge and ordinary coordinator conversation reads
     # need only the signer's eligible seat and its reporting ancestry. The
     # linked-task reader still needs the full work scope.
-    actor_only=action in ("catalog","knowledge")
+    actor_only=action in ("catalog","knowledge","services","preview","request","result")
     if action=="conversations":
         from . import org_peer_dialogue
         actor_only=not org_peer_dialogue.task_lookup(data)

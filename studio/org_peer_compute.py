@@ -573,12 +573,12 @@ def claim(db, now, slot, revision, image, *, deployment=""):
         ORDER BY j.id LIMIT 1""",(slot,revision,image,deployment)).fetchone()
     if not job:
         return None
-    view = _View(db,now,deployment)
+    grant = _grant(db,job["grant_id"])
+    view = _View(db,now,deployment,actors=[grant["actor"]])
     host = view.hosts.get(slot)
     if (not host or not host["available"] or host["revision"]!=revision or host["image"]!=image
             or busy(db,now,slot)):
         return None
-    grant = _grant(db,job["grant_id"])
     if job["created"]>now or view.state(grant) not in ("active","exhausted"):
         return None
     data = _verify(db,job,grant)["request"]["data"]

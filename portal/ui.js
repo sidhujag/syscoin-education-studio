@@ -488,11 +488,16 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
     if(intent&&(intent.input?.defaultPrevented||performance.now()-intent.at>(intent.input?.type==="keydown"?1500:500)))intent=null;
-    if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
+    const scrolled=event?.isTrusted&&event.type==="scroll";
+    if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir){
+      motion=intent.row;
+      // A scroll event also confirms travel already visible when input arrived.
+      if(scrolled)intent.reported=true;
+    }
     // Optional consumers can distinguish a native scroll sample delivered
     // before its input event from a raw position changed before that input.
     if(y!==viewport){
-      lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
+      lastScroll=scrolled?{from:viewport,to:y,stamp:event.timeStamp}:null;
       sampled?.(lastScroll,motion);
     }
     viewport=y;
@@ -555,7 +560,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // may already have been visible when that input arrived.
     settle(){
       motion=null;viewport=position();rebase();
-      if(intent?.start===viewport)intent.y=viewport;
+      if(intent?.start===viewport&&!intent.reported)intent.y=viewport;
       else intent=null;
     },
     get pendingKey(){confirm();return intent?.input?.key;},

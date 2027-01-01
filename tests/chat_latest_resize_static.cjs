@@ -200,3 +200,23 @@ test("A gesture starting before scrollend uses the settled position when movemen
   box.emit("touchmove",{touches:[{clientY:99}]});box.emit("touchend",{touches:[]});
   box.resize([560,399,3071,2069]);assert.equal(box.scrollTop,2069);
 });
+
+for(const input of ["wheel","touch"])for(const travel of [-4,16])
+test("A reported "+input+" move before scrollend settles even with an earlier gesture pending "+travel,async t=>{
+  const box=await log(t,[760,557,3071,2514],-426);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2068;box.emit("scroll");
+  if(input==="touch")box.emit("touchstart",{touches:[{clientY:100}]});
+  box.scrollTop+=travel;
+  if(input==="wheel")box.emit("wheel",{deltaY:travel});
+  else{
+    box.emit("touchmove",{touches:[{clientY:100-travel}]});
+    box.emit("touchend",{touches:[]});
+  }
+  box.emit("scroll");box.emit("scrollend");
+  const growth=Math.sign(travel)*57,offset=box.children[0].getBoundingClientRect().top;
+  box.grow(growth);
+  const parked=box.scrollTop;
+  box.resize([560,399,3055+growth,parked],-12);
+  assert.equal(box.scrollTop,parked-12);assert.equal(box.children[0].getBoundingClientRect().top,offset);
+  box.resize([760,557,3071+growth,box.scrollTop],12);assert.equal(box.scrollTop,parked);
+});

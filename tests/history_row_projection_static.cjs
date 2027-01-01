@@ -48,7 +48,7 @@ async function fixture(){
  const build=Function("selectableButton","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","line","elapsed","visit","state","reselected","reselectedTitles",`
    const historyRowMarks=new WeakMap();let historyProjection,briefing=null,view="history",chatPage=1,projectPage=1,maxChats=66,chatKind="",filterRemote=false,revealChats=false,focusHistory=null,returnHistory;
    const historyOpen=()=>true,coordinatorId=()=>"agent",roster=new Map(),threadTitle=row=>row.title,innerHeight=800;
-   const conversation=()=>state.thread,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){},markPair(thread,identity,title){reselected.push([thread,identity]);reselectedTitles.push(title);}},text=(id,v)=>$(id).textContent=v;
+   const conversation=()=>state.thread,switchReason=()=>null,canLeaveChat=()=>true,closeHistory=()=>{},showConversation=visit,chat={focusComposer(){},markPrivate(thread,identity,title){reselected.push([thread,identity]);reselectedTitles.push(title);}},text=(id,v)=>$(id).textContent=v;
    const captureHistoryFocus=()=>{const dialog=$("chat-history"),focused=document.activeElement,rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect();return {dialog,focused,rect,bounds,visible:true,restoreHistoryFocus:target=>target?.focus()};};
    ${filterSource}
    ${guardSource}
@@ -219,4 +219,15 @@ for(const backward of [false,true])for(const mode of ["exact collapsed after mov
  if(mode!=="invalid then exact return")f.collapse(mode.includes("nonempty"));if(mode==="body focus repair")f.bodyFocus();settle?.();
  if(mode.startsWith("invalid")){assert.equal(s.toString(),"");assert.equal(s.clears,1);if(mode==="invalid then exact return"){f.returnOriginal();const second=f.capture(f.list);second?.();assert.equal(s.toString(),"");assert.equal(s.restores,0);}}
  else{assert.deepEqual([s.anchorNode,s.anchorOffset,s.focusNode,s.focusOffset,s.toString()],before);assert.equal(s.isCollapsed,false);assert.equal(s.restores,1);}
+});
+
+test("History carries the visible retired direct marker and retires it on same-reader reselect",async()=>{
+ const f=await fixture(),first={thread:"dm:former-one",title:"Ada",created_at:3},second={thread:"dm:former-two",title:"Ada",created_at:2};
+ f.draw([first,second]);
+ assert.equal(f.list.children[0].firstChild.firstChild.textContent,"Ada · Conversation "+first.thread);
+ f.list.children[0].onclick({detail:0});assert.deepEqual(f.visits,[{...first,identity:"Conversation "+first.thread}]);
+ f.state.thread=first.thread;f.list.children[0].onclick({detail:0});
+ assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread]]);
+ f.draw([first],true);f.list.children[0].onclick({detail:0});
+ assert.deepEqual(f.reselected,[[first.thread,"Conversation "+first.thread],[first.thread,undefined]]);
 });

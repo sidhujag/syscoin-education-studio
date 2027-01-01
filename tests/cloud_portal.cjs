@@ -74634,3 +74634,59 @@ test("Inbox passive native multirow selection "+width+" "+(backward?"backward":"
  else {assert.ok(again.sameAnchor&&again.sameFocusNode&&!again.collapsed);assert.equal(again.text,before.text);}
  assert.ok(again.active);assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
 });
+
+
+// The open Inbox still owns a local text selection when Close has the
+// keyboard focus. All displayed data is fictional; never activate any row.
+for(const width of [390,1180])for(const backward of [false,true])for(const mode of ["insert between","selected count","unchanged sequence","unrelated heading"])
+test("Inbox passive Close focus native selected reading "+width+" "+(backward?"backward":"forward")+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});
+ await p.setViewportSize({width,height:760});await p.emulateMedia({reducedMotion:"reduce"});
+ let latest=[100,98,97,96].map((id,i)=>({thread:"group:"+(i+1),id,title:"Group "+(i+1),sender:"eng",count:1,kind:"mention"})),calls=0;
+ handlers.inbox=()=>{calls++;return {unread:latest.reduce((n,row)=>n+row.count,0),latest};};
+ for(const op of ["messages","conversation","seen"])handlers[op]=()=>{throw Error("No Inbox activation "+op);};
+ await open("/#activity");await p.locator("#open-inbox").press("Enter");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),rows=list.locator(":scope > button[data-thread]"),close=p.locator("#inbox-close");
+ await rows.nth(3).waitFor();assert.equal(await rows.count(),4);
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>[e.dataset.thread,e.querySelector(".copy small bdi").textContent])),latest.map(row=>[row.thread,row.title]));
+ await close.focus();const closeHandle=await close.elementHandle();assert.ok(await closeHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ const unrelated=mode==="unrelated heading",count=mode==="selected count",changed=mode==="insert between"||count;
+ const initial=await list.evaluate((el,{unrelated,backward})=>{
+  const rows=[...el.children],titles=rows.map(row=>row.querySelector(".copy small bdi").firstChild),badge=rows[0].querySelector(":scope > .count").firstChild,
+    heading=document.getElementById("inbox-title").firstChild,s=getSelection(),start=unrelated?heading:titles[0],end=unrelated?heading:titles[1];
+  if(backward)s.setBaseAndExtent(end,end.length,start,0);else s.setBaseAndExtent(start,0,end,end.length);
+  window.closeInboxReading={list:el,rows,titles,badge,s,anchor:s.anchorNode,anchorOffset:s.anchorOffset,focus:s.focusNode,focusOffset:s.focusOffset,copied:s.toString(),active:document.activeElement};
+  return {text:s.toString(),collapsed:s.isCollapsed,rangeCount:s.rangeCount,direction:s.anchorNode===end&&s.anchorOffset===end.length?"backward":"forward",active:document.activeElement.id,focused:document.hasFocus()};
+ },{unrelated,backward});
+ assert.equal(initial.active,"inbox-close");assert.ok(initial.focused&&!initial.collapsed&&initial.rangeCount===1);assert.equal(initial.direction,backward?"backward":"forward");
+ if(unrelated)assert.equal(initial.text,"Inbox");else {assert.ok(initial.text.startsWith("Group 1"));assert.ok(initial.text.endsWith("Group 2"));assert.ok(initial.text.includes("\n1\n"),"Selected range actually includes the old count");}
+ const sample=()=>list.evaluate(el=>{
+  const saved=window.closeInboxReading,s=getSelection(),rows=[...el.children];
+  return {text:s.toString(),collapsed:s.isCollapsed,rangeCount:s.rangeCount,sameSelection:s===saved.s,
+   sameAnchor:s.anchorNode===saved.anchor&&s.anchorOffset===saved.anchorOffset,sameFocus:s.focusNode===saved.focus&&s.focusOffset===saved.focusOffset,
+   active:document.activeElement===saved.active&&saved.active.isConnected,originalRows:saved.rows.map(row=>row.isConnected&&rows.includes(row)),
+   originalTitles:saved.titles.map(n=>n.isConnected),badgeRetained:rows[0]?.querySelector(":scope > .count")?.firstChild===saved.badge,
+   keys:rows.map(row=>row.dataset.thread),counts:rows.map(row=>row.querySelector(":scope > .count").textContent)};
+ });
+ const before=await sample();assert.ok(before.sameAnchor&&before.sameFocus&&before.sameSelection&&before.active&&before.badgeRetained);
+ const pulse=async()=>{
+  const prior=calls;await p.clock.fastForward(5500);
+  await p.waitForFunction(expected=>{const rows=[...document.querySelectorAll("#inbox-items > button[data-thread]")];return rows.length===expected.length&&rows.every((row,i)=>row.dataset.thread===expected[i].thread&&row.querySelector(":scope > .count")?.textContent===String(expected[i].count));},latest);
+  await p.waitForTimeout(180);assert.ok(calls>prior,"Accepted local mock Inbox read");
+ };
+ if(count)latest=[{...latest[0],count:2},...latest.slice(1)];
+ else if(mode==="unchanged sequence")latest=[{...latest[3],id:101,count:2},latest[0],latest[1],latest[2]];
+ else latest=[latest[0],{...latest[2],id:99,count:2},latest[1],latest[3]];
+ assert.ok(latest.every((row,i)=>!i||row.id<latest[i-1].id));await pulse();const after=await sample();
+ console.log("INBOX_CLOSE_NATIVE_SELECTION",JSON.stringify({width,backward,mode,initial,after}));
+ assert.ok(after.active&&after.sameSelection);assert.deepEqual(after.keys,latest.map(row=>row.thread));assert.deepEqual(after.counts,latest.map(row=>String(row.count)));
+ const expected=count?[true,true,true,true]:mode==="unchanged sequence"?[true,true,true,false]:[true,true,false,true];
+ assert.deepEqual(after.originalRows,expected);assert.deepEqual(after.originalTitles,expected);if(count)assert.ok(after.badgeRetained,"Count changes in the exact same attached Text node");
+ assert.ok(await closeHandle.evaluate(e=>e===document.activeElement&&e.isConnected));
+ if(changed)assert.ok(after.collapsed&&after.text==="","Changed selected contribution must not silently copy new data");
+ else {assert.ok(!after.collapsed&&after.rangeCount===1&&after.sameAnchor&&after.sameFocus);assert.equal(after.text,initial.text);}
+ await pulse();const again=await sample();assert.ok(again.active);
+ if(changed)assert.ok(again.collapsed&&again.text==="","No old range resurrection on another accepted read");
+ else {assert.ok(again.sameAnchor&&again.sameFocus&&!again.collapsed);assert.equal(again.text,initial.text);}
+ assert.equal(await dialog.isVisible(),true);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("seen"));
+});

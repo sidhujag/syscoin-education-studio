@@ -61,9 +61,10 @@ async function fixture(){
   get nextSibling(){return this.owner?.children[0]||this.parent?.children[this.parent.children.indexOf(this)+1]||null;}
  }
  globalThis.Text=MockText;
- const list=new El("div"),body=new El("body"),dialog={open:true,scrollTop:0},document={activeElement:body,body,hasFocus:()=>true,getSelection:()=>{selectionQueries++;return selection;}};
+ const list=new El("div"),body=new El("body"),dialog=new El("dialog");dialog.open=true;const document={activeElement:body,body,hasFocus:()=>true,getSelection:()=>{selectionQueries++;return selection;}};
  const selectedChildRange=Function("document",ui.slice(ui.indexOf("export function selectedChildRange("),ui.indexOf("// A surviving focused control")).replace("export ","")+"return selectedChildRange;")(document);
  const fields={"inbox-window":new El("small"),"inbox-close":new El("button")},$=id=>fields[id];
+ dialog.append(list,fields["inbox-close"]);body.append(dialog);
  const node=(tag,cls,value)=>{made++;if(tag==="button"&&cls==="lineitem")buttons++;return new El(tag,cls,value);};
  const names=new Map(),name=id=>names.get(id)||id;
  const build=Function("list","dialog","document","$","node","channelDisambiguators","channelTitle","authoredDisplayName","identitySuffixes","decisionLabel","memberDisplayName","setMemberName","line","statusText","selectedChildRange","name","jump",`
@@ -74,7 +75,7 @@ async function fixture(){
  ${source.slice(a,b)}
  return rows=>{current=rows;render(rows.length);};`);
  const draw=build(list,dialog,document,$,node,channelDisambiguators,channelTitle,authoredDisplayName,identitySuffixes,decisionLabel,memberDisplayName,setMemberName,line,statusText,selectedChildRange,name,row=>visits.push(row));
- return {list,draw,names,document,visits,counts:()=>({made,buttons}),moves:()=>moves,setSelection:s=>selection=s,selectionQueries:()=>selectionQueries,onRemove:hook=>removedHook=hook};
+ return {list,dialog,close:fields["inbox-close"],draw,names,document,visits,counts:()=>({made,buttons}),moves:()=>moves,setSelection:s=>selection=s,selectionQueries:()=>selectionQueries,onRemove:hook=>removedHook=hook};
 }
 const heads=()=>Array.from({length:64},(_,i)=>({thread:"dm:agent-"+i,id:10000-10*i,kind:"dm",sender:"agent-"+i,count:1}));
 test("One changed unread head does not recreate 63 attached equivalent Inbox rows",async()=>{
@@ -209,7 +210,7 @@ test("Passive Inbox selected range "+mode+" backward="+backward,async()=>{
  const unchanged=mode==="unchanged exact range",crossed=mode==="crossed retained endpoints";
  const external=mode==="external range",collapsed=mode==="collapsed",newer=mode==="newer external selection";
  const s=modeledSelection(external?f.document.body:title[0],external?f.document.body:title[crossed?3:1],backward,"Original selected text");
- if(collapsed)s.isCollapsed=true;
+ if(collapsed){s.isCollapsed=true;s.text="";}
  f.setSelection(s);const queries=f.selectionQueries();f.draw(structuredClone(rows));assert.equal(f.selectionQueries(),queries,"Equal projection does not query selection");
  const replacement=modeledSelection(f.document.body,f.document.body,false,"Later outside reader");
  f.onRemove((row,parent,i)=>{
@@ -230,4 +231,54 @@ test("Passive Inbox selected range "+mode+" backward="+backward,async()=>{
  console.log("INBOX_SELECTION_GUARD",JSON.stringify({mode,backward,clears:s.clears,newerClears:replacement.clears}));
  assert.equal(s.clears,mode==="changed endpoint"||crossed?1:0);
  assert.equal(replacement.clears,0);assert.deepEqual(f.visits,[]);
+});
+
+// Exact local Inbox selection still belongs to the open dialog on Close.
+// Model only the native selected-text contribution and row sequence, not
+// browser geometry or any actual action. All head IDs remain newest-first.
+for(const backward of [false,true])for(const mode of ["insert between","selected count","unchanged sequence","outside dialog","closed dialog","unrelated caption"])
+test("Passive Inbox Close-focus selected range "+mode+" backward="+backward,async()=>{
+ const f=await fixture(),rows=projectedGroups().map((r,i)=>({...r,id:[100,98,97,96][i]}));f.draw(rows);
+ const old=[...f.list.children],title=old.map(projectedTitle),badge=old[0].querySelector(":scope > .count").firstChild;
+ const count=mode==="selected count",unrelated=mode==="unrelated caption",outside=mode==="outside dialog";
+ const active=outside?new f.close.constructor("button"):f.close;f.document.activeElement=active;
+ const s=modeledSelection(unrelated?f.close:title[0],unrelated?f.close:title[1],backward,"");
+ if(count)s.toString=()=>"Group 1 "+String(badge.data)+" Group 2";
+ else if(unrelated)s.toString=()=>"Outside list";
+ else s.toString=()=>{const children=f.list.children,start=children.indexOf(old[0]),end=children.indexOf(old[1]);return children.slice(start,end+1).map(r=>r.dataset.thread).join(" ");};
+ if(mode==="closed dialog")f.dialog.open=false;
+ f.setSelection(s);const before=s.toString(),queries=f.selectionQueries();f.draw(structuredClone(rows));assert.equal(f.selectionQueries(),queries);
+ const next=count?[{...rows[0],count:2},...rows.slice(1)]:mode==="unchanged sequence"?[{...rows[3],id:101,count:2},rows[0],rows[1],rows[2]]:
+    [rows[0],{...rows[2],id:99,count:2},rows[1],rows[3]];
+ assert.ok(next.every((r,i)=>!i||r.id<next[i-1].id));f.draw(next);
+ assert.deepEqual(f.list.children.map(row=>row.dataset.thread),next.map(row=>row.thread));assert.equal(f.document.activeElement,active);
+ const after=s.toString();
+ if(count){assert.equal(before,"Group 1 1 Group 2");assert.equal(after,"Group 1 2 Group 2");assert.equal(old[0].querySelector(":scope > .count").firstChild,badge);}
+ else if(!unrelated&&mode!=="unchanged sequence"){assert.equal(before,"group:1 group:2");assert.equal(after,"group:1 group:3 group:2");}
+ else assert.equal(after,before);
+ console.log("INBOX_CLOSE_SELECTION_GUARD",JSON.stringify({mode,backward,before,after,clears:s.clears}));
+ assert.equal(s.clears,mode==="insert between"||count?1:0);assert.deepEqual(f.visits,[]);
+});
+
+// A browser may report a collapsed Selection yet still expose copied text
+// after reconciliation. Model this reported anomaly; a genuinely empty
+// collapsed range must never be cleared or recreated.
+for(const backward of [false,true])for(const mode of ["collapsed nonempty","collapsed empty","collapsed outside"])
+test("Passive Inbox native collapsed anomaly model "+mode+" backward="+backward,async()=>{
+ const f=await fixture(),rows=projectedGroups();f.draw(rows);const old=[...f.list.children],title=old.map(projectedTitle);
+ f.document.activeElement=f.close;
+ const s=modeledSelection(title[0],title[1],backward,"Original selected text");f.setSelection(s);
+ f.onRemove((row,parent,i)=>{
+   if(row!==old[0])return;
+   s.isCollapsed=true;
+   s.text=mode==="collapsed empty"?"":"Unexpected other copied text";
+   // Actual native collapse can report both endpoints at the same list
+   // boundary; unrelated external endpoints remain outside the scope.
+   s.anchorNode=s.focusNode=mode==="collapsed outside"?f.document.body:parent;
+   s.anchorOffset=s.focusOffset=i;
+ });
+ f.draw([{...rows[0],id:102,count:2},{...rows[2],id:101,count:2},rows[1],rows[3]]);
+ assert.equal(f.document.activeElement,f.close);assert.ok(s.isCollapsed);
+ console.log("INBOX_COLLAPSED_COPY_GUARD",JSON.stringify({mode,backward,copy:s.text,clears:s.clears}));
+ assert.equal(s.clears,mode==="collapsed nonempty"?1:0);assert.equal(s.rangeCount,mode==="collapsed nonempty"?0:1);assert.deepEqual(f.visits,[]);
 });

@@ -177,6 +177,24 @@ function directoryMemberRows(container,people,names,marks,build){
   });
 }
 
+// Channel search keeps exact surviving navigation labels. A changed member
+// match must not reconstruct every unchanged channel before reconciliation.
+function directoryChannelRows(container,channels,labels,marks,current,build){
+  if(!channels.length)return [];
+  const previous=uniqueAnchors(container.children),counts=new Map();
+  for(const group of channels)counts.set(group.id,(counts.get(group.id)||0)+1);
+  return channels.map(group=>{
+    const fields=[group.id,group.title,labels.get(group.id),current===group.id];
+    const old=counts.get(group.id)===1&&previous.get("channel:"+group.id);
+    const prior=old&&marks.get(old);
+    if(prior&&fields.every((value,i)=>Object.is(value,prior[i])))return old;
+    const fresh=build(group);
+    const row=old&&old.isEqualNode(fresh)?old:fresh;
+    marks.set(row,fields);
+    return row;
+  });
+}
+
 // Keep a native press on an unchanged page destination. Each page button
 // includes its label and full cursor path, so a new path gets a new control.
 function retainPager(pager,next){
@@ -499,7 +517,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // Use the whole authorized directory for collisions, even in a filtered
   // list or a channel with only one of two equally named members.
   let directoryNames=new Map(),directoryNameFields;
-  const directoryMemberMarks=new WeakMap();
+  const directoryMemberMarks=new WeakMap(),directoryChannelMarks=new WeakMap();
   function memberLabels(guests=[],reserved=[]){
     const people=[owner,...overview.members,...guests];
     const marks=identitySuffixes(people,p=>p.name,p=>p.id,{reserved});
@@ -1035,7 +1053,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const section=(heading,entries)=>{
       if(entries.length)rows.push(node("h3","ph-label",heading),...entries);
     };
-    section("Channels",channels.map(g=>{
+    section("Channels",directoryChannelRows(list,channels,channelLabels,directoryChannelMarks,main.id,g=>{
       const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
       const name=node("span","",g.title),identity=channelLabels.get(g.id);

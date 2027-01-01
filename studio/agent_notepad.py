@@ -10,9 +10,9 @@ MAX_BYTES = 12000
 _UNSET = object()
 INITIAL = digest([0, None])
 GUIDE = (
-    "Private working note (12,000 UTF-8 bytes). When offered, read with "
-    "local_recall(query='',cursor='',open=['working-notepad']); continue its cursor if needed. "
-    "Write full replacement text or '' to clear; consolidate plans or preferences when useful."
+    "Private note (12,000 UTF-8 bytes) for plans or preferences. If offered, read via "
+    "local_recall(query='',cursor='',open=['working-notepad']) and follow its cursor. "
+    "Replace in full or clear with ''."
 )
 
 

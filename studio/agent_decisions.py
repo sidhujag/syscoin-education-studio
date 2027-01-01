@@ -99,6 +99,10 @@ class Choices:
             native_function("stop_goal","Stop this local goal; give the reason without performing another operation.",
                             {"reason":dict(type="string")}))
 
+    def native_local_result(self,text,reflection):
+        """Continue from a native tool result only with an approved next step."""
+        return None
+
     def native_unpack(self,turn):
         call,reflection=native_calls(turn)
         _,fields=self._operation_contract()
@@ -646,7 +650,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         with agent.store(write=True) as db:
             db.execute("UPDATE goals SET state=?,reason=? WHERE id=? AND lease=?",
                        (issue["state"], issue["reason"], goal, lease))
-        return issue
+            return agent_local._with_local_results(db,issue)
     finally:
         if transferred is None:
             with agent.store(write=True) as db:

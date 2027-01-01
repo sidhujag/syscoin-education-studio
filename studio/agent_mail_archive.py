@@ -188,9 +188,12 @@ def compact(db, reference, event, reply, source, checksum):
                 saved["own_reply"]=dict(id=canonical,stamp=alias["stamp"])
                 text,saved=_finish_words(db,scope,reply,text,saved)
             receipt=encode(saved)
-        if proposal and proposal.get("own_effects"):
+        if proposal and ("own_effects" in proposal or "own_requests" in proposal):
             saved=json.loads(receipt or "{}")
-            saved["own_effects"]=proposal["own_effects"]
+            # A private tool result can survive the signed archive even
+            # when this step supplied no words of its own.
+            saved["mail_compacted"]=True
+            saved.update({k:proposal[k] for k in ("own_effects","own_requests") if k in proposal})
             receipt=encode(saved)
         db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",
                    (text if keep else "",receipt,actor,request))

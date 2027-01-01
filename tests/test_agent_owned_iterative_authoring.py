@@ -43,6 +43,7 @@ class _ReminderFixture:
     response=reminder_fixture.Reminders.response
     pending=reminder_fixture.Reminders.pending
     call=staticmethod(reminder_fixture.Reminders.call)
+    local_then_answer=reminder_fixture.Reminders.local_then_answer
 
 
 class AssignmentAuthor(_AssignmentFixture,TestCase):
@@ -91,7 +92,7 @@ class ReminderAuthor(_ReminderFixture,TestCase):
         now=1800000000
         with patch.object(agent_local,"now",return_value=now) as clock:
             self.a.goal("Plan later work")
-            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60,"Inspect the pending local source.")),(30,8)
+            self.local_then_answer(self.call(now+60,"Inspect the pending local source."),"Scheduled.")
             self.assertEqual(self.a.run()["state"],"completed")
             reminder,=self.pending()
             self.assertEqual(Agent(self.path).run()["state"],"idle")
@@ -123,7 +124,7 @@ class ReminderAuthor(_ReminderFixture,TestCase):
             self.assertIn("author",menus[0],"OWNED_ITERATIVE_AUTHOR_MISSING")
             self.assertEqual((result["goal"],result["state"],result["text"]),(reminder["id"],"completed","Revisited the local source."))
             self.assertEqual(len(seen),3)
-            self.assertEqual(self.provider.call_count,4)
+            self.assertEqual(self.provider.call_count,5)
             self.assertFalse(self.pending())
             self.assertEqual(Agent(self.path).run()["state"],"idle")
         assert_private_receipts(self,self.a)
@@ -191,7 +192,7 @@ class ReminderRevision(_ReminderFixture,TestCase):
         now=1800000000
         with patch.object(agent_local,"now",return_value=now) as clock:
             self.a.goal("Plan later work")
-            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60,"Inspect the pending local source.")),(30,8)
+            self.local_then_answer(self.call(now+60,"Inspect the pending local source."),"Scheduled.")
             self.assertEqual(self.a.run()["state"],"completed")
             reminder,=self.pending()
             seen=[]
@@ -219,6 +220,6 @@ class ReminderRevision(_ReminderFixture,TestCase):
             self.assertIsNotNone(revisions[0],"OWNED_ITERATIVE_REVISION_MISSING")
             self.assertEqual((result["goal"],result["state"],result["text"]),(reminder["id"],"completed","Revisited with the revised method."))
             self.assertEqual(len(seen),3)
-            self.assertEqual(self.provider.call_count,4)
+            self.assertEqual(self.provider.call_count,5)
             self.assertFalse(self.pending())
         assert_revision(self,self.a,ident)

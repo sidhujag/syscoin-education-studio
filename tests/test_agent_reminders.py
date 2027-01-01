@@ -55,6 +55,9 @@ class Reminders(TestCase):
     def call(at,reason="Revisit the pending question"):
         return dict(id="timer",name="schedule_reminder",arguments=dict(at=at,reason=reason))
 
+    def local_then_answer(self,call,answer):
+        self.provider.side_effect=[(agent_models.NativeTurn("Checking.",call),(30,8)),self.response("answer",answer)]
+
     def test_independent_timer_and_actual_work_continue_then_wake_after_restart(self):
         self.approve()
         now=1800000000
@@ -97,10 +100,11 @@ class Reminders(TestCase):
             tasks=[self.a.goal(f"Review {i}") for i in range(3)]
             # Deliberately schedule out of order, including an exact tie.
             for i,offset in enumerate((50,20,20)):
-                self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+offset,f"Check {i}")),(30,8)
+                self.local_then_answer(self.call(now+offset,f"Check {i}"),"Scheduled.")
                 self.assertEqual(self.a.run()["goal"],plans[i])
             timers=self.pending()
             self.assertEqual([r["reason"] for r in timers],["Check 1","Check 2","Check 0"])
+            self.provider.side_effect=None
             self.provider.return_value=self.response("answer","Finished.")
             clock.return_value=now+50
             for timer,task in zip(timers,tasks):
@@ -109,7 +113,7 @@ class Reminders(TestCase):
                     self.assertEqual((result["goal"],result["state"]),(goal,"completed"))
                     if goal==timer["id"]:
                         self.assertIn(timer["reason"],self.provider.call_args.args[1])
-            self.assertEqual(self.provider.call_count,9)
+            self.assertEqual(self.provider.call_count,12)
             self.assertEqual(Agent(self.path).run()["state"],"idle")
 
     def test_newer_retry_deadline_cannot_starve_an_already_due_goal(self):
@@ -119,13 +123,14 @@ class Reminders(TestCase):
         with patch.object(agent_local,"now",return_value=now) as clock:
             self.a.goal("Plan tomorrow")
             older=self.a.goal("Narrow allowance",loop=dict(route=fixture.B,effort="low",steps=2,budget_micros=0))
-            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60)),(30,8)
+            self.local_then_answer(self.call(now+60),"Scheduled.")
             self.assertEqual(self.a.run()["state"],"completed")
             timer,=self.pending()
             first=self.a.run()
             self.assertEqual((first["goal"],first["retry_at"]),(older,now+86400))
             # A separate task used the shared payer before the next automatic
             # poll. The older route still lacks capacity, the timer has room.
+            self.provider.side_effect=None
             self.provider.return_value=self.response("answer","Reviewed.")
             clock.return_value=now+86400
             named=self.a.goal("Independent named work")
@@ -133,20 +138,22 @@ class Reminders(TestCase):
             self.assertEqual(Agent(self.path).run()["goal"],timer["id"])
             retried=self.a.run()
             self.assertEqual((retried["goal"],retried["retry_at"]),(older,now+172800))
-            self.assertEqual(self.provider.call_count,3)
+            self.assertEqual(self.provider.call_count,4)
 
-    def test_timer_does_not_supply_unrelated_result_and_invalid_timer_keeps_prose(self):
+    def test_timer_does_not_supply_unrelated_result_and_invalid_timer_requires_a_final_answer(self):
         self.approve()
         now=1800000000
         with patch.object(agent_local,"now",return_value=now):
             self.a.goal("Need a real answer")
             self.provider.return_value=agent_models.NativeTurn("",self.call(now+60)),(30,8)
-            self.assertNotEqual(self.a.run()["state"],"completed")
+            self.assertEqual(self.a.run(steps=1)["state"],"ready")
             self.assertEqual(len(self.pending()),1)
             for at in (now,now-1):
                 goal=self.a.goal("Another real answer")
-                self.provider.return_value=agent_models.NativeTurn("Actual text.",self.call(at)),(30,8)
+                self.local_then_answer(self.call(at),"Actual text.")
                 self.assertEqual(self.a.run(goal=goal)["text"],"Actual text.")
+                self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],
+                                 dict(schedule_reminder=dict(ok=False)))
                 self.assertEqual(len(self.pending()),1)
 
     def test_valid_timer_due_during_its_own_inference_keeps_original_deadline(self):
@@ -160,10 +167,13 @@ class Reminders(TestCase):
         with patch.object(agent_local,"now",return_value=now) as clock, patch.object(agent_inference,"time",fake_time):
             first=self.a.goal("Check in ten seconds")
             def delayed(route,prompt,**kw):
+                if "previous_local_results" in json.loads(prompt):
+                    self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                    return self.response("answer","Scheduled.")
                 offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
                 self.assertIn(f"(now {now})",offered["description"])
                 ticks[0]=11_000_000_000
-                return agent_models.NativeTurn("Scheduled.",self.call(due,"Check the later evidence")),(30,8)
+                return agent_models.NativeTurn("Scheduling.",self.call(due,"Check the later evidence")),(30,8)
             self.provider.side_effect=delayed
             result=self.a.run(goal=first)
             self.assertEqual((result["state"],result["text"]),("completed","Scheduled."))
@@ -176,17 +186,20 @@ class Reminders(TestCase):
             self.assertEqual(len(effects),1)
             self.assertIn(str(due),effects[0]["text"])
             self.assertEqual(Agent(self.path).run(goal=first),result)
-            self.assertEqual(self.provider.call_count,1)
+            self.assertEqual(self.provider.call_count,2)
             # A deadline already in the past when the next tool is offered
-            # remains invalid. Independent valid prose is not an effect.
+            # remains invalid and the next decision sees the failure.
             clock.return_value=now+11
             ticks[0]=0
             second=self.a.goal("An independent result")
             def invalid(route,prompt,**kw):
+                if "previous_local_results" in json.loads(prompt):
+                    self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=False)))
+                    return self.response("answer","Independent result.")
                 offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
                 self.assertIn(f"(now {now+11})",offered["description"])
                 ticks[0]=11_000_000_000
-                return agent_models.NativeTurn("Independent result.",self.call(due,"Already past")),(30,8)
+                return agent_models.NativeTurn("Checking.",self.call(due,"Already past")),(30,8)
             self.provider.side_effect=invalid
             self.assertEqual(self.a.run(goal=second)["text"],"Independent result.")
             self.assertEqual(self.pending(),[pending])
@@ -195,19 +208,321 @@ class Reminders(TestCase):
             restarted=Agent(self.path)
             self.assertEqual(restarted.run()["text"],"I checked the later evidence.")
             self.assertEqual(restarted.run()["state"],"idle")
-            self.assertEqual(self.provider.call_count,3)
+            self.assertEqual(self.provider.call_count,5)
             self.assertFalse(self.pending())
+
+    def test_refused_local_reminder_stays_failed_on_replay(self):
+        self.approve()
+        start=1800000000
+        with patch.object(agent_local,"now",return_value=start):
+            with self.a.store(write=True) as db:
+                # Refuse the local result after the goal and its deadline were written.
+                db.execute("""CREATE TRIGGER refuse_effect BEFORE UPDATE OF proposed ON agent_model_runs
+                    WHEN json_type(NEW.proposed,'$.own_effects')='array'
+                    BEGIN SELECT RAISE(ABORT,'local write refused'); END""")
+            def attempt(call):
+                goal=self.a.goal("Review this request")
+                self.local_then_answer(call,"Confirmed.")
+                result=self.a.run(goal=goal)
+                self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],{call["name"]:dict(ok=False)})
+                self.assertEqual(Agent(self.path).run(goal=goal),result)
+            attempt(self.call(start+120))
+            self.assertFalse(self.pending())
+            with self.a.store(write=True) as db:
+                db.execute("DROP TRIGGER refuse_effect")
+            self.a.goal("Check a different request")
+            self.local_then_answer(self.call(start+120),"Scheduled.")
+            result=self.a.run()
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+            timer,=self.pending()
+            attempt(dict(id="withdraw",name="cancel_reminder",arguments=dict(id="missing")))
+            self.assertEqual(self.pending(),[timer])
+            self.assertEqual(self.provider.call_count,6)
+
+    def test_expired_timer_has_an_independent_failed_result(self):
+        # Plain reply goals use the message source even without a tool-assisted turn.
+        goals=[self.a.goal("Check a later request") for _ in range(2)]
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now):
+            for source,goal in zip(("direct","group"),goals):
+                self.provider.return_value=agent_models.NativeTurn("Done.",self.call(now-1)),(30,8)
+                result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
+                self.assertEqual((result["state"],result.get("text","")),("failed",""))
+                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False)))
+                self.assertFalse(self.pending())
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_note_survives_rejected_timer_without_final_answer_across_sources(self):
+        goals=[self.a.goal("When does the library open?") for _ in range(3)]
+        self.approve()
+        self.a.memory(enabled=True)
+        answer="La bibliothèque ouvre à neuf heures. 九時開館。"
+        now=1800000000
+        malformed=dict(id="timer",name="schedule_reminder",arguments=dict(at=now+60))
+        def complete(route,prompt,**kw):
+            return agent_models.native_turn(answer,(malformed,note),kw["functions"]),(30,8)
+        self.provider.side_effect=complete
+        with patch.object(agent_local,"now",return_value=now):
+            for goal,source in zip(goals,("direct","group","work")):
+                note=dict(id="note",name="write_notepad",arguments=dict(text="Verified "+source))
+                result=agent_local.run(self.a,goal=goal,route=A,effort="low",steps=1,local_effect_source=source)
+                self.assertEqual((result["state"],result.get("text","")),("failed",""))
+                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+                self.assertEqual(Agent(self.path).run(goal=goal),result)
+                with self.a.store() as db:
+                    self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
+                                     "Verified "+source)
+        self.assertEqual(self.provider.call_count,3)
+        self.assertFalse(self.pending())
+
+    def test_ordinary_decision_returns_the_same_local_result_after_restart(self):
+        goal=self.a.goal("When does the library open?")
+        self.approve()
+        self.provider.return_value=agent_models.NativeTurn("At nine.",self.call(1)),(30,8)
+        result=self.a.run(goal=goal,decide=True,route=A)
+        self.assertEqual((result["state"],result.get("text","")),("failed",""))
+        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False)))
+        cold=Agent(self.path)
+        self.assertEqual(cold.run(goal=goal,decide=True),result)
+        self.assertEqual(cold.run(goal=goal),result)
+        self.provider.assert_called_once()
+        self.assertFalse(self.pending())
+
+    def test_unanswered_work_still_reports_settled_local_results_on_cold_replay(self):
+        self.a.memory(enabled=True)
+        now=1800000000
+        plain=self.a.goal("Review a draft")
+        planned=self.a.goal("Review another draft")
+        self.approve()
+        with patch.object(agent_local,"now",return_value=now):
+            for mode,goal,extra,expected in (
+                    (dict(route=A),plain,(),"failed"),
+                    (dict(route=A,decide=True),planned,(),"failed"),
+                    ({},self.a.goal("Review unfinished work",loop=dict(route=A,effort="low",steps=1,budget_micros=0)),(),"failed"),
+                    ({},self.a.goal("Ask about the draft"),(dict(id="q",name="request_input",
+                        arguments=dict(question="Which version?")),),"help"),
+                    ({},self.a.goal("Decline the review"),(dict(id="s",name="stop_goal",
+                        arguments=dict(reason="Insufficient data.")),),"help")):
+                with self.subTest(goal=goal):
+                    note=dict(id="note",name="write_notepad",arguments=dict(text=goal))
+                    self.provider.return_value=agent_models.NativeTurn("",(note,self.call(now-1),*extra)),(30,8)
+                    for worker in (self.a,Agent(self.path)):
+                        result=worker.run(goal=goal,**mode)
+                        self.assertEqual(result["state"],expected)
+                        self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=True),
+                                                                     schedule_reminder=dict(ok=False)))
+                    with self.a.store() as db:
+                        self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],goal)
+                    self.assertFalse(self.pending())
+        self.assertEqual(self.provider.call_count,5)
+
+    def test_tool_only_work_answers_from_settled_results_after_restart(self):
+        from studio import agent_inference, agent_iterative
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        note=dict(id="note",name="write_notepad",arguments=dict(text="Check the reading list."))
+        def answer(route,prompt,**kw):
+            packet=json.loads(prompt)
+            results=packet["previous_local_results"]
+            self.assertEqual(results,dict(schedule_reminder=dict(ok=valid),write_notepad=dict(ok=True)))
+            self.assertNotIn("local_history",packet)
+            return self.response("answer","Saved." if results["schedule_reminder"]["ok"] else "Could not save.")
+        with patch.object(agent_local,"now",return_value=now):
+            for valid in (False,True):
+                goal=self.a.goal("Remind me about the library")
+                timer=self.call(now+60 if valid else now-1)
+                self.provider.side_effect=None
+                self.provider.return_value=agent_models.NativeTurn("",(timer,note)),(30,8)
+                with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                    with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                        self.a.run(goal=goal,steps=1)
+                with self.a.store() as db:
+                    key=agent_local.decision_key(self.a.identity,goal,0)
+                    receipt=agent_inference.receipt(db,self.a.actor,key)
+                    self.assertEqual(receipt["local_results"],dict(schedule_reminder=dict(ok=valid)))
+                    self.assertEqual(receipt["text"],"")
+                self.provider.side_effect=answer
+                self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+                final=Agent(self.path).run(goal=goal,steps=1)
+                self.assertEqual(final["text"],"Saved." if valid else "Could not save.")
+                self.assertEqual(Agent(self.path).run(goal=goal),final)
+                self.assertEqual(len(self.pending()),int(valid))
+        self.assertEqual(self.provider.call_count,4)
+
+    def test_rejected_local_call_alone_needs_a_later_stop_even_with_prose(self):
+        from studio import agent_recall
+        self.approve()
+        self.a.memory(enabled=True)
+        for name in ("schedule_reminder","write_notepad"):
+            for words in ("","I have saved it."):
+                with self.subTest(name=name,words=words):
+                    goal=self.a.goal("Check the reading list")
+                    def malformed(route,prompt,**kw):
+                        call=dict(id="invalid",name=name,arguments={})
+                        return agent_models.native_turn(words,call,kw["functions"]),(30,8)
+                    self.provider.side_effect=malformed
+                    first=self.a.run(goal=goal,steps=1)
+                    self.assertEqual((first["state"],first.get("text","")),("ready",""))
+                    self.provider.side_effect=None
+                    self.provider.return_value=self.response("answer","Nothing was saved.")
+                    final=Agent(self.path).run(goal=goal,steps=1)
+                    packet=json.loads(self.provider.call_args.args[1])
+                    self.assertEqual(packet["previous_local_results"],{name:dict(ok=False)})
+                    self.assertEqual(packet["previous_decision"],dict(action="reconsider",note="",truncated=False))
+                    draft=dict(source=agent_recall.work_observation_id(goal,0),source_kind="authored_text",
+                               who="self",text=words)
+                    self.assertEqual(packet["observations"],[draft] if words else [])
+                    self.assertEqual(packet["remaining_steps"],3)
+                    self.assertEqual(final["text"],"Nothing was saved.")
+                    self.assertEqual(Agent(self.path).run(goal=goal),final)
+        self.assertEqual(self.provider.call_count,8)
+        self.assertFalse(self.pending())
+
+    def test_delayed_checkpoint_cannot_rank_a_draft_ahead_of_its_own_result(self):
+        from studio import agent_iterative, agent_recall, source_ref
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            # A selected input writes a checkpoint without a model request.
+            brief="Item seven."
+            self.a.goal("Read a separate excerpt",tool="auto",text=brief,selection=source_ref.locate(brief,brief))
+            goal=self.a.goal("Check the reading list")
+            self.provider.return_value=agent_models.NativeTurn("Saved.",self.call(now-1)),(30,8)
+            with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                    self.a.run(goal=goal,steps=1)
+            clock.return_value=now+60
+            self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+        cold=Agent(self.path)
+        with cold.store() as db:
+            (result,_),=agent_recall.recent_work(db,cold,authored=True,limit=1)
+            self.assertEqual(result.get("source_kind"),"tool_result")
+            self.assertEqual((result["source_context"],result["tool"],result["ok"]),("work","schedule_reminder",False))
+            (draft,_),=agent_recall.recent_work(db,cold,authored=True,limit=1,exclude=[result["id"]])
+            self.assertEqual((draft["id"],draft["text"]),(agent_recall.work_observation_id(goal,0),"Saved."))
+            self.assertEqual((result["at"],draft["at"]),(now,now+60))
+        self.assertFalse(self.pending())
+        # Newer independent words in the same second still keep their position.
+        with patch.object(agent_local,"now",return_value=now+60):
+            action=dict(id="work",name="work_tool",arguments=dict(choice="reconsider",text="Check twice.",next="keep"))
+            self.provider.return_value=agent_models.NativeTurn("Another question.",action),(30,8)
+            other=cold.goal("Review a second topic")
+            self.assertEqual(cold.run(goal=other,steps=1)["state"],"ready")
+        with cold.store() as db:
+            recent=agent_recall.recent_work(db,cold,authored=True)
+            self.assertEqual([r["id"] for r,_ in recent],
+                             [agent_recall.work_observation_id(other,0),result["id"],draft["id"]])
+        self.assertEqual(self.provider.call_count,2)
+
+    def test_preamble_on_last_authorized_step_cannot_finish_or_retry(self):
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now):
+            goal=self.a.goal("Check the library",loop=dict(route=A,effort="low",steps=1,budget_micros=0))
+            self.provider.return_value=agent_models.NativeTurn("I checked it.",self.call(now+60)),(30,8)
+            for worker in (self.a,Agent(self.path)):
+                result=worker.run(goal=goal,steps=4)
+                self.assertEqual((result["state"],result.get("text","")),("failed",""))
+                self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=True)))
+            self.assertEqual(len(self.pending()),1)
+            self.provider.assert_called_once()
+
+    def test_tool_only_reconsideration_still_needs_call_allowance(self):
+        self.grant(A,calls=1)
+        self.approve()
+        goal=self.a.goal("Check the next opening")
+        self.provider.return_value=agent_models.NativeTurn("",self.call(1)),(30,8)
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        held=Agent(self.path).run(goal=goal)
+        self.assertIn(held["state"],("ready","held"))
+        self.assertIn("allowance",held["reason"])
+        self.provider.assert_called_once()
+        self.assertFalse(self.pending())
+
+    def test_valid_note_and_malformed_timer_only_allow_a_result_informed_answer(self):
+        self.approve()
+        self.a.memory(enabled=True)
+        def model(route,prompt,**kw):
+            if self.provider.call_count==1:
+                timer=dict(id="timer",name="schedule_reminder",arguments=dict(reason="No date provided"))
+                note=dict(id="pad",name="write_notepad",arguments=dict(text="Library"))
+                return agent_models.native_turn("",(timer,note),kw["functions"]),(30,8)
+            outcomes=json.loads(prompt)["previous_local_results"]
+            self.assertEqual(outcomes,dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+            return self.response("answer","Only the note was saved." if not outcomes["schedule_reminder"]["ok"] else "Saved both.")
+        self.provider.side_effect=model
+        goal=self.a.goal("Leave a note and remind me")
+        self.assertEqual(self.a.run(goal=goal)["text"],"Only the note was saved.")
+        self.assertEqual(self.provider.call_count,2)
+        self.assertFalse(self.pending())
+
+    def test_requested_reconsideration_sees_the_actual_local_outcome(self):
+        self.approve()
+        now=1800000000
+        retry=dict(id="choice",name="work_tool",arguments=dict(choice="reconsider",text="Check outcome.",next="keep"))
+        with patch.object(agent_local,"now",return_value=now):
+            for valid in (False,True):
+                goal=self.a.goal("Check the next opening")
+                call=self.call(now+60 if valid else now-1)
+                self.provider.return_value=agent_models.NativeTurn("",(retry,call)),(30,8)
+                self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+                self.provider.return_value=self.response("answer","Reviewed.")
+                final=Agent(self.path).run(goal=goal,steps=1)
+                prompt=json.loads(self.provider.call_args.args[1])
+                self.assertEqual(prompt["previous_local_results"],{"schedule_reminder":dict(ok=valid)})
+                self.assertEqual(len(self.pending()),int(valid))
+                self.assertEqual(final["text"],"Reviewed.")
+                self.assertEqual(Agent(self.path).run(goal=goal),final)
+        self.assertEqual(self.provider.call_count,4)
+
+    def test_reconsideration_cannot_bypass_exhausted_call_allowance(self):
+        self.grant(A,calls=1)
+        self.approve()
+        goal=self.a.goal("Check the next opening")
+        retry=dict(id="choice",name="work_tool",arguments=dict(choice="reconsider",text="",next="keep"))
+        self.provider.return_value=agent_models.NativeTurn("",(retry,self.call(1))),(30,8)
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        again=Agent(self.path).run(goal=goal,steps=1)
+        self.assertIn(again["state"],("ready","held"))
+        self.assertIn("allowance",again["reason"])
+        self.provider.assert_called_once()
+        self.assertFalse(self.pending())
+
+    def test_failed_optional_timer_keeps_independent_private_answer_and_note(self):
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        note=dict(id="memo",name="write_notepad",arguments=dict(text="Keep the evidence."))
+        self.a.goal("Review evidence")
+        self.local_then_answer((self.call(now+60),note),"Reviewed.")
+        with patch.object(agent_local,"now",return_value=now),patch.object(agent_reminders,"schedule",return_value=None):
+            result=self.a.run()
+        self.assertEqual((result["state"],result.get("text")),("completed","Reviewed."))
+        self.assertEqual(json.loads(self.provider.call_args.args[1])["previous_local_results"],
+                         dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()[0],
+                             "Keep the evidence.")
+            self.assertEqual(db.execute("SELECT count(*) FROM checkpoints WHERE goal=?",(result["goal"],)).fetchone()[0],2)
+        self.assertFalse(self.pending())
 
     def test_explicit_cancel_only_pending_and_other_work_unchanged(self):
         self.approve()
         now=1800000000
         with patch.object(agent_local,"now",return_value=now) as clock:
             self.a.goal("Plan tomorrow")
-            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+10)),(30,8)
+            self.local_then_answer(self.call(now+10),"Scheduled.")
             self.assertEqual(self.a.run()["state"],"completed")
             pending,=self.pending()
             other=self.a.goal("Keep this unrelated work")
             def model(route,prompt,**kw):
+                if "previous_local_results" in json.loads(prompt):
+                    self.assertEqual(json.loads(prompt)["previous_local_results"],dict(cancel_reminder=dict(ok=True)))
+                    return self.response("answer","Done.")
                 cancel=next(f for f in kw["functions"] if f["name"]=="cancel_reminder")
                 self.assertIn(pending["id"],cancel["description"])
                 self.assertIn("Revisit the pending question",cancel["description"])
@@ -218,7 +533,7 @@ class Reminders(TestCase):
             self.assertEqual(self.pending(),[])
             clock.return_value=now+20
             self.assertEqual(self.a.run()["state"],"idle")
-            self.assertEqual(self.provider.call_count,2)
+            self.assertEqual(self.provider.call_count,4)
 
     def _interrupted_timer(self, *, unknown):
         self.approve()
@@ -286,14 +601,13 @@ class Reminders(TestCase):
             self.assertEqual(self.a.run()["state"],"completed")
             self.approve()
             self.a.goal("One approved alarm")
-            self.provider.side_effect=None
-            self.provider.return_value=agent_models.NativeTurn("Scheduled.",self.call(now+60)),(30,8)
+            self.local_then_answer(self.call(now+60),"Scheduled.")
             self.assertEqual(self.a.run()["state"],"completed")
             self.assertEqual(len(self.pending()),1)
             self.a.continuation(False)
             clock.return_value=now+60
             self.assertEqual(self.a.run()["state"],"idle")
-            self.assertEqual(self.provider.call_count,2)
+            self.assertEqual(self.provider.call_count,3)
 
     def test_same_operation_replay_never_rearms_or_moves_deadline(self):
         self.approve()
@@ -418,7 +732,7 @@ class Reminders(TestCase):
         authored="The current analysis remains useful."
         with patch.object(agent_local,"now",return_value=now) as clock:
             goal=self.a.goal("Continue ordinary task")
-            self.provider.return_value=agent_models.NativeTurn(authored,self.call(now+60,phrase)),(30,8)
+            self.local_then_answer(self.call(now+60,phrase),authored)
             self.assertEqual(self.a.run(goal=goal)["state"],"completed")
             timer,=self.pending()
             row,=self.a.history(phrase)["personal"]["items"]
@@ -444,8 +758,8 @@ class Reminders(TestCase):
             # Cancel is a second genuine result and does not erase history.
             clock.return_value=now+10
             second=self.a.goal("Cancel unnecessary task")
-            self.provider.return_value=agent_models.NativeTurn("I will not need this.",dict(
-                id="cancel",name="cancel_reminder",arguments=dict(id=timer["id"]))),(30,8)
+            self.local_then_answer(dict(id="cancel",name="cancel_reminder",arguments=dict(id=timer["id"])),
+                                   "I will not need this.")
             self.assertEqual(self.a.run(goal=second)["state"],"completed")
             self.assertEqual(self.pending(),[])
             cold=Agent(self.path)
@@ -471,7 +785,7 @@ class Reminders(TestCase):
                 self.assertEqual(agent_context.open_ids(db,cold,["work"],list(pins)),[])
             # Disabling context does not erase the actor's actual experience.
             self.assertEqual(cold.history(phrase)["personal"]["items"],events)
-        self.assertEqual(self.provider.call_count,2)
+        self.assertEqual(self.provider.call_count,4)
 
     def test_same_live_and_work_effects_keep_typed_source_in_next_private_turn(self):
         from types import SimpleNamespace
@@ -483,7 +797,7 @@ class Reminders(TestCase):
         reason="Revisit the same fictional check."
         with patch.object(agent_local,"now",return_value=now):
             goal=self.a.goal("Ordinary current work")
-            self.provider.return_value=agent_models.NativeTurn("I scheduled the work check.",self.call(now+60,reason)),(30,8)
+            self.local_then_answer(self.call(now+60,reason),"I scheduled the work check.")
             self.assertEqual(self.a.run(goal=goal)["state"],"completed")
         with self.a.store(write=True) as db:
             generation,_=agent_reminders.approval(db,self.a.actor)
@@ -505,7 +819,17 @@ class Reminders(TestCase):
                 self.assertEqual(result["result"]["at"],now+60)
         cold=Agent(self.path)
         with cold.store() as db:
-            rows,_=agent_context.recent(db,cold,("work",))
+            rows,omitted=agent_context.recent(db,cold,("work",))
+            # Five original records share the four Work previews. The draft
+            # remains an exact private source even when its result wins a tie.
+            self.assertTrue(omitted)
+            self.assertEqual(len(rows),4)
+            self.assertIn(goal,[r["id"] for r in rows])
+            draft=agent_recall.work_observation_id(goal,0)
+            selector=dict(query="",cursor="",open=[draft])
+            item,=agent_recall.model_page(db,cold,selector)["items"]
+            self.assertEqual((item["id"],item["source_kind"],item["audience"]),(draft,"authored_text","agent_private"))
+            self.assertIn("Checking.",item["text"])
             effects={r["id"]:agent_context.payload(r) for r in rows if r["body"].get("tool")=="schedule_reminder"}
             self.assertCountEqual([r.get("source_context") for r in effects.values()],["work","meet","private_call"])
             self.assertTrue(all(r["source"]=="work" and r["audience"]=="agent_private" for r in effects.values()))
@@ -528,7 +852,7 @@ class Reminders(TestCase):
             goal=cold.goal("Resume unrelated ordinary work.")
             self.provider.side_effect=later
             self.assertEqual(cold.run(goal=goal)["state"],"completed")
-        self.assertEqual(self.provider.call_count,2)
+        self.assertEqual(self.provider.call_count,3)
 
     def test_many_actual_local_effects_share_one_session_without_truncating_or_rearming(self):
         from studio import agent_inference, agent_local_effects, agent_recall
@@ -586,6 +910,7 @@ class Reminders(TestCase):
                     agent_models._generated_native(llama,"llama",tools))
             for turn in parsed:
                 self.assertEqual(turn.text,message)
+                self.assertEqual(turn.rejected,() if valid else ("schedule_reminder",))
                 self.assertEqual(turn.call,dict(id="native-id",name="schedule_reminder",arguments=args) if valid else None)
         self.assertFalse(self.pending())
         self.assertEqual(self.provider.call_count,0)
@@ -604,19 +929,20 @@ class Reminders(TestCase):
         now=1800000000
         with patch.object(agent_local,"now",return_value=now) as clock:
             actor.goal("Plan later")
-            self.provider.return_value=agent_models.NativeTurn("Planned.",self.call(now+10)),(30,8)
+            self.local_then_answer(self.call(now+10),"Planned.")
             self.assertEqual(fleet.tick(["one"]),{"one":"completed"})
             actor.goal("Finish other work")
+            self.provider.side_effect=None
             self.provider.return_value=self.response("answer","Finished other work.")
             cold=agent_cloud.Fleet(root,key)
             self.assertEqual(cold.tick(["one"]),{"one":"completed"})
             self.assertEqual(cold.tick(["one"]),{"one":"idle"})
-            self.assertEqual(self.provider.call_count,2)
+            self.assertEqual(self.provider.call_count,3)
             clock.return_value=now+10
             self.provider.return_value=self.response("answer","Finished alarm work.")
             self.assertEqual(cold.tick(["one"]),{"one":"completed"})
             self.assertEqual(cold.tick(["one"]),{"one":"idle"})
-            self.assertEqual(self.provider.call_count,3)
+            self.assertEqual(self.provider.call_count,4)
 
     def _unleased_timer_survives_recovery(self, *, pause):
         self.approve()
@@ -629,7 +955,9 @@ class Reminders(TestCase):
                 body=json.loads(prompt)
                 if self.provider.call_count==1:
                     self.assertIn("schedule_reminder",{f["name"] for f in kw["functions"]})
-                    return agent_models.NativeTurn("Original work completed.",self.call(due,reason)),(30,8)
+                    return agent_models.NativeTurn("Scheduling.",self.call(due,reason)),(30,8)
+                if "previous_local_results" in body:
+                    return self.response("answer","Original work completed.")
                 if reason in prompt:
                     return self.response("answer","Scheduled work reconsidered.")
                 return self.response("answer","Other work completed.")
@@ -637,7 +965,7 @@ class Reminders(TestCase):
             self.assertEqual(self.a.run()["state"],"completed")
             timer,=self.pending()
             self.assertEqual(timer["at"],due)
-            self.assertEqual(self.provider.call_count,1)
+            self.assertEqual(self.provider.call_count,2)
             clock.return_value=now+1
             cold=Agent(self.path)
             if pause:
@@ -647,18 +975,18 @@ class Reminders(TestCase):
                 self.assertEqual(cold.resume(recover=True),{"paused":False})
             restarted=Agent(self.path)
             no_work=restarted.run()
-            self.assertEqual((no_work["state"],self.provider.call_count),("idle",1),
+            self.assertEqual((no_work["state"],self.provider.call_count),("idle",2),
                              "Recovered an unleased timer before its due time.")
             self.assertEqual(restarted.run(goal=timer["id"])["retry_at"],due)
             self.assertEqual(self.pending(),[timer])
             other=restarted.goal("Check independent Quartz work now")
             self.assertEqual(restarted.run()["goal"],other)
-            self.assertEqual(self.provider.call_count,2)
+            self.assertEqual(self.provider.call_count,3)
             self.assertEqual(restarted.run()["state"],"idle")
             clock.return_value=due
             result=restarted.run()
             self.assertEqual((result["goal"],result["text"]),(timer["id"],"Scheduled work reconsidered."))
-            self.assertEqual(self.provider.call_count,3)
+            self.assertEqual(self.provider.call_count,4)
             self.assertEqual(restarted.run()["state"],"idle")
             self.assertFalse(self.pending())
 
@@ -667,3 +995,24 @@ class Reminders(TestCase):
 
     def test_explicit_lease_recovery_preserves_unleased_native_timer_due_time(self):
         self._unleased_timer_survives_recovery(pause=False)
+
+    def test_regular_run_cannot_repeat_local_effect_of_a_failed_decision(self):
+        self.a.prefer(A)
+        goal=self.a.goal("Review the next appointment.",text="Monday and Tuesday are both open.")
+        self.approve()
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now):
+            self.provider.return_value=agent_models.NativeTurn("I will check.",self.call(now+60)),(30,8)
+            first=self.a.run(goal=goal,route=A,decide=True)
+            self.assertEqual(first["state"],"failed")
+            self.assertEqual(first["local_results"],dict(schedule_reminder=dict(ok=True)))
+            timer,=self.pending()
+            cold=Agent(self.path)
+            self.assertEqual(cold.run(goal=goal),first)
+            self.provider.assert_called_once()
+            self.assertEqual(self.pending(),[timer])
+            cold.retry(goal)
+            self.provider.return_value=self.response("answer","Both days are available.")
+            self.assertEqual(Agent(self.path).run(goal=goal,decide=True)["text"],"Both days are available.")
+            self.assertEqual(self.provider.call_count,2)
+            self.assertEqual(self.pending(),[timer])

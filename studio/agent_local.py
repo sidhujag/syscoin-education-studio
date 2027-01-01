@@ -87,13 +87,21 @@ def require_completion(answer, reflected, *, effect=False):
         raise _Wait("help", "No usable work result. Review the original response before continuing.")
 
 
+def _with_local_results(db, result, usage=None):
+    """Report the exact private outcome on first delivery and cold replay."""
+    from . import agent_local_effects
+    if outcomes:=agent_local_effects.for_step(db,usage or result.get("receipt",{}).get("usage_ref")):
+        return dict(result,local_results=outcomes)
+    return result
+
+
 def _completed(db, row):
     """Build the same result from the committed plan on first delivery and replay."""
     result = dict(state="completed", goal=row["id"], text=row["result"])
     for phase, value, receipt in db.execute("""SELECT phase,value,receipt FROM checkpoints
             WHERE goal=? AND step<? AND phase!='failed' ORDER BY step DESC""", (row["id"], row["step"])):
         if phase == "decision":
-            choice = dict(json.loads(value), receipt=json.loads(receipt))
+            choice = _with_local_results(db,dict(json.loads(value),receipt=json.loads(receipt)))
             if choice["state"] == "completed":
                 return choice
             result["decision"] = choice
@@ -102,7 +110,7 @@ def _completed(db, row):
             result["receipt"] = json.loads(receipt)
         if phase not in ("tool", "summarize"):
             break
-    return result
+    return _with_local_results(db,result)
 
 
 def latest_decision(db, goal):
@@ -168,6 +176,22 @@ def question_id(db, agent, row):
 
 
 def question_result(db, agent, row, result):
+    # Unanswered work can still have settled independent local operations.
+    usage=None
+    if not result.get("receipt") and result["state"]=="failed":
+        key=_step(agent.identity,row).key
+        step=agent_inference.receipt(db,agent.actor,key)
+        if step and step["state"]=="failed":
+            result.setdefault("request_id",key)
+            usage=step["usage_ref"]
+    elif not result.get("receipt") and result["state"]=="help" and row["phase"]=="iterate":
+        last=db.execute("""SELECT json_extract(receipt,'$.usage_ref') FROM checkpoints
+            WHERE goal=? AND step=? AND phase='iterate'
+              AND json_extract(value,'$.action') IN ('clarify','decline')""",
+            (row["id"],row["step"]-1)).fetchone()
+        if last:
+            usage=last[0]
+    result = _with_local_results(db,result,usage)
     if key:=question_id(db,agent,row):
         return dict(result,question_id=key)
     return result
@@ -642,8 +666,12 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 return dict(state="help", goal=row["id"], request_id=key, reason=row["reason"],
                             receipt=decision_usage(prior))
             # A failed decision is not approval to run a tool on the original input.
-            if (prior and prior["state"] == "failed" and row["phase"] != "answer"
+            if (prior and prior["state"] == "failed" and (row["phase"] != "answer" or prior.get("local_results"))
                     and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key)):
+                # A settled local effect must not run again under the ordinary step ID.
+                if prior.get("local_results"):
+                    return dict(state="failed", goal=row["id"], request_id=key, reason=prior["reason"],
+                                receipt=decision_usage(prior), local_results=prior["local_results"])
                 notice = decision_origin_notice(db, row, prior)
                 return dict(state="held" if notice else "failed", goal=row["id"], request_id=key,
                             reason=notice or "Retry the decision or replan with a chosen input.")

@@ -16,7 +16,7 @@ import time
 from uuid import uuid4
 
 from . import agent_model_pool as pools, agent_models as models, model, client_expenses, text_rules
-from . import agent_outcomes, agent_usage
+from . import agent_local_effects, agent_outcomes, agent_usage
 from .agent_outcomes import deliveries, evaluate, tool_costs
 
 PROMPT_BYTES = 64000
@@ -50,7 +50,7 @@ _SCHEMA = (
     _WINDOW_INDEX,
     agent_usage.INDEX,
     """CREATE INDEX IF NOT EXISTS agent_model_own_effects ON agent_model_runs(actor,started)
-       WHERE json_type(proposed,'$.own_effects')='array'""",
+       WHERE json_type(proposed,'$.own_effects')='array' OR json_type(proposed,'$.own_requests')='array'""",
     """CREATE INDEX IF NOT EXISTS agent_model_own_text ON agent_model_runs(actor,scope,started)
        WHERE state='completed' AND text!='' AND json_type(proposed,'$.own_context')='object'
        AND coalesce(json_extract(proposed,'$.own_retired'),0)=0""",
@@ -792,25 +792,31 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     return dict(candidates[chosen], tools=list(tools), delegate=delegate, context=context, reason=reason)
 
 
+_LOCAL_FIELDS=("own_effects","own_pending_effect","own_requests")
+
+
 def operation_proposal(proposal):
     if isinstance(proposal,dict):
         # Actor-local source lineage and archive settlement are not operation
         # arguments. Dispatch, replay and compaction use this same projection.
-        public={k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted","own_reply","own_effects","own_pending_effect")}
-        return None if any(k in proposal for k in ("own_effects","own_pending_effect")) and not public else public
+        public={k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted","own_reply",*_LOCAL_FIELDS)}
+        return None if any(k in proposal for k in _LOCAL_FIELDS) and not public else public
     return proposal
 
 
 def _receipt(row):
-    proposal=operation_proposal(json.loads(row["proposed"] or "null"))
-    return dict(state=row["state"], reason=row["reason"], text=row["text"], route=row["route"],
+    stored=json.loads(row["proposed"] or "null")
+    proposal=operation_proposal(stored)
+    outcomes=agent_local_effects.outcomes(stored)
+    answer="" if row["reason"]==agent_outcomes.NO_ANSWER else row["text"]
+    return dict(state=row["state"], reason=row["reason"], text=answer, route=row["route"],
                 usage_ref=row["usage_ref"], charge_ref=row["usage_ref"], effort=row["effort"],
                 factors=row["factors"], context=row["scope"], tools=json.loads(row["tools"]),
                 plan_digest=row["plan_digest"],
                 delegate=bool(row["delegate"]), proposal=proposal,
                 elapsed_ms=row["elapsed_ms"], cost_micros=row["cost"], estimate_micros=row["estimate"],
                 tokens=dict(input_tokens=row["inputs"], output_tokens=row["outputs"]),
-                dispatches=row["dispatches"])
+                dispatches=row["dispatches"], **({"local_results": outcomes} if outcomes else {}))
 
 
 def receipt(db, actor, request_id):
@@ -974,6 +980,8 @@ def _private_response(db, prompt, instructions, schema, functions, frame, *, ord
         advice,reflection=agent_reflection._contract(db,cards,frame.learning_scope,visible=visible)
         instructions+=advice
         schema={"properties":{"reflection":reflection}}
+    if reminders:
+        instructions+=" Don't assume pending actions succeeded."
     schema,functions=_response_contract(schema,(*functions,*reminders),frame,ordinary=ordinary,native=native)
     return instructions,schema,functions
 
@@ -1153,8 +1161,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     if request_id.startswith("mail-memory:") != (mail_turn is not None):
         raise ValueError("Choose the original private mail turn.")
     if mail_turn is not None:
-        from .agent_mail_context import _Mail, _memory_request
-        if (not agent_outcomes.mail_stamp(mail_turn) or not isinstance(personal,_Mail)
+        from .agent_mail_context import MailDecision, _memory_request
+        if (not agent_outcomes.mail_stamp(mail_turn) or not isinstance(personal,MailDecision)
                 or not personal.history_parent or request_id!=_memory_request(mail_turn,personal.history_parent)
                 or goal or check_id or kind!="ordinary" or context!="private" or not callable(before_send)):
             raise ValueError("Choose the original private mail turn.")
@@ -1254,14 +1262,23 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # A previous own-text view only comes from the exact local receipts
             # selected by this continuation, not from a caller's quoted packet.
             supplied=body.pop("previous_action_text",None)
+            supplied_results=body.pop("previous_local_results",None)
             if previous_requests:
+                # A continuation may list unused page slots. Stop at the latest
+                # actual turn even when it requested no local actions.
+                for request_key in reversed(previous_requests):
+                    if prior_run:=receipt(db,actor,request_key):
+                        if prior_run.get("local_results"):
+                            body["previous_local_results"]=prior_run["local_results"]
+                        break
                 view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
                 instructions=agent_context.with_history_hint(instructions,omitted and not view)
                 if previous:=view.get("previous_action_text"):
                     body.update(view)
                     ident=previous["source_id"]
                     prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
-            if supplied is not None or "previous_action_text" in body:
+            if (supplied is not None or "previous_action_text" in body
+                    or supplied_results is not None or "previous_local_results" in body):
                 prompt=_json(body)
         instructions = _conversation(personal, instructions)
         if dialogue:
@@ -1443,7 +1460,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     counts = None
     text, proposal, reflection = "", None, None
     native_effect = False
+    preamble = ""
     reminder_calls = ()
+    local_names = set()
     note_call = None
     delay = 0
     try:
@@ -1584,8 +1603,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 answer=models.NativeTurn(answer)
             if not isinstance(answer,models.NativeTurn):
                 raise ValueError("Expected a completed native tool or text turn.")
-            answer=models.native_turn(answer.text,answer.call,functions)
+            answer=models.native_turn(answer.text,answer.call,functions,rejected=answer.rejected)
             calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
+            # Keep the intent across adapter validation, revalidation and local filtering.
+            local_names={*answer.rejected,*(c["name"] for c in calls)}.intersection(t["name"] for t in local_tools)
             # Refuse a protected credential in just the optional local effect.
             # Independent valid prose and other offered actions still settle.
             safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME)
@@ -1604,10 +1625,21 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME))
                 answer=models.NativeTurn(answer.text,remaining or None)
             from .agent_decisions import native_calls
-            actual,_ = native_calls(answer)
-            native_effect = bool(actual and actual["name"] != "prefer_next_model")
+            actual,reflection=native_calls(answer)
+            continuation=None
+            native_effect=bool(actual and actual["name"]!="prefer_next_model")
+            if local_names and not native_effect:
+                # A native call ends the generation at the tool boundary. Its
+                # prose precedes the result and is not a final answer. Only an
+                # already authorized decision can continue from the receipt.
+                if personal is not None:
+                    continuation=personal.native_local_result(answer.text,reflection)
+                if not continuation:
+                    preamble=answer.text if answer.text.strip() else ""
+                    answer=answer._replace(text="")
+            native_effect = native_effect or bool(continuation)
             if personal is not None:
-                answer,selection,reflection=personal.native_unpack(answer)
+                answer,selection,reflection=continuation or personal.native_unpack(answer)
                 proposal=_json(selection)
             else:
                 call,reflection=native_calls(answer)
@@ -1667,12 +1699,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if state=="completed" and (memory_route or local_tools):
             # A sibling route may have been granted while this paid turn ran.
             current_keys=_disclosure_keys(db,row,keys)
-            if contains_key((text,selection,reflection),current_keys):
+            if contains_key((text,preamble,selection,reflection),current_keys):
                 state,reason,text,proposal="failed","Unsafe model response.","",None
             else:
                 reminder_calls=tuple(c for c in reminder_calls if not contains_key(c["arguments"],current_keys))
                 if note_call and contains_key(note_call["arguments"],current_keys):
                     note_call=None
+        requested=sorted(local_names) if state=="completed" else []
         reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
         # A completed provider turn is not necessarily a usable goal result.
@@ -1682,7 +1715,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # Settle this known failure before making the cost receipt immutable.
         if (state == "completed" and goal and functions and not text and not native_effect
                 and not (frame and frame.candidate(db, reflection).get("topic"))):
-            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
+            # Keep actual pre-tool words in the local paid row only.
+            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, preamble, None
         # The signed live request may outlast its deliberately forgotten
         # local copy. Settle the actual provider turn and action normally,
         # but do not turn discarded input into fresh private cognition.
@@ -1712,6 +1746,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 proposal=_json(selection)
             except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                 state,reason,text,proposal="failed","Check the original private action.", "", None
+        if requested:
+            # Keep the source and time of the attempt, never rejected arguments.
+            attempts=[dict(name=name,source=local_effect_source,at=now+elapsed//1000) for name in requested]
+            proposal=_json(dict(json.loads(proposal) if proposal else {},own_requests=attempts))
         updated = db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,proposed=?,elapsed_ms=?,
                  inputs=?,outputs=?,cost=?,estimate=?,reserve=max(reserve,?) WHERE actor=? AND request_id=?
                  AND state='unknown' AND ended IS NULL""",
@@ -1750,7 +1788,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # independent narration and settle the edit only in this receipt.
             db.execute("SAVEPOINT local_notepad")
             try:
-                from . import agent_local_effects
                 at=now+elapsed//1000
                 if goal and isinstance(personal,agent_iterative.Choice) and state=="completed":
                     # This step's exact selected history may include its own
@@ -1765,13 +1802,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 db.execute("ROLLBACK TO local_notepad")
             finally:
                 db.execute("RELEASE local_notepad")
-        receipt = _record(db, actor, request_id)
+        settled = _record(db, actor, request_id)
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment
         # atomically with the first terminal receipt, not a later checkpoint.
         if goal and getattr(personal,"task_actions",()) and updated.rowcount and state in ("completed","failed"):
             _retire_settled_assignment(db,actor,ref)
-        return receipt
+        return settled
 
 
 def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", inputs=None, outputs=None):
@@ -1858,6 +1895,8 @@ def export_state(db, actor):
         data[table] = [dict(zip(columns, row)) for row in rows]
         if table=="agent_model_runs":
             for row in data[table]:
+                if row["reason"]==agent_outcomes.NO_ANSWER:
+                    row["text"]=""
                 proposal=json.loads(row["proposed"] or "null")
                 if isinstance(proposal,dict) and ("own_context" in proposal or "own_retired" in proposal):
                     # Portable transfer excludes automatic private observations,
@@ -1868,13 +1907,13 @@ def export_state(db, actor):
                     row["text"]=""
                     request=row["request_id"]
                     if proposal.get("mail_compacted") is True:
-                        row["proposed"]=_json(public) if (agent_outcomes.mail_operation_pointer(request,public)
+                        row["proposed"]=_json(public) if (agent_outcomes.mail_operation_pointer(request,public,row["mail_turn"])
                             or request.startswith("mail-choose:") and public=={"status_only":True}) else None
                     else:
                         # A private own body is intentionally absent from a
                         # portable export. Its absence is not a signed reply.
                         row["proposed"]=_json({"mail_compacted":False}) if request.startswith("mail-") else None
-                elif isinstance(proposal,dict) and any(k in proposal for k in ("own_effects","own_pending_effect")):
+                elif isinstance(proposal,dict) and any(k in proposal for k in _LOCAL_FIELDS):
                     public=operation_proposal(proposal)
                     row["proposed"]=_json(public) if public is not None else None
         if "id" in columns:
@@ -1909,7 +1948,7 @@ def restore_state(db, actor, data):
                 if type(record["peer_reply"]) is not int or record["peer_reply"] not in (0, 1):
                     raise ValueError("Invalid mail receipt type.")
                 proposal=json.loads(record.get("proposed") or "null")
-                if isinstance(proposal,dict) and any(k in proposal for k in ("own_context","own_retired","own_effects","own_pending_effect")):
+                if isinstance(proposal,dict) and any(k in proposal for k in ("own_context","own_retired",*_LOCAL_FIELDS)):
                     raise ValueError("Portable model history cannot contain local observation context.")
             if table=="agent_model_runs" and isinstance(record["request_id"],str) and (
                     record["request_id"].startswith("mail-memory:") != (record["mail_turn"] is not None)):

@@ -254,7 +254,8 @@ class PrivateStatusCredentials(TestCase):
         with patch.object(agent_models,"complete",return_value=(answer,(30,8))) as model:
             result=actor.run(goal=goal,route=ROUTE)
         model.assert_called_once()
-        self.assertEqual(result["state"],"completed")
+        self.assertEqual((result["state"],result.get("text","")),("failed",""))
+        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True)))
         with actor.store() as db:
             self.assertEqual(agent_reminders.pending(db),[])
             note=db.execute("SELECT text FROM memories WHERE id='working-notepad'").fetchone()
@@ -356,7 +357,8 @@ class PrivateStatusCredentials(TestCase):
         with patch.object(agent_models,"complete",side_effect=complete) as model:
             result=actor.run(goal=goal,route=ROUTE)
         model.assert_called_once()
-        self.assertEqual(result["state"],"completed")
+        self.assertEqual((result["state"],result.get("text","")),("failed",""))
+        self.assertEqual(result["local_results"],dict(schedule_reminder=dict(ok=True),write_notepad=dict(ok=False)))
         with actor.store() as db:
             self.assertEqual([r["reason"] for r in agent_reminders.pending(db)],["Healthy timer"])
             self.assertFalse(db.execute("SELECT 1 FROM memories WHERE id='working-notepad'").fetchone())

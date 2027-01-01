@@ -128,12 +128,20 @@ export function resourcePanel({api,visible,expires}){
   function syncServers(selected=$("server").value){
     const control=$("server");
     const labels=[...serverLabels(inventory.servers),["new",addServerLabel]],options=control.options;
-    // A capacity report does not change a current server choice. Retain the
-    // exact native choices only while the complete projected inventory agrees.
-    if(options.length!==labels.length||labels.some(([id,label],i)=>{
-      const option=options[i];
-      return option.value!==id||option.textContent!==label||option.disabled||option.defaultSelected||option.hasAttribute("label");
-    }))control.replaceChildren(...labels.map(([id,label])=>new Option(label,id)));
+    // Keep exact native choices on an unchanged report; with the same ordered
+    // keys, only replace choices whose displayed label or state changed.
+    let rebuild=options.length!==labels.length,changes;
+    if(!rebuild)for(let i=0;i<labels.length;i++){
+      const [id,label]=labels[i],option=options[i];
+      if(option.value!==id){rebuild=true;break;}
+      if(option.textContent!==label||option.disabled||option.defaultSelected||option.hasAttribute("label"))
+        (changes??=[]).push(i);
+    }
+    if(rebuild)control.replaceChildren(...labels.map(([id,label])=>new Option(label,id)));
+    else if(changes)for(const i of changes){
+      const [id,label]=labels[i];
+      options[i].replaceWith(new Option(label,id));
+    }
     if(selected==="new"||Object.hasOwn(inventory.servers,selected))control.value=selected;
     else control.selectedIndex=0;
   }

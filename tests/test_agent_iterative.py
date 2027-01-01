@@ -407,7 +407,8 @@ class Loops(TestCase):
         self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))
         self.grant(route,key_env="ITERATE_TEST_MODEL",input_rate=1000,output_rate=1000,
                    budget_micros=100000,efforts=["low"])
-        goal = self.a.goal("Bounded aggregate test.", loop=dict(route=route,effort="low",steps=2,budget_micros=5000))
+        # This synthetic allowance admits one actual native packet, not two.
+        goal = self.a.goal("Bounded aggregate test.", loop=dict(route=route,effort="low",steps=2,budget_micros=6000))
         def choose(route_,prompt,**kw):
             flags = json.loads(prompt)["goal_affordable_next"]
             self.assertEqual(flags[route], 0)
@@ -422,8 +423,22 @@ class Loops(TestCase):
         self.provider.assert_called_once()
         with self.a.store() as db:
             reserve, = db.execute("SELECT reserve FROM agent_model_runs").fetchone()
-            self.assertGreater(reserve,2500)
-            self.assertLessEqual(reserve,5000)
+            self.assertGreater(reserve,3000)
+            self.assertLessEqual(reserve,6000)
+            print("AGGREGATE_RESERVATION",reserve,flush=True)
+
+    def test_aggregate_5000_cap_holds_before_provider(self):
+        route = "openai:local-stub"
+        self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))
+        self.grant(route,key_env="ITERATE_TEST_MODEL",input_rate=1000,output_rate=1000,
+                   budget_micros=100000,efforts=["low"])
+        goal = self.a.goal("Bounded aggregate test.", loop=dict(route=route,effort="low",steps=2,budget_micros=5000))
+        held = Agent(self.path).run(goal=goal)
+        self.assertEqual(held["state"],"held",held)
+        self.assertIn("spend allowance",held["reason"])
+        self.provider.assert_not_called()
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
 
     def test_lost_model_checkpoint_uses_exact_receipt(self):
         goal = self.goal(steps=2)

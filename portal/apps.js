@@ -238,6 +238,18 @@ function resultBody(result,choose,restoreDetails=false){
     }
     return line(table.ariaLabel,...parents);
   }
+  // Each authored hard line keeps its own bidi wrapping context. Keep the
+  // literal separators for selection/copy; empty lines need no wrapper.
+  function articleParagraph(value){
+    const paragraph=node("p"),lines=String(value??"").split("\n");
+    for(const [i,line] of lines.entries()){
+      if(i)paragraph.append("\n");
+      if(!line)continue;
+      const part=node("span","ap-prose-line",line);
+      part.dir="auto";paragraph.append(part);
+    }
+    return paragraph;
+  }
   function reading(row,item,depth,steps,duplicate=0){
     const {title:raw,summary,...fields}=item,title=displayTitle(item);
     const note=[],details={},full=item===data;
@@ -262,11 +274,11 @@ function resultBody(result,choose,restoreDetails=false){
       const excerpt=summary.endsWith("…")?summary.slice(0,-1):"";
       const clipped=excerpt.length>0&&excerpt.length<text.length&&text.startsWith(excerpt);
       if(summary!==fields.body&&summary!==text&&!text.startsWith(summary+" ")&&!clipped)
-        row.append(node("p","",summary));
-      row.append(node("p","",fields.body));
+        row.append(articleParagraph(summary));
+      row.append(articleParagraph(fields.body));
       delete fields.body;
       if(typeof fields.example==="string"){
-        if(fields.example)row.append(node("strong","","Example"),node("p","",fields.example));
+        if(fields.example)row.append(node("strong","","Example"),articleParagraph(fields.example));
         delete fields.example;
       }
       if(fields.version==="")delete fields.version;
@@ -280,7 +292,7 @@ function resultBody(result,choose,restoreDetails=false){
         delete fields.evidence;
         if(fields.revision===0){details.revision=0;delete fields.revision;}
       }
-    }else row.append(node("p","",summary));
+    }else row.append(articleParagraph(summary));
     const fieldReport=knowledgeReceipt&&item.kind==="note"&&item.scope==="Field report"&&
       typeof item.key==="string"&&/^report:[1-9][0-9]{0,18}$/.test(item.key);
     // Two entries can share a title. Leave their keys visible in that case.

@@ -206,6 +206,94 @@ class Refresh:
                 self.assertEqual(removed.exception.response.status_code,409)
                 invoke.assert_not_called()
 
+    def test_signed_updates_across_distinct_discussion_roots_measure_roster_projection(self):
+        from studio import org_agent_history, org_roster
+        try:
+            from httpx2 import HTTPStatusError
+        except ImportError:
+            from httpx import HTTPStatusError
+
+        with peer_workspace() as w:
+            with w.db(write=True) as db:
+                room = org_chat.change(db,w.now,dict(action="create_group",title="Shared forms",
+                    members=["coordinator",w.members[0]]))["group_id"]
+                hidden = org_chat.change(db,w.now,dict(action="create_group",title="Other forms",
+                    members=["coordinator",w.members[1]]))["group_id"]
+                guest = org_people.change(db,w.now,dict(action="add",group_id=room,revision=1,
+                    email="reader@example.invalid",name="Human Reader"),owner="owner@example.invalid")["id"]
+            service = w.service
+            identities = dict(owner=cloud_identity.Principal("owner@example.invalid","owner",2**60,0),
+                              guest=cloud_identity.Principal(guest,"participant",2**60,0))
+            service.identity = commit_identity(service,lambda token, **kw: identities.get(token))
+            worker = w.agents[0]
+            key = "agent:" + agent_arrival.public_key(worker)
+            config = w.root/"apps.json"
+            entry=dict(id="forms",name="Form",description="Optional form.",provider="Local fixture",
+                       revision="1",server=dict(command=["/opt/test-fixture"]),
+                       access={"owner":GRANT,guest:GRANT,key:GRANT})
+            config.write_text(json.dumps(dict(installations=[entry])))
+            service.apps=service.swarm.org_apps=org_apps.Hub(config)
+            target=dict(app="forms",revision=org_apps.Installation.configured(entry).profile["revision"])
+            client=agent_apps.Client(worker,w.transport)
+            version="a"*64
+            def api(data,token="owner"):
+                return cloud_apps.portal(service,token,identities[token],data)
+            def dest(group):
+                return dict(thread=f"group:{group}",root=0)
+            def form_source(token):
+                tool=api(dict(action="describe",tool=TOOL["name"],version=version,**target),token)["item"]
+                return tool.get("form_source",f"form:{version}:{TOOL['name']}")
+            def post(group,source,token="owner",root=0):
+                fields=dict(source=source,destination=dict(thread=f"group:{group}", root=root),**target)
+                preview=api(dict(action="preview",**fields),token)
+                return api(dict(action="share",mode="form",stamp=preview["stamp"],
+                    request_id=preview["post_id"],**fields),token)["item"]
+
+            with (patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:w.now)),
+                  patch.object(app_mcp,"discovery",return_value=[dict(TOOL,version=version)]),
+                  patch.object(app_mcp,"invoke",side_effect=AssertionError("No provider call")) as invoke):
+                for token in ("owner","guest"):
+                    api(reviewed_preference(api,target,token,enabled=True),token)
+                app,=client.catalog()["items"]
+                client.preferences(app,enabled=True,subscribed=True)
+                source,other=form_source("owner"),form_source("guest")
+                owners=[]
+                for i in range(12):
+                    with w.db(write=True) as db:
+                        rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+                        root=org_chat.post(db,w.now,dict(group_id=room,revision=rev,body="Fictional branch "+str(i)))["event_id"]
+                    owners.append(post(room,source,root=root))
+                inaccessible=post(hidden,source)["event"]
+                expected={c["event"] for c in owners}
+
+                def measured(density):
+                    full=[]
+                    original=org_agent_history._names
+                    def observed(db, **kwargs):
+                        names=original(db, **kwargs)
+                        if kwargs.get("ids") is None:
+                            full.append(len(names)-1)
+                        return names
+                    with patch.object(org_agent_history,"_names",side_effect=observed):
+                        page=client.updates()
+                    self.assertEqual(set(c["event"] for c in page["items"]),expected)
+                    self.assertNotIn(inaccessible,{c["event"] for c in page["items"]})
+                    self.assertEqual(len({c["destination"]["root"] for c in page["items"]}),12)
+                    self.assertTrue(all(c["author"]=="Owner" for c in page["items"]))
+                    print("APP_DISTINCT_ROOT_ROSTER",density,len(full),sum(full),full,flush=True)
+                    return page,full
+
+                before,small=measured(0)
+                with w.db(write=True) as db:
+                    db.executemany(org_roster._INSERT, ((f"other-{i:05d}","coordinator","studio","staff",
+                        f"Unrelated {i:05d}","Reviewer","Global","","",w.now) for i in range(4096)))
+                after,dense=measured(4096)
+                self.assertEqual(before,after)
+                self.assertEqual(len(small),len(dense))
+                self.assertEqual(len(dense),1)
+                self.assertEqual(sum(dense)-sum(small),4096)
+                invoke.assert_not_called()
+
     def test_older_form_author_withdrawal_is_visible_to_existing_readers(self):
         with peer_workspace() as w:
             service = w.service

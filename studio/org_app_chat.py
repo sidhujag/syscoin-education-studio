@@ -98,7 +98,7 @@ def _stay(db, actor, room):
 class _Audience:
     """One view of the destination and this membership period in this transaction."""
 
-    def __init__(self, db, now, actor, thread, root, page, *, committed=False):
+    def __init__(self, db, now, actor, thread, root, page, *, committed=False, names=None):
         self.thread, self.root = thread, root
         self.dm = thread.startswith("owner:")
         self.native = "dm:" + thread[6:] if self.dm else thread
@@ -141,7 +141,8 @@ class _Audience:
         if actor not in self.after:
             raise store.Conflict(_CLOSED)
         grant = dict(id=room, joined_after=self.after[actor])
-        self.branch = org_people_view._Room(db, now, grant, org_agent_history._names(db),committed=committed).discussion
+        roster = dict(names()) if names is not None else org_agent_history._names(db)
+        self.branch = org_people_view._Room(db, now, grant, roster,committed=committed).discussion
         self.roots = org_discussions.Discussions(db, thread)
         self.page, self.checked = page, {}
         if root and not self.visible(root, root):
@@ -190,7 +191,9 @@ class _View:
     def audience(self, thread, root):
         key = thread, root
         if key not in self.audiences:
-            self.audiences[key] = _Audience(self.db, self.now, self.actor, thread, root, self.page,committed=self.committed)
+            self.audiences[key] = _Audience(self.db, self.now, self.actor, thread, root, self.page,
+                                            committed=self.committed,
+                                            names=self.history_names if self._read_page else None)
         return self.audiences[key]
 
     def candidates(self, audience, target):
@@ -329,14 +332,19 @@ class _View:
             data["app"], data["revision"], data["source"], checksum, data["mode"], now))
         return event
 
+    def history_names(self):
+        """One current base roster for this read, not a visibility decision."""
+        if self._history_names is None:
+            self._history_names = org_agent_history._names(self.db)
+        return self._history_names
+
     def in_history(self, audience, ids):
         """Signed members need the same visible parent for preview and delivery."""
         # A read-only page has one current roster; each card still checks
         # its exact messages and ancestry. Writes always reread the roster.
-        if self._read_page and self._history_names is None:
-            self._history_names = org_agent_history._names(self.db)
+        names = self.history_names() if self._read_page else None
         return signed_visible(self.db,self.now,self.actor,audience.native,ids,self.placed,
-                              names=self._history_names,committed=self.committed)
+                              names=names,committed=self.committed)
 
     def visible(self, audience, row):
         db, now, actor = self.db, self.now, self.actor

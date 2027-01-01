@@ -268,8 +268,13 @@ function sharing({display,member,events,screenNote},preview){
     }
     const live=Object.values(picked).filter(s=>s?.attached);
     const paused=live.some(s=>s.track.muted);
-    preview.hidden=live.length===2?live.every(s=>s.track.muted):!picked.camera?.preview||picked.camera.track.muted;
-    const state=live.length?"Sharing with "+member.name+" · Mute only stops audio.":"";
+    const dual=live.length===2,solo=picked.camera;
+    const missing=!dual&&solo?.attached&&!solo.preview&&!solo.track.muted;
+    if(solo?.preview)solo.preview.video.hidden=dual;
+    preview.setAttribute("aria-label",dual?"Your shared screen and camera":"Your camera");
+    preview.hidden=dual?live.every(s=>s.track.muted):!solo?.preview||solo.track.muted;
+    const label=missing?"Camera preview unavailable. Still sharing your camera with ":"Sharing with ";
+    const state=live.length?label+member.name+" · Mute only stops audio.":"";
     const pending=Object.entries(picked).filter(([,s])=>s?.track&&!s.attached).map(([kind])=>kind);
     const starting=pending.length?"Starting "+pending.join(" and ")+"…":"";
     status.textContent=screenNote||[note,starting,paused?"Video paused by the browser. It will resume when available.":"",state]
@@ -297,7 +302,7 @@ function sharing({display,member,events,screenNote},preview){
     const source=picked[kind];
     picked[kind]=null;
     if(!source?.track)return;
-    if(mix?.canvas&&preview.children[0]===mix.canvas)preview.replaceChildren();
+    mix?.canvas?.remove();
     mix?.stop();mix=null;
     const {track}=source;
     source.preview?.stop();
@@ -313,6 +318,8 @@ function sharing({display,member,events,screenNote},preview){
       const both=camera?.track&&screen?.track;
       try{
         if(both){
+          // A later failure of the local mirror must not stop this camera.
+          camera.triedMix=true;
           // Use the two live share controls as source monitors. The full
           // camera preview can be scrolled out of view independently.
           const left=player(choices.screen,screen);
@@ -346,15 +353,11 @@ function sharing({display,member,events,screenNote},preview){
       }
       if(current!==version)return;
       for(const source of [camera,screen])if(source?.track)source.attached=true;
-      // Show exactly the accepted outgoing frame. Only a solo camera needs
-      // a separate, mirrored preview player.
+      // Keep a working mirror connected. Stopping the screen should not
+      // depend on a second successful camera playback request.
       if(camera?.track){
-        if(both){
-          camera.preview?.stop();
-          camera.preview=null;
-          preview.replaceChildren(mix.canvas);
-        }else if(!camera.preview)camera.showPreview();
-        preview.setAttribute("aria-label",both?"Your shared screen and camera":"Your camera");
+        if(!camera.preview)camera.showPreview();
+        if(both)preview.append(mix.canvas);
       }
       notice();show();
     });
@@ -398,7 +401,10 @@ function sharing({display,member,events,screenNote},preview){
       if(camera)source.showPreview=()=>{
         const view=source.preview=player(preview,source);
         view.ready.catch(()=>{
-          if(source.preview===view)end("Video playback interrupted. Try again.");
+          if(picked.camera!==source||source.preview!==view)return;
+          if(!source.triedMix)return end("Video playback interrupted. Try again.");
+          view.stop();source.preview=null;
+          show();
         });
       };
       note="";
@@ -504,10 +510,19 @@ export function callMedia(call,readScreen){
   }
   const stage=createStage(stageHost,{controls,name:member.name,onChange:refresh,readScreen});
   function options(open){
+    const restore=controls.contains(document.activeElement);
     controls.hidden=!open;
     more.setAttribute("aria-expanded",String(open));
-    if(open)controls.querySelector("button:not([hidden])")?.focus({preventScroll:true});
-    else if(controls.contains(document.activeElement))more.focus({preventScroll:true});
+    const target=open?controls.querySelector("button:not([hidden])"):restore?more:null;
+    if(!target)return;
+    target.focus({preventScroll:true});
+    // In a short bar, options and their launcher can be in different rows.
+    // Move only this call's scrollport to expose the newly focused button.
+    const placed=elementPlacement(target);
+    if(!placed||placed.full)return;
+    const {rect,clip}=placed;
+    if(rect.top<clip.top)bar.scrollTop+=Math.floor(rect.top-clip.top);
+    else if(rect.bottom>clip.bottom)bar.scrollTop+=Math.ceil(rect.bottom-clip.bottom);
   }
   more.onclick=()=>options(controls.hidden);
   controls.onclick=e=>{if(e.target.closest("button"))options(false);};

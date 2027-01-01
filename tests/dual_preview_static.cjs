@@ -24,6 +24,7 @@ function fixture(){
       players.push(elem);elem.pause=()=>{elem.paused=true;};
       elem.play=()=>{
         elem.readyState=4;
+        if(elem.parent===preview&&controls.refuseMirror)return Promise.reject(Error("Playback denied"));
         const camera=elem.srcObject===controls.camera;
         elem.videoWidth=camera?480:640;elem.videoHeight=camera?640:360;
         return elem.parent===preview&&controls.wait?controls.wait.promise:Promise.resolve();
@@ -45,7 +46,7 @@ function fixture(){
     observe(video){this.video=video;observers.add(this);}
     disconnect(){observers.delete(this);}
   }
-  const visible=v=>({visible:v.isConnected&&(v.parent===preview?controls.visible&&!preview.hidden:!controls.scrolled)});
+  const visible=v=>({visible:v.isConnected&&!v.hidden&&(v.parent===preview?controls.visible&&!preview.hidden:!controls.scrolled)});
   const devices={getSupportedConstraints:()=>({width:true}),getDisplayMedia:()=>controls.screen,getUserMedia:()=>controls.camera};
   const share=factory(id=>dom[id],node,{mediaDevices:devices},Observer,visible,
     fn=>{timers.add(fn);return fn;},fn=>timers.delete(fn),()=>node("svg"),{});
@@ -73,20 +74,24 @@ function fixture(){
   function dual(){
     const canvas=display.track.canvas;
     assert.ok(canvas);
-    assert.equal(preview.children.length,1);assert.equal(preview.children[0],canvas,"the exact outgoing canvas must be displayed");
+    const visible=preview.children.filter(el=>!el.hidden);
+    assert.equal(visible.length,1);assert.equal(visible[0],canvas,"the exact outgoing canvas must be displayed");
+    assert.ok(preview.children.length<=2);
     assert.equal(preview.hidden,false);assert.equal(preview["aria-label"],"Your shared screen and camera");
     assert.deepEqual([canvas.width,canvas.height],[1280,720]);assert.equal(timers.size,1);
     assert.deepEqual(canvas.ctx.draws.map(d=>d[0]),["screen","camera"]);
     const [[,left,,w],[,right,,cw]]=canvas.ctx.draws;
     assert.ok(left>=0&&w===1024&&left+w<right&&right+cw===1280);
-    assert.equal(players.filter(v=>v.srcObject).length,2);
+    const active=players.filter(v=>v.srcObject);
+    assert.equal(active.filter(v=>!v.hidden).length,2);
+    assert.ok(active.filter(v=>v.hidden).every(v=>v.parent===preview&&v.srcObject===controls.camera));
     for(const [id,label] of [["camera","Stop camera"],["screen","Stop sharing"]]){
       const b=dom["share-"+id];assert.equal(b["aria-label"],label);assert.equal(b["aria-pressed"],"true");
       assert.equal(b.disabled,false);assert.equal(b.hidden,false);assert.ok(b.children.some(c=>c.tag==="svg"));
     }
     return canvas;
   }
-  return {preview,toggle,call,display,controls,canvases,flush,close,dual,paint:()=>timers.forEach(fn=>fn())};
+  return {preview,toggle,call,display,controls,canvases,flush,close,dual,status:dom["screen-status"],paint:()=>timers.forEach(fn=>fn())};
 }
 for(const first of ["camera","screen"])test(first+" first, one outgoing preview even after both stop buttons scroll away",async()=>{
   const f=fixture(),next=first==="screen"?"camera":"screen";
@@ -117,8 +122,12 @@ for(const decision of ["accept","decline","cancel"])test("replaceTrack "+decisio
   if(decision==="decline")gate.reject(Error("sender declined"));else gate.resolve();
   await f.flush();
   if(decision==="accept"){
-    const canvas=f.dual();assert.ok(solo.paused&&!solo.srcObject);
+    const canvas=f.dual();assert.ok(solo.hidden&&solo.srcObject===f.controls.camera);
     f.controls.wait.reject(Error("retired preview"));await f.flush();assert.equal(f.dual(),canvas);
+    assert.ok(solo.paused&&!solo.srcObject);
+    f.controls.wait=null;
+    await f.toggle("screen");assert.equal(f.display.track,f.controls.camera.track);
+    assert.equal(f.preview.children[0].srcObject,f.controls.camera);
   }else{
     f.controls.wait.resolve();await f.flush();
     assert.equal(f.preview.children[0],solo);assert.equal(f.display.track,f.controls.camera.track);
@@ -126,4 +135,70 @@ for(const decision of ["accept","decline","cancel"])test("replaceTrack "+decisio
     f.controls.screen=media("screen");f.controls.accept=null;await f.toggle("screen");f.dual();
   }
   await f.close();
+});
+for(const first of ["camera","screen"])for(const stop of ["button","browser"])
+test(first+" first: "+stop+" screen stop keeps the camera when a new local play would fail",async()=>{
+  const f=fixture();await f.toggle(first);
+  const initial=f.preview.children[0];
+  await f.toggle(first==="screen"?"camera":"screen");
+  const canvas=f.dual(),mirror=f.preview.children.find(v=>v.tag==="video");
+  assert.ok(mirror.hidden);
+  if(initial)assert.equal(mirror,initial);
+  else assert.equal(mirror.srcObject,undefined);
+  f.controls.refuseMirror=true;
+  if(stop==="button")await f.toggle("screen");
+  else{
+    const screen=f.controls.screen.track;
+    screen.readyState="ended";screen.onended();await f.flush();
+  }
+  assert.equal(canvas.isConnected,false);
+  assert.equal(f.controls.screen.track.readyState,"ended");
+  assert.equal(f.display.track,f.controls.camera.track);
+  assert.equal(f.display.track.readyState,"live");
+  if(initial){
+    assert.equal(f.preview.children[0],initial);assert.equal(initial.hidden,false);
+    assert.equal(initial.srcObject,f.controls.camera);assert.equal(f.preview.hidden,false);
+  }else{
+    assert.equal(f.preview.hidden,true);assert.equal(f.preview.children.length,0);
+    assert.match(f.status.textContent,/Camera preview unavailable.*Still sharing your camera with Test/);
+  }
+  await f.toggle("camera");assert.equal(f.display.track,null);await f.close();
+});
+test("a pending mirror failure and a declined mix preserve the original camera sender",async()=>{
+  const f=fixture();f.controls.wait=Promise.withResolvers();
+  await f.toggle("camera");const first=f.controls.camera.track;
+  const gate=f.controls.accept=Promise.withResolvers();
+  await f.toggle("screen");
+  f.controls.wait.reject(Error("preview interrupted"));await f.flush();
+  assert.equal(f.display.track,first);assert.equal(first.readyState,"live");
+  f.controls.wait=null;gate.reject(Error("replacement declined"));await f.flush();
+  assert.equal(f.display.track,first);assert.equal(first.readyState,"live");
+  assert.equal(f.preview.children[0].srcObject,f.controls.camera);
+  assert.equal(f.controls.screen.track.readyState,"ended");await f.close();
+});
+test("an initial solo preview failure still stops a new camera request",async()=>{
+  const f=fixture();f.controls.refuseMirror=true;
+  await f.toggle("camera");
+  assert.equal(f.display.track,null);assert.equal(f.controls.camera.track.readyState,"ended");
+  assert.match(f.status.textContent,/playback interrupted/);await f.close();
+});
+
+test("a quick screen restart keeps the camera visible until both views are accepted",async()=>{
+  const f=fixture();
+  await f.toggle("camera");const mirror=f.preview.children[0];
+  await f.toggle("screen");const mix=f.dual();
+  const source=f.controls.screen.track;
+  source.readyState="ended";source.onended();
+  assert.equal(mix.isConnected,false);
+  assert.equal(mirror.hidden,false);
+  assert.equal(f.preview.hidden,false);
+  assert.equal(f.preview["aria-label"],"Your camera");
+  const gate=f.controls.accept=Promise.withResolvers();
+  f.controls.screen=media("screen");
+  await f.toggle("screen");
+  assert.equal(f.display.track,f.controls.camera.track);
+  assert.equal(mirror.srcObject,f.controls.camera);
+  assert.equal(mirror.hidden,false);
+  gate.resolve();await f.flush();
+  f.dual();await f.close();
 });

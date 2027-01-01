@@ -105,7 +105,7 @@
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room :is(canvas,video),.call-preview video){
     height:min(10cqh,106px);width:auto;max-width:100%;margin:auto
   }
-  #call-visual:has(#call-presentation:not([hidden])):has(.call-preview>canvas){
+  #call-visual:has(#call-presentation:not([hidden])):has(.call-preview:not([hidden])>canvas){
     grid-template-columns:minmax(0,1fr) minmax(0,2fr);--visual-limit:clamp(108px,57cqh,470px)
   }
   #call-visual:has(#call-presentation:not([hidden])) .call-preview:has(>canvas){width:100%}

@@ -1,20 +1,22 @@
-import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts,readerAtEnd} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
 function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
-  const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
+  const atEnd=()=>readerAtEnd(box);
+  let width,height,top,end,pendingClamp,anchor,offset,keepFocus,article,articleHeight,tabbed;
   const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file,.photo-preview)");
   function focusedControl(){
     const target=document.activeElement;
     return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
   }
-  const motion=watchReaderScroll({events:box,focused:focusedControl,
+  // Wheel and touch can move the log before its scroll event, even when
+  // the draft or the log itself has focus.
+  const motion=watchReaderScroll({events:box,focused:()=>focusedControl()||(navigation||mediaOnly?null:box),
     position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
-  const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
+  const changed=()=>pendingClamp||paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
   // fits, keep the adjacent Remove target and playback row together.
   function controlOffset(target,{rect,clip}){
@@ -38,10 +40,13 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
   }
   function save(restoring=false){
+    pendingClamp=false;
     keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
+    // Only a focused child keeps its scroll ownership beyond this sample.
+    if(!focusedControl())motion.reset();
     // A taller pane can force a reader to the end. Keep the requested
     // row and offset until they fit again or the reader moves.
     if(restoring&&anchor&&!end&&!keepFocus&&atEnd())return;
@@ -62,9 +67,17 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     }
   }
   box.addEventListener("scroll",()=>{
-    // The browser can clamp a pinned log at an intermediate width before
-    // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save(box.scrollTop===top);
+    // A temporary resize can clamp the log and return to the old size
+    // before the observer runs. Keep the original row and offsets until
+    // layout settles. A scroll away from that clamp still owns the log.
+    if(!box.clientHeight)return;
+    if(!changed())return save(box.scrollTop===top);
+    if(!atEnd())return;
+    const focus=focusedControl();
+    if(end?!mediaControl(focus):anchor&&!keepFocus&&!focus&&box.scrollTop<top){
+      pendingClamp=true;
+      top=box.scrollTop;
+    }
   },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
@@ -135,7 +148,14 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // A scroll away or native anchoring can land before this observer.
     const limit=box.scrollHeight-box.clientHeight,clamped=top>limit;
     const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
-    if(reading&&box.scrollTop<limit)return save();
+    if(reading&&!atEnd())return save();
+    // Honor a newer gesture, including reaching the previous bottom just
+    // before a shorter viewport made more room to scroll.
+    if(!active&&box.scrollTop!==top&&!atEnd()&&motion.snapshot()===box){
+      if(width===box.clientWidth&&box.scrollTop>top&&Math.abs(box.scrollHeight-height-box.scrollTop)<1)
+        box.scrollTop=box.scrollHeight;
+      return save();
+    }
     if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
@@ -143,7 +163,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // saved row hasn't moved within the log, a newer scroll away from the
     // bottom is the reader's position, even when the old offset no longer
     // fits. A clamp alone would have left the reader at the new bottom.
-    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<limit&&
+    if(row&&width===box.clientWidth&&box.scrollTop!==top&&!atEnd()&&
        Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message

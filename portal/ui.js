@@ -249,10 +249,15 @@ export function* readablePosts(box,bounds){
     yield {id,rect};
   }
 }
+// scrollTop can be fractional. A full pixel above the end belongs to the reader.
+export function readerAtEnd(box){
+  return box.scrollHeight-box.clientHeight-box.scrollTop<1;
+}
+
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
 export function rememberPosition(box,{requireAnchor=false}={}){
-  const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
+  const end=readerAtEnd(box);
   // A focused action is a more precise reading position than either
   // the first visible post or the tail. Earlier messages can grow and
   // new ones can arrive together. Never pull a scrolled-away action back.

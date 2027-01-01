@@ -19315,7 +19315,7 @@ for(const grip of ["corner","side"])test("Chat resize · wide touch device rotat
  const count=reads.length;await p.setViewportSize({width:568,height:320});await control.waitFor({state:"hidden"});await ownedResizeTarget(p,grip==="corner"?"#expand-chat":"#side-close");
  await kept();assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
-for(const mode of ["restore","newer read","End"])
+for(const mode of ["restore","short read","newer read","End"])
 test("Chat resize · native desktop log near the end "+mode,async t=>{
   const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
   handlers.snapshot().members[0].independent=true;
@@ -19351,10 +19351,11 @@ test("Chat resize · native desktop log near the end "+mode,async t=>{
         focused:document.hasFocus()&&el===document.activeElement,draft:document.querySelector("#draft").value};
     });
   }
-  await end();await position(560);await wheelReader(p,log,-184);
+  await end();await position(560);await wheelReader(p,log,mode==="short read"?-33:-184);
   let chosen=await position();
   const tall=await position(760);
-  assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
+  if(mode==="short read")assert.ok(chosen.gap>=1&&chosen.gap<40&&tall.gap<1,JSON.stringify({chosen,tall}));
+  else assert.ok(chosen.gap>40&&tall.gap<40,JSON.stringify({chosen,tall}));
   if(mode==="End")await end();
   if(mode==="newer read"){await wheelReader(p,log,-160);chosen=await position();}
   const back=await position(560),trace=JSON.stringify({chosen,tall,back});

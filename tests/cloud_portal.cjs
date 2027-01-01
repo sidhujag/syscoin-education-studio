@@ -26813,10 +26813,37 @@ for(const width of [320,390,1180])for(const cold of [false,true])
     await p.waitForSelector("#directory-work .task-page");
     if(cold){await p.click("#task-directory summary");await p.waitForSelector("#task-directory:not([open])");}
     assert.doesNotMatch(await p.textContent("#activity"),/tested Android|Check the release build|Team chats will appear/);
+    // A wide empty panel is compact; the narrow layout reserves the full
+    // loading aperture. Neither may move the existing reader or shell.
+    const shell=()=>p.evaluate(()=>{
+      const panel=document.querySelector("#briefing>.panel"),items=document.querySelector("#initiatives"),
+        empty=items.querySelector(":scope>.empty"),community=document.querySelector("#community"),r=panel.getBoundingClientRect(),c=community.getBoundingClientRect();
+      const style=empty&&getComputedStyle(empty),range=document.createRange();
+      if(empty)range.selectNodeContents(empty);
+      const glyphs=empty?[...range.getClientRects()].filter(g=>g.width>0&&g.height>0):[];
+      return {frame:[r.left,r.top,r.width],height:r.height,items:items.getBoundingClientRect().height,
+        scroll:[scrollX,scrollY],overflow:document.documentElement.scrollWidth-innerWidth,
+        community:[community.hidden,c.width,c.height,c.top,innerHeight],
+        empty:empty?{text:empty.textContent,height:empty.getBoundingClientRect().height,
+          natural:parseFloat(style.lineHeight)+["paddingTop","paddingBottom","borderTopWidth","borderBottomWidth"].reduce((n,k)=>n+parseFloat(style[k]),0),
+          glyphs:glyphs.map(g=>[g.width,g.height])}:null};
+    });
+    const desktop=width===1180,beforeEmpty=desktop?await shell():null,focus=desktop?await p.evaluateHandle(()=>document.activeElement):null;
+    if(desktop){assert.deepEqual(await footprint(),shape);assert.deepEqual(beforeEmpty.community.slice(0,3),[true,0,0]);assert.equal(beforeEmpty.empty,null);}
     clear.resolve({retired:[],items:[],threads:[]});
     await p.waitForSelector("#initiatives .empty");
     assert.deepEqual(await positions(),ready);
-    assert.deepEqual(await footprint(),shape);
+    if(desktop){
+      const end=await shell(),actual=await footprint();
+      assert.deepEqual(end.frame,beforeEmpty.frame);assert.deepEqual(end.scroll,beforeEmpty.scroll);
+      assert.ok(await p.evaluate(el=>document.activeElement===el,focus));await focus.dispose();
+      assert.equal(end.overflow,0);assert.deepEqual(actual.left,shape.left);
+      assert.equal(end.empty.text,"Team initiatives will appear here.");assert.equal(end.empty.glyphs.length,1);
+      assert.ok(end.empty.natural>0&&end.empty.natural<beforeEmpty.items);
+      assert.ok(Math.abs(end.empty.height-end.empty.natural)<1&&Math.abs(end.items-end.empty.natural)<1,JSON.stringify(end));
+      assert.deepEqual(actual.panels,[Math.round(beforeEmpty.height-beforeEmpty.items+end.empty.natural)]);
+      assert.ok(!end.community[0]&&end.community[1]>0&&end.community[2]>0&&end.community[3]>=end.community[4],JSON.stringify(end.community));
+    }else assert.deepEqual(await footprint(),shape);
     assert.equal(reads.filter(op=>op==="briefing").length,2);
     assert.deepEqual(posts,[]);
   });
@@ -73533,6 +73560,46 @@ for(const width of [360,1180])test("Pass358e Knowledge empty local reader visibl
   native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};
  }
  console.log("PASS358_KNOWLEDGE_LABEL",JSON.stringify({width,visible,native,exactCount:await exact.count()}));assert.ok(visible.empty&&visible.shown&&visible.full&&visible.hit&&visible.focus);assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.equal(await exact.count(),1,"Accessible name should include the visible exact search cue");assert.ok(await exact.evaluate(e=>e.id==="knowledge-search"));if(native)assert.deepEqual(native,{role:"searchbox",name:expected,ignored:false});
+});
+
+for(const [width,height] of [[360,640],[1180,760]])test("Shared Media · same-day audio has distinct readable captions "+width,async t=>{
+ const {p,handlers,open,posts,reads}=await portal(t,{width,timezoneId:"UTC"});
+ const epoch=Date.UTC(2026,0,15,12)/1000;
+ const items=[{id:81,member_id:"eng",created_at:epoch,media:[{id:"fictional-audio-81",mime:"audio/wav",size:12000}]},{id:80,member_id:"eng",created_at:epoch-3600,media:[{id:"fictional-audio-80",mime:"audio/wav",size:23000}]},{id:79,member_id:"eng",created_at:epoch-86400,media:[{id:"fictional-audio-79",mime:"audio/wav",size:34000}]}];
+ handlers.messages=member=>({member,items:[]});
+ handlers.media=()=>{throw Error("No media retrieval permitted in metadata-only fixture");};
+ const metadata=[];handlers.thread_files=(thread,_b,_j,q)=>{const category=q.get("category");metadata.push({thread,category});return {thread,category,items:category==="media"?items:[],before:0};};
+ await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await open();await p.locator("#branches button").first().press("Enter");await p.locator("#open-shared").press("Enter");
+ const pane=p.locator("#side-shared"),rows=pane.locator(".shelf-entry");await rows.nth(2).waitFor();assert.equal(await rows.count(),3);
+ const samples=[];
+ for(let i=0;i<3;i++){
+   const row=rows.nth(i);await row.scrollIntoViewIfNeeded();
+   const visual=await row.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=elementPlacement(e);const labels=Array.from(e.querySelectorAll(".preview,.shelf-jump,.shelf-save"),label=>{const w=document.createTreeWalker(label,NodeFilter.SHOW_TEXT),q=new Range();let glyphs=0,hits=0;for(let n=w.nextNode();n;n=w.nextNode())for(const m of n.textContent.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs++;if(label.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))hits++;}return {text:label.innerText,name:label.getAttribute("aria-label"),glyphs,hits};});return {event:e.dataset.event,visible:e.innerText,full:r.full,labels};});
+   const accessible=await row.ariaSnapshot();assert.ok(visual.full&&visual.labels.length===3&&visual.labels.every(l=>l.glyphs===l.hits&&l.glyphs>0),JSON.stringify(visual));assert.equal(visual.event,String(items[i].id));assert.ok(visual.labels.every(l=>l.name&&accessible.includes(l.name)),JSON.stringify({visual,accessible}));samples.push({visual,accessible});
+ }
+ assert.ok(samples[0].accessible!==samples[1].accessible&&samples[1].accessible!==samples[2].accessible);assert.notEqual(samples[0].visual.visible,samples[2].visual.visible);
+ assert.equal(reads.filter(op=>op==="media").length,0);assert.deepEqual(posts,[]);assert.ok(!await pane.locator("audio,video").count());assert.deepEqual(metadata,[{thread:"dm:eng",category:"media"}]);
+ console.log("SHARED_AUDIO_VISIBLE_CAPTIONS",JSON.stringify({width,height,samples,metadata,mediaReads:reads.filter(op=>op==="media").length}));
+ assert.notEqual(samples[0].visual.visible,samples[1].visual.visible,"Distinct same-day local audio rows must have distinguishable visible captions");
+ const captions=samples.map(row=>row.visual.labels[1].text);
+ assert.deepEqual(captions,["Jan 15 · 81-1.wav","Jan 15 · 80-1.wav","Jan 14"]);
+ for(const [i,id] of [81,80,79].entries()){
+   assert.ok(samples[i].visual.labels.every(label=>label.name.includes("attachment-"+id+"-1.wav")),JSON.stringify(samples[i]));
+ }
+ // A later fictional metadata page loses one sibling. The still-mounted
+ // exact row keeps the generated marker and existing accessible names.
+ const survivor=rows.nth(0),control=survivor.locator(".shelf-jump"),handle=await survivor.elementHandle();
+ const previousNames=samples[0].visual.labels.map(label=>label.name);
+ items.splice(1,1);
+ await p.clock.fastForward(16000);
+ await pane.locator('.shelf-entry[data-event="80"]').waitFor({state:"detached"});
+ assert.equal(await rows.count(),2);
+ assert.ok(await handle.evaluate(row=>row.isConnected&&row===document.querySelector('#side-shared .shelf-entry[data-event="81"]')));
+ assert.equal(await control.innerText(),captions[0]);
+ assert.deepEqual(await survivor.evaluate(row=>[...row.querySelectorAll(".preview,.shelf-jump,.shelf-save")].map(label=>label.getAttribute("aria-label"))),previousNames);
+ assert.equal(await pane.locator('.shelf-entry[data-event="79"] .shelf-jump').innerText(),captions[2]);
+ assert.ok(metadata.length>1&&metadata.every(read=>read.thread==="dm:eng"&&read.category==="media"));
+ assert.equal(reads.filter(op=>op==="media").length,0);assert.deepEqual(posts,[]);assert.ok(!await pane.locator("audio,video").count());
 });
 
 for(const width of [360,1180])for(const operating of [true,false])

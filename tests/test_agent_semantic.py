@@ -45,6 +45,8 @@ class SemanticFiles(TestCase):
                 for i,text in enumerate(req["input"]):
                     vector=([0.0,1.0] if text=="TRANSPORT_QUERY_7812" else [1.0,0.0]) if i==0 else (
                         [1.0,0.0] if "ocean vessel" in text else [0.0,1.0])
+                    if hasattr(case,"embedding"):
+                        vector=case.embedding(i,text)
                     data.append(dict(object="embedding",index=i,embedding=vector+[0.0]*(dim-2)))
                 if case.bad=="duplicate":
                     data[-1]["index"]=0
@@ -761,6 +763,45 @@ class SemanticFiles(TestCase):
         self.assertGreater(len(self.posts[-1]["input"]),1)
         self.assertIn("ocean vessel",fresh["result"]["matches"][0]["text"])
         self.assertEqual(len(self.posts),5)
+
+    def test_multilingual_semantic_query_keeps_original_unicode_and_cached_spans(self):
+        # The fixture tests the exact multilingual wire and local retrieval,
+        # not a claim about a live provider's translation/embedding quality.
+        self.dynamic_usage=True
+        self.grant(calls=8)
+        forest="森林の木々 "
+        sea="سفينة في المحيط "
+        body=forest*450+sea*450
+        item=self.file(body)
+        query="ਸਮੁੰਦਰੀ ਆਵਾਜਾਈ"
+        second="bosque"
+        def embedding(index,text):
+            if not index:
+                self.assertIn(text,(query,second))
+                return [1.0,0.0] if text==query else [0.0,1.0]
+            return [1.0,0.0] if sea.strip() in text else [0.0,1.0]
+        self.embedding=embedding
+        with self.a.store() as db:
+            page=semantic.page(db,self.a.actor,item["id"],item["sha256"],0,query)
+        first=self.search(item,operation="multilingual-sea",query=query)
+        self.assertEqual(first["state"],"completed",first)
+        self.assertEqual(self.posts[0]["input"],[query,*[part["text"] for part in page["chunks"]]])
+        self.assertIn(sea.strip(),first["result"]["matches"][0]["text"])
+        self.assertNotIn(query,body)
+        self.assertNotIn(second,body)
+        warm=self.search(item,operation="multilingual-forest",query=second)
+        self.assertEqual(warm["state"],"completed",warm)
+        self.assertEqual(self.posts[1]["input"],[second])
+        self.assertIn(forest.strip(),warm["result"]["matches"][0]["text"])
+        self.assertNotIn(sea.strip(),warm["result"]["matches"][0]["text"])
+        self.assertEqual(warm["tokens"],dict(input_tokens=73,output_tokens=0))
+        self.assertEqual(len(self.posts),2)
+        for result in (first,warm):
+            self.assertEqual((result["result"]["offset"],result["result"]["next_offset"],result["result"]["bytes"]),
+                             (0,page["next_offset"],len(body.encode())))
+            for match in result["result"]["matches"]:
+                self.assertEqual(body.encode()[match["offset"]:match["end_offset"]].decode(),match["text"])
+            self.assertTrue(result["result"]["complete"])
 
 class SemanticAssigned(TestCase):
     connection=SemanticFiles.connection

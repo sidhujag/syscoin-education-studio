@@ -76888,3 +76888,55 @@ for(const width of [1180])for(const appendMessage of [true])test("Lawful current
  assert.ok(back.focused&&back.draft==="Unrelated draft");
  assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
 });
+
+for(const width of [320,1180])for(const driver of ["Space","pointer"])for(const mode of ["stationary","sibling","removed","changed","newer"])
+test("Team tool details · held exact release "+width+" "+driver+" "+mode,async t=>{
+ const {p,ready,data,reviews,row,pending,checked,details,lookups,reads,posts}=await teamToolsDesk(t,width);
+ await ready();await reviews.press("Enter");
+ const action=details(pending);await action.waitFor();await action.scrollIntoViewIfNeeded();await action.focus();
+ const old=await action.elementHandle(),point=await action.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(x,y)),focus:e===document.activeElement,rect:r.toJSON()};
+ });
+ assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
+ await old.evaluate(e=>{window.toolDetailsPress=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>toolDetailsPress.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e}),true);});
+ if(driver==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ const start=await p.evaluate(()=>toolDetailsPress.slice());assert.ok(start.some(e=>e.trusted&&e.old&&e.type===(driver==="Space"?"keydown":"pointerdown")),JSON.stringify(start));
+ assert.deepEqual(lookups,[]);
+ const count=reads.filter(op=>op==="team-board").length;
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+ if(mode==="sibling"||mode==="newer")checked.title="Triage installation reportz";
+ if(mode==="changed")pending.title="Review the newly signed manifests";
+ if(mode==="newer"){await reviews.focus();if(driver==="pointer"){const r=await reviews.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);}}
+ if(mode==="removed")data.tool_reviews={count:1,items:[checked],before:""};
+ await p.clock.fastForward(5200);await (await response).finished();
+ if(mode==="sibling"||mode==="newer")await row(checked).getByText(checked.title,{exact:true}).waitFor();
+ if(mode==="changed")await row(pending).getByText(pending.title,{exact:true}).waitFor();
+ if(mode==="removed")await row(pending).waitFor({state:"detached"});
+ await p.waitForSelector('#team-board:not([aria-busy="true"])');
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);
+ assert.deepEqual(lookups,[]);
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.dataset.boardAction||document.activeElement.id||document.activeElement.tagName}),point);
+ const current=mode==="removed"?null:await action.evaluate((e,{x,y})=>({hit:e.contains(document.elementFromPoint(x,y)),rect:e.getBoundingClientRect().toJSON()}),point);
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={open:await p.locator("#knowledge").evaluate(e=>e.open),lookups:[...lookups],trace:await p.evaluate(()=>toolDetailsPress.slice())};
+ console.log("TEAM_TOOL_HELD_RELEASE",JSON.stringify({width,driver,mode,point,observation,current,result}));
+ assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+ if(mode==="removed"||mode==="changed"||mode==="newer"){
+   assert.ok(!result.open);assert.deepEqual(result.lookups,[]);
+   if(mode==="newer"){assert.ok(observation.connected&&!observation.focused);assert.equal(observation.active,"tool_reviews-toggle");}
+   else assert.ok(!observation.connected);
+   const currentRelease=mode==="removed"?checked:pending;
+   await details(currentRelease).press("Enter");await p.locator("#knowledge-detail").getByText("Evidence for "+currentRelease.key,{exact:true}).waitFor();
+   assert.deepEqual(lookups,[currentRelease.key]);
+ }else{
+   assert.ok(current.hit,"Fixture keeps exact release within physical target");
+   assert.ok(observation.connected&&observation.focused&&observation.hit,"Unchanged exact tool action must keep native held identity");
+   assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+   await p.locator("#knowledge-detail").getByText("Evidence for "+pending.key,{exact:true}).waitFor();
+   assert.deepEqual(lookups,[pending.key]);
+ }
+ assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+});
+

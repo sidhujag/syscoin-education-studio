@@ -488,7 +488,30 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version locally and sign their findings. The coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
     section.append(bar,list);
-    if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);
+    const prior=catalog.firstElementChild;
+    if(prior?.isEqualNode(section))return;
+    const oldList=prior?.querySelector(".tool-list");
+    const oldRows=oldList?.querySelector(".lane-items"),nextRows=list.querySelector(".lane-items");
+    if(!oldRows||!nextRows||oldList.dataset.lane!==list.dataset.lane){catalog.replaceChildren(section);return;}
+    // Each release action opens its exact immutable version. Keep an
+    // unchanged displayed row connected when a sibling or count changes.
+    const existing=new Map([...oldRows.children].filter(row=>row.dataset.toolKey).map(row=>[row.dataset.toolKey,row]));
+    const desired=[...nextRows.children].map(row=>{
+      const same=existing.get(row.dataset.toolKey);
+      return same?.isEqualNode(row)?same:row;
+    });
+    const focused=desired.find(row=>row.contains(document.activeElement)),keep=new Set(desired);
+    for(const row of [...oldRows.children])if(!keep.has(row))row.remove();
+    let anchor=null;
+    for(let i=desired.length-1;i>=0;i--){
+      const row=desired[i];
+      if(row!==focused&&(row.parentNode!==oldRows||row.nextSibling!==anchor))oldRows.insertBefore(row,anchor);
+      anchor=row;
+    }
+    if(!prior.firstElementChild.isEqualNode(bar))prior.firstElementChild.replaceWith(bar);
+    // The pager retains its existing current-snapshot/cursor behavior.
+    for(const child of [...oldList.children])if(child!==oldRows)child.remove();
+    for(const child of [...list.children])if(child!==nextRows)oldList.append(child);
   }
   catalog.addEventListener("keydown",e=>{
     if(e.key!=="Escape"||!openTools||e.defaultPrevented||e.isComposing)return;

@@ -486,6 +486,11 @@ export function sizeChat({resize,fitQuotes}){
   for(const log of [$("messages"),modal.querySelector(".discussion-list")])readers.set(log,follow(log,{fitQuotes}));
   follow($("side-shared"),{mediaOnly:true});
   follow($("rail-scroll"),{navigation:true});
+  // Keep the previous cap through layout. The resolved grid row includes
+  // the new header, while the nested composer can settle before the log grows.
+  window.addEventListener("resize",()=>{
+    if(modal.open&&desktop.matches)main.style.setProperty("--chat-body-height",getComputedStyle(body).height);
+  });
   let width;
   const observer=new ResizeObserver(entries=>{
     for(const entry of entries)if(entry.target===body){

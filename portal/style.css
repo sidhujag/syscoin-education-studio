@@ -1935,12 +1935,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open].with-rail.maximized{width:100vw;height:100dvh}
  .with-rail>.chat-head{grid-area:head}
  .with-rail>#chat-body{grid-area:body}
- /* Hold growth only while the compact header and composer apply.
-    Release it with those rules, even before the next body measurement. */
- @container chat (max-height:540px){
-  #detail[open].with-rail:not(.view-only,[data-side=knowledge])>#chat-body>#chat-main{
-   max-height:var(--chat-body-height,none)
-  }
+ /* Hold growth until the new header, composer and log padding have
+    all been laid out. The nested conversation can reflow after the header. */
+ #detail[open].with-rail:not(.view-only,[data-side=knowledge])>#chat-body>#chat-main{
+  max-height:var(--chat-body-height,none)
  }
  #detail[open].with-rail:not(.maximized,[data-side=knowledge]) #chat{padding-inline:clamp(14px,1.6vw,28px)}
 }

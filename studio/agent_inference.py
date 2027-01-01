@@ -1803,8 +1803,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 finally:
                     db.execute("RELEASE local_reminder")
         if updated.rowcount and state == "completed":
-            app_lookup = bool(frame and personal and request_id.startswith("mail-choose:") and
-                              proposal and selection.get("action") == "apps")
+            app_lookup = bool(frame and personal and proposal and selection.get("action") == "apps")
             # A goal already stages its lesson until the local checkpoint
             # settles the chosen sources. Only standalone turns learn here.
             standalone=bool(not goal and native_mode and selection and "own_context" in selection)

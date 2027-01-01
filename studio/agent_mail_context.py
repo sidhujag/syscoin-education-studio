@@ -96,7 +96,8 @@ class _Mail(MailDecision):
                       "The result is available only to this private reasoning turn.",**agent_mailbox.READ_SCHEMA["properties"])
         if self.card:
             fields=dict(title=string,text=string,data_json=string)
-            detail="Card instead of text. Title/text 120/1200 bytes. Any plain JSON data, 4 levels including root. No code."
+            detail=("Card reply. Title/text 120/1200 bytes. JSON text, safe integers, booleans, null, "
+                    "objects or arrays (4 levels, 24 entries each). No code.")
             if self.channel:
                 detail+=" Channel visible. No actions."
             else:
@@ -668,9 +669,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         prompt.update(lookup=lookup,page=agent_history.presentation(observed["page"]))
         if not receipt:
             if lookup["action"]=="history":
-                frame=recall.resume(agent,msg,initial,history=observed["page"])
+                frame=recall.resume(agent,msg,choice_request,history=observed["page"])
             elif lookup["action"]!="resources":
-                frame=recall.resume(agent,msg,initial,resource=(digest(lookup),observed["check"]))
+                frame=recall.resume(agent,msg,choice_request,resource=(digest(lookup),observed["check"]))
 
     direct_action = check and not local_check and lookup["action"] == "resources"
     # Local memory pages are part of the same private decision and remain
@@ -738,6 +739,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return result("ready")
         from . import agent_resource_turn
         operation = ("mail-tool:" + key) if follow else request
+        # The selecting decision also carries the sources of earlier reads.
+        prior = (choice_request,request) if follow else (choice_request,)
         def verify():
             if page(query)["check"] != shared_check:
                 raise ValueError("The question or assignment changed.")
@@ -748,12 +751,12 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                             else prompt["page"])
             receipt = agent_resource_turn.advance(agent,transport,task,choice,options,operation,
                                                  current=current,verify=verify,message=msg,
-                                                 previous=(choice_request,request) if follow else (choice_request,),
-                                                 frame=recall.resume(agent,msg,initial),
+                                                 previous=prior,
+                                                 frame=recall.resume(agent,msg,prior[-1]),
                                                  answer=lambda data: recall.answering(
                                                      agent,transport,msg,initial,data),
                                                  remember=lambda operation,stamp: recall.resume(
-                                                     agent,msg,initial,resource=(operation,stamp)))
+                                                     agent,msg,prior[-1],resource=(operation,stamp)))
         except agent_arrival.Superseded:
             return result("busy")
         except ValueError:
@@ -771,7 +774,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return result("ready")
         from . import agent_app_turn
         try:
-            app_turn = agent_app_turn.Turn(agent, transport, msg, choice, options, key, current)
+            app_turn = agent_app_turn.Turn(agent, transport, msg, choice, options, key, current, context_request=request)
             receipt = app_turn.advance(receipt["proposal"])
         except agent_arrival.Superseded:
             return result("busy")

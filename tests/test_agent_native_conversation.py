@@ -252,6 +252,135 @@ class Conversations(TestCase):
                 self.assertEqual(len(packets),2)
                 self.assertFalse(f.delivered)
 
+    def test_lesson_keeps_earlier_sources_even_without_intermediate_text(self):
+        from studio import guide_sources
+        for name, selector in (("read_studio_history", "Atlas"), ("read_worklog", "peer:42")):
+            with self.subTest(name=name):
+                f = self.fresh()
+                calls = iter([("local_recall", dict(query="", cursor="", open=["guide:sdk"])),
+                              (name, dict(selector=selector))])
+                lesson = "Check which paging cursor the task needs."
+
+                def choose(payload, functions):
+                    if call := next(calls, None):
+                        return "", [call]
+                    return "Checked.", [self.reflection(f, functions, "Task paging", lesson)]
+
+                packets = self.complete(f, choose)
+                self.assertEqual([agent_arrival_mail.idle(Agent(f.agent.path), f.send, mail_tools=True)
+                                  for _ in range(3)], ["ready", "ready", "completed"])
+                self.assertEqual(len(packets), 3)
+                self.assertNotIn("guide:sdk", str(f.requests))
+                self.assertIn(lesson, str(Agent(f.agent.path).reflections()))
+                with patch.object(guide_sources, "reference", return_value="Revised."):
+                    self.assertFalse(Agent(f.agent.path).reflections())
+
+    def test_reflection_after_shared_reads_keeps_original_local_source(self):
+        from studio import agent_shared, guide_sources
+        for learn in ("list_resources", "use_resource", "report"):
+            with self.subTest(learn=learn):
+                f = self.fresh()
+                entry, _ = agent_shared._offer("calibrate", "Check calibration", dict(kind="host"), server="Lab")
+                calls = iter([("local_recall", dict(query="", cursor="", open=["guide:sdk"])),
+                              ("read_studio_history", dict(selector="Atlas")), ("list_resources", {}),
+                              ("use_resource", dict(choice=entry["key"], purpose="Check calibration", arguments_json="{}"))])
+                lesson = "Check which paging cursor the calibration task needs."
+
+                def choose(payload, functions):
+                    name, args = next(calls, ("report", {}))
+                    tools = [] if name == "report" else [(name, args)]
+                    if name == learn:
+                        tools.append(self.reflection(f, functions, "Task paging", lesson))
+                    return ("Checked." if name == "report" else ""), tools
+
+                packets = self.complete(f, choose)
+                with patch.object(agent_shared, "menu", return_value=[entry]), \
+                        patch.object(agent_shared, "use", return_value=dict(state="succeeded", job=7)):
+                    self.assertEqual([agent_arrival_mail.idle(Agent(f.agent.path), f.send, mail_tools=True, resources=True)
+                                      for _ in range(5)], ["ready"] * 4 + ["completed"])
+                self.assertEqual(len(packets), 5)
+                self.assertNotIn(lesson, str(f.requests))
+                self.assertNotIn("guide:sdk", str(f.requests))
+                worker = Agent(f.agent.path)
+                row, = worker.reflections("Task paging")
+                source = ["reflection:" + row["id"]]
+                self.assertIn(lesson, str(worker.open_observations(source)["items"]))
+                with patch.object(guide_sources, "reference", return_value="Revised."):
+                    cold = Agent(f.agent.path)
+                    self.assertFalse(cold.reflections("Task paging"))
+                    self.assertFalse(cold.open_observations(source)["items"])
+                # The signed history item that preceded discovery is a separate source.
+                self.assertTrue(Agent(f.agent.path).reflections("Task paging"))
+                worker.consume_observations([attention.qualify("studio_chat", 2, f.scope, f.rows[1])], retain=False)
+                self.assertFalse(Agent(f.agent.path).open_observations(source)["items"])
+
+    def test_app_report_reflection_stays_linked_to_the_guide_after_restart(self):
+        from studio import agent_apps, guide_sources
+        f = self.fresh()
+        app = dict(id="lab", revision=1, native=False, name="Lab", provider="Lab")
+        tool = dict(name="status", title="Status", description="Calibration", present=True,
+                    version="b"*64, approval="a"*64, inputSchema=dict(type="object", properties={}))
+        hit = dict(app, kind="operation", id="hit", app=app["id"], enabled=True, usable=True,
+                   operation=tool["name"], version=tool["version"], title=tool["title"], description=tool["description"])
+        calls = iter([("local_recall", dict(query="", cursor="", open=["guide:sdk"])),
+                      ("search_apps", dict(query="calibration")),
+                      ("select_app_operation", dict(choice="inspect:1", query="")),
+                      ("call_app", dict(arguments_json="{}"))])
+        tip = "Resolve a discovery hit to inspect its input schema."
+        def choose(payload, functions):
+            if call := next(calls, None):
+                return "", [call]
+            self.assertIn(f.provider_body, str(payload))
+            return "Checked.", [self.reflection(f, functions, "SDK discovery", tip)]
+        packets = self.complete(f, choose)
+        def cold():
+            return Agent(f.agent.path)
+        with patch.object(agent_apps.Client, "discover", return_value=dict(items=[hit], next=None)), \
+             patch.object(agent_apps.Client, "resolve", return_value=(app, tool)):
+            states = [agent_arrival_mail.idle(cold(), f.send, mail_tools=True, apps=True) for _ in range(5)]
+        self.assertEqual(states, ["ready"]*4 + ["completed"])
+        self.assertEqual((len(packets), len(f.app_calls), len(f.delivered)), (5, 1, 1))
+        self.assertIn("client.apps.resolve(hit)", str(packets[1]))
+        lesson, = cold().reflections()
+        self.assertEqual(lesson["insight"], tip)
+        self.assertIn("studio_app", lesson["provenance"])
+        def reopen():
+            return cold().open_observations(["reflection:" + lesson["id"]])["items"]
+        original, = reopen()
+        with patch.object(guide_sources, "reference", return_value="Revised guide."):
+            self.assertFalse(cold().reflections())
+            self.assertFalse(reopen())
+        self.assertEqual(cold().reflections(), [lesson])
+        self.assertEqual(reopen(), [original])
+        self.assertIn(dict(id="guide:sdk", relation="source"), original["links"])
+
+        # A repeat lookup after another local read uses that selecting decision's
+        # own words, local outcome and already matched app pointer.
+        f.delivered.clear()
+        f.msg = dict(f.msg, id=27, source="d"*64, observation=dict(f.msg["observation"], at=1800000027))
+        f.rows.append(f.event(27, "message", "dm:worker", "owner", "Owner", "Rae", f.question,
+                              event_subject="Calibration"))
+        prior = "I will check the calibration app."
+
+        def repeat(payload, functions):
+            if len(replayed) == 1:
+                return "", [("local_recall", dict(query="", cursor="", open=["guide:sdk"]))]
+            if len(replayed) == 2:
+                return prior, [("search_apps", dict(query="calibration")), ("write_notepad", dict(text="Private draft."))]
+            return "Checked the listing.", []
+
+        replayed = self.complete(f, repeat)
+        with patch.object(agent_apps.Client, "discover", return_value=dict(items=[hit], next=None)):
+            self.assertEqual([agent_arrival_mail.idle(cold(), f.send, mail_tools=True, apps=True)
+                              for _ in range(3)], ["ready", "ready", "completed"])
+        menu = json.loads(replayed[-1]["messages"][-1]["content"])
+        self.assertTrue(menu["choices"]["inspect:1"]["used_before"])
+        self.assertEqual(menu["previous_action_text"]["text"], prior)
+        self.assertEqual(menu["previous_local_results"], dict(write_notepad=dict(ok=True)))
+        self.assertEqual(len(f.app_calls), 1)
+        self.assertNotIn(prior, str(f.requests))
+        self.assertNotIn("Private draft.", str(f.requests))
+
     def test_owner_local_recall_is_a_real_native_tool_not_text_dialect(self):
         f=self.fresh()
         f.msg['body']='What did the Juniper warehouse report?'

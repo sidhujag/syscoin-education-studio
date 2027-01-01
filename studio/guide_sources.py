@@ -302,7 +302,9 @@ agent.goal(objective) queues work and returns its ID. See docs/independent-agent
         return r"""A card replaces a text reply. Use your own named facts, lists and nested objects.
 The SDK takes CardContent with title, text and data. For the native reply_card function, encode
 the data value as data_json. With empty data, pass the string "{}". Title and text allow 120 and 1200 UTF-8 bytes.
-Display values can be strings, whole numbers, booleans or null, up to four nested containers including the root and 24 entries each.
+Use strings up to 800 bytes, integers from -9007199254740991 to 9007199254740991, booleans or null.
+Objects and arrays allow four levels including the root, 24 entries each and keys up to 80 bytes.
+The complete card including routing and actions must fit in 8192 UTF-8 bytes.
 Use any meaningful structure. For a table, provide just columns (2–6 labels) and rows
 (1–24 lists of the same width). A named list of 4–24 whole numbers draws a trend with
 the original values. Label the unit and interval. The following examples use the SDK.

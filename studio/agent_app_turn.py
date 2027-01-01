@@ -40,16 +40,18 @@ def _answer(text):
 
 
 class Turn:
-    def __init__(self, agent, transport, msg, choice, options, key, current):
+    def __init__(self, agent, transport, msg, choice, options, key, current, *, context_request=None):
         self.agent, self.transport, self.msg = agent, transport, msg
         self.current, self.key, self.initial = current, key, "mail-choose:" + key
+        # The decision opening Apps may follow exact local reads on this same owner turn.
+        self.context_request = context_request or self.initial
         self.choice, self.options = choice, options
         self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg,
                                         before_submit=self._fresh_current)
         self.evidence = []
         self.decisions = {}
         with agent.store() as db:
-            self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
+            self.pointers = (memory.pending(db, self.context_request) or {}).get("pointers", {})
 
     def _fresh_current(self, db, destination=None):
         return self.current(db,destination) and memory.pending_contexts_current(db,requests(self.key),operational=True)
@@ -116,17 +118,20 @@ class Turn:
         if len(encode(task).encode()) > 63000:
             return _answer("That app response is too large to review. Can you narrow the request?")
         agent_store._check(task)
-        frame=recall.resume(self.agent,self.msg,self.initial) if step not in ("read","next") else None
+        # Resume from the last actual decision, including any local-only result.
+        prior = _STEPS[:_STEPS.index(step)]
+        earlier = (self.context_request, *(self.decisions[k] for k in prior if k in self.decisions))
+        arguments=current.arguments(offer,earlier)
+        source=None
         if step in ("read","next"):
             receipt=task["receipt"]
             app=self.evidence[-1]
             source=(tools.identity(dict(id=app["app"],revision=app["revision"]),receipt["tool"]),digest(receipt))
-            frame=recall.resume(self.agent,self.msg,self.initial,app=source)
-            if frame is None:
-                task=recall.answering(self.agent,self.transport,self.msg,self.initial,task)
+        frame=recall.resume(self.agent,self.msg,arguments["previous_requests"][-1],app=source)
+        if source and frame is None:
+            task=recall.answering(self.agent,self.transport,self.msg,self.initial,task)
         with self.agent.store() as db:
             inputs=agent_messages.message_origins(self.agent,db,self.msg)
-            earlier=tuple(self.decisions.get(key,_request(self.key,key)) for key in _STEPS[:_STEPS.index(step)])
         evidence = self.evidence or offer.evidence
         def verify_source():
             self.client.check_answer(evidence)
@@ -139,7 +144,7 @@ class Turn:
             outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
                 now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
                 context="private", before_send=self._fresh_current, owner_control=True,
-                bind_context=True,memory=frame,input_origins=inputs,**current.arguments(offer,(self.initial,*earlier)),
+                bind_context=True,memory=frame,input_origins=inputs,**arguments,
                 local_effect_source=agent_messages.reply_source(self.msg),
                 verify_source=verify_source if evidence else None,output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and

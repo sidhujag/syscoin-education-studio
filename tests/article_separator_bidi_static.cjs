@@ -15,33 +15,48 @@ for(const [width,scale] of [[240,3],[320,2],[1180,1]])for(const direction of ['l
 test(`Static separator ${separator.codePointAt(0).toString(16)} ${width}px ${scale}× ${direction} ${lines.join(' ')}`, async t=>{
  const page=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:'block'});t.after(()=>page.close());
  await page.route('**/*',r=>r.abort());
- await page.setContent('<!doctype html><html dir="'+direction+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{margin:8px}</style><main class="ap-panel"><article class="ap-article"><p id="control"></p><p id="candidate"></p></article></main>');
- const result=await page.evaluate(({lines,separator,scale,nodeSource,paraSource})=>{
-   const source=lines.join(separator),render=new Function(nodeSource+'\n'+paraSource+'\nreturn articleParagraph')();
-   const p=render(source),control=document.querySelector('#control');p.id='candidate';document.querySelector('#candidate').replaceWith(p);
-   control.textContent=source;for(const e of [control,p])e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+'px';
-   function measure(e){
-     const node=e.firstChild.nodeType===Node.TEXT_NODE?e.firstChild:e.firstChild.firstChild,b=e.getBoundingClientRect();
-     function glyph(i){const r=new Range();r.setStart(node,i);r.setEnd(node,i+1);const rects=[...r.getClientRects()].filter(q=>q.width>0&&q.height>0);if(rects.length!==1)throw Error('Expected one positive glyph rect');return rects[0]}
-     let offset=0;const boxes=lines.map(line=>{const first=glyph(offset),last=glyph(offset+line.length-1),all=[];for(let i=0;i<line.length;i++)if(!/\s/.test(line[i]))all.push(glyph(offset+i));offset+=line.length+1;return {order:Math.sign(last.left+last.right-first.left-first.right),top:first.top-b.top,sameLine:Math.min(first.bottom,last.bottom)>Math.max(first.top,last.top)+.5,contained:all.every(g=>g.left>=b.left-.5&&g.right<=b.right+.5&&g.top>=b.top-.5&&g.bottom<=b.bottom+.5),region:{left:Math.floor(Math.min(...all.map(g=>g.left))),right:Math.ceil(Math.max(...all.map(g=>g.right))),top:Math.floor(Math.min(...all.map(g=>g.top))),bottom:Math.ceil(Math.max(...all.map(g=>g.bottom)))}}});
-     const range=new Range();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);const copied=selection.toString();selection.removeAllRanges();return {boxes,text:e.textContent,copied,rect:b.toJSON(),children:e.children.length};
-   }
-   return {source,control:measure(control),candidate:measure(p)};
- },{lines,separator,scale,nodeSource,paraSource});
- assert.equal(result.control.text,result.source);assert.equal(result.candidate.text,result.source);assert.equal(result.control.copied,result.source);assert.equal(result.candidate.copied,result.source);assert.equal(result.candidate.children,1,'Unicode separators remain in one literal text span');
- for(const [i,e] of result.candidate.boxes.entries()){
-   const old=result.control.boxes[i];
-   assert.ok(old.sameLine&&e.sameLine&&old.contained&&e.contained,'same-line genuine glyphs remain contained');
-   assert.equal(e.order,old.order,'native terminal punctuation order matches original paragraph');
+ // Use the actual reading card and scroller. Compare old and new at the
+ // same physical location, not as differently positioned sibling paragraphs.
+ await page.setContent('<!doctype html><html dir="'+direction+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="ap-panel" style="height:760px"><div class="ap-scroll" style="grid-row:3"><div class="ap-content"><div class="ap-result"><article class="ap-article"><h4>Fictional title</h4><p id="prose"></p></article></div></div></div></main></html>');
+ const source=lines.join(separator),field=page.locator('#prose');
+ const install=async candidate=>field.evaluate(async(e,{source,candidate,scale,nodeSource,paraSource})=>{
+  const base=parseFloat(getComputedStyle(e).fontSize)/(e.style.fontSize?scale:1);
+  const p=candidate?new Function(nodeSource+'\n'+paraSource+'\nreturn articleParagraph')()(source):document.createElement('p');
+  if(!candidate)p.textContent=source;p.id='prose';p.style.fontSize=base*scale+'px';e.replaceWith(p);
+  await document.fonts.ready;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+ },{source,candidate,scale,nodeSource,paraSource});
+ const measure=()=>field.evaluate((e,lines)=>{
+  const node=e.firstChild.nodeType===Node.TEXT_NODE?e.firstChild:e.firstChild.firstChild,b=e.getBoundingClientRect(),card=e.closest('.ap-result').getBoundingClientRect(),sc=e.closest('.ap-scroll');
+  function glyph(i){const r=new Range();r.setStart(node,i);r.setEnd(node,i+1);const rects=[...r.getClientRects()].filter(q=>q.width>0&&q.height>0);if(rects.length!==1)throw Error('Expected one positive glyph rect');return rects[0]}
+  const boxes=[],all=[];let offset=0;
+  for(const line of lines){const marks=[];for(let i=0;i<line.length;i++)if(!/\s/.test(line[i])){const g=glyph(offset+i);const hit=e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),contained=g.left>=card.left-.5&&g.right<=card.right+.5&&g.top>=card.top-.5&&g.bottom<=card.bottom+.5;const paragraphContained=g.left>=b.left-.5&&g.right<=b.right+.5&&g.top>=b.top-.5&&g.bottom<=b.bottom+.5;const mark={index:offset+i,rect:g.toJSON(),hit,contained,paragraphContained};marks.push(mark);all.push(mark);}offset+=line.length+1;
+   const first=marks[0].rect,last=marks.at(-1).rect;boxes.push({order:Math.sign(last.left+last.right-first.left-first.right),top:first.top-b.top,sameLine:Math.min(first.bottom,last.bottom)>Math.max(first.top,last.top)+.5,region:{left:Math.floor(Math.min(...marks.map(g=>g.rect.left))),right:Math.ceil(Math.max(...marks.map(g=>g.rect.right))),top:Math.floor(Math.min(...marks.map(g=>g.rect.top))),bottom:Math.ceil(Math.max(...marks.map(g=>g.rect.bottom)))}});}
+  // Do not demand a single line at narrow widths: require the same native
+  // wrap membership and within-line visual order as the old paragraph.
+  const rows=[];for(const mark of [...all].sort((a,b)=>a.rect.top-b.rect.top||a.rect.left-b.rect.left||a.index-b.index)){let row=rows.at(-1);if(!row||Math.abs(row.top-mark.rect.top)>.5){row={top:mark.rect.top,marks:[]};rows.push(row)}row.marks.push(mark)}
+  const wrap=rows.map(row=>row.marks.sort((a,b)=>a.rect.left-b.rect.left||a.index-b.index).map(g=>g.index));
+  const range=new Range();range.selectNodeContents(e);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);const copied=selection.toString();selection.removeAllRanges();
+  return {boxes,all,wrap,text:e.textContent,copied,rect:b.toJSON(),card:card.toJSON(),children:e.children.length,scroll:[scrollX,scrollY,sc.scrollLeft,sc.scrollTop],dimensions:[innerWidth,innerHeight,document.documentElement.scrollWidth,document.documentElement.scrollHeight,sc.scrollWidth,sc.scrollHeight]};
+ },lines);
+ const shot=()=>page.screenshot({animations:'disabled',scale:'css',caret:'hide'});
+ async function markState(candidate){
+  await install(candidate);const state=await measure(),on=await shot();
+  await field.evaluate(e=>{e.style.setProperty('color','transparent','important');e.style.setProperty('text-shadow','none','important')});const offState=await measure(),off=await shot();
+  await field.evaluate(e=>{e.style.removeProperty('color');e.style.removeProperty('text-shadow')});assert.deepEqual(await measure(),state,'restoration preserves exact geometry and scroll');
+  assert.deepEqual(offState,state,'transparent text preserves exact geometry, dimensions and scroll');
+  const exterior=await rasterChange(page,on,off,state.card);
+  assert.ok(exterior.sameSize&&!exterior.alphaChanged&&exterior.insideChanged>0&&exterior.insideMaxRGB>24,JSON.stringify(exterior));
+  assert.equal(exterior.outsideMaxRGB,0,'no text ink outside actual reading card');
+  for(const box of state.boxes){const ink=await rasterChange(page,on,off,box.region);assert.ok(ink.insideChanged>0&&ink.insideMaxRGB>24,'literal segment has actual painted ink');}
+  restoredRaster(await rasterChange(page,on,await shot()));
+  return state;
  }
- assert.equal(Math.sign(result.candidate.boxes[1].top-result.candidate.boxes[0].top),Math.sign(result.control.boxes[1].top-result.control.boxes[0].top),'native separator line placement preserved');
- const candidate=page.locator('#candidate'),b=result.candidate.rect;
- const clip={x:Math.max(0,Math.floor(b.left)-4),y:Math.max(0,Math.floor(b.top)-4),width:Math.min(width,Math.ceil(b.right)+4)-Math.max(0,Math.floor(b.left)-4),height:Math.min(760,Math.ceil(b.bottom)+4)-Math.max(0,Math.floor(b.top)-4)};
- const shot=()=>page.screenshot({clip,animations:'disabled',scale:'css'});const on=await shot();
- await candidate.evaluate(e=>{e.style.setProperty('color','transparent','important');e.style.setProperty('text-shadow','none','important')});
- const off=await shot();await candidate.evaluate(e=>{e.style.removeProperty('color');e.style.removeProperty('text-shadow')});
- for(const region of result.candidate.boxes.map(e=>e.region)){const paint=await rasterChange(page,on,off,{left:region.left-clip.x,right:region.right-clip.x,top:region.top-clip.y,bottom:region.bottom-clip.y});assert.ok(paint.insideChanged>0,'glyph region has actual painted ink');}
- const outer=await rasterChange(page,on,off,{left:Math.floor(b.left)-clip.x,right:Math.ceil(b.right)-clip.x,top:Math.floor(b.top)-clip.y,bottom:Math.ceil(b.bottom)-clip.y});
- assert.equal(outer.outsideMaxRGB,0,'no text ink outside paragraph');
- restoredRaster(await rasterChange(page,on,await shot()));
+ const control=await markState(false),candidate=await markState(true);
+ assert.equal(control.text,source);assert.equal(candidate.text,source);assert.equal(control.copied,source);assert.equal(candidate.copied,source);assert.equal(candidate.children,1,'Unicode separators remain in one literal text span');
+ assert.deepEqual(candidate.rect,control.rect,'same physical paragraph rectangle');assert.deepEqual(candidate.card,control.card,'same physical reading card rectangle');
+ assert.deepEqual(candidate.scroll,control.scroll,'same scroll position');
+ for(const state of [control,candidate])assert.ok(state.all.every(g=>g.hit&&g.contained&&g.paragraphContained),'all genuine glyphs hit inside paragraph and actual reading card');
+ assert.deepEqual(candidate.wrap,control.wrap,'native glyph reading order and wrap parity');
+ for(const [i,e] of candidate.boxes.entries()){const old=control.boxes[i];assert.equal(e.sameLine,old.sameLine,'native wrap retained');assert.equal(e.order,old.order,'native terminal punctuation order matches original paragraph')}
+ assert.equal(Math.sign(candidate.boxes[1].top-candidate.boxes[0].top),Math.sign(control.boxes[1].top-control.boxes[0].top),'native separator line placement preserved');
 });

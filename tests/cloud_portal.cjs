@@ -71779,3 +71779,98 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+
+// The list and selected Details both show the same record. A fresh
+// inline Evidence read must not leave two different local timestamps
+// for that unchanged record after a locale or zone change.
+for(const change of ["zone","locale","title-only","unchanged","before-boundary","after-boundary","before-forward","after-forward","changed-fact","body-selection","prefix-selection","suffix-selection"])test("Knowledge same-record Evidence refresh keeps exact current detail dates "+change,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native date format change requires Chromium CDP");return;}
+ const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const timestamp=Date.UTC(2026,0,15,change==="title-only"?12:0,30)/1000;
+ const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional dated note",status:"local",
+   summary:"Current observation",body:"Unchanged fictional observation.",byline:"Lee",timestamp,
+   checks:0,uses:0,evidence:[{title:"Fictional observation",body:"Retained note.",result:"pass",byline:"Sam",timestamp:timestamp+60,independent:false}]};
+ const reads=[],held=Promise.withResolvers(),entered=Promise.withResolvers(),selectionMode=["before-boundary","after-boundary","before-forward","after-forward","changed-fact","body-selection","prefix-selection","suffix-selection"].includes(change);
+ t.after(()=>held.resolve({item:note}));
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+   reads.push(q.get("item"));if(selectionMode&&reads.length===2){entered.resolve();return held.promise;}return {item:note};
+ };
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+ const evidence=row.getByRole("button",{name:"Evidence",exact:true});
+ const cardMeta=row.locator(".kb-card > .kb-meta"),detailMeta=detail.locator(".kb-intro > span.kb-meta"),
+   reportMeta=detail.locator(".kb-report > .kb-meta[title]");
+ const capture=async()=>({card:await cardMeta.textContent(),cardTitle:await cardMeta.getAttribute("title"),
+   detail:await detailMeta.textContent(),detailTitle:await detailMeta.getAttribute("title"),
+   report:await reportMeta.textContent(),reportTitle:await reportMeta.getAttribute("title")});
+ const expected=()=>p.evaluate(({timestamp})=>{const d=t=>new Date(t*1000),date=t=>d(t).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"}),stamp=t=>d(t).toLocaleString();
+   return {card:"Lee · "+date(timestamp),cardTitle:stamp(timestamp),detail:"Lee · "+date(timestamp),detailTitle:stamp(timestamp),
+     report:"Sam · "+date(timestamp+60),reportTitle:stamp(timestamp+60)};},note);
+ await row.locator(".kb-card").press("Enter");await detail.getByText(note.body,{exact:true}).waitFor();
+ assert.ok(await cardMeta.isVisible()&&await detailMeta.isVisible()&&await evidence.isVisible());
+ assert.deepEqual(await capture(),await expected());
+ const before=await capture(),body=await detail.locator(".kb-text").first().elementHandle();
+ const dateText=await detailMeta.evaluateHandle(el=>el.firstChild);
+ await detailMeta.evaluate(el=>{window.dateFactMutations=0;new MutationObserver(changes=>{window.dateFactMutations+=changes.length;}).observe(el,{attributes:true,characterData:true,childList:true,subtree:true});});
+ if(change==="zone"||change==="title-only"||selectionMode&&!change.endsWith("forward"))await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else if(change==="locale"||change.endsWith("forward"))await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();
+ if(change==="unchanged")assert.deepEqual(after,before);else assert.notDeepEqual(after,before);
+ if(change==="title-only"){assert.equal(after.card,before.card);assert.notEqual(after.cardTitle,before.cardTitle);}
+ await evidence.press("Enter");
+ let selectedText=null;
+ if(selectionMode){
+   await entered.promise;
+   selectedText=await detail.evaluate((el,change)=>{
+     const fact=el.querySelector(".kb-intro > span.kb-meta").firstChild,
+       title=el.querySelector(".kb-intro > h3").firstChild,
+       version=el.querySelector(".kb-intro > small.kb-meta").firstChild,
+       body=el.querySelector(".kb-text").firstChild,s=getSelection();
+     if(change==="before-boundary")s.setBaseAndExtent(fact,0,title,0);
+     else if(change==="after-boundary")s.setBaseAndExtent(version,version.length,fact,fact.length);
+     else if(change==="before-forward")s.setBaseAndExtent(title,0,fact,0);
+     else if(change==="after-forward")s.setBaseAndExtent(fact,fact.length,version,version.length);
+     else if(change==="changed-fact")s.setBaseAndExtent(fact,12,fact,10);
+     else if(change==="prefix-selection")s.setBaseAndExtent(fact,6,fact,0);
+     else if(change==="suffix-selection")s.setBaseAndExtent(fact,fact.length,fact,fact.length-4);
+     else s.setBaseAndExtent(body,body.length,body,0);
+     return s.toString();
+   },change);
+   assert.ok(selectedText.length>0);
+   held.resolve({item:note});
+ }
+ await row.locator(".kb-inline").getByText("Fictional observation",{exact:true}).waitFor();
+ assert.ok(await evidence.evaluate(el=>el===document.activeElement));
+ assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+ const observed=await capture();
+ console.log("KNOWLEDGE_SAME_RECORD_DATE",JSON.stringify({change,before,after,observed,bodyRetained:await body.evaluate(el=>el.isConnected)}));
+ assert.equal(observed.card,after.card);assert.equal(observed.cardTitle,after.cardTitle);
+ assert.deepEqual(observed,after);
+ assert.ok(await body.evaluate(el=>el.isConnected),"Date-only projection retains unchanged authored body");
+ assert.ok(await dateText.evaluate(el=>el.isConnected&&el===document.querySelector("#knowledge-detail .kb-intro > span.kb-meta").firstChild),"Date-only projection keeps the mounted metadata text node");
+ if(change==="unchanged")assert.equal(await p.evaluate(()=>window.dateFactMutations),0);
+ if(selectionMode){
+   const selected=await detail.evaluate(el=>{
+     const s=getSelection(),fact=el.querySelector(".kb-intro > span.kb-meta").firstChild,title=el.querySelector(".kb-intro > h3").firstChild,version=el.querySelector(".kb-intro > small.kb-meta").firstChild,body=el.querySelector(".kb-text").firstChild;
+     const which=n=>n===fact?"fact":n===title?"title":n===version?"version":n===body?"body":null;
+     return {text:s.toString(),anchor:which(s.anchorNode),focus:which(s.focusNode),anchorOffset:s.anchorOffset,focusOffset:s.focusOffset,factLength:fact.length};
+   });
+   console.log("KNOWLEDGE_FACT_SELECTION",JSON.stringify({change,selectedText,selected}));
+   if(change==="changed-fact")assert.equal(selected.text,"");
+   else{
+     assert.equal(selected.text,selectedText);
+     if(change==="before-boundary")assert.deepEqual([selected.anchor,selected.anchorOffset,selected.focus,selected.focusOffset],["fact",0,"title",0]);
+     if(change==="before-forward")assert.deepEqual([selected.anchor,selected.anchorOffset,selected.focus,selected.focusOffset],["title",0,"fact",0]);
+     if(change==="after-boundary")assert.deepEqual([selected.anchor,selected.focus,selected.focusOffset],["version","fact",selected.factLength]);
+     if(change==="after-forward")assert.deepEqual([selected.anchor,selected.anchorOffset,selected.focus],["fact",selected.factLength,"version"]);
+     if(change==="body-selection")assert.deepEqual([selected.anchor,selected.focus],["body","body"]);
+     if(change==="prefix-selection")assert.deepEqual([selected.anchor,selected.anchorOffset,selected.focus,selected.focusOffset],["fact",6,"fact",0]);
+     if(change==="suffix-selection")assert.deepEqual([selected.anchor,selected.anchorOffset,selected.focus,selected.focusOffset],["fact",selected.factLength,"fact",selected.factLength-4]);
+   }
+ }
+});

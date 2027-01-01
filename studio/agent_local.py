@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from . import agent_discovery, agent_inference, agent_models, agent_tools, agent_wasm, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
-from .agent_core import Step, Turn
+from .agent_core import POLL_STEPS, Step, Turn
 from .agent_store import database, digest, encode, identifier, local_only, next_goal, text, task_title
 
 
@@ -633,7 +633,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             if iterative and (saved:=agent_iterative.policy(db,row["id"])):
                 config = json.loads(saved["config"])
                 if "standing" in config:
-                    steps = max(1,config["steps"]-row["step"])
+                    steps = min(POLL_STEPS,max(1,config["steps"]-row["step"]))
         if iterative and (route or effort or answer_note or assigned):
             return dict(state="held", goal=row["id"], reason="Use the iterative goal's originally approved route and allowance.")
         if iterative and row["state"] in ("help", "failed"):

@@ -145,10 +145,11 @@ another approved model, request clarification, stop, or pause and continue
 on a later eligible work poll. It sees the exact prior tool observations and
 a bounded previous decision note, not another route's hidden reasoning.
 The operator need not choose a workflow, number of calls or per-goal loop
-flag. Without an explicit per-poll step cap, a standing goal may use its
-remaining cumulative allowance on a single work poll; ordinary goals still
-default to one checkpoint. A paused goal stays eligible for later polls,
-unlike an unresolved receipt or withdrawn permission.
+flag. Each worker poll advances a standing goal by up to 16 checkpoints.
+Ordinary goals still default to one checkpoint. A longer goal picks up from its
+saved request on the next eligible poll, even after restarting the worker.
+An agent can also pause earlier. Neither event refreshes its allowance.
+Unresolved receipts and withdrawn permissions still block further work.
 
 Use `continuation` to inspect the current standing approval and
 `continuation --disable` to withdraw it. Repeating the same approval does not
@@ -182,8 +183,10 @@ studio-agent --db builder.db run --steps 5
 ```
 
 The route must already be an approved private model that supports native tools. The step limit
-is cumulative, includes every model decision and tool invocation, and must be
-between 1 and 16. The amount is an additional conservative per-goal ceiling
+is a positive whole number for the entire goal. It includes each model decision
+and tool invocation. For example, with 40 approved steps, a worker that used 16
+has 24 left across future polls. An agent can finish earlier. A total approval
+of 16 still ends at 16. The amount is an additional conservative per-goal ceiling
 in USD micros: a zero limit permits unpriced local routes only. The ledger
 counts each prior reservation (or the higher reported charge) even if actual
 usage was lower. It is a bound according to configured provider rates, not a

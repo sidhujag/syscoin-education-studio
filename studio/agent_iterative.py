@@ -16,7 +16,7 @@ from .agent_core import Finished
 
 PHASES = ("iterate", "iterate_tool")
 READY = "loop_ready"
-_MAX_STEPS = 16
+_MAX_STEPS = 2**31 - 1  # Cumulative approval, independent of a worker poll.
 _MAX_MONEY = 2**31 - 1
 _Wait = agent_local._Wait
 

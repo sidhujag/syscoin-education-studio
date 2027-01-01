@@ -2232,7 +2232,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
                 return None
             if staged.get("iteration_context")!=pins.get(step):
                 return None
-        if sum(map(len,sources.values()))>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:
+        if sum(map(len,sources.values()))>ITERATION_CONTEXT_REFERENCES*end:
             return None
         if active and pins and not settings(db):
             return None

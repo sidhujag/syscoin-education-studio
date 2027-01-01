@@ -427,7 +427,7 @@
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/></svg>
 <span>All tasks</span>
 </button>
-<button id="open-shared" class="icon side-trigger" type="button" data-tool="Shared" aria-controls="chat-side" aria-expanded="false" aria-label="Shared media and links" title="Shared media and links" hidden>
+<button id="open-shared" class="icon side-trigger" type="button" data-tool="Shared" aria-controls="chat-side" aria-expanded="false" aria-label="Shared files and links" title="Shared files and links" hidden>
 <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>
 </button>
 <button type="button" id="manage-group" title="Members" aria-label="Members" hidden>
@@ -568,9 +568,9 @@
 </div>
 <div id="mentions" role="listbox" aria-label="Mention a channel member" hidden></div>
 <div class="composer-bar">
-<input type="file" hidden multiple id="files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm">
+<input type="file" hidden multiple id="files" accept="">
 <span id="failed-file" hidden><span id="file-warning">File failed</span><button id="remove-failed" type="button" aria-label="Remove failed file"></button></span>
-<button class="icon" id="attach" type="button" aria-label="Attach photos or videos for preview" title="Add photos or videos · Previews only">
+<button class="icon" id="attach" type="button" aria-label="Add files" title="Add files · Photos and videos use previews">
 <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
 </button>
 <label class="sr" id="composer" for="draft">Message</label>

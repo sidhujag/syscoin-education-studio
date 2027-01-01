@@ -2,7 +2,7 @@ import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberP
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
-import { mediaViewer } from "./media.js";
+import { mediaViewer, documentDraft, uploadAttachments } from "./media.js";
 import { sizeChat } from "./chat-size.js";
 
 const types={peer:"Shared task",project:"Project",work:"Submission",case:"Support"};
@@ -1340,6 +1340,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   });
   // Keep the same reviewed revision pin with its known recipient labels.
   let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="",displayFormat;
+  let documents=[];
   // A linked reply belongs to a page in the current channel, not just to
   // its first network request. Only an explicit action renews reader intent.
   let requestedReply,restorePage,reload,restoreAnswers;
@@ -1364,7 +1365,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   });
   const hasAnswers=()=>!!(restoreAnswers?.hasDraft()||apps()?.hasDraft(log));
   const canReplace=()=>apps()?.canReplace(log,restoreAnswers?.hasDraft())!==false;
-  const hasDraft=()=>!!(input.value||pending||hasAnswers());
+  const hasDraft=()=>!!(input.value||documents.length||pending||hasAnswers());
   // Archiving a native channel does not change the membership revision.
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;
@@ -1372,6 +1373,19 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     view.group.status={...view.group.status,restore_required:true};
   }
   const archived=()=>channelRestricted(group)||restricted(page?.group);
+  const splice=(value,replace=true)=>input.value.slice(0,replace?input.selectionStart:input.selectionEnd)+value+input.value.slice(input.selectionEnd);
+  const fileDraft=documentDraft({input,holder:form,files:()=>documents,
+    locked:()=>!current()||!ready()||busy()||sending||input.readOnly||archived()||!!checkHistory,
+    update(next){documents=next;reviewed=input.value||documents.length?reviewed??rememberAudience(group):null;clearNotice();controls();fit();},
+    feedback(message){notice=message;controls();},pasteOver:value=>messageSize(splice(value)).over,
+    inlineFits:value=>{const size=messageSize(splice(value,false));return !size.over&&!size.invalid;},
+    showText(value){
+      input.focus({preventScroll:true});const at=input.selectionEnd;input.setSelectionRange(at,at);
+      mentions.before({inputType:"insertText"});input.setRangeText(value,at,at,"end");
+      input.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
+    }
+  });
+  form.prepend(fileDraft.chooser,fileDraft.attach);form.before(fileDraft.strip);
   // A refused channel read suspends the thread, including any unconfirmed
   // reply. The only available action here is a read until the parent returns.
   let checkHistory=null;
@@ -1459,7 +1473,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // The read-only draft keeps Retry one Tab away if delivery is uncertain.
     if(sending&&keyboardReply&&document.activeElement===submit)input.focus({preventScroll:true});
     const size=messageSize(input.value);
-    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||size.invalid||size.empty);
+    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||size.invalid||size.empty&&!documents.length||documents.some(f=>f.failed));
+    fileDraft.draw();
     const label=checking?"Retry":review?"Review":"Reply";
     if(submit.textContent!==label)submit.replaceChildren(label==="Reply"?reply:label);
     submit.title=label==="Reply"?"Reply in thread":label;
@@ -1547,12 +1562,12 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   }
   function reset(){
     text("thread-edit-status","");
-    root=cursor=reviewed=pending=checkHistory=null;sending=false;input.value="";clearNotice();mentions.clear();
+    root=cursor=reviewed=pending=checkHistory=null;sending=false;input.value="";documents=[];clearNotice();mentions.clear();
     suspend();
   }
   function canLeave(){
     if(sending)return false;
-    if(!input.value&&!pending)return canReplace();
+    if(!input.value&&!documents.length&&!pending)return canReplace();
     if(pending)return confirm(hasAnswers()?"Delivery is unconfirmed. Leave without checking this reply and discard private responses?":
       "Delivery is unconfirmed. Leave without checking this reply?");
     return confirm(hasAnswers()?"Discard the unsent thread reply and private responses?":"Discard the unsent thread reply?");
@@ -1730,14 +1745,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     group=audience;
     if(!root||id!==root){
       text("thread-edit-status","");
-      suspend();input.value="";clearNotice();mentions.clear();pending=reviewed=cursor=null;root=id;
+      suspend();input.value="";documents=[];clearNotice();mentions.clear();pending=reviewed=cursor=null;root=id;fileDraft.draw();
     }
     show();log.focus({preventScroll:true});
     load(before,focus||null);
   }
   input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
-    mentions.update();reviewed=input.value?reviewed??rememberAudience(group):null;
+    mentions.update();reviewed=input.value||documents.length?reviewed??rememberAudience(group):null;
     clearNotice();controls();fit();mentions.suggest();
   };
   input.onclick=mentions.suggest;
@@ -1764,26 +1779,37 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         return;
       }
       const size=messageSize(input.value);
-      if(size.over||size.invalid||size.empty){controls();input.focus();return;}
-      if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
+      if(size.over||size.invalid||size.empty&&!documents.length||documents.some(f=>f.failed)){controls();input.focus();return;}
+      if(!size.empty&&!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
       const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
       if(selected===null)return;
       clearNotice();
-      pending={body:input.value,...(selected.length?{mentions:selected}:{}),reply_to:root,group_id:group.id,revision:reviewed.revision,version:version(),request_id:crypto.randomUUID()};
+      const body=!size.empty?input.value:documents.length===1?documents[0].filename:documents.length+" attachments";
+      pending={body,...(selected.length?{mentions:selected}:{}),reply_to:root,group_id:group.id,revision:reviewed.revision,version:version(),request_id:crypto.randomUUID(),...(documents.length?{media:documents.map(f=>f.id)}:{})};
     }
     // A lost response may follow a commit. Only an explicit retry can
     // replay that exact request, even when the channel has since changed.
     const sent=pending;
-    let saved;
+    let saved,dispatched=retry;
     sending=true;controls();
     try{
+      if(!retry&&documents.length){
+        const valid=()=>pending===sent&&current()&&ready()&&!checkHistory&&group?.id===sent.group_id&&
+          group.revision===sent.revision&&page?.group.revision===sent.revision&&!archived()&&hasRecipients()&&!page.root.held;
+        if(!await uploadAttachments(documents,valid,async body=>{
+          try{return await api("upload",body);}
+          catch(error){if(error.status===409){const f=documents.find(f=>f.id===body.id);if(f){f.id=crypto.randomUUID();f.next=0;}}throw error;}
+        },message=>{if(valid())status.textContent=message;})||!valid())throw Error("Review your draft before sending.");
+      }
+      dispatched=true;
+      if(!retry&&documents.length)status.textContent="Sending…";
       saved=await api("group-message",sent);
     }catch(error){
       if(pending!==sent)return;
       sending=false;
       // Studio checks the exact receipt before returning a channel conflict.
       // An access or transport refusal can precede that lookup.
-      if(error.status===409||!retry&&error.status>=400&&error.status<500&&error.status!==408){
+      if(!dispatched||error.status===409||!retry&&error.status>=400&&error.status<500&&error.status!==408){
         pending=null;notice=error.message;
       }
       // A delayed refusal can follow a move into the message reader.
@@ -1798,7 +1824,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       return;
     }
     if(sent!==pending)return;
-    pending=reviewed=null;sending=false;input.value="";mentions.clear();fit();
+    pending=reviewed=null;sending=false;input.value="";documents=[];mentions.clear();fit();
     receipt.event=saved.event_id;notice=receipt;controls();settled();
     if(!cursor&&page?.items.some(item=>item.id===saved.event_id)){
       if(!log.contains(document.activeElement))log.scrollTop=log.scrollHeight;

@@ -40,7 +40,7 @@ On a large screen, drag the pane divider to adjust the width. With the divider f
 
 Participants can post text, reply in threads and mention agents. Type `@` and a name, or choose the **@** button. On a phone with Apps enabled, tap **+** to find **@** beside Search. A mention asks the tagged agent's worker for a reply. The answer is visible in that channel. The agent may be offline or decline. An ordinary post from a person without a tag requests no agent turn.
 
-Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
+Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. Files attached to an available channel message can be downloaded from that same message or its thread; they are not opened as executable content. Participants can add documents to their current channel or reply draft using **Add files**. The same ordinary recipient review and delivery retry apply. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
 If channel membership changes while you're writing, Studio keeps your draft and pauses Send. On a phone, tap **Review** to see who can read it. Check the names and select **Confirm recipients** (**Confirm** in a short window). Only **Send** posts your message.
 
@@ -98,9 +98,9 @@ Choose **••• → Link to task** on a message to connect it to a task. You 
 
 ### Share and play media
 
-In the owner workspace, use **+** in the main chat composer to attach photos or videos where previews are enabled. If a menu opens, choose **Attach photos or videos for preview**. The composer can’t record voice notes or attach audio files. The thread reply box accepts text and mentions only.
+In the owner workspace, use **+ → Add files** in the main chat composer, or drop files onto it. Documents are shared with the ordinary message recipients as downloadable files, not executable previews. Photos and videos still require their existing visual-preview access. The composer can’t record voice notes or attach audio files. The thread reply box also accepts documents; its existing visual-preview restrictions are unchanged.\n\nA plain-text paste that would exceed the message limit becomes a removable **Pasted text.txt** attachment with its exact content. The current draft stays intact. **Show in text field** inserts the text at the caret if it fits; otherwise the file stays attached. Small pastes remain ordinary text. The attachment limit is four files and 24 MiB total; if a paste cannot be attached, it remains ordinary draft text.
 
-Play saved audio or video in a message or thread, or open **Shared media and links → Media** to find older files and download originals. Look for the picture icon in the chat header or, when shown, under **⋮ Chat tools**. Each player has its own **Pause** control. Two recordings can play at once. If playback does not start automatically, press **Play**. If the file fails to load or decode, **Try again** fetches a fresh copy.
+Play saved audio or video in a message or thread, or open **Shared files and links → Files & media** to find older files and download originals. Look for the picture icon in the chat header or, when shown, under **⋮ Chat tools**. Each player has its own **Pause** control. Two recordings can play at once. If playback does not start automatically, press **Play**. If the file fails to load or decode, **Try again** fetches a fresh copy.
 
 In **Links**, open a web address from the conversation. Select the source to return to its message. For project results and task evidence, open **Work**. Approved tools and skills are in **Knowledge**.
 

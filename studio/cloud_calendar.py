@@ -138,11 +138,11 @@ def invitations(events, owner, accounts, now, *, following=None):
     return current
 
 
-def contacts(db, *, config=None):
+def contacts(db, *, config=None, actor=None):
     """Current opaque email-enrollment proofs and explicit owner tags."""
     from . import cloud_calendar_guests
     accounts=cloud_calendar_guests.include(db,config)
-    return tags.include(db,config,accounts) if config is not None else accounts
+    return tags.include(db,config,accounts,actor=actor) if config is not None else accounts
 
 
 def approved(db, service, visits, *, exporting=False):
@@ -165,7 +165,7 @@ def approved(db, service, visits, *, exporting=False):
 
 
 def verify(db, actor, address, *, config=None):
-    if not address or contacts(db,config=config).get(actor)!=address:
+    if not address or contacts(db,config=config,actor=actor).get(actor)!=address:
         raise org_store.Conflict("The invited address is no longer verified for this member.")
 
 

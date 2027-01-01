@@ -374,6 +374,7 @@ class Choice(agent_decisions.Choices):
     memory_history: bool = False
     mailbox: bool = False
     answer_lengths: tuple = ()
+    brief_length: int = 0
 
     def _operation_contract(self):
         actions=[k for k,v in self.methods.items() if not v.get("authoring") and not v.get("public_proposal")]
@@ -416,12 +417,18 @@ class Choice(agent_decisions.Choices):
                 from . import agent_mailbox
                 fields["text"]["anyOf"].append(agent_mailbox.READ_SCHEMA)
                 guide+=agent_mailbox.read_guide("reconsider, next=keep")
-        if self.answer_lengths:
-            page=agent_authoring._object(answer=dict(type="integer"),offset=dict(type="integer"))
+        if self.answer_lengths or self.brief_length:
+            sources=[]
+            guide+=" To page this goal's supplied input use reconsider with next=keep and text={answer,offset}."
+            if self.answer_lengths:
+                sources.append(dict(type="integer"))
+                guide+=f" Use answer 1 through {len(self.answer_lengths)} for operator replies, oldest first."
+            if self.brief_length:
+                sources.append(dict(type="string",enum=["brief"]))
+                guide+=' Use answer "brief" for the original brief.'
+            page=agent_authoring._object(answer=sources[0] if len(sources)==1 else dict(anyOf=sources),offset=dict(type="integer"))
             fields["text"]=dict(anyOf=[*fields["text"].get("anyOf",[fields["text"]]),page])
-            guide+=(f" To read an earlier operator answer from this goal (1 through {len(self.answer_lengths)}, oldest first),"
-                    " use reconsider with next=keep and text={answer,offset}. Start at character 0."
-                    " For range [start,end,total], continue at end if end<total.")
+            guide+=" Start at character 0. For range [start,end,total], continue at end if end<total."
         if self.pause:
             guide += " Pause saves your decision and resumes on a later eligible work poll."
         if self.standing:
@@ -591,11 +598,14 @@ class Choice(agent_decisions.Choices):
             from . import agent_recall
             page=value["text"]
             if set(page)=={"answer","offset"}:
-                if (value["action"]!="reconsider" or value["next"]!="keep" or type(page["answer"]) is not int
-                        or not 1<=page["answer"]<=len(self.answer_lengths) or type(page["offset"]) is not int
-                        or not 0<=page["offset"]<self.answer_lengths[page["answer"]-1]):
-                    raise ValueError("Choose a supplied answer on this goal.")
-                return "Supplied answer requested.",dict(action="reconsider",next="keep",local_history=page)
+                number=page["answer"]
+                size=self.brief_length if number=="brief" else 0
+                if type(number) is int and 1<=number<=len(self.answer_lengths):
+                    size=self.answer_lengths[number-1]
+                if (value["action"]!="reconsider" or value["next"]!="keep" or type(page["offset"]) is not int
+                        or not 0<=page["offset"]<size):
+                    raise ValueError("Choose a supplied input on this goal.")
+                return "Supplied input requested.",dict(action="reconsider",next="keep",local_history=page)
             if not self.memory_history or value["action"]!="reconsider":
                 raise ValueError("Choose an offered private memory read.")
             lookup=value["text"]
@@ -891,7 +901,8 @@ def _finish_window(packet,total,goal,choices,page,step):
             packet.pop("result_lookup",None)
     if not answers and not page and "local_history" not in packet:
         omitted(total-len(rows))
-        return ()
+        if len(encode(packet).encode())<=ai.PROMPT_BYTES:
+            return ()
     omitted(total-len(answers))
     if answers:
         packet["earlier_answers"]=len(answers)
@@ -903,33 +914,48 @@ def _finish_window(packet,total,goal,choices,page,step):
     def label(item):
         question=agent_context.objective_text(item["question"])
         return item if question==item["question"] else dict(item,question=question,question_excerpt=True)
-    if page:
-        number,start=page["answer"],page["offset"]
-        if not 1<=number<=len(answers):
-            raise _Wait("held","Check the original supplied answer.")
-        index,item=list(answers.items())[number-1]
-        item=dict(label(item),answer=number)
+    def view(item,start,budget):
         size=len(item["text"])
         if not 0<=start<size:
-            raise _Wait("held","Check the supplied answer range.")
-        budget=min(agent_recall._BUDGET,room())
-        view=agent_recall._source_slice(item,start,size) if start else item
-        if agent_context._cost(view)>budget:
-            chunk=agent_recall._fit_source_slice(item,start,budget,lambda v,end:agent_context._cost(v)<=budget)
-            if not chunk:
-                raise _Wait("held","The supplied answer page is too large.")
-            view=chunk[0]
-        fixed[index]=view
-    # Show the latest reply in full whenever it fits. Never drop new input.
+            raise _Wait("held","Check the supplied input range.")
+        full=agent_recall._source_slice(item,start,size) if start else item
+        if agent_context._cost(full)<=budget:
+            return full
+        chunk=agent_recall._fit_source_slice(item,start,budget,lambda v,end:agent_context._cost(v)<=budget)
+        if not chunk:
+            raise _Wait("held","The supplied input page is too large.")
+        return chunk[0]
+    brief=packet.get("brief","")
+    reading_brief=page and page["answer"]=="brief"
+    if page and not reading_brief:
+        number=page["answer"]
+        if type(number) is not int or not 1<=number<=len(answers):
+            raise _Wait("held","Check the original supplied answer.")
+        index,item=list(answers.items())[number-1]
+        fixed[index]=view(dict(label(item),answer=number),page["offset"],agent_recall._BUDGET)
+    # First reserve new input and requested evidence. Quoting even a valid
+    # string can expand it beyond the packet, so page by encoded size.
     if answers and (last:=next(reversed(answers))) not in fixed:
         current=answers[last]
-        if current["step"]+1==step or (current["source"] not in opened and agent_context._cost(current)<=room()):
+        fresh=current["step"]+1==step
+        if fresh or (not reading_brief and current["source"] not in opened and agent_context._cost(current)<=room()):
             fixed[last]=current
             prior=packet.get("previous_decision",{})
             if room()<0 and prior.get("action")=="clarify" and current["question"].startswith(prior["note"]):
                 del packet["previous_decision"]
             if room()<0:
                 fixed[last]=label(current)
+            if room()<0:
+                del fixed[last]
+                # Reserve a short labelled range for a repeated brief.
+                budget=room()
+                if brief:
+                    preview=dict(text=agent_context.objective_text(brief),excerpt=True,range=[0,len(brief),len(brief)])
+                    budget+=max(0,agent_context._cost(brief)-agent_context._cost(preview))
+                fixed[last]=view(dict(label(current),answer=len(answers)),0,budget)
+    offset=page["offset"] if reading_brief else 0
+    if brief and (offset or room()<0):
+        packet["brief"]=view(dict(text=brief),offset,room()+agent_context._cost(brief))
     # Older answers and work draw from the same available space. A partial
     # duplicate must never hide the page explicitly selected by the worker.
     numbered={i:dict(item,answer=n) for n,(i,item) in enumerate(answers.items(),1)}
@@ -1360,8 +1386,9 @@ class Iterative(agent_local.Personal):
         if memory_page is not None:
             prompt["local_history"]=memory_page
         lengths=_finish_window(prompt,total,self.goal,choices,answer,row["step"])
-        if lengths and choices.again:
-            choices=replace(choices,answer_lengths=lengths)
+        brief_length=len(row["brief"]) if isinstance(prompt.get("brief"),dict) else 0
+        if choices.again and (lengths or brief_length):
+            choices=replace(choices,answer_lengths=lengths,brief_length=brief_length)
         try:
             prompt = text(encode(prompt), 64000)
         except ValueError:
@@ -1509,7 +1536,10 @@ class Iterative(agent_local.Personal):
             result.pop("own_context",None)
             result.pop("own_retired",None)
         if lookup:=result.pop("local_history",None):
-            if action!="reconsider" or not (choices.answer_lengths if "answer" in lookup else choices.memory_history):
+            available=choices.memory_history
+            if "answer" in lookup:
+                available=choices.brief_length if lookup["answer"]=="brief" else choices.answer_lengths
+            if action!="reconsider" or not available:
                 raise _Wait("held","Check the original local memory action.")
             # Keep the exact selection in the original model receipt. The
             # checkpoint needs only an opaque link to that selection.

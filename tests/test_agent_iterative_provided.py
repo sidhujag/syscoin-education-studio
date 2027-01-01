@@ -391,11 +391,83 @@ class IterativeProvided(TestCase):
         agent,goal=self.setup(enabled=False,brief="x"*58500)
         self.question(agent,goal)
         agent.provide(goal,"y"*7000, question_id=current_question(agent, goal))
-        result,_=self.finish(agent,goal,state="held")
-        self.assertIn("large",result["reason"])
+        from tests.test_agent_iterative import native_reply
+        with patch.object(agent_models,"complete",return_value=native_reply("reconsider")) as model:
+            self.assertEqual(Agent(agent.path).run(goal=goal,steps=1)["state"],"ready")
+            body=json.loads(model.call_args.args[1])
+            self.assertEqual(body["observations"][-1]["text"],"y"*7000)
+            self.assertTrue(body["brief"]["excerpt"])
+        _,prompt=self.finish(Agent(agent.path),goal)
+        self.assertEqual(json.loads(prompt)["brief"],"x"*58500)
         with agent.store() as db:
             self.assertEqual(db.execute("SELECT text FROM memories WHERE provenance LIKE 'goal-input:%'").fetchone()[0],"y"*7000)
-            self.assertEqual(db.execute("SELECT step FROM goals WHERE id=?",(goal,)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT step FROM goals WHERE id=?",(goal,)).fetchone()[0],3)
+
+    def test_tool_value_and_brief_return_without_rerunning(self):
+        from tests.test_agent_iterative import native_reply
+        agent,_=self.setup(enabled=False)
+        self.copy_tool(agent)
+        value='"'*4000
+        brief="b"*58000
+        goal=agent.goal("Check the text.",args=value,text=brief,
+                        loop=dict(route=practice.ROUTE,effort="low",steps=4,budget_micros=0))
+        def read(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertLessEqual(len(prompt.encode()),64000)
+            if body["remaining_steps"]==4:
+                self.assertEqual(body["brief"],brief)
+                return native_reply(next(k for k,v in body["methods"].items() if v["source"]=="input"))
+            if body["remaining_steps"]==2:
+                self.assertEqual(body["observations"][0]["value"],value)
+                self.assertTrue(body["brief"]["excerpt"])
+                return native_reply("reconsider",dict(answer="brief",offset=0))
+            self.assertEqual(body["brief"],brief)
+            return native_reply("answer","Checked.")
+        with patch.object(agent_models,"complete",side_effect=read) as model:
+            for _ in range(4):
+                result=Agent(agent.path).run(goal=goal,steps=1)
+            self.assertEqual(result["state"],"completed",result)
+            self.assertEqual(model.call_count,3)
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+            self.assertTrue(agent_recall.iteration_receipt(db,goal))
+
+    def test_quoted_answer_continues_from_first_visible_range(self):
+        from tests.test_agent_iterative import native_reply
+        answer=agent_store.encode([dict(station=f"S{i%100:02d}",state="ok") for i in range(1800)])
+        self.assertLess(len(answer.encode()),59000)
+        self.assertGreater(len(agent_store.encode(answer).encode()),64000)
+        for enabled,brief in ((False,False),(True,False),(False,True),(True,True)):
+            with self.subTest(memory=enabled,brief=brief):
+                agent,goal=self.setup(enabled=enabled,steps=4,brief=answer if brief else "")
+                if not brief:
+                    agent.provide(goal,answer,question_id=self.question(agent,goal))
+                pages=[]
+                def read(route,prompt,**kw):
+                    self.assertLessEqual(len(prompt.encode()),64000)
+                    body=json.loads(prompt)
+                    row=body["brief"] if brief else body["observations"][-1]
+                    start,end,total=row["range"]
+                    self.assertEqual((start,total),(len("".join(pages)),len(answer)))
+                    self.assertEqual(row["text"],answer[start:end])
+                    pages.append(row["text"])
+                    if end==total:
+                        return native_reply("answer","Checked.")
+                    return native_reply("reconsider",dict(answer="brief" if brief else row["answer"],offset=end))
+                with patch.object(agent_models,"complete",side_effect=read) as model:
+                    self.assertEqual(Agent(agent.path).run(goal=goal,steps=1)["state"],"ready")
+                    result=Agent(agent.path).run(goal=goal)
+                    self.assertEqual(result["state"],"completed",result)
+                    self.assertEqual("".join(pages),answer)
+                    self.assertEqual(Agent(agent.path).run(goal=goal),result)
+                    self.assertEqual(model.call_count,len(pages))
+                with agent.store() as db:
+                    if brief:
+                        self.assertEqual(db.execute("SELECT brief FROM goals WHERE id=?",(goal,)).fetchone()[0],answer)
+                    else:
+                        key,=result["receipt"]["provided_inputs"]
+                        self.assertEqual(agent_recall.exact_record(db,key)["text"],answer)
+                    self.assertTrue(agent_recall.iteration_receipt(db,goal))
 
     def test_near_bound_fits_exact_evidence(self):
         agent,goal=self.setup(enabled=True,brief="x"*58500)

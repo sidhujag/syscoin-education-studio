@@ -333,6 +333,29 @@ class Loops(TestCase):
         self.assertEqual(result["state"],"held",result)
         self.provider.assert_not_called()
 
+    def test_route_guidance_fits_with_a_full_input_page(self):
+        route="openai:local-stub"
+        self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))
+        self.grant(route,key_env="ITERATE_TEST_MODEL",input_rate=4,output_rate=5,
+                   budget_micros=100000,calls=2,efforts=["low"])
+        goal=self.a.goal("Check counts.",loop=dict(route=route,effort="low",steps=4,budget_micros=100000))
+        self.provider.return_value=native_reply("clarify","Send the rows.")
+        question=self.a.run(goal=goal,steps=1)
+        self.a.provide(goal,'"x"'*19000,question_id=question["question_id"])
+        self.provider.return_value=native_reply("answer","Checked the visible rows.")
+        result=Agent(self.path).run(goal=goal)
+        self.assertEqual(result["state"],"completed",result)
+        packet=self.provider.call_args.args[1]
+        self.assertLessEqual(len(packet.encode()),64000)
+        self.assertTrue(json.loads(packet)["observations"][-1]["excerpt"])
+        guide=self.provider.call_args.kwargs["instructions"]
+        hints=json.loads(next(line for line in guide.splitlines() if line.startswith('{"affordable_now"')))
+        self.assertEqual(hints["last_call_now"],[route])
+        self.assertEqual(hints["affordable_now"][route],1)
+        self.assertIn(route,hints["goal_affordable_next"])
+        self.assertEqual(Agent(self.path).run(goal=goal),result)
+        self.assertEqual(self.provider.call_count,2)
+
     def test_aggregate_spend_reservation_holds_followup(self):
         route = "openai:local-stub"
         self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))

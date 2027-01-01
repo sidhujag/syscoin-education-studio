@@ -1125,7 +1125,7 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,
 
 
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
-              goal_allowance=None, frame=None, prior=None,payer_windows=None):
+              goal_allowance=None, frame=None, prior=None,payer_windows=None,required_bytes=0):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
@@ -1135,7 +1135,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
                         for c in offered_routes.values()):
         # Keep the compact local-only contract unchanged when all options fit.
         return prompt, instructions
-    body = json.loads(prompt)
+    body = {}
     body["affordable_now"] = flags = {r: 0 for r in offered_routes}
     after = None
     if goal_allowance is not None:
@@ -1169,14 +1169,23 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     if observations:
         body["delivered_results"] = observations
     # Use integer flags so the final byte count is identical after filling in the bits.
-    bound = _bound(_json(body), instructions, schema,frame=frame,prior=prior)
+    # Route forecasts are generated guidance. If even the mandatory input
+    # leaves no space for them, price and send them beside their instructions.
+    separate = required_bytes + len(_json(body).encode()) - 1 > PROMPT_BYTES
+    if not separate:
+        body = dict(json.loads(prompt), **body)
+    def payload():
+        if separate:
+            return prompt, instructions + "\n" + _json(body)
+        return _json(body), instructions
+    bound = _bound(*payload(), schema,frame=frame,prior=prior)
     for name, option in offered_routes.items():
         allowance = _allowance(option, windows[option["payer"]], bound, output_limit)
         flags[name] = int(allowance["affordable"])
         if after is not None:
             after[name] = int(remaining >= _price(offered_routes[current],bound,output_limit)
                               + allowance["reserve_micros"])
-    return _json(body), instructions
+    return payload()
 
 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
@@ -1358,7 +1367,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 def apply(body):
                     prompt,instructions,schema,functions,frame,native,totals=body
                     prompt,instructions=_forecast(db,actor,prompt,instructions,functions or schema,personal,
-                        objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows)
+                        objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior,payer_windows=payer_windows,
+                        required_bytes=len(plain[0].encode()))
                     return prompt,instructions,schema,functions,frame,native,totals
                 projected=apply(body)
                 if len(projected[0].encode())>PROMPT_BYTES and body[4] and memory_route:

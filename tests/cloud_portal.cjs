@@ -106,11 +106,11 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,rasterScreenshot=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,locale,engine=browser,nativeClock=false,wheel=false,rasterScreenshot=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
-    offline:true,serviceWorkers:"block",timezoneId});
+    offline:true,serviceWorkers:"block",timezoneId,locale});
   p.setDefaultTimeout(4000);
   // Playwright Clock rewrites Event.timeStamp on first access. Input-order
   // regressions need the native input creation time, not the virtual clock.
@@ -74478,7 +74478,7 @@ test("Pass509 normal header and reading control "+width,async t=>{
 
 for(const [width,height,scale,dir,forcedColors] of [[390,844,1,"ltr","none"],[1180,800,1,"ltr","none"],[390,844,2,"rtl","active"],[1180,800,3,"rtl","active"]])for(const scheme of ["light","dark"])for(const adjacent of scale===1?[false,true]:[false])
 test("Shared Links focus preserves adjacent URL and byline ink "+[width,height,scale,dir,forcedColors,scheme,adjacent?"URL":"byline"].join(" "),async t=>{
- const {p,open,handlers,posts,reads}=await portal(t,{width,nativeClock:true,timezoneId:"Europe/Helsinki"});handlers.messages=member=>({member,items:[],voice:false});const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setLocaleOverride",{locale:"fi_FI"});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Europe/Helsinki"});
+ const {p,open,handlers,posts,reads}=await portal(t,{width,nativeClock:true,timezoneId:"Europe/Helsinki",locale:"fi-FI"});handlers.messages=member=>({member,items:[],voice:false});
  const item={id:15,member_id:"owner",created_at:now,links:["https://example.invalid/north","https://example.invalid/south"]},categories=[];handlers.thread_files=(thread,_before,_job,q)=>{const category=q.get("category");categories.push(category);return {thread,category,items:category==="links"?[item]:[],before:0};};handlers.media=()=>{throw Error("No media bytes permitted");};
  await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce",colorScheme:scheme,forcedColors});await open();await p.locator("#branches button").first().press("Enter");await p.locator("#open-shared").press("Enter");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
  const pane=p.locator("#side-shared"),tab=pane.locator('.shelf-tab[data-category="links"]'),media=pane.locator('.shelf-tab[data-category="media"]');await media.focus();await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
@@ -74505,6 +74505,6 @@ test("Shared Links focus preserves adjacent URL and byline ink "+[width,height,s
  console.log("SHARED_LINKS_RING_RASTER",JSON.stringify({width,height,scale,dir,forcedColors,scheme,adjacent,ink}));assert.ok(ink.ring.top>0&&ink.ring.bottom>0&&ink.ring.left>0&&ink.ring.right>0&&ink.ring.minContrast>=3,JSON.stringify(ink.ring));assert.ok(ink.reports.every(l=>l.glyphs.every(g=>g.originally>0&&g.replaced===0)),JSON.stringify(ink.reports));
 
  const order=[];for(const [url,kind,gesture] of [...(adjacent?[]:[[item.links[1],"link","Shift+Tab"]]),[item.links[0],"jump","Shift+Tab"],[item.links[0],"link","Shift+Tab"],[item.links[0],"jump","Tab"],[item.links[1],"link","Tab"],[item.links[1],"jump","Tab"]]){await p.keyboard.press(gesture);await p.waitForTimeout(120);const f=await p.evaluate(()=>{const e=document.activeElement;return {url:e.closest(".shelf-entry")?.querySelector(".shelf-link")?.getAttribute("href"),kind:e.matches(".shelf-link")?"link":e.matches(".shelf-jump")?"jump":"other",keyboard:e.matches(":focus-visible")}});assert.equal(f.url,url);assert.equal(f.kind,kind);assert.ok(f.keyboard);order.push(f);}
- assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(categories.slice(0,2),["media","links"]);assert.ok(categories.slice(2).every(c=>c==="links"));assert.equal(reads.filter(op=>op==="media").length,0);assert.deepEqual(posts,[]);await cdp.detach();
+ assert.equal(await tab.getAttribute("aria-selected"),"true");assert.deepEqual(categories.slice(0,2),["media","links"]);assert.ok(categories.slice(2).every(c=>c==="links"));assert.equal(reads.filter(op=>op==="media").length,0);assert.deepEqual(posts,[]);
 });
 

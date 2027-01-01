@@ -406,7 +406,7 @@ function chooseRecording(){
   // Native resume changes paused before its queued play event arrives.
   // Those earlier resumes do not cancel the new request.
   const players=document.querySelectorAll(".chat-file :is(audio,video)");
-  return recordingIntent={started:performance.now(),playing:new WeakSet([...players].filter(player=>!player.paused))};
+  return recordingIntent={playing:new WeakSet([...players].filter(player=>!player.paused))};
 }
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
@@ -624,15 +624,22 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
           // Native controls can consume input internally. A later resume
           // still supersedes a pending start. Our own play() is not a resume.
           let initialPlay=false;
-          player.addEventListener("pause",e=>{
-            // A rapid native resume can clear paused before this event arrives.
-            // Only a pause created after the request proves a new cycle.
-            const pending=recordingIntent;
-            if(pending&&(player.paused||e.timeStamp>pending.started))pending.playing.delete(player);
+          // A rapid resume can also clear paused before pause is delivered.
+          // Count that cycle only after focus moved back to this player.
+          player.addEventListener("focusin",e=>{
+            if(e.isTrusted&&currentPlayer()&&recordingIntent)recordingIntent.focused=player;
           });
-          player.addEventListener("play",()=>{
+          player.addEventListener("pause",e=>{
+            const pending=recordingIntent;
+            if(!pending||!currentPlayer())return;
+            if(player.paused)pending.playing.delete(player);
+            else if(e.isTrusted&&pending.focused===player&&document.activeElement===player)pending.paused=player;
+          });
+          player.addEventListener("play",e=>{
             if(initialPlay){initialPlay=false;return;}
-            if(currentPlayer()&&!player.paused&&!recordingIntent?.playing.has(player))recordingIntent=null;
+            const pending=recordingIntent;
+            if(!pending||!currentPlayer()||player.paused)return;
+            if(!pending.playing.has(player)||e.isTrusted&&pending.paused===player)recordingIntent=null;
           });
           const recording=readOnly?recordingName:attachment;
           player.ariaLabel=(audio?"Audio recording":"Video recording")+(recording?" · "+recording:"");

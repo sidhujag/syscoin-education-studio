@@ -5,7 +5,6 @@ decision, a task result or a request for the workspace to pay for inference.
 """
 
 from contextlib import nullcontext
-from itertools import chain
 import re
 
 from . import org_roster
@@ -559,15 +558,25 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     # replay use the same ordered query, but fetch only the next visible-page
     # batch instead of buffering the whole unread backlog's message bodies.
     with (nullcontext(db.execute(statement, args)) if exact else db.stream(statement, args)) as cursor:
-        rows = cursor if exact else chain.from_iterable(iter(lambda: cursor.fetchmany(limit or _PAGE), []))
-        # Exact signed stamp requests bound the selected rows. Normal inbox and
-        # cursor replay keep their original streaming checks.
         current=None
-        if replay_after is not None and candidates is not None and not media:
-            rows=list(rows)
-            current=_current_direct(db,now,[r for r in rows
+        def current_batch(rows):
+            return _current_direct(db,now,[r for r in rows
                 if r["thread"]==("dm:"+actor if r["sender"]=="owner" else org_chat.pair(actor,r["sender"]))
                 and r["sender"]!=actor])
+
+        def batches():
+            nonlocal current
+            for batch in iter(lambda: cursor.fetchmany(limit or _PAGE), []):
+                # Ordinary inbox uses the same exact source checks as signed
+                # stamp replay, bounded to the already fetched page batch.
+                if replay_after is None:
+                    current=current_batch(batch)
+                yield from batch
+
+        rows = cursor if exact else batches()
+        if replay_after is not None and candidates is not None and not media:
+            rows=list(rows)
+            current=current_batch(rows)
         for row in rows:
             item = dict(row)
             owner = row["sender"] == "owner"

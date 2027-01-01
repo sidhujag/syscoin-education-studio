@@ -641,6 +641,66 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(p.frames().length,1);
     assert.equal(log("call").length,1);assert.deepEqual(log("share"),[]);
   });
+  for(const action of ["selection","Tab","blur","immediate blur","outer frame","click away"])test(role+" Parcel planner across docks after "+action,async t=>{
+    const {p,tool,state,log}=await mount(t,role,width,"on",false);
+    state.html=require("node:fs").readFileSync(path.join(__dirname,"../ops/apps/parcel-planner/view.html"),"utf8");
+    const names=["length_cm","width_cm","height_cm","weight_g"];
+    Object.assign(tool,{name:"compare_parcels",title:"Compare parcel weights",provider_view:true,provider_stamp:"b".repeat(32),
+      inputSchema:{type:"object",required:names,properties:Object.fromEntries(names.map(n=>[n,{type:"integer",minimum:1,maximum:n==="weight_g"?100000:200}]))}});
+    await pick(p,role==="owner");await button(p,"Open interactive view").click();
+    const frame=p.frameLocator(".ap-view-frame").frameLocator("iframe"),field=n=>frame.locator('[name="'+n+'"]');
+    await frame.locator("#steps:enabled").waitFor();
+    for(const [name,n] of Object.entries({length_cm:40,width_cm:30,height_cm:20}))await field(name).fill(String(n));
+    await frame.locator("#next").click();
+    const weight=field("weight_g");
+    await weight.fill("2500");
+    const outer=action==="outer frame";
+    if(outer)assert.ok(await weight.evaluate(i=>document.hasFocus()&&document.activeElement===i));
+    await button(p,"Expand app").click();await button(p,"Return to panel").click();
+    if(outer){
+      // Re-enter only the host frame. Expand left the provider without a field.
+      assert.ok(await p.locator(".ap-view-frame").evaluate(e=>{
+        e.focus({preventScroll:true});return document.activeElement===e;
+      }));
+      assert.ok(await weight.evaluate(()=>!document.hasFocus()&&document.activeElement===document.body));
+    }else{
+      await weight.click();await weight.evaluate(i=>i.setSelectionRange(0,2,"backward"));
+    }
+    if(action==="Tab"||action==="click away")await p.keyboard.press("Tab");
+    if(action==="click away"){
+      assert.equal(await weight.evaluate(()=>document.activeElement.id),"back");
+      await frame.locator("#dimensions").click();
+    }
+    if(action==="blur")await weight.evaluate(i=>i.blur());
+    const check=async()=>{
+      const state=await weight.evaluate(async i=>{
+        await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+        const active=document.activeElement;
+        return [document.hasFocus(),active.name||active.id||active.tagName,i.value,i.selectionStart,i.selectionEnd,i.selectionDirection];
+      });
+      assert.deepEqual(state.slice(0,3),[true,action==="Tab"?"back":action==="selection"?"weight_g":"BODY","2500"]);
+      if(action==="selection")assert.deepEqual(state.slice(3),[0,2,"backward"]);
+    };
+    if(!outer&&action!=="immediate blur"&&action!=="click away")await check();
+    for(const w of [width===320?1320:390,width]){
+      // No wait for paint between leaving the field and changing docks.
+      if(action==="immediate blur"){
+        const cleared=await weight.evaluate(i=>{
+          i.focus();i.blur();
+          return document.hasFocus()&&document.activeElement===document.body;
+        });
+        assert.equal(cleared,true);
+      }
+      await p.setViewportSize({width:w,height:w===width?840:710});
+      await p.locator(w<600?".apps-host:modal":".apps-host[open]:not(:modal)").waitFor();
+      await check();
+    }
+    if(action==="selection"){
+      await p.keyboard.type("36");assert.equal(await weight.inputValue(),"3600");
+    }
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    for(const key of ["call","share","receipt","respond","preview"])assert.deepEqual(log(key),[]);
+  });
   test(role+" provider view can retain its own focused input through expand, restore and changing docks",async t=>{
     const {p,state,frame,log,start}=await interactive(t,role,width);
     await start();
@@ -662,6 +722,49 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
   });
 }
 for(const role of ["owner","participant"]){
+  test(role+" can tab past the last provider control and return to Studio",async t=>{
+    const {p,state,frame,log,start,open}=await interactive(t,role,role==="owner"?1320:320);
+    await start();
+    const end=frame.locator("#ask");
+    await end.focus();
+    await p.keyboard.press("Tab");
+    const exit=button(p,"Leave interactive view");
+    const box=await recheckGeometry(exit);
+    assert.ok(box.focus&&box.focusVisible&&box.full&&box.hit,JSON.stringify(box));
+    await p.keyboard.press("Enter");
+    await open.waitFor();
+    assert.equal(await p.locator(".ap-view-frame").count(),0);
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
+  test(role+" returns to an editable provider window before restoring a keyboard selection",async t=>{
+    const {p,state,frame,log,start}=await interactive(t,role,1320);
+    await start();
+    const field=frame.locator("#build");
+    await field.fill("748");
+    await field.evaluate(el=>el.setSelectionRange(1,2,"backward"));
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Keep this private.");
+    await frame.locator("html[hidden][inert]").waitFor({state:"attached"});
+    await field.evaluate(el=>{
+      el.entered=[];
+      window.addEventListener("focus",()=>{
+        const root=document.documentElement;
+        el.entered.push([root.hidden,root.inert]);
+      });
+    });
+    await button(p,"Return to app").press("Enter");
+    // Start editing as soon as the app appears. No waiting for field
+    // focus, repair click, extra keystroke or delay.
+    await p.frameLocator(".ap-view-frame").locator("iframe").waitFor({state:"visible"});
+    assert.deepEqual(await field.evaluate(el=>[el.entered,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+      [[[false,false]],1,2,"backward"]);
+    await p.keyboard.type("9");
+    assert.equal(await field.inputValue(),"798");
+    assert.equal(await draft.inputValue(),"Keep this private.");
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
   test(role+" can switch between chat and an app that focuses its first field",async t=>{
     const {p,log,state,frame,open}=await interactive(t,role,1320);
     state.html=state.html.replace("ask.disabled=!schema;","ask.disabled=!schema;document.querySelector('input').focus();");
@@ -686,6 +789,47 @@ for(const role of ["owner","participant"]){
     await frame.locator("input").click();await p.keyboard.press("Home");
     await p.keyboard.type("9");
     assert.equal(await frame.locator("input").inputValue(),"9748");
+    assert.equal(await draft.inputValue(),"Do not publish.");
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
+  test(role+" returns from chat and clicks a different app field without focus recovery",async t=>{
+    const {p,log,state,frame,open}=await interactive(t,role,1320);
+    state.html=state.html.replace("ask.disabled=!schema;","ask.disabled=!schema;document.querySelector('input').focus();");
+    // Remove the fixture's own window-focus restoration. The new target
+    // has never held focus and must receive the user's first real click.
+    state.html=state.html.replace('<button disabled id="ask">','<p><input id="other" value="261"></p><button disabled id="ask">')
+      .replace(/ let lastField;[\s\S]*? let schema;/,`
+        const other=document.querySelector("#other");
+        other.received=[];
+        for(const type of ["pointerdown","click","keydown","input"])
+          other.addEventListener(type,e=>{if(e.isTrusted)other.received.push(e.key||type);});
+        let schema;`);
+    assert.ok(!state.html.includes("lastField")&&state.html.includes("other.received"));
+    let release;
+    state.wait="view";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+    const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="view");
+    await open.click();await request;
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
+    release();await frame.locator("#ask:enabled").waitFor({state:"attached"});
+    await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
+    const resume=button(p,"Return to app");
+    await resume.click();assert.equal(await frame.locator("#build").inputValue(),"735");
+    await frame.locator("#build").fill("748");
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(7,13));
+    await frame.locator("#build").evaluate(el=>el.focus());
+    await p.keyboard.type("publish");
+    assert.equal(await draft.inputValue(),"Do not publish.");
+    await resume.press("Enter");
+    assert.equal(await frame.locator("#build").inputValue(),"748");
+    // Returning must re-enable real editing without remounting the form.
+    const field=frame.locator("#other");
+    await field.click();await p.keyboard.press("Home");
+    await p.keyboard.type("9");
+    const result=await field.evaluate(e=>({events:e.received,focused:e===document.activeElement&&document.hasFocus(),value:e.value}));
+    assert.deepEqual(result,{events:["pointerdown","click","Home","9","input"],focused:true,value:"9261"});
+    assert.equal(await frame.locator("#build").inputValue(),"748");
     assert.equal(await draft.inputValue(),"Do not publish.");
     assert.equal(state.frames,1);assert.equal(log("view").length,1);
     assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);

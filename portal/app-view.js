@@ -50,7 +50,7 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed,paused}
   const live=()=>phase!=="closed"&&frame.isConnected&&active();
   const send=body=>frame.contentWindow?.postMessage({jsonrpc:"2.0",...body},"*");
   const notify=(method,params)=>send({method,params});
-  const visibility=()=>notify(sandbox+"visibility",{paused:paused()});
+  const visibility=(enter=false)=>notify(sandbox+"visibility",{paused:paused(),...(enter&&{enter})});
   const size=()=>({containerDimensions:{width:frame.clientWidth,height:frame.clientHeight}});
   const observer=new ResizeObserver(()=>{
     if(phase==="ready"&&live())notify("ui/notifications/host-context-changed",size());
@@ -173,13 +173,15 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   function done(){
     note.remove();
     slot.classList.add("ap-view-ready");
+    // Give Tab a Studio destination after the frame, even while it resumes.
+    slot.append(button("Leave interactive view",exit,"ap-view-back"));
   }
   function failed(reason){
     summary.remove();slot.remove();
     note.textContent=reason||"The interactive view didn’t open. The standard view is still available.";
     bar.replaceChildren(button("Back to Studio",exit));
   }
-  const paused=()=>slot.hidden||suspended;
+  const paused=()=>slot.hidden||slot.inert||suspended;
   const view=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed,paused});
   function updateView(hidden=slot.hidden){
     slot.hidden=hidden;
@@ -187,11 +189,11 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
   }
   main.classList.add("ap-view");
   // An input in a nested document can focus itself even when the host
-  // frame is inert. Keep the document mounted but out of layout while
+  // frame is inert. The relay also pauses the provider document while
   // someone edits elsewhere, including during startup and late replies.
   function protectEditor(){
     const field=document.activeElement;
-    if(live()&&slot.isConnected&&!slot.hidden&&field?.matches("input,textarea,select,[contenteditable=true]")&&
+    if(live()&&slot.isConnected&&!slot.hidden&&!slot.inert&&field?.matches("input,textarea,select,[contenteditable=true]")&&
        !main.contains(field)&&!bar.contains(field))pause();
   }
   // A suspended frame still receives its reply. Some browsers let a
@@ -342,8 +344,10 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     });
   }
   function pause(blocked=false,state){
-    updateView(true);
-    slot.inert=blocked;
+    // Keep the frame sized during temporary pauses. A blocked result
+    // stays out of layout and has no return control.
+    slot.inert=true;
+    updateView(blocked);
     if(blocked)slot.querySelector("iframe")?.setAttribute("tabindex","-1");
     const before=context.textContent;
     if(tool)context.textContent="Private request · "+(tool.title||tool.name);
@@ -356,8 +360,12 @@ export function present({main,bar,resource,tool,source,active,submit,recheck,rec
     if(!blocked)summary.append(button("Return to app",()=>{
       summary.remove();
       context.textContent=before;
-      updateView(false);
-      slot.querySelector("iframe")?.focus({preventScroll:true});
+      slot.inert=false;
+      // Enter the mounted frame first. The relay must still own focus
+      // when it resumes the form, or a newer choice wins.
+      const frame=slot.querySelector("iframe");
+      if(frame)restoreControlFocus(frame,false);
+      view?.visibility(true);
     }));
     main.append(summary);
   }

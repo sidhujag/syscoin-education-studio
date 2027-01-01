@@ -494,7 +494,8 @@ function field(schema,required,native,textBytes=0){
   // Native forms can provide a display name for each available choice.
   const named=native&&schema.oneOf?.length&&schema.oneOf.every(v=>typeof v.const==="string"&&typeof v.title==="string")?
     schema.oneOf:null;
-  const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
+  const nullableBoolean=!native&&!textBytes&&kind==="boolean"&&Array.isArray(schema.type)&&schema.type.includes("null");
+  const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?(nullableBoolean?[true,false,null]:[true,false]):null);
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));

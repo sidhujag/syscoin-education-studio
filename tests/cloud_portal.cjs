@@ -74135,3 +74135,110 @@ for(const width of [360,1180])test("Pass411 Community explicit local pending cue
  const entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve(fresh()));handlers.community=()=>{entered.resolve();return held.promise;};await refresh.press("Enter");await entered.promise;assert.ok(await parking.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));const pending=await refresh.textContent(),description=await parking.getAttribute("aria-description");
  await p.keyboard.press("Enter");assert.ok(!await root.evaluate(e=>e.open));assert.ok(await parking.evaluate(e=>e===document.activeElement));held.resolve(fresh());await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);assert.ok(!await root.evaluate(e=>e.open));assert.equal(await parking.getAttribute("aria-description"),null);assert.equal(await refresh.textContent(),"Refresh projects");assert.ok(await parking.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation")&&!reads.includes("worklog"));console.log("PASS411_COMMUNITY_REFRESH_CLOSED",JSON.stringify({width,pending,description}));assert.equal(pending,"Refreshing projects…");assert.equal(description,"Refreshing projects…");
 });
+
+for(const width of [320,1180])for(const change of ["zone","locale"])for(const mode of ["initial forward","initial backward","follow forward","follow backward","changed date","mixed"])test(`Community passive schedule retained literal selection ${change} ${width} ${mode}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,reads,posts}=await portal(t,{role:"viewer",width});
+ user.community=true;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const project={id:"reading-clock",label:"Fictional schedule",kind:"general",brief:"Fictional reading notes",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-clock"]'),summary=box.locator(":scope > summary");
+ await summary.waitFor();assert.ok(await box.evaluate(el=>el.open));
+ const schedule=()=>box.locator(":scope > small").allTextContents();
+ const expected=()=>p.evaluate(project=>{
+  const stamp=t=>new Date(t*1000).toLocaleString(),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+  return {locale,timeZone,labels:["Initial week · "+stamp(project.start)+" – "+stamp(project.initial_end),"Follow-up · "+stamp(project.initial_end)+" – "+stamp(project.end)]};
+ },project);
+ const before=await expected();assert.equal(before.locale,"en-US");assert.equal(before.timeZone,"UTC");assert.deepEqual(await schedule(),before.labels);
+ await panel.locator("[data-community-refresh]").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const original=await summary.elementHandle(),label=box.locator(":scope > small").nth(mode.startsWith("follow")?1:0);await label.scrollIntoViewIfNeeded();
+ const point=await label.evaluate((e,mode)=>{const n=e.firstChild,text=n.data,prefix=mode.startsWith("follow")?"Follow-up":"Initial week",start=mode==="changed date"?(prefix+" · ").length:0,end=mode==="changed date"||mode==="mixed"?text.indexOf(" – "):prefix.length,q=new Range();q.setStart(n,start);q.setEnd(n,start+1);const a=q.getBoundingClientRect();q.setStart(n,end-1);q.setEnd(n,end);const b=q.getBoundingClientRect();let from={x:a.left+.1,y:a.y+a.height/2},to={x:b.right-.1,y:b.y+b.height/2};if(mode.endsWith("backward"))[from,to]=[to,from];window.diagDateEvents=[];for(const type of ["pointerdown","pointerup","click"])e.addEventListener(type,ev=>diagDateEvents.push({type,trusted:ev.isTrusted}),true);return {from,to,text:text.slice(start,end),hit:[from,to].every(p=>e.contains(document.elementFromPoint(p.x,p.y)))};},mode);
+ assert.ok(point.hit,JSON.stringify(point));await p.mouse.move(point.from.x,point.from.y);await p.mouse.down();await p.mouse.move(point.to.x,point.to.y,{steps:15});await p.mouse.up();
+ const readSelection=()=>label.evaluate(e=>{const s=getSelection();return {text:s.toString(),collapsed:s.isCollapsed,owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),a:s.anchorOffset,f:s.focusOffset,focused:document.activeElement.id||document.activeElement.tagName};});
+ const oldLabel=await label.elementHandle(),bookmark=await readSelection();assert.ok(bookmark.owns&&!bookmark.collapsed,JSON.stringify({point,bookmark}));assert.equal(bookmark.text,point.text);assert.equal(bookmark.a>bookmark.f,mode.endsWith("backward"));assert.ok(await box.evaluate(e=>e.open));
+ const prior=reads.filter(x=>x==="community").length;
+ await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+1);assert.deepEqual(await schedule(),before.labels);
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ assert.deepEqual(await readSelection(),bookmark);
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notDeepEqual(after.labels,before.labels);
+ assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
+ await passiveCommunityPulse(p);
+ // The passive panel remains non-inert during its read. Wait for the exact
+ // new captions on the original current project before sampling selection.
+ await p.waitForFunction(({summary,expected})=>{
+   const project=summary.parentElement;
+   return summary.isConnected&&project?.matches('#community-panel > [data-project="reading-clock"]')&&
+     project.querySelector(':scope > summary')===summary&&
+     JSON.stringify([...project.querySelectorAll(':scope > small')].map(e=>e.textContent))===JSON.stringify(expected);
+ },{summary:original,expected:after.labels});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
+ assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(await oldLabel.evaluate(el=>el.isConnected));const changed=await readSelection();const negative=mode==="changed date"||mode==="mixed";console.log("COMMUNITY_DATE_SELECTION_NATIVE",JSON.stringify({width,change,mode,point,bookmark,changed,before,after,pointer:await p.evaluate(()=>diagDateEvents)}));
+ assert.deepEqual(posts,[]);assert.ok(await box.evaluate(e=>e.open));assert.equal(await panel.locator("form,input,textarea,select").count(),0);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.ok(reads.every(x=>["session","snapshot","community"].includes(x)));assert.equal(changed.focused,bookmark.focused);assert.equal(changed.text,negative?"":bookmark.text);if(!negative)assert.deepEqual(changed,bookmark);else assert.ok(changed.collapsed);
+ assert.ok(await box.evaluate(el=>el.open));assert.equal(await box.locator(".answer").innerText(),project.brief);
+ const current=await summary.elementHandle();await passiveCommunityPulse(p);
+ assert.deepEqual(await schedule(),after.labels);assert.ok(await current.evaluate(el=>el.isConnected));const reread=await readSelection();assert.equal(reread.text,negative?"":bookmark.text);if(!negative)assert.deepEqual(reread,bookmark);else assert.ok(reread.collapsed);
+ assert.equal(reads.filter(x=>x==="community").length,prior+3);assert.deepEqual(posts,[]);assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])for(const mode of ["boundary forward","boundary backward","cross mixed"])test(`Community passive schedule cross-node boundary selection ${change} ${width} ${mode}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,reads,posts}=await portal(t,{role:"viewer",width});
+ user.community=true;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const project={id:"reading-clock",label:"Fictional schedule",kind:"general",brief:"Fictional reading notes",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-clock"]'),summary=box.locator(":scope > summary");
+ await summary.waitFor();assert.ok(await box.evaluate(el=>el.open));
+ const schedule=()=>box.locator(":scope > small").allTextContents();
+ const expected=()=>p.evaluate(project=>{
+  const stamp=t=>new Date(t*1000).toLocaleString(),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+  return {locale,timeZone,labels:["Initial week · "+stamp(project.start)+" – "+stamp(project.initial_end),"Follow-up · "+stamp(project.initial_end)+" – "+stamp(project.end)]};
+ },project);
+ const before=await expected();assert.equal(before.locale,"en-US");assert.equal(before.timeZone,"UTC");assert.deepEqual(await schedule(),before.labels);
+ await panel.locator("[data-community-refresh]").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const original=await summary.elementHandle(),labels=box.locator(":scope > small");await labels.nth(0).scrollIntoViewIfNeeded();await labels.nth(1).scrollIntoViewIfNeeded();
+ const bookmark=await labels.first().evaluate((el,mode)=>{
+   const next=el.nextElementSibling,n=el.firstChild,m=next.firstChild,s=getSelection(),a=mode==="cross mixed"?n.length-1:n.length,b="Follow-up".length;
+   if(mode.endsWith("backward"))s.setBaseAndExtent(m,b,n,a);else s.setBaseAndExtent(n,a,m,b);
+   window.scheduleBoundary={first:n,second:m,oldEnd:n.length};
+   return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,collapsed:s.isCollapsed,focus:document.activeElement.id||document.activeElement.tagName,anchor:s.anchorNode===n?"first":"second",end:s.focusNode===n?"first":"second",oldEnd:n.length};
+ },mode);
+ const readSelection=()=>labels.first().evaluate(el=>{const s=getSelection(),{first,second,oldEnd}=scheduleBoundary;return {text:s.toString(),a:s.anchorOffset,f:s.focusOffset,collapsed:s.isCollapsed,focus:document.activeElement.id||document.activeElement.tagName,anchor:s.anchorNode===first?"first":s.anchorNode===second?"second":"other",end:s.focusNode===first?"first":s.focusNode===second?"second":"other",oldEnd:first.length};});
+ assert.ok(!bookmark.collapsed);assert.equal(bookmark.text.replace(/\s/g,""),mode==="cross mixed"?before.labels[0].slice(-1)+"Follow-up":"Follow-up");assert.ok(await box.evaluate(e=>e.open));
+ const prior=reads.filter(x=>x==="community").length;
+ await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+1);assert.deepEqual(await schedule(),before.labels);
+ assert.ok(await original.evaluate(el=>el.isConnected));
+ assert.deepEqual(await readSelection(),bookmark);
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notDeepEqual(after.labels,before.labels);
+ assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
+ await passiveCommunityPulse(p);
+ // The passive panel remains non-inert during its read. Wait for the exact
+ // new captions on the original current project before sampling selection.
+ await p.waitForFunction(({summary,expected})=>{
+   const project=summary.parentElement;
+   return summary.isConnected&&project?.matches('#community-panel > [data-project="reading-clock"]')&&
+     project.querySelector(':scope > summary')===summary&&
+     JSON.stringify([...project.querySelectorAll(':scope > small')].map(e=>e.textContent))===JSON.stringify(expected);
+ },{summary:original,expected:after.labels});
+ assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
+ assert.ok(await original.evaluate(el=>el.isConnected));const changed=await readSelection(),negative=mode==="cross mixed",newEnd=after.labels[0].length,expectedBookmark={...bookmark,oldEnd:newEnd};
+ if(bookmark.anchor==="first")expectedBookmark.a=newEnd;if(bookmark.end==="first")expectedBookmark.f=newEnd;
+ console.log("COMMUNITY_DATE_BOUNDARY_NATIVE",JSON.stringify({width,change,mode,bookmark,changed,expectedBookmark,before,after}));
+ assert.deepEqual(posts,[]);assert.ok(await box.evaluate(e=>e.open));assert.equal(await panel.locator("form,input,textarea,select").count(),0);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.ok(reads.every(x=>["session","snapshot","community"].includes(x)));assert.equal(changed.focus,bookmark.focus);
+ if(!negative)assert.deepEqual(changed,expectedBookmark);else{assert.equal(changed.text,"");assert.ok(changed.collapsed);}
+ assert.ok(await box.evaluate(el=>el.open));assert.equal(await box.locator(".answer").innerText(),project.brief);
+ const current=await summary.elementHandle();await passiveCommunityPulse(p);
+ assert.deepEqual(await schedule(),after.labels);assert.ok(await current.evaluate(el=>el.isConnected));const reread=await readSelection();assert.equal(reread.text,negative?"":bookmark.text);if(!negative)assert.deepEqual(reread,expectedBookmark);else assert.ok(reread.collapsed);
+ assert.equal(reads.filter(x=>x==="community").length,prior+3);assert.deepEqual(posts,[]);assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});

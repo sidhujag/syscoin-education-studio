@@ -138,6 +138,16 @@ function restoreRowFocus(control,reveal,pane){
   }else control.scrollIntoView({block:"nearest",behavior:"instant"});
 }
 
+// Detail content and the surrounding page can both scroll in a short window.
+function restoreDetailRowFocus(row,reveal,pane){
+  restoreRowFocus(row,reveal,pane);
+  if(reveal&&document.activeElement===row){
+    const r=row.getBoundingClientRect();
+    if(r.top<0||r.bottom>innerHeight)
+      window.scrollBy({top:r.top<0?Math.floor(r.top):Math.ceil(r.bottom-innerHeight),behavior:"instant"});
+  }
+}
+
 // Preserve actual motion for the focused directory row, including across
 // a passive replacement of its exact key. Native blur ends that choice.
 function watchDirectoryReader(list){
@@ -372,7 +382,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const start=publicTab;publicTab=null;
     const row=document.activeElement;
     if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===row||start.landed!==row||
-       !row.matches(".ph-content > button:is(.ph-member,.ph-task):focus-visible"))return;
+       !row.matches(".ph-content > button:is(.ph-member,.ph-task,.ph-link):focus-visible"))return;
+    if(row.matches(".ph-link")){
+      // Complete a new keyboard landing only when the exact link fits.
+      // A later parked read or an oversized link keeps its own position.
+      const place=elementPlacement(row);
+      if(place?.visible&&!fullyVisible(row,row.parentElement)&&place.rect.height<=place.clip.bottom-place.clip.top)
+        restoreDetailRowFocus(row,true,row.parentElement);
+      return;
+    }
     const name=row.querySelector(":scope > strong,:scope > .ph-text > strong");
     const place=elementPlacement(row),label=name&&elementPlacement(name);
     if(!place||!label||label.full||place.rect.height<=place.clip.bottom-place.clip.top)return;
@@ -1219,14 +1237,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const row=[...content.children].find(row=>row.dataset.anchor===focusedRow);
       const target=row||el.querySelector(".ph-heading h2");
       if(!row)target.tabIndex=-1;
-      restoreRowFocus(target,revealRow,row?content:null);
-      // A short window may end above the bottom of the panel, even
-      // after the content has scrolled as far as it can.
-      if(row&&revealRow&&document.activeElement===row){
-        const r=row.getBoundingClientRect();
-        if(r.top<0||r.bottom>innerHeight)
-          window.scrollBy({top:r.top<0?Math.floor(r.top):Math.ceil(r.bottom-innerHeight),behavior:"instant"});
-      }
+      if(row)restoreDetailRowFocus(row,revealRow,content);
+      else restoreRowFocus(target,revealRow);
     }else restoreHeading();
     watchInfoReaders();
   }

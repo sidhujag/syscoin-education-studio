@@ -3064,7 +3064,7 @@ test("Participant details · keep the selected "+mode+" across roster updates at
   assert.ok(await original.evaluate(focused));
   assert.equal(await pane.evaluate(el=>el.scrollTop),offset);
   await p.evaluate(async mode=>{
-    if(mode==="discussion")fixture.info.tasks[0].links.unshift({thread:"group:1",id:39});
+    if(mode==="discussion")fixture.info.tasks[0].links.unshift({thread:"group:1",id:41});
     else{
       fixture.info.members[0].role="Release editor";
       if(mode==="task member")fixture.info.tasks[0].workers.unshift("kai");
@@ -9429,4 +9429,34 @@ test("Public participant task directory native retained row allocation "+width,a
  assert.ok(await p.evaluate(()=>fixture.calls.every(x=>x.op==="channel-list"&&x.body==null)));assert.equal(await p.evaluate(()=>fixture.calls.length),2);
  console.log("PASS317_NATIVE_TASK_COLLISION",JSON.stringify({width,changed,collision}));
  assert.deepEqual(state.created,["div","strong","small","span","h3"],"Only existing profile and section heading are constructed");
+});
+
+for(const width of [320,1180])test("Public task discussion · native parked reader survives a sibling at "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:width===320?240:280,mouse:true}),side=p.locator(".ph-side"),pane=side.locator(".ph-content");
+ await p.evaluate(async()=>{const task=fixture.info.tasks[0];task.title="Review the fictional release notes and document the current educational planning checklist";task.workers.push("kai");task.links.push({thread:"group:1",id:39});await home.refresh();});
+ await menu(p,width);await p.locator('.ph-nav[data-anchor="tasks"]').press("Enter");
+ await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+ await nextAction(p);await nextAction(p);await nextAction(p);
+ const link=side.locator('[data-anchor="discussion:1:40"]'),original=await link.elementHandle();
+ const placed=()=>link.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),pl=elementPlacement(el),pane=el.parentElement;return {focus:el===document.activeElement&&el.matches(":focus-visible"),visible:pl.visible,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),offset:pane.scrollTop,page:scrollY};});
+ const initial=await placed();assert.ok(initial.focus&&initial.visible&&initial.hit,JSON.stringify(initial));
+ await pane.evaluate(el=>{window.discussionWheel=[];window.discussionEnd=[];el.addEventListener("wheel",e=>discussionWheel.push([e.isTrusted,e.deltaY]),{capture:true,passive:true});el.addEventListener("scrollend",e=>{if(e.target===el&&discussionWheel.some(([trusted,dy])=>trusted&&dy===-360))discussionEnd.push(el.scrollTop);});});
+ const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,Math.min((width===320?240:280)-10,b.y+b.height/2));await p.mouse.wheel(0,-360);
+ await p.waitForFunction(()=>discussionEnd.length>0);
+ const parked=await placed();assert.ok(parked.focus&&!parked.visible&&!parked.hit&&parked.offset<initial.offset,JSON.stringify({initial,parked}));
+ await p.evaluate(async()=>{fixture.calls.length=0;window.discussionReveals=[];
+   const originalBy=window.scrollBy,originalInto=Element.prototype.scrollIntoView,originalLocal=Element.prototype.scrollBy;
+   window.scrollBy=function(...args){discussionReveals.push("page");return originalBy.apply(this,args);};
+   Element.prototype.scrollIntoView=function(...args){discussionReveals.push("into");return originalInto.apply(this,args);};
+   Element.prototype.scrollBy=function(...args){discussionReveals.push("local");return originalLocal.apply(this,args);};
+   try{fixture.info.tasks[0].links.unshift({thread:"group:1",id:41});await home.refresh();}
+   finally{window.scrollBy=originalBy;Element.prototype.scrollIntoView=originalInto;Element.prototype.scrollBy=originalLocal;}
+ });
+ const current=await placed();assert.ok(current.focus&&!current.visible&&!current.hit,JSON.stringify({parked,current}));
+ assert.equal(current.offset,parked.offset);assert.equal(current.page,parked.page);assert.deepEqual(await p.evaluate(()=>discussionReveals),[]);
+ console.log("PARKED_DISCUSSION",JSON.stringify({width,initial,parked,current}));
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await side.locator(".ph-link").evaluateAll(rows=>rows.map(row=>row.dataset.anchor)),["discussion:1:41","discussion:1:40","discussion:1:39"]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);
+ await noParticipantWrites(p);
 });

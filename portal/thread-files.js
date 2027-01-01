@@ -1,7 +1,7 @@
 import {node,citation,citationURL,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,memberDisplayName,visibleName,identitySuffixes} from "./ui.js";
-import {mediaViewer,validMedia} from "./media.js";
+import {mediaViewer,validMedia,isDocument} from "./media.js";
 
-const categories={media:"Media",links:"Links"};
+const categories={media:"Files & media",links:"Links"};
 // Local dispatch order shared with the conversation reader; no wall clock.
 let readOrder=0;
 export const conversationReadOrder=()=>++readOrder;
@@ -102,7 +102,7 @@ export function threadFiles({root,api,name,jump}){
     if(document.activeElement!==control)control.focus({preventScroll:true});
     parkReaderFocus(control);
   }});
-  tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
+  tabs.setAttribute("role","tablist");tabs.ariaLabel="Shared files and links";
   panel.id=(root.id||"thread-files")+"-page";panel.setAttribute("role","tabpanel");
   status.setAttribute("role","status");
   for(const key of keys){
@@ -410,6 +410,16 @@ export function threadFiles({root,api,name,jump}){
       if(category==="media"){
         for(const [index,file] of item.media.entries()){
           if(!validMedia(file))continue;
+          if(isDocument(file)){
+            card([file.id,file.mime,file.size,file.filename,file.sha256],(row,footer)=>{
+              const frame=viewer.render(item,file),back=footer.firstElementChild;
+              back.textContent=when+" · Message #"+item.id;
+              back.title=back.ariaLabel="Go to message #"+item.id+" · "+when;
+              row.shelfTime={back,when,marked:true};
+              row.append(frame);row.release=frame.release;row.fileId=file.id;
+            });
+            continue;
+          }
           card([file.id,file.mime,file.size],(row,footer)=>{
             const [kind,subtype]=file.mime.split("/"),ext=endings[file.mime]||subtype;
             const frame=viewer.render(item,file);
@@ -566,7 +576,7 @@ export function threadFiles({root,api,name,jump}){
          explicitTab.dataset.category===category&&explicitTab.getAttribute("aria-selected")==="true"){
         const unit=category==="links"?(entries.size===1?"link":"links"):(entries.size===1?"media item":"media items");
         status.classList.add("sr");status.textContent=entries.size+" "+unit+" on this page.";
-      }else status.textContent=entries.size?"":"No "+category+(before||next?" on this page.":" yet.");
+      }else status.textContent=entries.size?"":"No "+(category==="media"?"files or media":category)+(before||next?" on this page.":" yet.");
     }catch{
       if(scope!==current||again)return;
       render([]);next=0;

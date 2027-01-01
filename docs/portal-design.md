@@ -302,7 +302,7 @@ In a channel with only the owner, tap **Archive channel** twice at the same coor
 
 Repeat at 320 pixels from **Team → Work** using an older linked reply with newer replies in the same thread. Try **Back to latest** in the thread and leave the main channel in history. Use **Check latest** without closing the thread. Simulate a failed check, retry and verify the draft and selection survive. Repeated Enter or a double tap on the check must never reopen the channel. Restore explicitly, send once, and verify the reply and its parent in a fresh session.
 
-In **Shared media and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
+In **Shared files and links**, delay a page turn and resize while the pager has focus. Check the bottom boundary at both normal and enlarged text sizes. A layout adjustment alone should keep the pager visible. Scroll away and return before the response arrives. The response should respect that movement even when the browser rounds the last pixel.
 
 Tab to the **×** in Profile, Shared and a thread. Verify the accessible name identifies the panel, the icon is centered in a 44-pixel target and the focus outline remains visible at three times normal text size and in forced colors. Keep older measurements for the smaller icon and the text-labelled button separate.
 

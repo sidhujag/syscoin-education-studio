@@ -98,9 +98,9 @@ Choose **••• → Link to task** on a message to connect it to a task. You 
 
 ### Share and play media
 
-In the owner workspace, use **+** in the main chat composer to attach photos or videos where previews are enabled. If a menu opens, choose **Attach photos or videos for preview**. The composer can’t record voice notes or attach audio files. The thread reply box accepts text and mentions only.
+In the owner workspace, use **+ → Add files** in the main chat composer, or drop files onto it. Documents are shared with the ordinary message recipients as downloadable files, not executable previews. Photos and videos still require their existing visual-preview access. The composer can’t record voice notes or attach audio files. The thread reply box accepts text and mentions only.\n\nA plain-text paste that would exceed the message limit becomes a removable **Pasted text.txt** attachment with its exact content. The current draft stays intact. **Show in text field** inserts the text at the caret if it fits; otherwise the file stays attached. Small pastes remain ordinary text. The attachment limit is four files and 24 MiB total; if a paste cannot be attached, it remains ordinary draft text.
 
-Play saved audio or video in a message or thread, or open **Shared media and links → Media** to find older files and download originals. Look for the picture icon in the chat header or, when shown, under **⋮ Chat tools**. Each player has its own **Pause** control. Two recordings can play at once. If playback does not start automatically, press **Play**. If the file fails to load or decode, **Try again** fetches a fresh copy.
+Play saved audio or video in a message or thread, or open **Shared files and links → Files & media** to find older files and download originals. Look for the picture icon in the chat header or, when shown, under **⋮ Chat tools**. Each player has its own **Pause** control. Two recordings can play at once. If playback does not start automatically, press **Play**. If the file fails to load or decode, **Try again** fetches a fresh copy.
 
 In **Links**, open a web address from the conversation. Select the source to return to its message. For project results and task evidence, open **Work**. Approved tools and skills are in **Knowledge**.
 

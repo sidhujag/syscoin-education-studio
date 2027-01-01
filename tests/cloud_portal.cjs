@@ -71737,3 +71737,46 @@ for(const width of [320,1180])test("Profile passive initial review status has ex
    if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
  }
 });
+
+// Passive owner message reads already have the polite conversation log.
+// Check its actual DOM and native AX roots, not synthesized speech.
+for(const width of [320,1180])test("Chat passive message loading has exactly one live root at "+width,async t=>{
+ const {p,handlers,start,posts}=await chatDesk(t,width);
+ const first=Promise.withResolvers(),firstEntered=Promise.withResolvers(),second=Promise.withResolvers(),secondEntered=Promise.withResolvers();
+ const accepted={member:"eng",items:[{id:78,member_id:"eng",body:"Fictional accepted message",created_at:now}]};
+ const refusal={status:503,error:"Fictional read unavailable."};
+ t.after(()=>{first.resolve(refusal);second.resolve(accepted);});
+ let n=0;
+ handlers.messages=member=>{
+   assert.equal(member,"eng");
+   if(++n===1){firstEntered.resolve();return first.promise;}
+   if(n===2)secondEntered.resolve();
+   return second.promise;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");await firstEntered.promise;
+ const log=p.locator("#messages"),selector="#messages[aria-live],#messages [role=status],#messages [aria-live]";
+ await log.getByText("Loading messages…",{exact:true}).waitFor();
+ const initial=await exactPassiveLiveRoots(p,selector);
+ await p.clock.fastForward(2200);await log.getByText("Still loading messages…",{exact:true}).waitFor();
+ const slow=await exactPassiveLiveRoots(p,selector);
+ first.resolve(refusal);
+ const retry=log.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ const failed=await exactPassiveLiveRoots(p,selector);
+ await retry.press("Enter");await secondEntered.promise;
+ await log.getByText("Loading messages…",{exact:true}).waitFor();
+ const pendingRetry=await exactPassiveLiveRoots(p,selector);
+ assert.ok(await log.evaluate(el=>el===document.activeElement),"Retry keeps its current local log focus");
+ await p.clock.fastForward(2200);await log.getByText("Still loading messages…",{exact:true}).waitFor();
+ const slowRetry=await exactPassiveLiveRoots(p,selector);
+ second.resolve(accepted);
+ await log.getByText("Fictional accepted message",{exact:true}).waitFor();
+ const settled=await exactPassiveLiveRoots(p,selector);
+ assert.deepEqual(posts,[]);
+ console.log("CHAT_PASSIVE_LIVE_ROOTS",JSON.stringify({width,initial,slow,failed,pendingRetry,slowRetry,settled}));
+ for(const [roots,text] of [[initial,"Loading messages…"],[slow,"Still loading messages…"],[failed,"Couldn’t load messages."],[pendingRetry,"Loading messages…"],[slowRetry,"Still loading messages…"],[settled,"Fictional accepted message"]]){
+   assert.equal(roots.length,1,JSON.stringify({width,text,roots}));
+   assert.ok(roots[0].text.includes(text));
+   assert.equal(roots[0].role,"log");
+   if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
+ }
+});

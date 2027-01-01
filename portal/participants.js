@@ -95,7 +95,9 @@ function preserveTaskSelection(pane,rows){
   const range=selection.getRangeAt(0),children=[...pane.children],
     first=children.findIndex(row=>row.contains(range.startContainer)),last=children.findIndex(row=>row.contains(range.endContainer));
   const selected=first>=0&&last>=first?children.slice(first,last+1):[];
-  if(!selected.length||!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
+  const channelRow=row=>row.matches(".ph-nav[data-anchor]")&&row.dataset.anchor.startsWith("channel:");
+  const channels=pane.matches?.(".ph-list")&&selected.length&&selected.every(channelRow);
+  if(!selected.length||!channels&&!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
   const {startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
   const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection;
   const copy=selection.toString();
@@ -112,11 +114,63 @@ function preserveTaskSelection(pane,rows){
   }
   const prior=pieces(range,selected);
   if(!prior.length)return;
+  // A selected channel passage can end at the empty edge of an adjacent
+  // caption. Only its positive characters belong to the selected passage.
+  // Resolve an empty retired edge to the exact surviving channel boundary
+  // (or the nearest retained positive edge when that channel disappears).
+  const emptyEdge=row=>!prior.some(([n])=>row.contains(n))?row.dataset.anchor:null;
+  const startEdge=channels?emptyEdge(selected[0]):null,endEdge=channels?emptyEdge(selected.at(-1)):null;
+  function channelBoundary(n,at,key,first){
+    if(pane.contains(n))return [n,at];
+    if(!key)return null;
+    const matches=[...pane.children].filter(row=>channelRow(row)&&row.dataset.anchor===key);
+    if(matches.length>1)return null;
+    const part=first?prior[0]:prior.at(-1);
+    const positive=[...pane.children].find(row=>row.contains(part[0]));
+    // The removed empty edge contributed only native block separation.
+    // An immediately adjacent channel can carry that same empty edge;
+    // the positive pieces and exact native copy must still agree below.
+    const adjacent=first?positive?.previousElementSibling:positive?.nextElementSibling;
+    const boundary=matches[0]||(adjacent&&channelRow(adjacent)?adjacent:null);
+    if(boundary){
+      const walker=document.createTreeWalker(boundary,NodeFilter.SHOW_TEXT);
+      let text=walker.nextNode();
+      if(first)for(let next=walker.nextNode();next;next=walker.nextNode())text=next;
+      return text?[text,first?text.length:0]:null;
+    }
+    return pane.contains(part[0])?[part[0],part[first?1:2]]:null;
+  }
   return ()=>{
     if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
     // A synchronous focus repair may clear the native Range. An actual
     // newer nonempty selection outside this pane is not ours to change.
     if(selection.rangeCount&&(!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))&&selection.toString())return;
+    if(channels){
+      const left=channelBoundary(start,from,startEdge,true),right=channelBoundary(end,to,endEdge,false);
+      let same=false;
+      if(left&&right)try{
+        const children=[...pane.children],first=children.findIndex(row=>row.contains(left[0])),
+          last=children.findIndex(row=>row.contains(right[0]));
+        const current=first>=0&&last>=first?children.slice(first,last+1):[];
+        if(current.length&&current.every(channelRow)){
+          const next=document.createRange();next.setStart(...left);next.setEnd(...right);
+          const after=pieces(next,current);
+          same=!next.collapsed&&next.startContainer===left[0]&&next.startOffset===left[1]&&
+            next.endContainer===right[0]&&next.endOffset===right[1]&&
+            after.length===prior.length&&after.every((part,i)=>part.every((value,j)=>value===prior[i][j]));
+        }
+      }catch{}
+      if(!same){selection.removeAllRanges();return;}
+      const backward=anchor===end&&a===to;
+      const [newAnchor,newA]=backward?right:left,[newFocus,newF]=backward?left:right;
+      if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==newAnchor||
+         selection.anchorOffset!==newA||selection.focusNode!==newFocus||selection.focusOffset!==newF)
+        selection.setBaseAndExtent(newAnchor,newA,newFocus,newF);
+      if(selection.isCollapsed||selection.toString()!==copy||selection.anchorNode!==newAnchor||
+         selection.anchorOffset!==newA||selection.focusNode!==newFocus||selection.focusOffset!==newF)
+        selection.removeAllRanges();
+      return;
+    }
     let same=false;
     if(pane.contains(start)&&pane.contains(end)){
       const children=[...pane.children],first=children.findIndex(row=>row.contains(start)),

@@ -1336,18 +1336,18 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(identity)active.marker={title,identity};
     identifyContact(title&&active.marker?.identity||"");
   }
-  function markPair(thread,identity="",title){
+  function markPrivate(thread,identity="",title){
     // History can revise the visible title and collision mark without reopening
-    // the exact current paired reader. Never transfer them to another visit.
-    if(active?.pairMarker?.thread!==thread)return;
+    // the exact current read-only private reader. Never transfer them to another visit.
+    if(active?.privateMarker?.thread!==thread)return;
     if(title!==undefined&&active.title!==title){
       active.title=title;
       if($("person").textContent!==title)text("person",title);
       const initials=avatarInitials(title);
       if($("chat-avatar").textContent!==initials)text("chat-avatar",initials);
     }
-    if(active.pairMarker.identity!==identity){
-      active.pairMarker={thread,identity};
+    if(active.privateMarker.identity!==identity){
+      active.privateMarker={thread,identity};
       identifyContact(identity);
     }
   }
@@ -1359,9 +1359,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A refused read retires the profile title. The heading still identifies the selected route.
     fitProfile(title?label:"");
   }
-  function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity="",pairMarker=null}){
+  function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity="",privateMarker=null}){
     const group=groupId!=null;
-    active={title,group,groupId,owner,independent,channel,dm:owner&&person&&!group,pairMarker};
+    active={title,group,groupId,owner,independent,channel,dm:owner&&person&&!group,privateMarker};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     if(person&&!group)setMemberName($("person"),title);
@@ -1372,7 +1372,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     text("sector",sub);$("sector").removeAttribute("title");
     if(group)markChannel(title,identity);
-    else identifyContact(pairMarker?.identity||identity);
+    else identifyContact(privateMarker?.identity||identity);
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
@@ -1965,14 +1965,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       statusText($("sector"),status);$("sector").title=status;
     }else if(active.independent){statusText($("sector"),"Former member");$("sector").removeAttribute("title");}
     if(!active.group)identifyContact(detail?memberIdentity(p,detail)||p.id:
-      thread&&active.pairMarker?.thread===thread?active.pairMarker.identity:"");
+      thread&&active.privateMarker?.thread===thread?active.privateMarker.identity:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     fitProfile();
     if(top&&pane.scrollTop!==top)pane.scrollTop=top;
     if(row&&tray.scrollTop!==row)tray.scrollTop=row;
   }
-  return {reset,begin,channelIdentity,markChannel,markPair,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
+  return {reset,begin,channelIdentity,markChannel,markPrivate,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
           revealComposer:()=>editor.reveal(input),
           speaker:id=>{speaking=id;}};
 }

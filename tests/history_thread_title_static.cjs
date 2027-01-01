@@ -30,10 +30,10 @@ test("Legal visible direct and pair title collisions keep exact separate rows",a
  out.forEach(x=>{
   const marker="Conversation "+x.row.thread;
   assert.ok(x.title.includes(marker));
-  // Only a colliding paired reader carries its already-visible History marker.
-  assert.equal(x.identity,x.row.thread.startsWith("pair:")?marker:undefined);
+  // Every colliding private reader carries its already-visible History marker.
+  assert.equal(x.identity,marker);
  });
- assert.deepEqual((await present(rows,"dm")).map(x=>x.identity),[undefined,undefined]);
+ assert.deepEqual((await present(rows,"dm")).map(x=>x.identity),out.slice(0,2).map(x=>x.identity));
  assert.deepEqual((await present(rows,"pair")).map(x=>x.identity),out.slice(2).map(x=>x.identity));
  assert.deepEqual((await present(rows,"dm")).map(x=>x.title),out.slice(0,2).map(x=>x.title));
  assert.deepEqual((await present(rows,"pair")).map(x=>x.title),out.slice(2).map(x=>x.title));
@@ -48,7 +48,7 @@ test("Ordinary and group captions retain existing wording and exact group identi
  const out=await present(rows),groups=rows.filter(r=>r.thread.startsWith("group:")).map(r=>({id:r.thread.slice(6),title:r.title}));
  const labels=channelDisambiguators(groups);
  assert.equal(out[0].title,"Independent");assert.equal(out[1].title,"Independent & Other");
- assert.equal(out[0].identity,undefined);assert.equal(out[1].identity,undefined);assert.equal(out[3].identity,undefined);
+ assert.equal(out[0].identity,undefined);assert.equal(out[1].identity,undefined);assert.equal(out[3].identity,"Conversation "+dm(9));
  for(const x of out.filter(x=>x.row.thread.startsWith("group:"))){
   const id=x.row.thread.slice(6);
   assert.equal(x.title,channelTitle(x.row.title,id,"# ",labels.get(id)));
@@ -62,6 +62,6 @@ test("Retired fallback and generated exact-marker spoof remain distinguishable",
  const rows=[row(dm(10)),row(dm(11)),row(dm(12)),row(dm(13)),row(dm(14))],out=await present(rows);
  assert.equal(new Set(out.map(x=>visibleName(display(x)).toLowerCase())).size,rows.length);
  assert.ok(out[2].title.includes("Conversation "+dm(12)));
- assert.ok(out.every(x=>x.identity===undefined));
- assert.equal((await present([row(dm(13))]))[0].title,"Former member");
+ assert.deepEqual(out.map(x=>x.identity),rows.map(x=>"Conversation "+x.thread));
+ const unique=(await present([row(dm(13))]))[0];assert.equal(unique.title,"Former member");assert.equal(unique.identity,undefined);
 });

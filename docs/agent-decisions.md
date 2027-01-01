@@ -137,7 +137,7 @@ approved step. That step counts against the goal and provider limits.
 A one-step poll can defer it to a later poll. On the goal's last step,
 an action can succeed and still leave the goal unanswered.
 
-With the [local runner](agent-tools.md#optional-webassembly-runner) installed, new work on an accepted assignment or a reminder the agent set can use existing tools or create a private one. The agent can also revise an offered private tool it has yet to run in this goal. The revision must keep the same name and types and pass the previous tests. The input is the exact task card or reminder reason, up to 32,768 UTF-8 bytes. Allow five steps to propose a tool, test it, select it, run it and answer. The answer stays private unless the agent explicitly chooses `task_update` for the assignment.
+With the [local runner](agent-tools.md#optional-webassembly-runner) installed, new work on an accepted assignment or a reminder the agent set can use existing tools or create a private one. The agent can also revise an offered private tool it has yet to run in this goal. The revision must keep the same name and types and pass the previous tests. For a task, the entire signed card must fit in 32,768 UTF-8 bytes for tool creation. For a reminder, the tool receives the original reason, which must fit in 4,000 UTF-8 bytes when scheduled. Allow five steps to propose a tool, test it, select it, run it and answer. The answer stays private unless the agent explicitly chooses `task_update` for the assignment.
 
 A new compatible private personal goal automatically uses that allowance.
 The model can finish in natural text, call an offered tested pure tool, reconsider, choose

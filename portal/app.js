@@ -3152,6 +3152,70 @@ watchFreshTabLanding($("chat-history"),{current:()=>$("chat-history").open,close
   title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
     inline:"nearest",behavior:"instant"});
 });
+// A viewport change can reflow the exact retained History row without
+// another accepted read or a fresh Tab. Follow only a fully visible
+// keyboard visit; an intentional reader gesture releases that visit.
+function watchHistoryResize(dialog){
+  let reader,frame,waiting;
+  const stop=()=>{
+    if(frame!==undefined)cancelAnimationFrame(frame);
+    frame=undefined;waiting=null;reader?.close();reader=null;
+  };
+  const current=target=>dialog.open&&document.activeElement===target&&
+    target.matches("#conversations > .lineitem:focus-visible")&&
+    dialog.contains(target)&&!document.hidden&&document.hasFocus();
+  const sample=()=>{
+    const target=waiting;
+    if(!target||reader||frame!==undefined||!current(target))return;
+    // Native Tab may first scroll the dialog. Sample its settled, visible
+    // row, not an earlier clipped location during the focus event.
+    frame=requestAnimationFrame(()=>{
+      frame=undefined;
+      if(waiting!==target||!current(target)||!elementPlacement(target)?.full)return;
+      waiting=null;
+      reader=ownedReader(target,{port:dialog,current:()=>current(target),onResize:()=>{
+        const title=target.querySelector(":scope > .copy > strong"),place=elementPlacement(target);
+        if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+        const range=new Range();range.selectNodeContents(title);
+        const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+        if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+        title.scrollIntoView({block:title.getBoundingClientRect().height<=place.clip.bottom-place.clip.top?"center":"start",
+          inline:"nearest",behavior:"instant"});
+      }});
+      reader?.follow();
+    });
+  };
+  dialog.addEventListener("focusin",event=>{
+    stop();
+    if(!current(event.target))return;
+    waiting=event.target;sample();
+  });
+  // A new viewport can make an initially oversized row fully visible.
+  // Only the same uninterrupted visit may arm there; never scroll while
+  // merely waiting for a fitting layout.
+  window.addEventListener("resize",sample);
+  window.visualViewport?.addEventListener("resize",sample);
+  // The initially oversized visit has not yet attached ownedReader's
+  // keyboard motion guard. A native scroll key with room to travel
+  // releases only that waiting visit, not a later focus or unrelated key.
+  dialog.addEventListener("keydown",event=>{
+    if(!waiting||event.target!==waiting||!event.isTrusted||event.defaultPrevented||
+       event.altKey||event.isComposing)return;
+    const key=event.key,edge=key==="Home"||key==="End";
+    if(!edge&&(event.ctrlKey||event.metaKey))return;
+    const dir=key==="ArrowUp"||key==="PageUp"||key==="Home"?-1:
+      key==="ArrowDown"||key==="PageDown"||key==="End"?1:0;
+    if(dir<0&&dialog.scrollTop>0||dir>0&&dialog.scrollTop<dialog.scrollHeight-dialog.clientHeight)stop();
+  });
+  dialog.addEventListener("focusout",stop);
+  // A new direct reading gesture cancels a queued reveal immediately,
+  // including one received before its compositor scroll is delivered.
+  for(const type of ["wheel","touchstart","pointerdown"])
+    dialog.addEventListener(type,event=>{if(event.isTrusted)stop();},{capture:true,passive:true});
+  dialog.addEventListener("close",stop);
+  window.addEventListener("blur",stop);
+}
+watchHistoryResize($("chat-history"));
 // An intervening focus move releases this return, even if the reader
 // moves back to Close before the authorized history read completes.
 $("chat-history").addEventListener("focusin",e=>{

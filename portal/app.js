@@ -3519,8 +3519,7 @@ function profileAssignment(task){
   else if(line.firstChild){
     for(const [i,text] of line.childNodes.entries()){
       if(text.data===parts[i])continue;
-      const selection=profileSelection(line);
-      if(selection?.getRangeAt(0).intersectsNode(text))selection.removeAllRanges();
+      prepareProfileFieldChange(text);
       if(task)text.data=parts[i];
     }
     if(!task)line.replaceChildren();
@@ -3636,6 +3635,27 @@ function profileSelection(box){
   return selection?.rangeCount===1&&!selection.isCollapsed&&reader.contains(selection.anchorNode)&&
     reader.contains(selection.focusNode)?selection:null;
 }
+// A boundary inside a changed field can still select only adjacent prose.
+// Move that empty contribution to the safe outer boundary before the
+// field changes; the surviving passage and native direction stay intact.
+function prepareProfileFieldChange(field){
+  const selection=profileSelection(field),range=selection?.getRangeAt(0);
+  if(!range?.intersectsNode(field))return;
+  const part=range.cloneRange();
+  if(!field.contains(part.startContainer))part.setStartBefore(field);
+  if(!field.contains(part.endContainer))part.setEndAfter(field);
+  if(part.toString()){selection.removeAllRanges();return;}
+  const start=field.contains(range.startContainer),end=field.contains(range.endContainer);
+  if(!start&&!end)return;
+  const backward=selection.anchorNode===range.endContainer&&selection.anchorOffset===range.endOffset;
+  const next=range.cloneRange();
+  if(start)next.setStartAfter(field);
+  if(end)next.setEndBefore(field);
+  // Directly mutating the live Range can reverse a backward Selection.
+  // Keep its original anchor/focus direction while moving only the empty edge.
+  if(backward)selection.setBaseAndExtent(next.endContainer,next.endOffset,next.startContainer,next.startOffset);
+  else selection.setBaseAndExtent(next.startContainer,next.startOffset,next.endContainer,next.endOffset);
+}
 function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
   const same=profileDescriptionMember===person.id&&box.lastChild===profileActivity;
@@ -3650,12 +3670,16 @@ function drawMemberDescription(person){
   // Keep the role and activity mounted independently. A new reporting line
   // changes an existing selection only when it crosses the insertion point.
   const selection=same?profileSelection(box):null,range=selection?.getRangeAt(0);
-  if(range&&(box.firstChild.data!==role&&range.intersectsNode(box.firstChild)||
-     profileActivity.textContent!==suffix&&range.intersectsNode(profileActivity)||
-     prior&&!keep&&range.intersectsNode(reportingLine)||
-     keep&&range.intersectsNode(prior)&&prior.textContent!==memberDisplayName(label)||
-     !prior&&manager&&range.intersectsNode(box.firstChild)&&range.intersectsNode(profileActivity)))
-    selection.removeAllRanges();
+  if(range){
+    if(!prior&&manager&&range.intersectsNode(box.firstChild)&&range.intersectsNode(profileActivity))
+      selection.removeAllRanges();
+    else{
+      if(box.firstChild.data!==role)prepareProfileFieldChange(box.firstChild);
+      if(profileActivity.textContent!==suffix)prepareProfileFieldChange(profileActivity);
+      if(prior&&!keep)prepareProfileFieldChange(reportingLine);
+      else if(keep&&prior.textContent!==memberDisplayName(label))prepareProfileFieldChange(prior);
+    }
+  }
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
   if(!same)box.replaceChildren(role,profileActivity);
   else if(box.firstChild.data!==role)box.firstChild.data=role;

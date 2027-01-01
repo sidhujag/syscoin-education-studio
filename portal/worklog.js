@@ -40,22 +40,27 @@ function responsibleMembers(card){
 }
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
 const taskDateOptions={month:"short",day:"numeric",year:"numeric"};
+// Match Date.toLocaleString()'s default date/time fields. A fresh formatter
+// observes changes to the browser's zone, locale and hour cycle.
+const taskClockFormatter=()=>new Intl.DateTimeFormat(undefined,{
+  year:"numeric",month:"numeric",day:"numeric",hour:"numeric",minute:"numeric",second:"numeric"
+});
 function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
     s<604800?Math.floor(s/86400)+"d ago":day&&Number.isFinite(date.getTime())?day(date):date.toLocaleDateString(undefined,taskDateOptions);
 }
-function time(at,now,day){
+function time(at,now,day,clock){
   const date=new Date(at*1000),t=node("time","",relativeTime(at,now,day));
-  t.dateTime=date.toISOString();t.title=date.toLocaleString();t.dataset.taskTime=at;
+  t.dateTime=date.toISOString();t.title=clock?clock.format(date):date.toLocaleString();t.dataset.taskTime=at;
   return t;
 }
 // A changed page can contain many older reports from the same task.
 // Capture the local date formatter once for this synchronous render only.
-function taskTimeFormatter(now){
+function taskTimeFormatter(now,clock){
   let format;
   const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
-  return at=>time(at,now,day);
+  return at=>time(at,now,day,clock);
 }
 function validReport(source){
   return Number.isSafeInteger(source?.id)&&source.id>0&&Number.isSafeInteger(source.at)&&source.at>0&&
@@ -109,6 +114,7 @@ function query(fields){
 // No background task edits, drafts, work records or messages in browser storage.
 export function taskBrowser({root,api,name,openChat,current,changed,contact,backLabel=()=>"‹ Back to Team"}){
   let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
+  let clockFormat;
   const team=root.id==="team-task-work";
   const dialog=root.closest("dialog");
   const taskList=team&&$("team-task-list");
@@ -1100,11 +1106,19 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       lastRead=Date.now();
       if(mark===signature&&previous===page){
         // A clock-only read has new labels, not a new page or focus target.
-        let format;
-        const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
-        if(Number.isFinite(observed))for(const t of root.querySelectorAll("time[data-task-time]")){
-          const label=relativeTime(Number(t.dataset.taskTime),observed,day);
-          if(t.textContent!==label)t.textContent=label;
+        if(Number.isFinite(observed)){
+          const clock=taskClockFormatter(),key=JSON.stringify(clock.resolvedOptions()),changed=key!==clockFormat;
+          let format;
+          const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
+          for(const t of root.querySelectorAll("time[data-task-time]")){
+            const at=Number(t.dataset.taskTime),label=relativeTime(at,observed,day);
+            if(t.textContent!==label)t.textContent=label;
+            if(changed){
+              const date=new Date(at*1000),title=Number.isFinite(date.getTime())?clock.format(date):date.toLocaleString();
+              if(t.title!==title)t.title=title;
+            }
+          }
+          clockFormat=key;
         }
         return;
       }
@@ -1112,7 +1126,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       let grid;
       if(m)discussion(box,data);
       else{
-        const timestamp=taskTimeFormatter(observed);
+        const clock=taskClockFormatter(),timestamp=taskTimeFormatter(observed,clock);
+        clockFormat=JSON.stringify(clock.resolvedOptions());
         if(page.item)detail(box,data,contacts,timestamp);
         else grid=list(box,data,timestamp);
       }

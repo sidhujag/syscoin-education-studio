@@ -309,6 +309,28 @@ def inbox_routes(db, now, actor, limit, position, events):
         page["position"] = page.pop("next")
 
 
+def replay_routes(db, now, actor, after, limit, events=None):
+    """Chronological group replay keeps the existing exact pending-route checks."""
+    if events is not None:
+        yield from sorted(pending(db, now, actor=actor, after=after,
+            incoming_groups=True, events=events, committed=True), key=lambda r:r["event"])
+        return
+    while True:
+        # Advance over the raw queue even if an entire batch fails current
+        # membership, ancestry, or replacement checks. Use the requested
+        # visible page size, and the existing open (member,event) index.
+        ids = [r[0] for r in db.execute("""SELECT event FROM org_chat_routes
+            WHERE member=%s AND answer IS NULL AND room IS NOT NULL AND event>%s
+            ORDER BY event LIMIT %s""", (actor, after, limit))]
+        if not ids:
+            return
+        yield from sorted(pending(db, now, actor=actor, after=after,
+            incoming_groups=True, events=ids, committed=True), key=lambda r:r["event"])
+        if len(ids) < limit:
+            return
+        after = ids[-1]
+
+
 def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False,page=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     # Resolve ancestry and corrections only for events after the cursor.

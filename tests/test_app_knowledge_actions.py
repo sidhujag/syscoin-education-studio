@@ -223,3 +223,56 @@ class KnowledgeActions(TestCase):
         self.assertNotIn("actions", last)
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_peer_claims").fetchone())
+
+    def test_signed_reference_search_reuses_one_current_scope_for_page_and_usage(self):
+        from studio import org_agent_library as library
+        note,=self.notes(1)
+        self.notes(1,title="Orchard unpublished",shared=False)
+        client=agent_apps.Client(self.f.agent,self.p.exchange)
+        tool=client.describe(self.profile,self.worker_tools["search"],source_check=True)
+        original=app_knowledge._search
+        inspected=[]
+
+        def search(c,args):
+            with patch.object(library,"_access",wraps=library._access) as opened, \
+                    patch.object(library,"_page",wraps=library._page) as read, \
+                    patch.object(library,"_record",wraps=library._record) as used:
+                result=original(c,args)
+            opened.assert_called_once()
+            read.assert_called_once()
+            used.assert_called_once()
+            self.assertIs(read.call_args.args[4],used.call_args.args[4])
+            self.assertEqual(read.call_args.args[5],used.call_args.args[5])
+            inspected.append(args["query"])
+            return result
+
+        key=f"knowledge:{note}"
+        queries=["Orchard",key,"zzxqnnonyx"]
+        with patch.object(app_knowledge,"_search",search):
+            pages={query:client.call(self.profile,tool,dict(query=query),request_id=agent_apps.request_id(),
+                                     source_check=True) for query in queries}
+        self.assertEqual(inspected,queries)
+        self.assertNotIn("unpublished",encode(pages))
+        self.assertEqual([r["key"] for r in pages["Orchard"]["data"]["notes"]],[key])
+        self.assertEqual(pages[key]["data"]["notes"],pages["Orchard"]["data"]["notes"])
+        for group in ("notes","tools","contributions"):
+            self.assertEqual(pages[queries[-1]]["data"][group],[])
+
+        def ledger():
+            with self.p.db() as db:
+                return [dict(row) for row in db.execute("SELECT id,resource,request,result_digest,operation FROM org_peer_use ORDER BY id")]
+        receipts=ledger()
+        self.assertEqual(len(receipts),2*len(queries))
+        self.assertEqual({row["resource"] for row in receipts},{"knowledge","tools"})
+        for row in receipts:
+            signed=json.loads(row["request"])
+            self.assertEqual(signed["action"],"reference-search")
+            self.assertEqual(set(signed["data"]),{"selector","purpose"})
+            self.assertNotIn("Orchard",row["request"])
+        for query,item in pages.items():
+            self.assertTrue(client.check_source(self.profile,item["request_id"],item["source_stamp"],query=query))
+            receipt=client.receipt(self.profile,item["request_id"])
+            self.assertEqual(receipt,client.call(self.profile,tool,dict(query=query),request_id=item["request_id"],
+                                                  source_check=True))
+            self.assertFalse({"data","actions"} & receipt.keys())
+        self.assertEqual(ledger(),receipts)

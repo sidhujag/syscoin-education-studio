@@ -107,11 +107,11 @@ class SourceDispatch(TestCase):
         return wire._signed(self.signer,b"reply",dict(request=agent_store.digest(packet),
                             id=1,state="placed",member=member,result=result))
 
-    def wake(self):
+    def wake(self, *, decide=False):
         # A cold actor is intentional: signed proof and receipt are local
         # durable state, never a cached provider result.
         self.a = Agent(self.a.path)
-        return mail.idle(self.a,self.send,mail_tools=True,distinguish_wait=True)
+        return mail.idle(self.a,self.send,mail_tools=True,distinguish_wait=True,decide=decide)
 
     def assert_ranking(self, *, ranked, completed=0, charges=1):
         with self.a.store() as db:
@@ -269,12 +269,16 @@ class SourceDispatch(TestCase):
 
     def test_independent_group_answer_survives_rejected_timer(self):
         self.group=True
-        self._independent_answer()
+        self._independent_answer(decide=True)
+
+    def test_group_without_another_decision_keeps_rejected_timer_private(self):
+        self.group=True
+        self._independent_answer(one_shot=True)
 
     def test_independent_direct_answer_survives_rejected_timer(self):
         self._independent_answer()
 
-    def _independent_answer(self):
+    def _independent_answer(self, *, decide=False, one_shot=False):
         from studio import agent_reminders
         self.previews=[]
         self.a.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=2000000))
@@ -287,10 +291,21 @@ class SourceDispatch(TestCase):
                 name="schedule_reminder",arguments='{"at":1}',status="completed"))
             return http.reply(doc)
         self.http.getresponse.side_effect=reply
-        self.assertEqual(self.wake(),"ready")
+        if one_shot:
+            self.assertEqual(self.wake(),"failed")
+            self.assertEqual(self.wake(),"inactive")
+            self.assertFalse(self.delivered)
+            self.http.request.assert_called_once()
+            with self.a.store() as db:
+                request,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+                self.assertEqual(ai.receipt(db,self.a.actor,request)["local_results"],
+                                 {"schedule_reminder":dict(ok=False)})
+                self.assertFalse(agent_reminders.pending(db))
+            return
+        self.assertEqual(self.wake(decide=decide),"ready")
         self.assertFalse(self.delivered)
         self.http.request.assert_called_once()
-        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.wake(decide=decide),"completed")
         self.assertEqual([x["body"] for x in self.delivered],[answer])
         self.assertEqual(self.http.request.call_count,2)
         with self.a.store() as db:

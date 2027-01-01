@@ -1606,7 +1606,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             from .agent_decisions import native_calls
             actual,reflection=native_calls(answer)
             continuation=None
-            if local_names and not actual:
+            native_effect=bool(actual and actual["name"]!="prefer_next_model")
+            if local_names and not native_effect:
                 # A native call ends the generation at the tool boundary. Its
                 # prose precedes the result and is not a final answer. Only an
                 # already authorized decision can continue from the receipt.
@@ -1615,7 +1616,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 if not continuation:
                     preamble=answer.text if answer.text.strip() else ""
                     answer=answer._replace(text="")
-            native_effect = bool(continuation or actual and actual["name"] != "prefer_next_model")
+            native_effect = native_effect or bool(continuation)
             if personal is not None:
                 answer,selection,reflection=continuation or personal.native_unpack(answer)
                 proposal=_json(selection)

@@ -16,7 +16,7 @@ class GroupSender(TestCase):
         self.root=Path(self.enterContext(TemporaryDirectory()))
         for target in ('socket.socket.connect','socket.getaddrinfo'):
             self.enterContext(patch(target,side_effect=AssertionError('Offline only')))
-    def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received.",local_effect=False,reply_options=None):
+    def run_mail(self,structured,automatic=True,*,contacts=PEERS,kind='group',senders=None,priced=False,history=False,lose_once=False,memory_enabled=True,refresh=False,pre_dispatch_loss=False,group_only=False,human=False,route="llama:test",body=BODY,answer="Received.",local_effect=False,reply_options=None,followup=None):
         a=Agent.create(self.root/('worker'+str(len(list(self.root.iterdir())))),'Reader')
         self.worker_path=a.path
         signer=wire.Ed25519PrivateKey.generate(); workspace=wire._public(signer); ref='c'*32; member='reader'; origin='https://studio.invalid:443'
@@ -51,15 +51,18 @@ class GroupSender(TestCase):
             proof=wire._verify(device,b'request',packet)
             self.assertEqual((proof['workspace'],proof['reference']),(workspace,ref))
             action,data=proof['action'],proof['data'];requests.append((action,data))
+            direct=[manual] if group_only else [m for m in pending if m['kind']=='message']
             if action=='poll' and set(data)<= {'media_previews'}:
-                result=dict(enabled=True,messages=[manual] if group_only else list(pending),contacts=contact_rows)
+                result=dict(enabled=True,messages=direct or list(pending),contacts=contact_rows)
             elif action=='poll' and set(data)=={'delivered','checksum'}:
                 result={}
             elif action=='poll' and set(data)=={'event','source'}:
                 result=dict(enabled=True,messages=[m for m in pending if m['id']==data['event'] and m['source']==data['source']],contacts=[])
             elif action=='poll' and set(data)=={'groups_after'}:
-                self.assertTrue(group_only)
-                result=dict(enabled=True,messages=list(pending),contacts=[])
+                from studio.client_dialogue import _direct_cursor
+                self.assertTrue(direct)
+                self.assertEqual(data['groups_after'],_direct_cursor(direct))
+                result=dict(enabled=True,messages=[m for m in pending if m['kind']=='group'],contacts=[])
             elif local_effect and action=='events':
                 from studio import agent_messages
                 after=data['after'];result=dict(events=[],more=False,
@@ -85,7 +88,7 @@ class GroupSender(TestCase):
                 return agent_models.NativeTurn('',dict(id='recall-current',name='local_recall',arguments=dict(query='',cursor='',open=[note]))),(8,2)
             if local_effect and len(packets)%2==1:
                 self.assertIn('schedule_reminder',{tool['name'] for tool in kw['functions']})
-                return agent_models.NativeTurn('Received.',(
+                return agent_models.NativeTurn('Private preliminary words.' if followup else 'Received.',(
                     dict(id='timer',name='schedule_reminder',arguments=dict(at=agent_local.now()+60,
                         reason='Check the pending fictional result')),
                     dict(id='note',name='write_notepad',arguments=dict(text='Private next check.')))),(8,2)
@@ -99,6 +102,31 @@ class GroupSender(TestCase):
                     with patch.object(agent_local,'run',side_effect=TimeoutError):
                         with self.assertRaises(TimeoutError):wake()
                     if refresh:contact_rows=[]
+                if local_effect and not reply_options:
+                    # Plain mail has one decision. Keep the source-labelled
+                    # results, but never deliver the accompanying draft.
+                    first=wake()
+                    self.assertEqual((first['state'],first['event']),('failed',m['id']))
+                    if followup:
+                        later=dict(id=m['id']+1,kind=followup,sender='owner',subject='Other question',
+                                   body='Can we proceed?',can_reply=True,reply_to=None,recipient_rank='staff')
+                        if followup=='group':
+                            later.update(group_id=5,revision=1,as_member=dict(name='Reader',role='Tester'),subject='Group #5')
+                        later['source']=agent_store.digest([ref,member,1,later])
+                        pending.append(later)
+                        second=wake()
+                        self.assertEqual((second['state'],second['event']),('delivered',later['id']))
+                        self.assertEqual(deliveries,[('owner',dict(event=later['id'],source=later['source'],body='Received.'))])
+                        self.assertNotIn('Private preliminary words.',str(requests))
+                        self.assertEqual(pending,[m])
+                        held=wake()
+                        self.assertEqual((held['state'],held['event'],held['goal']),('held',m['id'],first['goal']))
+                        self.assertEqual(len(packets),2)
+                        return packets
+                    self.assertEqual(wake()['state'],'held')
+                    self.assertFalse(deliveries)
+                    self.assertEqual(len(packets),1)
+                    return packets
                 if history or local_effect:
                     self.assertEqual(wake()['state'],'ready')
                     if local_effect:self.assertFalse(deliveries)
@@ -162,6 +190,11 @@ class GroupSender(TestCase):
         self.assertNotIn('secret-seat',prompt)
     def test_local_effect_source_context_of_signed_message(self):
         self.check_local_effect_source(dict(mail_tools=True,decide=True))
+
+    def test_one_shot_local_results_leave_room_for_later_signed_mail(self):
+        for first,later in [('message','message'),('message','group'),('group','group')]:
+            with self.subTest(first=first,later=later):
+                self.run_mail(True,kind=first,senders=['owner'],local_effect=True,reply_options={},followup=later)
 
     def test_local_effect_source_context_with_default_reply_options(self):
         self.check_local_effect_source({})

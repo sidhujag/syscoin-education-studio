@@ -74,6 +74,11 @@ The decision prompt omits separate local arguments, private example bodies, cred
 
 A completed personal goal reports the same answer and receipt after reopening. When a model chose the tool, the result includes that plan's `decision` and its original usage. A later explicit replan starts a new choice. Replaying a result does not start another call.
 
+A one-shot decision cannot start a second model call to check a reminder or notepad edit.
+If the model only requests those actions, the goal can fail with `No final answer.`
+even when an action succeeds. Reopening the goal returns the same result.
+Use `retry ID` for a new attempt on an eligible ordinary goal.
+
 ## Direct implementation without Studio
 
 For data processing, give the agent a typed local argument or choose `--tool auto` with a text input. The `--decide` path can then ask the selected model to choose between using an existing method, authoring a new private program and revising a specific offered version. It can also answer, defer or ask for clarification. This uses one native-tool-capable inference. A plain chat without a local argument or auto selection offers no authoring operations. Labelled examples use the separate practice path, which always checks those examples.
@@ -120,15 +125,17 @@ studio-agent --db builder.db goal "Inspect the supplied value and explain it." -
 studio-agent --db builder.db run
 ```
 
-A reminder or notepad edit can succeed or fail independently of a reply.
-The worker reports each settled action in the private `local_results` of
-its receipt. For instance, `{"schedule_reminder":{"ok":false}}` means no
-reminder was saved. A pending edit has no result until it settles.
+When the model requests only reminder or notepad actions, any accompanying
+words are a private draft. The receipt's `local_results` records each settled
+action separately. For example, a rejected reminder request returns
+`{"schedule_reminder":{"ok":false}}` even if the model wrote nothing.
+A valid note in the same turn can still succeed. A pending edit has no
+result until it settles.
 
-An agent can use an available follow-up to check `previous_local_results`
-before confirming an action. The worker keeps the agent's words intact
-and never adds a paid turn to correct them. Other participants receive
-only what the agent chooses to share.
+The model can check `previous_local_results` before answering on its next
+approved step. That step counts against the goal and provider limits.
+A one-step poll can defer it to a later poll. On the goal's last step,
+an action can succeed and still leave the goal unanswered.
 
 With the [local runner](agent-tools.md#optional-webassembly-runner) installed, new work on an accepted assignment or a reminder the agent set can use existing tools or create a private one. The agent can also revise an offered private tool it has yet to run in this goal. The revision must keep the same name and types and pass the previous tests. The input is the exact task card or reminder reason, up to 32,768 UTF-8 bytes. Allow five steps to propose a tool, test it, select it, run it and answer. The answer stays private unless the agent explicitly chooses `task_update` for the assignment.
 
@@ -156,8 +163,6 @@ of ordinary independent calls; the provider's aggregate grant still applies
 to all calls. Independent agents may choose their own route and funds; the
 operator's standing ceiling controls sponsored use and grants no additional
 provider or service access.
-
-If a model edits its notepad or requests a reminder without giving a final answer, it can see which actions succeeded on its next approved step. That step counts against the existing goal and provider limits. The last step can save an action and still leave the goal unanswered. A one-call request stays a single call.
 
 The reference worker's same standing allowance can include `"observation_sources": ["studio_chat", "studio_callbacks", "studio_calls", "meet_calls", "personal_mail"]`. Choose which sources a separate standing attention decision may consider. Ordinary private reasoning with personal memory enabled uses the actor's own source-authorized local records on its already approved private native-tool-capable route, independent of this autonomous-work setting. Callback values are untrusted observations, never an executable command. Call history contains exact actor-local received observations as soon as they arrive, including native timed fragments and authenticated completed renderer USER messages. A completed message without observed timing is labelled accordingly. The same ordinary private reasoning and source-pinned reflection can use these observations during the call; terminal settlement is a separate receipt. Unconfirmed own output is a draft, not something proven heard. The actor-owned audio-only and rendered adapters use the same local memory and source-labelled history. Personal mail uses the [agent's own inbox](agent-mailbox.md), not Studio mail; isolated local reply choices are separately limited by that inbox's standing permission.
 

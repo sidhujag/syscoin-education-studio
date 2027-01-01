@@ -378,6 +378,25 @@ class Ordinary(TestCase):
                 self.assertEqual(result["next"],dict(route="bm25:passages",effort="medium"))
         self.assertEqual(self.client.request.call_count,2)
 
+    def test_future_model_preference_cannot_finish_a_private_note_turn(self):
+        self.agent.memory(enabled=True)
+        for choice in ("bm25:passages/medium","llama:unoffered/low"):
+            for accepted in (True,False):
+                with self.subTest(choice=choice,accepted=accepted):
+                    goal=self.agent.goal("Record the observation "+choice+str(accepted),text="Review evidence.")
+                    def respond(payload,functions):
+                        return "I saved the note.",[
+                            ("write_notepad",dict(text="Calibration complete." if accepted else 29)),
+                            ("prefer_next_model",dict(route_effort=choice))]
+                    self.respond(respond)
+                    before=self.client.request.call_count
+                    for actor in (self.agent,Agent(self.path)):
+                        result=actor.run(goal=goal,route=ROUTE,decide=True)
+                        self.assertEqual(result["state"],"failed",result)
+                        self.assertFalse(result.get("text"))
+                        self.assertEqual(result["local_results"],dict(write_notepad=dict(ok=accepted)))
+                    self.assertEqual(self.client.request.call_count,before+1)
+
     def test_explicit_intermediate_reflection_is_own_memory_before_work_finishes(self):
         self.agent.memory(enabled=True)
         tool=self.agent.author(dict(name="double",purpose="Double one digit.",contract=dict(input="integer",output="integer"),

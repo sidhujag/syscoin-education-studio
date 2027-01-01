@@ -1388,7 +1388,8 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
     observations=_work_observations(db,agent,recent=depth)
     model_text=_model_observations(db,agent,recent=depth)
     local_effects=_local_effect_observations(db,agent,recent=depth)
-    for key,source,at,order,fields,meta in chain(completed,observations,model_text,local_effects):
+    effect_order={}
+    for key,source,at,order,fields,meta in chain(local_effects,completed,observations,model_text):
         if source != "work" or key in exclude:
             continue
         record = _record(key, source, at, fields, meta)
@@ -1398,7 +1399,19 @@ def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None, exclud
                 skipped[key]=pin
             continue
         record.update(view)
-        found.append(((at, order), record, pin))
+        # A delayed checkpoint must not let a draft displace its own
+        # visible result. Rank only the preview, never change recorded times.
+        rank=(at,order,True)
+        if effect:=effect_observation_key(key):
+            effect_order[effect[0]]=(at,order)
+        elif effect_order and meta.get("source_kind")=="authored_text":
+            from . import agent_local
+            request=model_observation_key(key)
+            if "goal" in meta:
+                request=agent_local.decision_key((agent or _actor(db)).identity,meta["goal"],meta["step"])
+            if settled:=effect_order.get(request):
+                rank=(*min((at,order),settled),False)
+        found.append((rank, record, pin))
     found.sort(key=lambda item: (*item[0],item[1]["id"]),reverse=True)
     if skipped is not None:
         skipped.update((record["id"],pin) for _,record,pin in found[limit:])

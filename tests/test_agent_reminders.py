@@ -353,6 +353,7 @@ class Reminders(TestCase):
         self.assertEqual(self.provider.call_count,4)
 
     def test_rejected_local_call_alone_needs_a_later_stop_even_with_prose(self):
+        from studio import agent_recall
         self.approve()
         self.a.memory(enabled=True)
         for name in ("schedule_reminder","write_notepad"):
@@ -370,12 +371,52 @@ class Reminders(TestCase):
                     final=Agent(self.path).run(goal=goal,steps=1)
                     packet=json.loads(self.provider.call_args.args[1])
                     self.assertEqual(packet["previous_local_results"],{name:dict(ok=False)})
-                    self.assertEqual(packet["previous_decision"]["note"],words)
+                    self.assertEqual(packet["previous_decision"],dict(action="reconsider",note="",truncated=False))
+                    draft=dict(source=agent_recall.work_observation_id(goal,0),source_kind="authored_text",
+                               who="self",text=words)
+                    self.assertEqual(packet["observations"],[draft] if words else [])
                     self.assertEqual(packet["remaining_steps"],3)
                     self.assertEqual(final["text"],"Nothing was saved.")
                     self.assertEqual(Agent(self.path).run(goal=goal),final)
         self.assertEqual(self.provider.call_count,8)
         self.assertFalse(self.pending())
+
+    def test_delayed_checkpoint_cannot_rank_a_draft_ahead_of_its_own_result(self):
+        from studio import agent_iterative, agent_recall, source_ref
+        self.approve()
+        self.a.memory(enabled=True)
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now) as clock:
+            # A selected input writes a checkpoint without a model request.
+            brief="Item seven."
+            self.a.goal("Read a separate excerpt",tool="auto",text=brief,selection=source_ref.locate(brief,brief))
+            goal=self.a.goal("Check the reading list")
+            self.provider.return_value=agent_models.NativeTurn("Saved.",self.call(now-1)),(30,8)
+            with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("lost checkpoint")):
+                with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
+                    self.a.run(goal=goal,steps=1)
+            clock.return_value=now+60
+            self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+        cold=Agent(self.path)
+        with cold.store() as db:
+            (result,_),=agent_recall.recent_work(db,cold,authored=True,limit=1)
+            self.assertEqual(result.get("source_kind"),"tool_result")
+            self.assertEqual((result["source_context"],result["tool"],result["ok"]),("work","schedule_reminder",False))
+            (draft,_),=agent_recall.recent_work(db,cold,authored=True,limit=1,exclude=[result["id"]])
+            self.assertEqual((draft["id"],draft["text"]),(agent_recall.work_observation_id(goal,0),"Saved."))
+            self.assertEqual((result["at"],draft["at"]),(now,now+60))
+        self.assertFalse(self.pending())
+        # Newer independent words in the same second still keep their position.
+        with patch.object(agent_local,"now",return_value=now+60):
+            action=dict(id="work",name="work_tool",arguments=dict(choice="reconsider",text="Check twice.",next="keep"))
+            self.provider.return_value=agent_models.NativeTurn("Another question.",action),(30,8)
+            other=cold.goal("Review a second topic")
+            self.assertEqual(cold.run(goal=other,steps=1)["state"],"ready")
+        with cold.store() as db:
+            recent=agent_recall.recent_work(db,cold,authored=True)
+            self.assertEqual([r["id"] for r,_ in recent],
+                             [agent_recall.work_observation_id(other,0),result["id"],draft["id"]])
+        self.assertEqual(self.provider.call_count,2)
 
     def test_preamble_on_last_authorized_step_cannot_finish_or_retry(self):
         self.approve()
@@ -778,7 +819,17 @@ class Reminders(TestCase):
                 self.assertEqual(result["result"]["at"],now+60)
         cold=Agent(self.path)
         with cold.store() as db:
-            rows,_=agent_context.recent(db,cold,("work",))
+            rows,omitted=agent_context.recent(db,cold,("work",))
+            # Five original records share the four Work previews. The draft
+            # remains an exact private source even when its result wins a tie.
+            self.assertTrue(omitted)
+            self.assertEqual(len(rows),4)
+            self.assertIn(goal,[r["id"] for r in rows])
+            draft=agent_recall.work_observation_id(goal,0)
+            selector=dict(query="",cursor="",open=[draft])
+            item,=agent_recall.model_page(db,cold,selector)["items"]
+            self.assertEqual((item["id"],item["source_kind"],item["audience"]),(draft,"authored_text","agent_private"))
+            self.assertIn("Checking.",item["text"])
             effects={r["id"]:agent_context.payload(r) for r in rows if r["body"].get("tool")=="schedule_reminder"}
             self.assertCountEqual([r.get("source_context") for r in effects.values()],["work","meet","private_call"])
             self.assertTrue(all(r["source"]=="work" and r["audience"]=="agent_private" for r in effects.values()))

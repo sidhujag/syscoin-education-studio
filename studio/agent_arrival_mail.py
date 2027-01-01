@@ -214,6 +214,14 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
         goal = db.execute("""SELECT g.id,g.state,g.result,g.objective,g.brief,g.phase,g.step,g.deadline
             FROM goal_operations o JOIN goals g ON g.id=o.goal
             WHERE o.operation=?""", (_operation(reference, msg["id"]),)).fetchone() if known else None
+        if goal and goal["state"] == "failed" and goal["phase"] == "answer":
+            # A one-shot turn can settle local calls without a final reply.
+            # Leave the message unread without replaying it ahead of new mail.
+            actor, identity = db.execute("SELECT actor,identity FROM person").fetchone()
+            receipt = agent_inference.receipt(db, actor, agent_local._step(identity, goal).key)
+            if receipt and receipt["state"] == "failed" and receipt.get("local_results"):
+                skipped = hold(msg["id"], True, goal=goal["id"])
+                continue
         if goal and goal["state"] == "completed" and not _sendable(goal["result"]):
             skipped = hold(msg["id"], True, goal=goal["id"])
             continue

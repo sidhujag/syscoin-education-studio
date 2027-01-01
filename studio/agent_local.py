@@ -179,8 +179,10 @@ def question_result(db, agent, row, result):
     # Unanswered work can still have settled independent local operations.
     usage=None
     if not result.get("receipt") and result["state"]=="failed":
-        step=agent_inference.receipt(db,agent.actor,_step(agent.identity,row).key)
+        key=_step(agent.identity,row).key
+        step=agent_inference.receipt(db,agent.actor,key)
         if step and step["state"]=="failed":
+            result.setdefault("request_id",key)
             usage=step["usage_ref"]
     elif not result.get("receipt") and result["state"]=="help" and row["phase"]=="iterate":
         last=db.execute("""SELECT json_extract(receipt,'$.usage_ref') FROM checkpoints

@@ -243,14 +243,15 @@ class LocalOutcomeMemory(TestCase):
         goal=f.agent.goal("Check the library",loop=dict(route=owner.ROUTE,effort="low",steps=1,budget_micros=0))
         f.model.side_effect=self.mixed
         expected=dict(schedule_reminder=dict(ok=False),write_notepad=dict(ok=True))
+        key=agent_local.decision_key(f.agent.identity,goal)
         for worker in (f.agent,Agent(f.agent.path)):
             result=worker.run(goal=goal)
             self.assertEqual(result["state"],"failed")
+            self.assertEqual(result["request_id"],key)
             self.assertEqual(result["local_results"],expected)
             self.assertNotIn(PREAMBLE,str(result))
         f.model.assert_called_once()
         with f.agent.store() as db:
-            key=agent_local.decision_key(f.agent.identity,goal)
             row=db.execute("SELECT text FROM agent_model_runs WHERE request_id=?",(key,)).fetchone()
             self.assertEqual(row[0],PREAMBLE)
             self.assertEqual(agent_inference.receipt(db,f.agent.actor,key)["text"],"")

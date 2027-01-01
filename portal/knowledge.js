@@ -300,6 +300,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(selected)resetDetail(independentInline);
     present(b,null);
     if(!key||selected)target=null;
+    status.classList.remove("sr");
     status.textContent=total?"This entry is no longer disputed.":"No disputed entries.";
     if(!b){
       // Returning from a task may re-read the reference after it has left
@@ -516,6 +517,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
               const restoreFocus=detail.contains(focused)||focused===back||card?.closest(".kb-entry")?.contains(focused);
               const independentInline=activeRow&&!card?.closest(".kb-entry")?.contains(activeRow.control);
               resetDetail(independentInline);target=null;present(card,null);
+              status.classList.remove("sr");
               status.textContent="This reference is no longer available.";
               if(restoreFocus){
                 const refresh=$("knowledge-refresh");

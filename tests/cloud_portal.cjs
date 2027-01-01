@@ -28670,6 +28670,328 @@ async function callShot(p,label){
     path:path.join(process.env.STUDIO_TEST_SHOTS,label+".png"),animations:"disabled"});
 }
 
+// Measure every target in the real five-button row. Centers can still be
+// reachable after the outside edges have scrolled beyond the call bar.
+for(const width of [240,320])for(const dir of ["ltr","rtl"])
+test("Call controls · compact five-button row "+width+" "+dir,async t=>{
+  const {p,open,posts}=await portal(t,{width});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this question");await pauseAfterSetup(p);
+  await p.evaluate(async dir=>{
+    const {callMedia,callButton}=await import("/call-media.js"),get=id=>document.getElementById(id);
+    document.documentElement.dir=dir;
+    Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{
+      getSupportedConstraints:()=>({width:true}),
+      async getUserMedia(){throw new DOMException("Declined","NotAllowedError");},
+      async getDisplayMedia(){throw Error("Unexpected display request");}
+    }});
+    const bar=get("call-bar");bar.classList.add("live");bar.hidden=false;
+    get("call-status").textContent="Connected";get("mute").hidden=get("hangup").hidden=false;
+    callButton(get("mute"),"Mute","mic");callButton(get("hangup"),"End call","end");
+    const call=window.compactCall=callMedia({member:{name:"Sam"},display:{},events:{readyState:"closed"}});
+    call.connected(true);
+    if(!call.offer("demo-1",{title:"Studio",steps:[{title:"Camera",text:"Check the preview."}]}))
+      throw Error("Expected a presentation with More call options");
+  },dir);
+  await resizeViewport(p,width,118);await p.clock.runFor(80);
+  const camera=p.locator("#share-camera"),more=p.locator("#call-more");
+  async function check(){
+    await camera.scrollIntoViewIfNeeded();
+    const row=await p.locator("#call-bar").evaluate(async bar=>{
+      const {elementPlacement}=await import("/ui.js");
+      return {overflow:bar.scrollWidth-bar.clientWidth,buttons:[...bar.querySelectorAll("#call-tools button")]
+        .filter(b=>b.getClientRects().length).map(b=>{
+          const {rect:r,full}=elementPlacement(b);
+          return {id:b.id,full,enabled:!b.disabled,width:r.width,height:r.height,
+            hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+        })};
+    });
+    assert.deepEqual(row.buttons.map(b=>b.id),["mute","share-camera","share-screen","call-more","hangup"]);
+    assert.ok(row.overflow<=1&&row.buttons.every(b=>b.full&&b.hit&&b.enabled&&b.width>=44&&b.height>=44),JSON.stringify(row));
+  }
+  await check();
+  await more.press("Enter");await p.keyboard.press("Escape");
+  assert.ok(await more.evaluate(b=>b===document.activeElement&&b.getAttribute("aria-expanded")==="false"));
+  await camera.press("Enter");await p.waitForSelector("#screen-status:has-text('Camera not shared.')");
+  await check();
+  await p.evaluate(()=>compactCall.close());
+  assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+});
+
+test("Private video · show a replacement camera after scrolling the compact call bar",async t=>{
+  const width=240,{p,open,handlers,posts}=await portal(t,{width,nativeClock:true});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this question");
+  // This standalone panel has no server call. Hold background refreshes until it closes.
+  const done=Promise.withResolvers();
+  for(const op of ["session","messages","snapshot"]){
+    const read=handlers[op];handlers[op]=async(...args)=>{await done.promise;return read(...args);};
+  }
+  await p.evaluate(async()=>{
+    const {callMedia,callButton}=await import("/call-media.js"),get=id=>document.getElementById(id);
+    const bar=get("call-bar");bar.classList.add("live");bar.hidden=false;
+    get("call-status").textContent="Connected";get("mute").hidden=get("hangup").hidden=false;
+    callButton(get("mute"),"Mute","mic");callButton(get("hangup"),"End call","end");
+    const probe=window.previewProbe={tracks:[],track:null,async replaceTrack(track){this.track=track;}};
+    Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{
+      getSupportedConstraints:()=>({width:true}),
+      async getDisplayMedia(){throw Error("Unexpected display request");},
+      async getUserMedia(){
+        const first=!probe.tracks.length;
+        if(probe.tracks.length===1)await new Promise(resolve=>probe.allow=resolve);
+        const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");
+        canvas.width=first?640:480;canvas.height=first?480:640;
+        const stream=canvas.captureStream(10),[track]=stream.getVideoTracks();
+        probe.tracks.push(track);
+        function paint(){
+          if(track.readyState==="ended")return;
+          ctx.fillStyle=first?"#302020":"#20b050";ctx.fillRect(0,0,canvas.width,canvas.height);
+          track.requestFrame?.();requestAnimationFrame(paint);
+        }
+        paint();return stream;
+      }
+    }});
+    const call=probe.call=callMedia({member:{name:"Sam"},display:probe,events:{readyState:"closed"}});
+    call.connected(true);
+    if(!call.offer("demo-1",{title:"Studio",steps:[{title:"Camera",text:"Check the preview."}]}))
+      throw Error("Expected a presentation");
+  });
+  const camera=p.locator("#share-camera"),tile=p.locator(".call-preview");
+  try{
+    await camera.click();
+    await p.waitForFunction(()=>document.querySelector(".call-preview video")?.videoWidth===640);
+    await p.setViewportSize({width,height:118});
+    await camera.click();await p.waitForFunction(()=>previewProbe.tracks[0].readyState==="ended");
+    await camera.click();await p.waitForFunction(()=>!!previewProbe.allow);
+    await p.evaluate(()=>{previewProbe.call.connected(false);previewProbe.allow();});
+    await p.waitForFunction(()=>previewProbe.tracks[1]?.readyState==="ended");
+    assert.equal(await p.evaluate(()=>previewProbe.track),null);
+    await p.evaluate(()=>previewProbe.call.connected(true));
+    await camera.click();
+    await p.waitForFunction(()=>previewProbe.track===previewProbe.tracks[2]&&!document.querySelector(".call-preview").hidden);
+    assert.ok(await tile.evaluate(async el=>!(await import("/ui.js")).elementPlacement(el).visible));
+    await tile.scrollIntoViewIfNeeded();
+    await p.waitForFunction(()=>{
+      const v=document.querySelector(".call-preview video");
+      if(v?.videoWidth!==480||v.videoHeight!==640||v.paused||v.readyState<2||
+         v.srcObject?.getVideoTracks()[0]!==previewProbe.track||previewProbe.track.readyState!=="live")return false;
+      const ctx=document.createElement("canvas").getContext("2d");
+      ctx.drawImage(v,0,0,1,1);
+      const [r,g,b,a]=ctx.getImageData(0,0,1,1).data;
+      return r<60&&g>145&&b<110&&a===255;
+    });
+    const preview=await tile.locator("video").boundingBox();
+    assert.ok(preview.height>=44&&preview.width>=32,JSON.stringify(preview));
+    await camera.click();
+    await p.waitForFunction(()=>previewProbe.track===null&&previewProbe.tracks[2].readyState==="ended");
+    assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+  }finally{
+    await p.evaluate(()=>previewProbe.call.close());done.resolve();
+  }
+});
+
+// Real scroll events and synthetic media. Inspect the fitted image before a
+// locator can move the bar, including the transition back from a live mix.
+for(const [dir,portrait,wideCamera] of [["ltr",false,false],["rtl",true,false],["rtl",false,true]])
+test("Private video · compact lesson, camera and shared screen "+dir+(wideCamera?" wide camera":""),
+  t=>compactLesson(t,dir,portrait,wideCamera));
+// Hold the local camera shape constant while crossing the remote portrait
+// with both writing directions. Keep these distinct from the original three.
+for(const [dir,portrait] of [["ltr",true],["rtl",false]])
+test("Private video · compact lesson keyboard "+dir+(portrait?" with portrait":" without portrait"),
+  t=>compactLesson(t,dir,portrait,false));
+
+for(const dir of ["ltr","rtl"])test("Private video · fitting lesson behind controls "+dir,
+  t=>compactLesson(t,dir,dir==="rtl",false,true));
+
+async function compactLesson(t,dir,portrait,wideCamera,short=false){
+  const {p,open,handlers,posts}=await portal(t,{width:240,wheel:true,nativeClock:true});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Keep this question");
+  const hold=Promise.withResolvers();
+  for(const op of ["session","messages","snapshot"]){
+    const read=handlers[op];handlers[op]=async(...args)=>{await hold.promise;return read(...args);};
+  }
+  try{
+    await p.evaluate(async({dir,portrait,wideCamera})=>{
+      const {callMedia,callButton}=await import("/call-media.js"),get=id=>document.getElementById(id);
+      document.documentElement.dir=dir;
+      const bar=get("call-bar");bar.classList.add("live");bar.hidden=false;
+      get("call-status").textContent="Connected";get("mute").hidden=get("hangup").hidden=false;
+      callButton(get("mute"),"Mute","mic");callButton(get("hangup"),"End call","end");
+      const probe=window.layoutProbe={tracks:[],async replaceTrack(track){this.track=track;}};
+      function source(screen){
+        const c=document.createElement("canvas"),ctx=c.getContext("2d");
+        c.width=screen||wideCamera?640:480;c.height=screen||wideCamera?360:640;
+        const stream=c.captureStream(12),[track]=stream.getVideoTracks();probe.tracks.push(track);
+        function paint(){
+          if(track.readyState==="ended")return;
+          ctx.fillStyle=screen?"#dc22da":"#18ce38";ctx.fillRect(0,0,c.width,c.height);
+          track.requestFrame?.();requestAnimationFrame(paint);
+        }
+        paint();return stream;
+      }
+      Object.defineProperty(navigator,"mediaDevices",{configurable:true,value:{getSupportedConstraints:()=>({width:true}),
+        getUserMedia:async()=>source(false),getDisplayMedia:async()=>source(true)}});
+      const call=probe.call=callMedia({member:{name:"Sam"},display:probe,events:{readyState:"closed"},
+        ...(portrait?{portrait:"p01",motion:{portrait:"p01"}}:{})});
+      call.connected(true);
+      call.offer("lesson",{title:"Lesson",steps:[{title:"Review",text:"Keep the last line in view.",items:["Final line"]}]});
+      if(portrait)call.camera("guest",true);
+    },{dir,portrait,wideCamera});
+    const camera=p.locator("#share-camera"),screen=p.locator("#share-screen"),more=p.locator("#call-more");
+    const local=()=>p.waitForFunction(width=>layoutProbe.track===layoutProbe.tracks[0]&&document.querySelector(".call-preview video:not([hidden])")?.videoWidth===width,wideCamera?640:480);
+    const resize=async(width,height)=>{
+      await resizeViewport(p,width,height);
+      await p.waitForFunction(wide=>document.getElementById("call-bar").classList.contains("call-pane-wide")===wide,width>=541);
+    };
+    async function image(mixed,wide){
+      const state=await p.evaluate(async()=>{
+        const bar=document.getElementById("call-bar"),b=bar.getBoundingClientRect();
+        const tile=bar.querySelector(".call-preview"),player=tile.querySelector(":scope > :not([hidden])");
+        const stage=document.getElementById("call-presentation"),s=stage.getBoundingClientRect();
+        const {elementPlacement}=await import("/ui.js"),{clip}=elementPlacement(player);
+        const rect=player.getBoundingClientRect(),mixed=player.tagName==="CANVAS";
+        const w=mixed?player.width:player.videoWidth,h=mixed?player.height:player.videoHeight;
+        const k=Math.min(rect.width/w,rect.height/h),x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+        const hit=(el,r)=>el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        const buttons=[...bar.querySelectorAll("#call-tools button")].filter(e=>e.getClientRects().length);
+        const sample=x=>player.getContext("2d").getImageData(x,360,1,1).data;
+        return {mixed,width:w*k,height:h*k,fit:getComputedStyle(player).objectFit,
+          inputs:mixed?sample(512)[0]>150&&sample(1156)[1]>150:player.srcObject.getVideoTracks()[0]===layoutProbe.track,
+          visible:y-h*k/2>=clip.top-.5&&y+h*k/2<=clip.bottom+.5&&x-w*k/2>=clip.left-.5&&x+w*k/2<=clip.right+.5&&
+            (mixed?[-128,516]:[0]).every(dx=>tile.contains(document.elementFromPoint(x+dx*k,y))),
+          lesson:s.height>=44&&s.top>=b.top-.5&&s.bottom<=b.top+bar.clientHeight+.5&&hit(stage,s)&&
+            (s.left>=x+w*k/2||s.right<=x-w*k/2),
+          controls:buttons.length===5&&buttons.every(el=>{const r=el.getBoundingClientRect();return elementPlacement(el).full&&r.width>=44&&r.height>=44&&hit(el,r);})};
+      });
+      assert.ok(state.mixed===mixed&&state.fit==="contain"&&state.inputs&&state.width>=32&&Math.round(state.height)>=44&&state.visible,JSON.stringify(state));
+      if(wide)assert.ok(state.lesson&&state.controls,JSON.stringify(state));
+    }
+    async function compactResize(height){
+      await resize(240,height);
+      // The first resize keeps the same width. Observe the bar's new
+      // layout and the next frame before beginning keyboard traversal.
+      await p.locator("#call-bar").evaluate(bar=>new Promise(done=>{
+        const observer=new ResizeObserver(()=>{observer.disconnect();requestAnimationFrame(()=>done());});
+        observer.observe(bar,{box:"border-box"});
+      }));
+      await more.press("Enter");await p.keyboard.press("Escape");
+      assert.ok(await more.evaluate(e=>e===document.activeElement));
+    }
+    async function narrow(mixed){
+      await compactResize(118);
+      for(let i=0;i<6&&!await p.locator("#call-presentation:focus").count();i++)await nextAction(p,true);
+      const stage=p.locator("#call-presentation:focus");await stage.waitFor();
+      assert.ok(await stage.evaluate(el=>el.tabIndex===0&&el.getAttribute("role")==="region"&&
+        el.clientHeight<=el.closest("#call-bar").clientHeight&&el.scrollHeight>el.clientHeight));
+      // The final coordinate can precede the end of native key scrolling.
+      // Pressing End during Home's last frame can leave the stage at the top.
+      await stage.evaluate(el=>{
+        layoutProbe.homeSettled=el.scrollTop<1||!("onscrollend" in el);
+        if(!layoutProbe.homeSettled)el.addEventListener("scrollend",function settled(event){
+          if(!event.isTrusted||event.target!==el||el.scrollTop>=1)return;
+          el.removeEventListener("scrollend",settled);
+          layoutProbe.homeSettled=true;
+        });
+      });
+      for(const key of ["Home","End"]){
+        await p.keyboard.press(key);
+        await p.waitForFunction(key=>{
+          const el=document.getElementById("call-presentation");return document.activeElement===el&&el.scrollHeight>el.clientHeight&&
+            (key==="Home"?el.scrollTop<1&&layoutProbe.homeSettled:el.scrollHeight-el.clientHeight-el.scrollTop<1);
+        },key);
+        for(const selector of key==="Home"?["small","strong"]:["li:last-child"]){
+          const full=await stage.locator(".stage-text "+selector).evaluate(async e=>{
+            const {full,rect:r}=(await import("/ui.js")).elementPlacement(e);
+            return full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+          });
+          assert.ok(full,key+" "+selector);
+        }
+      }
+      const [x,y,delta]=await p.evaluate(()=>{
+        const bar=document.getElementById("call-bar"),r=bar.getBoundingClientRect(),y=r.top+bar.clientHeight/2;
+        const player=bar.querySelector(".call-preview > :not([hidden])").getBoundingClientRect();
+        layoutProbe.pan=null;
+        bar.addEventListener("wheel",event=>{
+          if(event.isTrusted)bar.addEventListener("scrollend",()=>{layoutProbe.pan=bar.scrollTop;},{once:true});
+        },{once:true,passive:true});
+        return [document.documentElement.dir==="rtl"?r.right-3:r.left+3,y,Math.round(player.y+player.height/2-y)];
+      });
+      assert.notEqual(delta,0);await p.mouse.move(x,y);await p.mouse.wheel(0,delta);
+      await p.waitForFunction(()=>layoutProbe.pan===document.getElementById("call-bar").scrollTop);
+      await image(mixed,false);
+    }
+    await camera.click();await local();if(portrait)await p.waitForSelector(".portrait-audio");
+    // Before compression the entire text fits and adds no keyboard stop.
+    await p.waitForFunction(()=>{
+      const el=document.getElementById("call-presentation");
+      return el.clientHeight>0&&el.clientHeight===el.scrollHeight&&!el.hasAttribute("tabindex");
+    });
+    assert.ok(await p.locator(".stage-text").evaluate(async e=>
+      (await import("/ui.js")).elementPlacement(e).full&&!e.closest("#call-presentation").hasAttribute("role")));
+    if(short){
+      await p.evaluate(()=>layoutProbe.call.offer("short",{title:"Lesson",steps:[{title:"Review",text:"Read."}]}));
+      await compactResize(180);
+      // The lesson fits without an inner scrollbar but starts below the bar.
+      const stage=p.locator("#call-presentation");
+      assert.ok(await stage.evaluate(async e=>{
+        const {elementPlacement}=await import("/ui.js"),bar=e.closest("#call-bar");
+        return document.activeElement.id==="call-more"&&e.clientHeight===e.scrollHeight&&
+          e.clientHeight>0&&e.clientHeight<bar.clientHeight&&!elementPlacement(e.querySelector("small")).visible;
+      }));
+      for(let i=0;i<6&&!await stage.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+      await p.waitForFunction(()=>document.activeElement.id==="call-presentation"&&document.activeElement.tabIndex===-1);
+      assert.ok(await stage.evaluate(async e=>{
+        const {elementPlacement}=await import("/ui.js");
+        return e.getAttribute("role")==="region"&&[...e.querySelectorAll("small,strong,p")].every(line=>{
+          const {full,rect:r}=elementPlacement(line);
+          return full&&line.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        });
+      }));
+      await nextAction(p);await resize(240,760);
+      await p.waitForFunction(()=>{
+        const e=document.getElementById("call-presentation");
+        return !e.hasAttribute("tabindex")&&!e.hasAttribute("role")&&!e.hasAttribute("aria-label");
+      });
+      assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+      return;
+    }
+    await narrow(false);
+    for(const h of [240,320]){
+      await resize(640,h);await image(false,true);
+      assert.equal(await p.evaluate(()=>document.activeElement.id),"call-presentation");
+    }
+    await screen.click();await p.waitForSelector(".call-preview canvas");
+    await image(true,true);await more.press("Enter");
+    assert.ok(await p.evaluate(()=>document.activeElement.closest("#call-controls")!==null));
+    await image(true,true);await p.keyboard.press("Escape");
+    assert.ok(await more.evaluate(e=>e===document.activeElement));
+    await resize(640,240);await image(true,true);await narrow(true);
+    await resize(640,240);await image(true,true);await screen.click();await local();await image(false,true);
+    await camera.click();await p.waitForFunction(()=>!layoutProbe.track&&layoutProbe.tracks.every(t=>t.readyState==="ended"));
+    assert.equal(await p.inputValue("#draft"),"Keep this question");assert.deepEqual(posts,[]);
+  }catch(error){
+    // Measure only after failure. A locator action could reveal the missing text.
+    const geometry=await p.evaluate(async()=>{
+      const {elementPlacement}=await import("/ui.js");
+      const read=selector=>{
+        const el=document.querySelector(selector);
+        if(!el)return null;
+        const {top,bottom}=el.getBoundingClientRect();
+        return {top,bottom,clip:elementPlacement(el)?.clip,tab:el.getAttribute("tabindex"),
+          scroll:el.scrollTop,height:el.clientHeight,content:el.scrollHeight,overflow:getComputedStyle(el).overflowY};
+      };
+      return {focus:document.activeElement.id,bar:read("#call-bar"),visual:read("#call-visual"),
+        lesson:read("#call-presentation"),heading:read("#call-presentation strong"),last:read("#call-presentation li:last-child")};
+    }).catch(()=>null);
+    console.log("COMPACT_LESSON_FAILURE",JSON.stringify({dir,portrait,wideCamera,geometry}));
+    throw error;
+  }finally{
+    await p.evaluate(()=>window.layoutProbe?.call?.close());hold.resolve();
+  }
+}
+
 // Do not let Playwright scroll a covered control into view before measuring.
 async function checkCallBar(p){
   const bar=await p.locator("#call-tools").evaluate(el=>{
@@ -28757,6 +29079,45 @@ for(const width of [320,1180])test("Private video · human camera and screen sha
     assert.equal(op,"voice");
     assert.doesNotMatch(body.payload,/screen|camera|video|image|base64/i);
   }
+});
+
+for(const keep of ["camera","screen"])
+test("Private video · a stopped mix waits for the sender before reporting "+keep+" sharing",async t=>{
+  const {p,share,posts}=await screenCall(t,{mode:"camera"});
+  const camera=p.locator("#share-camera");
+  await camera.click();await p.waitForFunction(()=>probe.video()===probe.cameras[0]);
+  await share.click();await p.waitForSelector(".call-preview canvas");
+  await p.evaluate(keep=>{
+    probe.oldMix=probe.video();
+    probe.only=keep==="camera"?probe.cameras[0]:probe.tracks[0];
+    const sender=probe.peer.getSenders().find(s=>s.track===probe.oldMix);
+    const replace=sender.replaceTrack.bind(sender);
+    sender.replaceTrack=async track=>{
+      if(track===probe.only)await new Promise(done=>probe.finishSwitch=done);
+      return replace(track);
+    };
+  },keep);
+  await (keep==="camera"?share:camera).click();
+  await p.waitForFunction(()=>!!probe.finishSwitch);
+  const sample=()=>p.evaluate(()=>{
+    const count=probe.sent.length;
+    probe.emit("session.resumed");
+    return {state:probe.video()?.readyState,single:probe.video()===probe.only,
+      status:document.getElementById("screen-status").textContent,
+      notices:probe.sent.slice(count).map(raw=>JSON.parse(raw))};
+  });
+  const gap=await sample();
+  await p.evaluate(()=>probe.finishSwitch());
+  await p.waitForFunction(()=>probe.video()===probe.only&&document.getElementById("screen-status").textContent.includes("Sharing with"));
+  const active=await sample();
+  assert.equal(gap.state,"ended");assert.equal(gap.single,false);
+  assert.doesNotMatch(gap.status,/sharing (?:your camera )?with|Mute only stops audio/i);
+  assert.deepEqual(gap.notices,[{type:"session.input_video",active:false}]);
+  assert.equal(active.state,"live");assert.equal(active.single,true);
+  assert.deepEqual(active.notices,[{type:"session.input_video",active:true}]);
+  assert.equal(await p.isHidden(".call-preview"),keep==="screen");
+  await p.click("#hangup");
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
 });
 
 test("Private video · camera without display picker, denial, manual retry and browser stop",async t=>{

@@ -190,29 +190,64 @@ export function meetVideoSettings(api,member){
   return {show,close};
 }
 
+// Start decoding in a visible player. A detached or clipped player can
+// stay at HAVE_NOTHING even when the device is producing live frames.
+function player(host,source){
+  const video=node("video");
+  video.muted=video.defaultMuted=video.playsInline=true;
+  video.setAttribute("aria-hidden","true");
+  host.append(video);
+  let observer,cancel;
+  const ready=new Promise((resolve,reject)=>{
+    cancel=reject;
+    observer=new IntersectionObserver(()=>{
+      if(!video.isConnected||video.srcObject||!elementPlacement(video)?.visible)return;
+      observer.disconnect();
+      video.onerror=reject;
+      video.onstalled=()=>{if(!source.track.muted)reject();};
+      try{
+        video.srcObject=source.stream;
+        video.play().then(resolve,reject);
+      }catch(error){reject(error);}
+    },{threshold:Number.EPSILON});
+    observer.observe(video);
+  });
+  return {video,track:source.track,ready,cancel,stop(){
+    observer.disconnect();cancel();video.onstalled=video.onerror=null;
+    video.onloadeddata=video.oncanplay=video.onplaying=video.onresize=null;
+    video.pause();video.srcObject=null;video.remove();
+  }};
+}
+
+function drawable({video,track}){
+  return !video.error&&!track.muted&&track.readyState!=="ended"&&video.readyState>=2&&video.videoWidth&&video.videoHeight;
+}
+
 // Keep the entire selected view readable. The smaller camera goes in its
 // own column rather than covering a corner of the caller's screen.
 function composite(screen,camera){
   const canvas=node("canvas");
   canvas.width=1280;canvas.height=720;
   const ctx=canvas.getContext("2d",{alpha:false});
-  function fit({video,track},left,width){
-    if(track.muted||video.readyState<2||!video.videoWidth)return;
+  function fit(input,left,width){
+    if(!drawable(input))return;
+    const {video}=input;
     const scale=Math.min(width/video.videoWidth,720/video.videoHeight);
     const w=video.videoWidth*scale,h=video.videoHeight*scale;
     ctx.drawImage(video,left+(width-w)/2,(720-h)/2,w,h);
+    return true;
   }
   function paint(){
     ctx.fillStyle="#0b1412";
     ctx.fillRect(0,0,1280,720);
-    fit(screen,0,1024);
-    fit(camera,1032,248);
+    const left=fit(screen,0,1024),right=fit(camera,1032,248);
+    return left&&right;
   }
-  paint();
+  if(!paint())throw Error("Missing an input frame");
   const [track]=canvas.captureStream(10).getVideoTracks();
   if(!track)throw Error("Cannot combine these views");
   const timer=setInterval(paint,100);
-  return {track,stop(){clearInterval(timer);track.stop();}};
+  return {canvas,track,stop(){clearInterval(timer);track.stop();}};
 }
 
 function sharing({display,member,events,screenNote},preview){
@@ -224,6 +259,14 @@ function sharing({display,member,events,screenNote},preview){
   const picked={screen:null,camera:null};
   let online=false,closed=false,lastNotice="",note="",mix,version=0,queue=Promise.resolve();
 
+  // A local track can outlive its outgoing canvas. Until the sender accepts
+  // the replacement, that track is only a preview.
+  function sending(source){
+    const track=display?.track;
+    return source?.track&&source.track.readyState!=="ended"&&track&&track.readyState!=="ended"&&
+      (track===source.track||track===mix?.track);
+  }
+
   function show(){
     if(closed)return;
     const enabled=online&&!!display;
@@ -231,22 +274,30 @@ function sharing({display,member,events,screenNote},preview){
     camera.hidden=!enabled||!cameraAvailable();
     group.hidden=!screenNote&&screen.hidden&&camera.hidden;
     for(const [kind,control] of Object.entries(choices)){
-      const source=picked[kind];
-      control.disabled=!!source&&!source.attached;
-      control.setAttribute("aria-pressed",String(!!source?.attached));
-      if(kind==="screen")callButton(control,source?.attached?"Stop sharing":"Share screen",source?.attached?"sharing":"screen");
-      else callButton(control,source?.attached?"Stop camera":"Share camera",source?.attached?"camera":"cameraOff");
+      // A granted device can be stopped even while its first frame is pending.
+      const source=picked[kind],active=!!source?.track;
+      control.disabled=!!source&&!active;
+      control.setAttribute("aria-pressed",String(active));
+      if(kind==="screen")callButton(control,active?"Stop sharing":"Share screen",active?"sharing":"screen");
+      else callButton(control,active?"Stop camera":"Share camera",active?"camera":"cameraOff");
     }
-    const live=Object.values(picked).filter(s=>s?.attached);
+    const live=Object.values(picked).filter(sending);
     const paused=live.some(s=>s.track.muted);
-    preview.hidden=!picked.camera?.attached||picked.camera.track.muted;
-    const state=live.length?"Sharing with "+member.name+" · Mute only stops audio.":"";
-    status.textContent=screenNote||[note,paused?"Video paused by the browser. It will resume when available.":"",state]
+    const dual=live.length===2,solo=picked.camera;
+    const missing=!dual&&sending(solo)&&!solo.preview&&!solo.track.muted;
+    if(solo?.preview)solo.preview.video.hidden=dual;
+    preview.setAttribute("aria-label",dual?"Your shared screen and camera":"Your camera");
+    preview.hidden=dual?live.every(s=>s.track.muted):!solo?.preview||solo.track.muted;
+    const label=missing?"Camera preview unavailable. Still sharing your camera with ":"Sharing with ";
+    const state=live.length?label+member.name+" · Mute only stops audio.":"";
+    const pending=Object.entries(picked).filter(([,s])=>s?.track&&!sending(s)).map(([kind])=>kind);
+    const starting=pending.length?"Starting "+pending.join(" and ")+"…":"";
+    status.textContent=screenNote||[note,starting,paused?"Video paused by the browser. It will resume when available.":"",state]
       .filter(Boolean).join(" ");
   }
   function notice(force=false){
     if(closed||events.readyState!=="open")return;
-    const live=s=>s?.attached&&!s.track.muted;
+    const live=s=>sending(s)&&!s.track.muted;
     const video=live(picked.camera),displayed=live(picked.screen);
     if(!video&&!displayed&&!lastNotice)return;
     const content=video&&displayed?"The caller is sharing a screen on the left and a camera on the right.":
@@ -266,23 +317,70 @@ function sharing({display,member,events,screenNote},preview){
     const source=picked[kind];
     picked[kind]=null;
     if(!source?.track)return;
+    mix?.canvas?.remove();
     mix?.stop();mix=null;
-    const {track,video}=source;
+    const {track}=source;
+    source.preview?.stop();
     track.onended=track.onmute=track.onunmute=null;
     track.stop();
-    video.pause();video.srcObject=null;
-    if(kind==="camera")preview.replaceChildren();
+  }
+  function attached(...sources){
+    for(const source of sources)if(source?.track){
+      // Keep the mirror connected across screen changes.
+      if(!source.preview)source.showPreview?.();
+    }
+    if(mix?.canvas)preview.append(mix.canvas);
+    notice();show();
   }
   function sync(added){
     const current=++version;
-    show();
+    notice();show();
     queue=queue.then(async()=>{
       if(current!==version)return;
       const {camera,screen}=picked;
       const both=camera?.track&&screen?.track;
       try{
         if(both){
-          mix=composite(screen,camera);
+          // An earlier replacement can settle after its canvas was stopped.
+          // Restore the surviving source before waiting on either decoder.
+          const survivor=added==="screen"?camera:screen;
+          if(display.track!==survivor.track){
+            await display.replaceTrack(survivor.track);
+            if(current!==version)return;
+          }
+          attached(survivor);
+          // A later failure of the local mirror must not stop this camera.
+          camera.triedMix=true;
+          // Use the two live share controls as source monitors. The full
+          // camera preview can be scrolled out of view independently.
+          const left=player(choices.screen,screen);
+          let right,wake;
+          const stop=()=>{left.stop();right?.stop();wake?.();};
+          mix={stop,changed(){wake?.();}};
+          // Keep sending the first track until both inputs can be drawn.
+          await left.ready;
+          if(current!==version)return;
+          right=player(choices.camera,camera);
+          // The first play promise has settled. A decoder failure must
+          // also interrupt the pending start of the other monitor.
+          left.video.onerror=right.cancel;
+          await right.ready;
+          if(current!==version)return;
+          // A track may resume before its decoder has a frame. A stop also
+          // wakes this wait so a permanently paused source cannot hold the queue.
+          while(!drawable(left)||!drawable(right)){
+            if(left.video.error||right.video.error)throw Error("Video playback failed");
+            await new Promise((resolve,reject)=>{
+              wake=resolve;
+              for(const {video} of [left,right]){
+                video.onloadeddata=video.oncanplay=video.onplaying=video.onresize=resolve;
+                video.onerror=reject;
+              }
+            });
+            if(current!==version)return;
+          }
+          const output=composite(left,right);
+          mix={...output,inputs:{screen:left.video,camera:right.video},stop(){output.stop();stop();}};
           mix.track.onended=()=>{
             if(current!==version)return;
             release();
@@ -300,9 +398,27 @@ function sharing({display,member,events,screenNote},preview){
         sync();
         return;
       }
-      if(current!==version)return;
-      for(const source of [camera,screen])if(source?.track)source.attached=true;
-      notice();show();
+      // A cancelled switch can still change the sender before recovery runs.
+      if(current!==version){notice();show();return;}
+      if(both){
+        // Until the switch succeeds, rejection keeps the original sender.
+        // Then release each failed decoder's device, including errors that
+        // arrived during replacement. Pauses and empty frames can recover.
+        const {inputs}=mix;
+        const failed=()=>{
+          if(current!==version)return;
+          const lost=Object.keys(inputs).filter(kind=>inputs[kind].error);
+          if(!lost.length)return;
+          for(const kind of lost)drop(kind);
+          const label=lost.length===2?"Video":lost[0]==="camera"?"Camera":"Screen";
+          note=label+" sharing stopped.";
+          sync();
+        };
+        for(const video of Object.values(inputs))video.onerror=failed;
+        failed();
+        if(current!==version)return;
+      }
+      attached(camera,screen);
     });
   }
   function release(){
@@ -317,7 +433,7 @@ function sharing({display,member,events,screenNote},preview){
     if(!online||closed||!display)return;
     note="";
     if(picked[kind]){
-      if(picked[kind].attached){drop(kind);sync();}
+      if(picked[kind].track){drop(kind);sync();}
       return;
     }
     const source=picked[kind]={};
@@ -333,18 +449,33 @@ function sharing({display,member,events,screenNote},preview){
       for(const other of stream.getTracks())if(other!==track)other.stop();
       if(picked[kind]!==source||!$("detail").open){track?.stop();return;}
       if(!track||track.readyState==="ended")throw Error("No video");
-      const video=source.video=node("video");
       source.track=track;
-      video.muted=video.defaultMuted=video.playsInline=true;
-      video.srcObject=stream;
-      if(camera)preview.replaceChildren(video);
+      source.stream=stream;
       const end=reason=>{
         if(picked[kind]!==source)return;
         note=reason;drop(kind);sync();
       };
       track.onended=()=>end("");
-      track.onmute=track.onunmute=()=>{show();if(source.attached)notice();};
-      video.play().catch(()=>end("Video playback interrupted. Try again."));
+      track.onmute=track.onunmute=()=>{
+        if(picked[kind]!==source)return;
+        mix?.changed?.();notice();show();
+      };
+      if(camera)source.showPreview=()=>{
+        const view=source.preview=player(preview,source);
+        function failed(starting=false){
+          if(picked.camera!==source||source.preview!==view)return;
+          if(starting&&!source.triedMix)return end("Video playback interrupted. Try again.");
+          view.stop();source.preview=null;
+          show();
+        }
+        view.ready.then(()=>{
+          // A hidden mirror can fail after play resolves. Retire it so a
+          // return to camera-only can rebuild the preview without stopping capture.
+          if(picked.camera!==source||source.preview!==view)return;
+          view.video.onerror=()=>failed();
+          if(view.video.error)failed();
+        },()=>failed(true));
+      };
       note="";
       sync(kind);
     }catch(error){
@@ -401,22 +532,27 @@ export function callMedia(call,readScreen){
   panel.id="call-media";visual.id="call-visual";controls.id="call-controls";
   stageHost.id="call-presentation";stageHost.hidden=controls.hidden=true;
   const room=node("div","call-room"),preview=node("div","call-preview");
-  preview.setAttribute("aria-label","Your camera");
+  preview.setAttribute("role","img");
   preview.hidden=room.hidden=true;
   visual.append(room,preview,stageHost);
   panel.append(visual);
   const bar=$("call-bar"),tools=$("call-tools");
   // The outer conversation can retain its width while a profile/rail
   // takes part of this pane. Observe the bar's full box, not its padded tracks.
-  const paneWidth=()=>bar.classList.toggle("call-pane-wide",bar.getBoundingClientRect().width>=541);
+  function fitPane(){
+    bar.classList.toggle("call-pane-wide",bar.getBoundingClientRect().width>=541);
+    // A scrollable lesson must fit through the actual call bar.
+    const height=bar.clientHeight;
+    stageHost.style.setProperty("--call-height",height?height+"px":"");
+  }
   // The wide layout can itself resize the observed bar. Apply the class
   // after the observer's delivery cycle, using the current physical width.
   let paneFrame=null;
   const paneObserver=new ResizeObserver(()=>{
     if(paneFrame!==null)return;
-    paneFrame=requestAnimationFrame(()=>{paneFrame=null;paneWidth();});
+    paneFrame=requestAnimationFrame(()=>{paneFrame=null;fitPane();});
   });
-  paneWidth();paneObserver.observe(bar,{box:"border-box"});
+  fitPane();paneObserver.observe(bar,{box:"border-box"});
   const feedback=node("div","call-feedback"),notice=node("span"),retry=button("retry-video",call.avatar?"Retry video":"Retry portrait");
   notice.setAttribute("role","status");
   feedback.hidden=true;
@@ -448,10 +584,19 @@ export function callMedia(call,readScreen){
   }
   const stage=createStage(stageHost,{controls,name:member.name,onChange:refresh,readScreen});
   function options(open){
+    const restore=controls.contains(document.activeElement);
     controls.hidden=!open;
     more.setAttribute("aria-expanded",String(open));
-    if(open)controls.querySelector("button:not([hidden])")?.focus({preventScroll:true});
-    else if(controls.contains(document.activeElement))more.focus({preventScroll:true});
+    const target=open?controls.querySelector("button:not([hidden])"):restore?more:null;
+    if(!target)return;
+    target.focus({preventScroll:true});
+    // In a short bar, options and their launcher can be in different rows.
+    // Move only this call's scrollport to expose the newly focused button.
+    const placed=elementPlacement(target);
+    if(!placed||placed.full)return;
+    const {rect,clip}=placed;
+    if(rect.top<clip.top)bar.scrollTop+=Math.floor(rect.top-clip.top);
+    else if(rect.bottom>clip.bottom)bar.scrollTop+=Math.ceil(rect.bottom-clip.bottom);
   }
   more.onclick=()=>options(controls.hidden);
   controls.onclick=e=>{if(e.target.closest("button"))options(false);};

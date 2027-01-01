@@ -11,6 +11,11 @@ const keyboardFlow="/* A compact keyboard camera column may be too narrow for an
 for(const part of [overlay,compact,keyboard,keyboardFlow])assert.equal(css.split(part).length,2,"exact one focal caption rule");
 const old=css.replace(overlay,"").replace(compact,"bottom:0;left:0;padding:0;line-height:1").replace(keyboard,"").replace(keyboardFlow,"").replace("/* In the short presentation grid use the interior gutter for the label.\n   A tiny camera tile remains visible instead of sitting under its caption. */","/* A short presentation tile can be only 12px high. Keep its whole\n   ordinary caption inside the picture instead of clipping the label. */");
 assert.notEqual(old,css);
+// The old caption on today's tile is the layout control. The clipping
+// witness predates the minimum camera height, which can now fit all of “You”.
+const cameraFloor="#detail:not(.keyboard) &{min-height:44px}";
+assert.equal(old.split(cameraFloor).length,2);
+const earlier=old.replace(cameraFloor,"");
 const useW=process.env.STUDIO_STATIC_WEBKIT==="1";let browser,page;const requests=[];
 before(async()=>{browser=await(useW?webkit:chromium).launch(useW?{}:{executablePath:process.env.CHROME_PATH});page=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});await page.route("**/*",r=>{requests.push(r.request().url());return r.abort()});});
 after(()=>browser?.close());
@@ -68,6 +73,8 @@ for(const [width,height,mode] of cases)for(const dir of ["ltr","rtl"])for(const 
   }else{
     assert.ok(base.g.visible&&next.g.visible,"whole blank preview reachable within native layout");
     if(mode==="short"){
+      assert.ok(contains(next.g.port,next.g.stage)&&next.g.stage.height>=50,
+        "the entire picture row and its 44px target fit inside the media grid");
       // The side caption has no background. A transparent line box can
       // extend beyond the tiny aperture, but every painted glyph must be
       // inside the visual with no loss versus the same-origin reference.
@@ -79,7 +86,10 @@ for(const [width,height,mode] of cases)for(const dir of ["ltr","rtl"])for(const 
     assert.ok(next.ink.counts.every(n=>n>0)&&next.ink.reference>0,"independent visible ink for each literal glyph");
     assert.equal(next.ink.missing,0,"no strong glyph pixel lost versus same-origin unclipped reference");
     assert.equal(next.ink.visualOut,0,"no caption ink beyond visual");assert.equal(next.ink.neighbor,0,"no caption ink over neighboring peer/stage/tools");
-    if(kind==="tiny"||kind==="short18"||width===240&&height===118||kind==="portrait"&&width<=390)assert.ok(base.ink.counts.some(n=>n===0),"known baseline narrow/short caption lacks a glyph region");
+    if(kind==="tiny"||kind==="short18"||width===240&&height===118||kind==="portrait"&&width<=390){
+      const witness=mode==="short"?await observe(earlier,markup,dir,width,height,false):base;
+      assert.ok(witness.ink.counts.some(n=>n===0),"known baseline narrow/short caption lacks a glyph region");
+    }
     // For a roomy tile, keep the original placement; opening the rounded
     // tile clip can recover an edge pixel but must not lose existing ink.
     const roomy=mode==="short"?base.g.r.width>=22&&base.g.r.height>=11:base.g.r.width>=37&&base.g.r.height>=25.5;

@@ -113,7 +113,8 @@ def card(row, actor, *, decide, pending_help=(), pending_review=()):
     # All other slots remain available to pending evidence, and the existing
     # settlement ledger considers only what this page actually displays.
     if pending_help or pending_review:
-        actionable = pending_review or task["offers"].get("changes",())
+        reviewers = task["offers"].get("changes",())
+        actionable = {member for member in reviewers if member in pending_review} or reviewers
         if actionable and not any(i["member"] in actionable for i in items):
             if candidate:=next((i for i in ranked if i["member"] in actionable),None):
                 items[-1] = candidate

@@ -36,6 +36,11 @@ def tool_options(kw, field):
 
 
 
+def method_inputs(body,name):
+    methods=body["methods"]
+    return {v["source"]:k for k,v in methods.items() if methods[v.get("same_method_as",k)]["name"]==name}
+
+
 class Loops(TestCase):
     def setUp(self):
         for name in ("socket.socket.connect", "socket.getaddrinfo"):
@@ -117,6 +122,70 @@ class Loops(TestCase):
             self.assertTrue(attempt.delivered)
             self.assertFalse(attempt.eligible)
             self.assertEqual(len(attempt.costs),5)
+
+    def test_recent_input_survives_large_results_without_history(self):
+        tool=self.a.author(dict(name="shorten",purpose="Drop the final ASCII character.",
+            contract=dict(input="string",output="string"),
+            source=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (i32.sub (local.get 0) (i32.const 1))"),
+            tests=[dict(input="red",output="re"),dict(input="blue",output="blu")]),objective="Shorten")
+        self.assertTrue(tool["ok"],tool)
+        raw="Survey station. "*250
+        goal=self.goal(args=raw,steps=9)
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            n=self.provider.call_count
+            sources=method_inputs(body,"shorten")
+            if n==4:
+                self.assertNotIn("local_recall",[f["name"] for f in kw["functions"]])
+                self.assertNotIn("result:1",[v["source"] for v in body["observations"]])
+            if n<=4:
+                return self.response(sources[("input","result:1","result:3","result:1")[n-1]])
+            self.assertEqual(body["observations"][-1]["value"],raw[:-2])
+            return self.response("answer","Verified.")
+        self.provider.side_effect=choose
+        self.assertEqual(self.a.run(goal=goal,steps=9)["state"],"completed")
+        self.assertEqual(self.provider.call_count,5)
+
+    def test_many_inputs_share_tool_descriptions_and_keep_exact_choices(self):
+        self.a.memory(enabled=True)
+        self.grant(A,calls=20)
+        raw='"'*4096
+        names=[str(i)+'"'*71 for i in range(6)]
+        for name in names:
+            tool=self.a.author(dict(name=name,purpose='"'*240,contract=dict(input="string",output="string"),
+                source=module("(memory.copy (i32.const 32768) (i32.const 0) (local.get 0)) (i32.sub (local.get 0) (i32.const 1))"),
+                tests=[dict(input="ab",output="a"),dict(input="xyz",output="xy")]),objective="Shorten")
+            self.assertTrue(tool["ok"],tool)
+        goal=self.a.goal('"'*4000,text='"'*59000,args=raw,
+                         loop=dict(route=A,effort="low",steps=32,budget_micros=0))
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertLessEqual(len(prompt.encode()),ai.PROMPT_BYTES)
+            n=self.provider.call_count-1
+            uses={k:v for k,v in body["methods"].items() if k.startswith("use:")}
+            self.assertCountEqual(uses,[k for k in tool_options(kw,"choice") if k.startswith("use:")])
+            originals={k:v for k,v in uses.items() if v["source"]=="input"}
+            self.assertCountEqual([v["name"] for v in originals.values()],names)
+            for v in uses.values():
+                if v["source"]=="input":
+                    self.assertEqual((v["purpose"],v["contract"]),('"'*240,dict(input="string",output="string")))
+                else:
+                    self.assertEqual(set(v),{"source","same_method_as"})
+                    self.assertIn(v["same_method_as"],originals)
+            menu=method_inputs(body,names[n%len(names)])
+            if n==13:
+                self.assertNotIn("result:1",menu)
+                return agent_models.NativeTurn("",dict(id="read",name="local_recall",
+                    arguments=dict(query="",cursor="",open=[f"work:{goal}:1"]))),(30,8)
+            if n==14:
+                return self.response(menu["result:1"])
+            if n==15:
+                self.assertEqual(body["observations"][-1]["value"],raw[:-2])
+                return self.response("answer","Verified.")
+            return self.response(menu[f"result:{2*n-1}" if n else "input"])
+        self.provider.side_effect=choose
+        self.assertEqual(self.a.run(goal=goal,steps=26)["state"],"ready")
+        self.assertEqual(Agent(self.path).run(goal=goal,steps=6)["state"],"completed")
 
     def test_private_authoring_is_a_separate_resumable_choice(self):
         from studio import agent_wasm
@@ -248,7 +317,7 @@ class Loops(TestCase):
         goal=self.goal(args=4,steps=5)
         def observe(route,prompt,**kw):
             body=json.loads(prompt)
-            use,=[k for k,v in body["methods"].items() if v["name"]=="double" and v["source"]=="input"]
+            use,=[k for k,v in body["methods"].items() if v["source"]=="input" and v["name"]=="double"]
             actions=tool_options(kw,"choice")
             if not body["observations"]:
                 return self.response(use)
@@ -309,6 +378,29 @@ class Loops(TestCase):
         result = self.a.run(goal=goal)
         self.assertEqual(result["state"],"held",result)
         self.provider.assert_not_called()
+
+    def test_route_guidance_fits_with_a_full_input_page(self):
+        route="openai:local-stub"
+        self.enterContext(patch.dict(os.environ, {"ITERATE_TEST_MODEL":"synthetic-private-key-12345"}))
+        self.grant(route,key_env="ITERATE_TEST_MODEL",input_rate=4,output_rate=5,
+                   budget_micros=100000,calls=2,efforts=["low"])
+        goal=self.a.goal("Check counts.",loop=dict(route=route,effort="low",steps=4,budget_micros=100000))
+        self.provider.return_value=native_reply("clarify","Send the rows.")
+        question=self.a.run(goal=goal,steps=1)
+        self.a.provide(goal,'"x"'*19000,question_id=question["question_id"])
+        self.provider.return_value=native_reply("answer","Checked the visible rows.")
+        result=Agent(self.path).run(goal=goal)
+        self.assertEqual(result["state"],"completed",result)
+        packet=self.provider.call_args.args[1]
+        self.assertLessEqual(len(packet.encode()),64000)
+        self.assertTrue(json.loads(packet)["observations"][-1]["excerpt"])
+        guide=self.provider.call_args.kwargs["instructions"]
+        hints=json.loads(next(line for line in guide.splitlines() if line.startswith('{"affordable_now"')))
+        self.assertEqual(hints["last_call_now"],[route])
+        self.assertEqual(hints["affordable_now"][route],1)
+        self.assertIn(route,hints["goal_affordable_next"])
+        self.assertEqual(Agent(self.path).run(goal=goal),result)
+        self.assertEqual(self.provider.call_count,2)
 
     def test_aggregate_spend_reservation_holds_followup(self):
         route = "openai:local-stub"

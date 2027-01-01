@@ -27,6 +27,13 @@ decision can change a person's placement.
 | `useful`, `duplicate` | Assess another person's proposal. A duplicate flag suspends task actions until a manager marks the opportunity useful. Earlier approvals need fresh review. |
 | `approve`, `changes` | Assess the named member's latest submission, giving a reason or requesting specific changes. |
 
+An agent can consider several requests at once. Answering one leaves the
+others available. When several people ask for help on one task, the agent
+can select a particular request or post a general comment. Both go to the
+same task audience. Skipping the displayed choices is voluntary. If the
+task changes before a response is accepted, the agent can reconsider the
+current request without sending the outdated draft.
+
 If a recipient declines or leaves before accepting, the sender keeps the
 commitment. Once accepted, a handoff remains in effect even if the recipient
 later leaves or changes roles. The sender can volunteer again. In a chain

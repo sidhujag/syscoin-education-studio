@@ -10,7 +10,7 @@ from .agent_store import digest, encode, identifier, text as plain
 
 
 def _input(db, goal, selection):
-    db.execute("""INSERT INTO checkpoints SELECT id,step,'input','null',?,? FROM goals WHERE id=?""",
+    db.execute("""INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) SELECT id,step,'input','null',?,? FROM goals WHERE id=?""",
                (encode(dict(selection=selection)), agent_local.now(), goal))
     db.execute("UPDATE goals SET step=step+1 WHERE id=?", (goal,))
 
@@ -120,7 +120,7 @@ class Agent:
     def remember(self, text):
         key = uuid4().hex
         with self.store(write=True) as db:
-            db.execute("INSERT INTO memories VALUES(?,?,?,?)",
+            db.execute("INSERT INTO memories(id,text,provenance,created) VALUES(?,?,?,?)",
                        (key, plain(text, 12000), "personal", agent_local.now()))
         return key
 
@@ -179,12 +179,13 @@ class Agent:
             if limit not in (3, 6):
                 raise ValueError("Set recall (3 or 6).")
             def candidates():
-                for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
+                for row in db.execute("SELECT id,text,provenance,created,position FROM memories"):
                     score=_match_score(row["text"],terms,identifiers,soft)
                     if score:
-                        yield score,row
+                        yield (score,row["created"],row["position"]),row
             # Stable bounded ranking projects only the notes being returned.
-            return [dict(row) for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
+            return [{k: row[k] for k in row.keys() if k != "position"}
+                    for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
 
     def preferences(self, **changes):
         """Edit personal display preferences independently of provider grants."""
@@ -425,7 +426,7 @@ class Agent:
             if db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND step=?
                     AND phase='failed'""",(goal,step)).fetchone():
                 step+=1  # Preserve the actual failed observation before the explicit replan.
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",
                 (goal, step, "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
             # Accepted reconsideration supersedes any unclaimed automatic
             # summary selection. Its exact observation/receipt checks above
@@ -532,7 +533,7 @@ class Agent:
             history = dict(usage_ref=receipt["usage_ref"], plan_digest=receipt["plan_digest"])
             if decision:
                 history["decision"] = dict(route=decision["route"], effort=decision["effort"])
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)", (goal, row["step"], "failed",
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)", (goal, row["step"], "failed",
                        encode(receipt["reason"]), encode(history), agent_local.now()))
             db.execute("UPDATE goals SET step=step+1,state=?,reason='' WHERE id=?",
                        ("decision_retry" if decision else "ready", goal))
@@ -566,7 +567,7 @@ class Agent:
                 policies = {r["goal"]:r for r in db.execute("SELECT goal,config,route,effort FROM agent_goal_loops")}
             loop_spend = agent_iterative._spent_by_goal(db,self.actor,policies)
             checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
-                           for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
+                           for r in db.execute("SELECT goal,step,phase,value,receipt,recorded FROM checkpoints ORDER BY rowid")]
             failed_receipts = {(c["goal"], c["step"]): c["receipt"] for c in checkpoints if c["phase"] == "failed"}
             for goal in goals:
                 if spec := policies.get(goal["id"]):
@@ -663,7 +664,7 @@ class Agent:
                             if agent_iterative._standing(db) else {})
             return dict(person=person, goals=goals, checkpoints=checkpoints, **continuation,
                 storage=agent_store.capacity(db),
-                memories=[dict(r) for r in db.execute("SELECT * FROM memories ORDER BY rowid")],
+                memories=[dict(r) for r in db.execute("SELECT id,text,provenance,created FROM memories ORDER BY position")],
                 selected=[dict(r) for r in db.execute("SELECT * FROM selected ORDER BY rowid")],
                 tools=agent_tools.versions(db, self.actor), models=agent_inference.inspect_grants(db, self.actor, agent_local.now()),
                 connected=self._studio is not None, costs=costs, unreconciled=unreconciled)

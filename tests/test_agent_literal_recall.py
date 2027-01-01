@@ -14,6 +14,22 @@ class LiteralRecall(TestCase):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only")))
         self.agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
 
+    def test_revised_note_orders_tied_matches_without_exposing_local_positions(self):
+        from studio import agent_local,agent_notepad
+        a=self.agent
+        a.memory(enabled=True)
+        with patch.object(agent_local,"now",return_value=1800000000):
+            def write(body):
+                with a.store(write=True) as db:
+                    agent_notepad.write(db,a.actor,dict(text=body),now=agent_local.now())
+            write("Fern draft.")
+            notes=[a.remember(f"Fern amber {n}.") for n in range(6)]
+            write("Fern correction.")
+            self.assertEqual([r["id"] for r in a.recall("Fern")],[agent_notepad.ID,*notes[:0:-1]])
+            self.assertEqual([r["id"] for r in a.recall("Fern amber")],notes[::-1])
+            self.assertEqual(set(a.recall("Fern")[0]),{"id","text","provenance","created"})
+            self.assertEqual([r["id"] for r in a.inspect()["memories"]],[*notes,agent_notepad.ID])
+
     def test_explicit_words_and_rank_hints_do_not_create_unrelated_matches(self):
         a=self.agent
         key=a.remember("The IT budget uses HTTP.")
@@ -104,7 +120,7 @@ class LiteralRecall(TestCase):
             self.assertTrue(page["items"][0]["excerpt"])
             self.assertIn("IT budget line.",page["items"][0]["text"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
-            self.assertTrue(page["cursor"].startswith("mem6_"))
+            self.assertTrue(page["cursor"].startswith("mem7_"))
             next_selector=dict(selector,cursor=page["cursor"])
             second,second_pin=agent_recall.capture_page(db,a,next_selector)
             self.assertEqual([r["id"] for r in second["items"]],others[:2][::-1])
@@ -139,7 +155,7 @@ class LiteralRecall(TestCase):
                 step,phase,state,reason,result,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (work,"Long objective","Evidence","[]","minimal","","{}",1,"done","completed","",answer,1))
             db.execute("INSERT INTO originated VALUES(?)",(work,))
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",(work,0,"answer","{}","{}",1))
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",(work,0,"answer","{}","{}",1))
             full=agent_recall.exact_record(db,work,a)["text"]
         self.assertGreater(len(full.encode()),12000)
         for ident,body in [*notes,(work,full)]:

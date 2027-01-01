@@ -14,13 +14,46 @@ from . import text_rules
 # the tables installed by deployments and optional adapters.
 _FORMAT = "studio.agent/2"
 _LOCAL_MODELS = ("local:extractive", "bm25:passages")
+
+
+OBSERVATION_CLOCK = """CREATE TABLE IF NOT EXISTS agent_observation_clock(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL,
+    generation TEXT NOT NULL DEFAULT '')"""
+_TICK = """INSERT INTO agent_observation_clock(singleton,position) VALUES(1,1)
+    ON CONFLICT(singleton) DO UPDATE SET position=position+1"""
+
+
+def order_trigger(table, *, change="INSERT", condition="", name="ordered", before=None):
+    """Retain a private local position in the writer transaction for each new record."""
+    position="(SELECT position FROM agent_observation_clock)"
+    if before:
+        position=f"coalesce(({before}),{position})"
+    return f"""CREATE TRIGGER IF NOT EXISTS {table}_{name} AFTER {change} ON {table} {condition} BEGIN
+        {_TICK};
+        UPDATE {table} SET position={position} WHERE rowid=NEW.rowid;
+        END"""
+
+
+def install_order(db, table, **options):
+    """Install a source and its shared clock together, even in a minimal client store."""
+    db.execute(OBSERVATION_CLOCK)
+    db.execute(order_trigger(table, **options))
+
+
+def observation_position(db):
+    return db.execute(_TICK+" RETURNING position").fetchone()[0]
+
+
 _SCHEMA = (
+    OBSERVATION_CLOCK,
+    "INSERT INTO agent_observation_clock VALUES(1,0,hex(randomblob(16)))",
     """CREATE TABLE person (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT UNIQUE NOT NULL,
        actor TEXT NOT NULL, name TEXT NOT NULL, preferences TEXT NOT NULL,
        epoch INTEGER NOT NULL, paused INTEGER NOT NULL CHECK(paused IN (0,1)))""",
     """CREATE TABLE memories (
-       id TEXT PRIMARY KEY, text TEXT NOT NULL, provenance TEXT NOT NULL, created INTEGER NOT NULL)""",
+       id TEXT PRIMARY KEY, text TEXT NOT NULL, provenance TEXT NOT NULL, created INTEGER NOT NULL,
+       position INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE goals (
        id TEXT PRIMARY KEY, objective TEXT NOT NULL, brief TEXT NOT NULL, memories TEXT NOT NULL,
        context TEXT NOT NULL CHECK(context IN ('minimal','private') AND (context='private' OR memories='[]')),
@@ -31,7 +64,7 @@ _SCHEMA = (
        WHERE state IN ('loop_ready','unknown') AND lease!=''""",
     """CREATE TABLE checkpoints (
        goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
-       receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",
+       receipt TEXT NOT NULL, recorded INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(goal,step))""",
     """CREATE TABLE selected (
        operation TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL,
        digest TEXT NOT NULL, workspace TEXT NOT NULL, revision INTEGER NOT NULL,
@@ -40,6 +73,8 @@ _SCHEMA = (
     """CREATE INDEX selected_withdrawals ON selected(kind,ref)
        WHERE state IN ('withdrawing','withdrawn')""",
     """CREATE TABLE originated (goal TEXT PRIMARY KEY REFERENCES goals(id))""",
+    order_trigger("checkpoints"), order_trigger("memories"),
+    order_trigger("memories",change="UPDATE OF text",condition="WHEN OLD.text!=NEW.text",name="revised"),
 )
 _COLUMNS = {
     "person": "identity,actor,name,preferences,epoch,paused",
@@ -436,8 +471,11 @@ def _expenses(db, actor):
 def export(db, path, *, include_outgoing=False):
     """Read all modules under one snapshot. Never overwrite an older checkpoint."""
     from . import agent_inference, agent_tools
-    data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
-            for table, fields in _COLUMNS.items()}
+    data = {}
+    for table, fields in _COLUMNS.items():
+        # In-place edits keep their rowid. Restore assigns positions in archive order.
+        order = "position" if table == "memories" else "rowid"
+        data[table] = [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY {order}")]
     actor = data["person"][0][1]
     data.update(format=_FORMAT,
                 inference=agent_inference.export_state(db, actor),

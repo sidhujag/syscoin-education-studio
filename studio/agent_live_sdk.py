@@ -409,7 +409,11 @@ class _Relay:
             data=dict(data,type=client_live.OUTPUT_DRAFT)
         # The incoming writer has its own lifetime. Only a provider read
         # can own the reader's interruptible wait.
-        current=await asyncio.to_thread(self._current) if incoming else await self._permission()
+        check=None
+        if admit:=getattr(self.grant,"admit_caption",None):
+            observed=agent_call_memory.Capture(observed)
+            check=lambda:admit(observed)
+        current=await asyncio.to_thread(self._current,check) if incoming else await self._permission(check)
         if (not incoming and self.draining and self.caption_writer and not self.authority_lost
                 and self._keep_on_close(kind)):
             # A close can interrupt the wait, not the check itself. Keep
@@ -735,12 +739,12 @@ class _Relay:
             self._read_deadline.reschedule(asyncio.get_running_loop().time()+2)
         self._close_write=asyncio.create_task(self.live.send(dict(type="session.close")))
 
-    async def _permission(self):
+    async def _permission(self,check=None):
         # Local admission precedes the next observation. If it stalls
         # longer than an audio frame, let the reader collect a remote end.
         wake=asyncio.get_running_loop().call_later(.02,self._demand.set)
         try:
-            return await self._while_open(asyncio.to_thread(self._current),join=True,ordered=True)
+            return await self._while_open(asyncio.to_thread(self._current,check),join=True,ordered=True)
         finally:
             wake.cancel()
 

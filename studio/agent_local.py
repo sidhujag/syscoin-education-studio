@@ -315,7 +315,7 @@ def _failed_step(db, row, reason, receipt):
     # An observed failure keeps its current step key until an explicit replan.
     key = (row["id"], row["step"])
     outcome = ("failed", encode(reason), encode(receipt))
-    db.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?,?)
+    db.execute("""INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)
         ON CONFLICT(goal,step) DO NOTHING""", (*key, *outcome, now()))
     saved = db.execute("SELECT phase,value,receipt FROM checkpoints WHERE goal=? AND step=?", key).fetchone()
     if tuple(saved) != outcome:
@@ -544,7 +544,7 @@ class Personal:
             if following == "done" and row["phase"] in ("answer","summarize"):
                 from . import agent_memory
                 receipt = agent_memory.work_receipt(db, self.goal, row["step"], row["phase"], step.key, receipt)
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+            db.execute("INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(receipt), now()))
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?
                 WHERE id=?""", (following, "completed" if following == "done" else "ready",

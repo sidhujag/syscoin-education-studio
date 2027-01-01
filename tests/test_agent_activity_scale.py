@@ -137,7 +137,7 @@ class IdleChecks:
             db.execute("""WITH RECURSIVE history(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<12000)
                 INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
                 SELECT 'declined-'||n,'Declined check','','[]','minimal','','null',1,'plan','help','No action','',1 FROM history""")
-            db.execute("""INSERT INTO checkpoints SELECT id,0,'decision',
+            db.execute("""INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) SELECT id,0,'decision',
                 '{"action":"decline","state":"help","text":"No action"}','{}',1
                 FROM goals WHERE id LIKE 'declined-%'""")
             db.execute("ANALYZE")
@@ -162,7 +162,7 @@ class IdleChecks:
             db.execute("""WITH RECURSIVE history(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<12000)
                 INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
                 SELECT 'prior-declined-'||n,'Declined check','','[]','minimal','','null',1,'plan','help','No action','',1 FROM history""")
-            db.execute("""INSERT INTO checkpoints SELECT id,0,'decision',
+            db.execute("""INSERT INTO checkpoints(goal,step,phase,value,receipt,recorded) SELECT id,0,'decision',
                 '{"action":"decline","state":"help","text":"No action"}','{}',1
                 FROM goals WHERE id LIKE 'prior-declined-%'""")
         self.report("idle")

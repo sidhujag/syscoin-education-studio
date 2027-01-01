@@ -164,7 +164,8 @@ class UnifiedExperience(TestCase):
             # The pending consideration can see the screened preview. Local
             # search and later retention keep the exact same reference.
             self.assertEqual((first["body"]["title"],first["body"]["text"]),(SUBJECT,""))
-            self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(first))["body"],first["body"])
+            self.assertNotIn("position",attention.pin_item(first))
+            self.assertEqual(attention.open_observation(db,self.agent,attention.pin_item(first)),first)
             self.assertEqual([i["id"] for i in attention.observations(db,self.agent,["personal_mail"],query="maintainer")],[first["id"]])
             selector=dict(query="Spruce",cursor="",open=[])
             found,pin=agent_recall.capture_page(db,self.agent,selector)
@@ -691,11 +692,11 @@ class UnifiedExperience(TestCase):
                     body["name"]=""  # A normal original field, not a filter.
                 if i==62:
                     body["text"]="password: synthetic fixture"  # Actual unsafe chat marker.
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                     (*scope,key,agent_store.encode(body),observed,i%2))
-            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                 (*scope,20001,None,1900000000,0))  # Discarded original.
-            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                 ("other-workspace",*scope[1:],20002,agent_store.encode(dict(message,id=20002,at=1900000000)),1900000000,0))
             policy=agent_mailbox._policy(db)
             mailbox=agent_mailbox._mailbox(policy)
@@ -755,7 +756,7 @@ class UnifiedExperience(TestCase):
                 body=dict(message,id=key,at=observed-i%7)
                 if i%7==0:
                     body.pop("at",None)
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                     (*(scope if i%10 else ("other-workspace",*scope[1:])),key,
                      agent_store.encode(body) if i%9 else None,observed,1))
 
@@ -826,11 +827,11 @@ class UnifiedExperience(TestCase):
                 key=10000+i
                 body=dict(original,id=key,at=1800000010+(400-i)//3,
                           text="Synthetic ordinary source "+str(i))
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                     (*scope,key,agent_store.encode(body),1800000200+i%2,i%3!=0))
-            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
+            db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,1)",
                 ("other-workspace",*scope[1:],20000,agent_store.encode(dict(original,id=20000)),1800000000))
-            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",(*scope,20001,None,1800000000))
+            db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,1)",(*scope,20001,None,1800000000))
             policy=agent_mailbox._policy(db)
             mailbox=agent_mailbox._mailbox(policy)
             body=json.loads(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
@@ -986,9 +987,10 @@ class UnifiedExperience(TestCase):
             query=own_voice+" "+own_meet
             terms=agent_recall._terms(query)
             cards=agent_memory._matched_sources(db,query,terms,set(),terms,{},2)
+            # Equal matches are newest first. The meeting draft followed the private call.
             self.assertEqual([c["view"]["source_id"] for c in cards],
-                             [by_text[own_voice]["id"],by_text[own_meet]["id"]])
-            card,other=cards
+                             [by_text[own_meet]["id"],by_text[own_voice]["id"]])
+            other,card=cards
             self.assertFalse(card["view"]["pending"])
             view=other["view"]
             self.assertEqual((view["source_kind"],view["audience"],view["direction"],view["who"],

@@ -13,7 +13,7 @@ class RecentPrivateSnapshot(TestCase):
         self.agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"agent","Reader")
         self.agent.memory(enabled=True)
         self.db=self.enterContext(agent_store.database(self.agent.path,detached=True))
-        self.db.execute("INSERT INTO memories VALUES('note1','Synthetic original evidence.','personal',1)")
+        self.db.execute("INSERT INTO memories(id,text,provenance,created) VALUES('note1','Synthetic original evidence.','personal',1)")
         self.note=agent_store.digest("Synthetic original evidence.")
         retired=agent_store.digest(["reflection","retired-0"])
         for i,key in enumerate(("lesson0","lesson1","lesson2","lesson3",retired)):
@@ -23,7 +23,7 @@ class RecentPrivateSnapshot(TestCase):
                      parents=["lesson0"] if i==1 else [],terms=[agent_store.digest("finding")[:16]]),10+i))
         # A paid ordinary result with a retired input may retain empty
         # own_context; the completed audit survives its retired cognition.
-        self.db.executemany("INSERT INTO agent_model_runs VALUES("+",".join("?" for _ in range(31))+")",
+        self.db.executemany("INSERT INTO agent_model_runs VALUES("+",".join("?" for _ in range(31))+",0)",
             ((self.agent.actor,f"retired-{i}",agent_store.digest([i]),"fictional","ordinary","own",
               "llama:local-native","","private","[]",0,"{}",f"usage-{i}",1,2,"completed","",
               f"Private result {i}",'{"own_retired":1,"own_context":{}}',

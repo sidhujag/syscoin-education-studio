@@ -217,6 +217,28 @@ class OwnArchive(TestCase):
             self.assertEqual(results,[None,dict(schedule_reminder=dict(ok=timer)),None])
         return f,Agent(cold.path),earlier,later
 
+    def test_late_signed_alias_keeps_the_order_of_the_authored_answer(self):
+        self.enterContext(patch("time.time",return_value=1800000026))
+        final="Iris check complete."
+        f,cold,_,_=self.app(final,lost=True,timer=True)
+        self.assertIn(final,cold.history("Iris")["personal"]["items"][0]["text"])
+        cold.remember("Iris follow-up recorded.")
+
+        def timeline():
+            reopened=Agent(cold.path)
+            with reopened.store() as db:
+                page=agent_recall.page(db,"",limit=15,agent=reopened,current_work=True)
+            return [item["text"] for item in page["items"] if "Iris" in item["text"]]
+
+        for stage in ("pending","settled","caught up"):
+            if stage=="settled":
+                self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,apps=True),"idle")
+            if stage=="caught up":
+                self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+            note,answer=timeline()
+            self.assertIn("Iris follow-up",note,stage)
+            self.assertIn(final,answer,stage)
+
     def test_local_outcome_crosses_skipped_app_pages_once(self):
         from studio import agent_reminders
         for valid in (False,True):

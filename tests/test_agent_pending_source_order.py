@@ -27,16 +27,16 @@ class PendingSourceOrder(TestCase):
                     text="Synthetic queued observation "+str(i))
                 if i%19==0:
                     payload.pop("at",None)
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                     (*scope,key,agent_store.encode(payload),1800000200+i%2,1))
             for i in range(23):
                 key=20000+i
                 payload=dict(callback,id=key,at=1800000000+(i//3))
-                db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,?)",
                     (*scope,key,agent_store.encode(payload),1800000200+i%2,1))
-            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
+            db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,1)",
                 ("other-workspace",*scope[1:],30000,agent_store.encode(dict(chat,id=30000,at=1)),1))
-            db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,1)",
+            db.execute("INSERT INTO arrival_observations(workspace,reference,member,event,payload,observed,pending) VALUES(?,?,?,?,?,?,1)",
                 (*scope,30001,None,1))
             db.execute("ANALYZE")
 

@@ -272,6 +272,32 @@ class EndedObserver(IsolatedAsyncioTestCase):
                 self.assertTrue(call.current())
                 call.settle({"seconds":1},final=True)
 
+    async def test_queued_voice_keeps_its_place_when_the_caption_writer_runs_later(self):
+        relay=agent_live_sdk._Relay(self.grant,None,None,set(),"s1",worker=object())
+        events=[dict(type="session.input_transcript.delta",event_id=f"piece-{i}",start_ms=i,
+                     end_ms=i+1,delta=f"Early words {i}") for i in range(12)]
+        for event in events:
+            await relay._caption(event)
+        self.agent.remember("Later note")
+        relay.captions.put_nowait(None)
+        await relay._remember()
+
+        def positions():
+            with self.agent.store() as db:
+                note=db.execute("SELECT position FROM memories WHERE text='Later note'").fetchone()[0]
+                order=[tuple(row) for row in db.execute("""SELECT event,position FROM agent_private_captions
+                                  WHERE event LIKE 'piece-%' ORDER BY position""")]
+            return order,note
+
+        order,note=positions()
+        self.assertEqual([key for key,_ in order],[e["event_id"] for e in events])
+        self.assertLess(order[-1][1],note)
+        for i in (9,1,11):
+            await relay._caption(events[i])
+        relay.captions.put_nowait(None)
+        await relay._remember()
+        self.assertEqual(positions(),(order,note))
+
     async def test_ordinary(self):
         await self.finish(lambda reply:None,[10],closed=True)
 

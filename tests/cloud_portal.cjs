@@ -75899,3 +75899,202 @@ test("People · a failed roster refresh keeps the current filter visible without
   assert.equal(await sample(),before);
   assert.deepEqual(posts,[]);
 });
+
+// Match the owner's read-only org_library_view contribution-note projection:
+// version is the string form of revision, summary derives from body, and
+// examples are absent. An accepted independent report changes only the
+// same revision's evidence; edited authored text belongs to revision two.
+function pass597Note(revision=1,title="Fictional reference heading",body="Distinct body passage"){
+ assert.ok(body.length<=180);
+ const summary=body.trim().split(/\s+/u).join(" "),key="note:17";
+ return {key,kind:"note",scope:"Studio",title,status:"untested",summary,body,source:"",task_key:"peer:31",
+   version:String(revision),revision,example:"",checked:"",published:false,author:"eng",byline:"Sam",timestamp:now-30,
+   checks:0,uses:0,local_checks:0,local_uses:0,evidence:[],citation:`${key} · ${title} · Revision ${revision}`};
+}
+function pass597NoteCard(item){
+ return Object.fromEntries(["key","kind","title","summary","byline","scope","timestamp","source","task_key","status","published"].map(k=>[k,item[k]]));
+}
+function pass597CurrentNote(note,mode){
+ if(mode==="changed-title")return pass597Note(2,"Different current heading","Different current body passage");
+ if(mode==="revision"||mode==="cross-range")return pass597Note(2,note.title,"Different current body passage");
+ return {...note,status:"checked",checks:1,evidence:[{result:"pass",independent:true,title:"Fictional public check",
+   timestamp:now-10,byline:"Aster",body:"The reference wording was checked."}]};
+}
+async function pass597ObserveNote(row,detail,item){
+ const badge=item.status==="checked"?"Checked by another operator":"No reported checks";
+ await row.locator(".kb-card .kb-status").filter({hasText:badge}).waitFor({state:"attached"});
+ await detail.locator(".kb-intro .kb-status").filter({hasText:badge}).waitFor();
+ await detail.locator(".kb-intro > small.kb-meta").filter({hasText:`Revision ${item.revision}`}).waitFor();
+ assert.equal(await row.locator(".kb-summary").textContent(),item.summary);
+ assert.equal(await detail.locator(":scope > .kb-text").textContent(),item.body);
+ assert.equal(await detail.locator(".kb-example").count(),0);
+ if(item.status==="checked"){
+   assert.equal(await detail.locator(".kb-evidence .kb-tally strong").first().textContent(),"1 checked · 0 used");
+   const report=detail.locator(".kb-evidence .kb-report");assert.equal(await report.count(),1);
+   assert.equal(await report.locator(".kb-reason").textContent(),item.evidence[0].title);
+   assert.equal(await report.locator(".kb-text").textContent(),item.evidence[0].body);
+ }else assert.equal(await detail.locator(".kb-evidence .kb-report").count(),0);
+}
+
+// Pass597: same-revision detail metadata can change while a reader is
+// copying the exact unchanged heading. The inline Evidence read starts at
+// desktop split width; a compact reader may become active before it settles.
+for(const width of [1180,320])for(const backward of [false,true])
+for(const mode of ["metadata","changed-title","revision","body-metadata"])
+test(`Pass597 Knowledge exact selected heading ${width} ${backward?"backward":"forward"} ${mode}`,async t=>{
+ const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const note=pass597Note(),current=pass597CurrentNote(note,mode);
+ const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+ t.after(()=>reply.resolve({item:current}));
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(!q.has("item"))return {items:[pass597NoteCard(note)],total:1,disputed:0,before:""};
+   reads.push(q.get("item"));
+   if(reads.length===1)return {item:note};
+   started.resolve();return reply.promise;
+ };
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+ const heading=detail.locator(".kb-intro > h3"),passage=mode==="body-metadata"?detail.locator(":scope > .kb-text"):heading;
+ const field=mode==="body-metadata"?"body":"title",copy=note[field].slice(2,14);
+ await row.locator(".kb-card").press("Enter");await heading.waitFor();await pass597ObserveNote(row,detail,note);
+ await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;
+ if(width===320)await p.setViewportSize({width,height:640});
+ await detail.focus();
+ const held=await passage.evaluateHandle((element,backward)=>{
+   const text=element.firstChild,s=getSelection();
+   s.setBaseAndExtent(text,backward?14:2,text,backward?2:14);
+   return {element,text,anchor:s.anchorNode,focus:s.focusNode,from:s.anchorOffset,to:s.focusOffset,copy:s.toString()};
+ },backward);
+ assert.deepEqual(await held.evaluate(h=>({current:h.text.isConnected,copy:h.copy,from:h.from,to:h.to})),
+   {current:true,copy,from:backward?14:2,to:backward?2:14});
+ assert.ok(await detail.evaluate(el=>document.activeElement===el));
+ reply.resolve({item:current});await pass597ObserveNote(row,detail,current);
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const observed=await held.evaluate(h=>{
+   const s=getSelection();
+   return {elementAttached:h.element.isConnected,textAttached:h.text.isConnected,exactText:h.text===h.element.firstChild,
+     exactEndpoints:s.anchorNode===h.anchor&&s.focusNode===h.focus,exactOffsets:s.anchorOffset===h.from&&s.focusOffset===h.to,
+     copy:s.toString(),collapsed:s.isCollapsed};
+ });
+ console.log("PASS597_KNOWLEDGE_HEADING_SELECTION",JSON.stringify({width,backward,mode,copy,observed}));
+ assert.equal(await heading.textContent(),current.title);
+ assert.equal(await detail.locator(":scope > .kb-text").textContent(),current.body);
+ assert.ok(await detail.evaluate(el=>document.activeElement===el));
+ assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+ if(mode==="metadata"||mode==="body-metadata")assert.deepEqual(observed,{elementAttached:true,textAttached:true,exactText:true,
+   exactEndpoints:true,exactOffsets:true,copy,collapsed:false});
+ else assert.ok(!observed.exactEndpoints&&observed.copy==="",JSON.stringify(observed));
+});
+
+// A native Range can represent identical heading prose by its text node,
+// its containing heading's child offsets, or a mixture of those endpoints.
+// Keep the exact native shape and direction across a same-revision redraw.
+for(const width of [1180,320])for(const [shape,backward,mode] of [
+ ...["element","left-edge","right-edge"].flatMap(shape=>[false,true].map(backward=>[shape,backward,"metadata"])),
+ ["trailing",true,"metadata"],["element",false,"changed-title"],["right-edge",true,"revision"],
+ ["element",false,"cross-range"],["gesture",false,"gesture"],
+ ...(width===1180?[["element",false,"external"]]:[])
+])test(`Pass597 Knowledge heading boundary ${width} ${shape} ${backward?"backward":"forward"} ${mode}`,async t=>{
+ const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const note=pass597Note(),current=pass597CurrentNote(note,mode);
+ const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+ t.after(()=>reply.resolve({item:current}));
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(!q.has("item"))return {items:[pass597NoteCard(note)],total:1,disputed:0,before:""};
+   reads.push(q.get("item"));
+   if(reads.length===1)return {item:note};
+   started.resolve();return reply.promise;
+ };
+ await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail"),heading=detail.locator(".kb-intro > h3");
+ await row.locator(".kb-card").press("Enter");await heading.waitFor();await pass597ObserveNote(row,detail,note);
+ await row.getByRole("button",{name:"Evidence",exact:true}).press("Enter");await started.promise;
+ if(width===320)await p.setViewportSize({width,height:640});
+ await detail.focus();
+ if(mode==="gesture"){
+   // Real triple click, independently observed rather than assumed to
+   // produce an element endpoint. Never click the adjacent controls.
+   await heading.scrollIntoViewIfNeeded();
+   const point=await heading.evaluate(h=>{
+     const range=document.createRange();range.setStart(h.firstChild,2);range.setEnd(h.firstChild,8);
+     const box=range.getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2};
+   });
+   await p.mouse.click(point.x,point.y,{clickCount:3});
+ }else await heading.evaluate((h,{shape,backward,mode})=>{
+   const text=h.firstChild,s=getSelection();
+   const start=shape==="right-edge"?text:h,end=shape==="left-edge"?text:h;
+   const from=shape==="right-edge"?2:0,to=shape==="left-edge"?14:1;
+   if(mode==="cross-range"){
+     // Positive metadata includes the old revision label, which genuinely
+     // changes on this accepted revised publication.
+     const other=h.parentElement.querySelector(":scope > small.kb-meta");
+     s.setBaseAndExtent(h,0,other,other.childNodes.length);return;
+   }
+   if(shape==="trailing"){
+     const other=h.nextElementSibling;s.setBaseAndExtent(other,0,text,0);return;
+   }
+   if(shape==="element"&&!backward){const r=document.createRange();r.selectNodeContents(h);s.removeAllRanges();s.addRange(r);}
+   else if(backward)s.setBaseAndExtent(end,to,start,from);
+   else s.setBaseAndExtent(start,from,end,to);
+ },{shape,backward,mode});
+ if(mode==="external"){
+   await p.locator("#knowledge-refresh").focus();
+   await p.locator("#knowledge-title").evaluate(el=>{const text=el.lastChild;getSelection().setBaseAndExtent(text,0,text,text.length);});
+ }
+ const held=await heading.evaluateHandle(h=>{
+   const s=getSelection(),text=h.firstChild,next=h.nextElementSibling;
+   const kind=n=>n===h?"heading":n===text?"text":n===next?"metadata-edge":n===next?.firstChild?"metadata-text":n?.nodeName||null;
+   const local=n=>n===h||n===text,range=s.rangeCount===1&&s.getRangeAt(0);
+   let trailing=false,positive="",outside=null;
+   if(range&&local(range.startContainer)&&next?.matches("span.kb-meta")&&range.endOffset===0&&
+      (range.endContainer===next||range.endContainer===next.firstChild&&next.firstChild?.nodeType===Node.TEXT_NODE)){
+     const own=range.cloneRange(),edge=range.cloneRange();own.setEnd(text,text.length);edge.setStartAfter(h);
+     positive=own.toString();outside=edge.toString();trailing=positive.length>0&&outside===""&&range.toString()===positive;
+   }
+   return {heading:h,text,next,anchor:s.anchorNode,focus:s.focusNode,from:s.anchorOffset,to:s.focusOffset,copy:s.toString(),
+     active:document.activeElement,fromKind:kind(s.anchorNode),toKind:kind(s.focusNode),inside:local(s.anchorNode)&&local(s.focusNode),
+     trailing,positive,outside,rangeCount:s.rangeCount,collapsed:s.isCollapsed};
+ });
+ const before=await held.evaluate(h=>({copy:h.copy,from:h.from,to:h.to,fromKind:h.fromKind,toKind:h.toKind,inside:h.inside,
+   active:h.active?.id||"",rangeCount:h.rangeCount,collapsed:h.collapsed,trailing:h.trailing,positive:h.positive,outside:h.outside}));
+ console.log("PASS597_HEADING_BOUNDARY_BEFORE",JSON.stringify({width,shape,backward,mode,before}));
+ assert.equal(before.rangeCount,1);assert.ok(!before.collapsed&&before.copy.length>0,JSON.stringify(before));
+ if(mode==="external")assert.equal(before.copy,"Knowledge");
+ else if(mode==="gesture")assert.ok(before.inside||before.trailing,JSON.stringify(before));
+ else if(mode==="cross-range")assert.ok(!before.inside&&!before.trailing&&before.copy.includes("Revision 1"),JSON.stringify(before));
+ else if(shape==="trailing")assert.ok(before.trailing&&before.positive===note.title&&before.outside===""&&
+   before.copy===note.title+"\n"&&before.fromKind==="metadata-edge"&&before.toKind==="text",JSON.stringify(before));
+ else if(mode!=="gesture"&&mode!=="cross-range"){
+   const expect=shape==="element"?note.title:shape==="left-edge"?note.title.slice(0,14):note.title.slice(2);
+   assert.equal(before.copy,expect);assert.ok(before.inside);
+   const first=shape==="right-edge"?"text":"heading",last=shape==="left-edge"?"text":"heading";
+   assert.deepEqual([before.fromKind,before.toKind],backward?[last,first]:[first,last]);
+ }
+ reply.resolve({item:current});await pass597ObserveNote(row,detail,current);
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const after=await held.evaluate(h=>{
+   const s=getSelection(),currentHeading=document.querySelector("#knowledge-detail .kb-intro > h3"),currentNext=currentHeading.nextElementSibling;
+   const mapped=n=>n===h.next?currentNext:n===h.next.firstChild?currentNext.firstChild:n;
+   return {headingAttached:h.heading.isConnected,textAttached:h.text.isConnected,
+     exactText:h.text===h.heading.firstChild,exactEndpoints:s.anchorNode===h.anchor&&s.focusNode===h.focus,
+     exactOffsets:s.anchorOffset===h.from&&s.focusOffset===h.to,copy:s.toString(),collapsed:s.isCollapsed,
+     sameFocus:document.activeElement===h.active,
+     mappedEndpoints:s.anchorNode===mapped(h.anchor)&&s.focusNode===mapped(h.focus),
+     freshMetadata:currentNext!==h.next&&!h.next.isConnected&&currentNext.matches("span.kb-meta")&&currentNext.textContent===h.next.textContent,
+     positive:s.rangeCount===1?s.getRangeAt(0).toString():""};
+ });
+ console.log("PASS597_HEADING_BOUNDARY_AFTER",JSON.stringify({width,shape,backward,mode,before,after}));
+ assert.equal(await heading.textContent(),current.title);assert.equal(await detail.locator(":scope > .kb-text").textContent(),current.body);
+ assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+ assert.ok(after.sameFocus,JSON.stringify({before,after}));
+ if(before.trailing&&(mode==="metadata"||mode==="gesture"))assert.ok(after.headingAttached&&after.textAttached&&after.exactText&&
+   after.mappedEndpoints&&after.exactOffsets&&after.freshMetadata&&after.copy===before.copy&&after.positive===before.positive&&!after.collapsed,JSON.stringify(after));
+ else if(mode==="metadata"||mode==="gesture"&&before.inside)assert.ok(after.headingAttached&&after.textAttached&&after.exactText&&
+   after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
+ else if(mode==="external")assert.ok(after.exactEndpoints&&after.exactOffsets&&after.copy===before.copy&&!after.collapsed,JSON.stringify(after));
+ else if(mode!=="gesture")assert.ok(!after.exactEndpoints&&after.copy==="",JSON.stringify(after));
+});

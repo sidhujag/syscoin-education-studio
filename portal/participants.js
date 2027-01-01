@@ -158,7 +158,11 @@ function replaceDirectory(list,rows,fallback,reader){
   const scroll=list.scrollTop,bounds=list.getBoundingClientRect(),anchors=new Map();
   const active=document.activeElement,focus=list.contains(active)&&active.dataset.anchor;
   const pageFocus=list.contains(active)&&active.dataset.pageKey;
-  const moved=reader.moved(active),reveal=(focus||pageFocus)&&fullyVisible(active,list)&&!moved;
+  // A native keyboard landing can leave a subpixel edge beyond the
+  // rounded pane. Use the shared visual tolerance for this prior sample;
+  // a deliberate parked reader still owns its position.
+  const moved=reader.moved(active),placement=(focus||pageFocus)&&elementPlacement(active);
+  const reveal=placement?.visible&&placement.full&&!moved;
   if(scroll&&bounds.height){
     for(const row of list.children){
       const box=row.getBoundingClientRect();

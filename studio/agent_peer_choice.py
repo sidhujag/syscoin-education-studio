@@ -202,12 +202,9 @@ def step(study):
                 return "unknown" if current["state"]=="unknown" else "busy"
             study.current(db)
             if waiting:
-                # Retire only the capacity wait. Keep the original policy and
-                # grants if the same opportunity returns on a later poll.
-                if study.retry_at or db.execute("""SELECT 1 FROM peer_studies WHERE operation<>?
-                                 AND state IN ('ready','waiting')""",(study.operation,)).fetchone():
-                    return study.save(db,"waiting",_waiting(study))
-                return "waiting"
+                # Even an unchanged wait supersedes a concurrent board read
+                # or unreserved quote. Keep the grant if the offer returns.
+                return study.save(db,"waiting",_waiting(study))
             # Until inference reserves a call, a quote is not a choice. Apply
             # the same policy if capacity disappears before or after quoting.
             if run and not _authorized(db,agent.actor,run):

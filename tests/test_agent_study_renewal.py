@@ -129,6 +129,37 @@ class Renewal(TestCase):
         report = work.report(self.f.a, "study")
         self.assertEqual((report["model_calls"], report["cost_micros"]), (1, 23))
 
+    def _withdraw_while_choosing(self, *, quoted):
+        from studio import agent_peer_choice as choice
+
+        model = self._withdraw_at_renewal()
+        self.records.append(self.need)
+        module, name = (ai, "infer") if quoted else (choice, "_menu")
+        original = getattr(module, name)
+
+        def overlap(*args, **kwargs):
+            if not quoted:
+                menu = original(*args, **kwargs)
+            # A second worker sees no offer before the first one reserves.
+            self.records.clear()
+            with patch.object(module, name, original):
+                self.assertEqual(self.step(), "waiting")
+            return original(*args, **kwargs) if quoted else menu
+
+        with patch.object(module, name, side_effect=overlap):
+            self.assertEqual(self.step(), "busy")
+        model.assert_called_once()
+        self.records.append(self.need)
+        self.assertEqual([self.step(), self.step()], ["ready", "completed"])
+        self.assertEqual(model.call_count, 2)
+        self.assertEqual(work.report(self.f.a, "study")["passed"], 1)
+
+    def test_withdrawal_supersedes_an_older_board_read(self):
+        self._withdraw_while_choosing(quoted=False)
+
+    def test_withdrawal_supersedes_an_unreserved_quote(self):
+        self._withdraw_while_choosing(quoted=True)
+
     def test_late_board_read_cannot_retire_a_newer_receipt(self):
         from studio import agent_peer_choice as choice
 

@@ -15,6 +15,35 @@ const stats={
 const withUnit=(n,[one,many])=>n+" "+(n===1?one:many);
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
 const fieldChecks=new WeakMap();
+// The phase label is unchanged when only its local dates are reformatted.
+// Keep its live Text offsets. A range that includes any replaced date is
+// no longer the same reading selection; do not retain a misleading fragment.
+function updateScheduleCaption(label,value,prefix){
+  if(label.textContent===value)return;
+  const text=label.firstChild;
+  if(!prefix||!(text instanceof Text)||text.nextSibling||
+     !text.data.startsWith(prefix)||!value.startsWith(prefix)){
+    statusText(label,value);return;
+  }
+  const selection=window.getSelection(),oldEnd=text.length;
+  let boundary;
+  if(selection&&!selection.isCollapsed&&selection.rangeCount){
+    const range=selection.getRangeAt(0);
+    const start=range.startContainer===text?range.startOffset:0;
+    const end=range.endContainer===text?range.endOffset:oldEnd;
+    if(range.intersectsNode(text)&&start<oldEnd&&end>Math.max(start,prefix.length))
+      selection.removeAllRanges();
+    else if(range.startContainer===text&&start===oldEnd)
+      boundary=[selection.anchorNode,selection.anchorOffset,selection.focusNode,selection.focusOffset];
+  }
+  text.replaceData(prefix.length,oldEnd-prefix.length,value.slice(prefix.length));
+  // A range beginning exactly at the old end includes no date characters.
+  // Move only that empty endpoint to the new end, retaining its direction.
+  if(boundary){
+    const [anchor,a,focus,f]=boundary;
+    selection.setBaseAndExtent(anchor,anchor===text?text.length:a,focus,focus===text?text.length:f);
+  }
+}
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
   const input=node(choices?"select":limit>100&&name!=="email"?"textarea":"input");
@@ -699,7 +728,9 @@ export function communityPanel(api){
           // exact project and its current disambiguated summary agree.
           if(projectSummary(prior).isEqualNode(projectSummary(box))){
             const old=prior.querySelectorAll(":scope > small");
-            box.querySelectorAll(":scope > small").forEach((label,i)=>{if(old[i])statusText(old[i],label.textContent);});
+            box.querySelectorAll(":scope > small").forEach((label,i)=>{
+              if(old[i])updateScheduleCaption(old[i],label.textContent,["Initial week · ","Follow-up · "][i]);
+            });
           }
           if(prior.isEqualNode(box)){children.push(prior);continue;}
         }

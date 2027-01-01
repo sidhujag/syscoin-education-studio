@@ -3,6 +3,7 @@
 The SDK, personal SQLite, signed receipts and Responses request are real.
 Only Studio's authoritative source projection and the HTTPS edge are synthetic.
 """
+from tests.local_result_fixture import local_status
 from base64 import b64encode
 from hashlib import sha256
 import json
@@ -298,7 +299,7 @@ class SourceDispatch(TestCase):
             self.http.request.assert_called_once()
             with self.a.store() as db:
                 request,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
-                self.assertEqual(ai.receipt(db,self.a.actor,request)["local_results"],
+                self.assertEqual(local_status(ai.receipt(db,self.a.actor,request)["local_results"]),
                                  {"schedule_reminder":dict(ok=False)})
                 self.assertFalse(agent_reminders.pending(db))
             return
@@ -310,7 +311,7 @@ class SourceDispatch(TestCase):
         self.assertEqual(self.http.request.call_count,2)
         with self.a.store() as db:
             request,=db.execute("SELECT request_id FROM agent_model_runs WHERE request_id GLOB 'mail-choose:*'").fetchone()
-            self.assertEqual(ai.receipt(db,self.a.actor,request)["local_results"],
+            self.assertEqual(local_status(ai.receipt(db,self.a.actor,request)["local_results"]),
                              {"schedule_reminder":dict(ok=False)})
             self.assertFalse(agent_reminders.pending(db))
 

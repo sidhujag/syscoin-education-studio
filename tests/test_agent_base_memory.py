@@ -1,4 +1,5 @@
 """Local personal memory remains available without the optional signed SDK."""
+from tests.local_result_fixture import local_status
 from importlib.util import find_spec
 from pathlib import Path
 import subprocess
@@ -52,7 +53,7 @@ with patch('socket.socket.connect',side_effect=AssertionError('Offline only.')),
      patch.object(agent_models,'complete',side_effect=answer) as model:
     result=agent.run(goal=goal,route=route)
     assert (result['state'],result['text'],model.call_count)==('completed','',1),result
-    assert result['local_results']==dict(write_notepad=dict(ok=True))
+    assert local_status(result['local_results'])==dict(write_notepad=dict(ok=True))
     assert agent.run(goal=goal)==result
     assert model.call_count==1
 cold=Agent(path)

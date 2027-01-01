@@ -1,4 +1,5 @@
 """Signed provider-free autonomy trajectories. Scripted choices test mechanics, not intelligence."""
+from tests.local_result_fixture import local_status
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
@@ -103,7 +104,7 @@ class AutonomyScenarios(TestCase):
             return answer("I will check back.",call("schedule_reminder",dict(at=due,reason=reason),"timer"))
         self.assertEqual(self.step(task,defer)["state"],"ready")
         def finish(route,prompt,**kw):
-            self.assertEqual(json.loads(prompt)["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+            self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
             return answer(explanation)
         self.assertEqual(self.step(task,finish)["text"],explanation)
         self.assertEqual(self.counts(),([],0))
@@ -251,7 +252,7 @@ class AutonomyScenarios(TestCase):
                     raise AssertionError("Current work did not get released.")
                 return answer("Urgent release measurement completed.")
             if "previous_local_results" in packet:
-                self.assertEqual(packet["previous_local_results"],dict(schedule_reminder=dict(ok=True)))
+                self.assertEqual(local_status(packet["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
                 return answer("I will check back after the urgent work.")
             self.assertIn(TASK,kw["instructions"])  # actual other running lease
             self.context(prompt,kw,chosen[0])

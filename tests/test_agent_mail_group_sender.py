@@ -1,4 +1,5 @@
 """Actual cold personal SQLite and signed group-mail sender context, offline."""
+from tests.local_result_fixture import local_status
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -146,7 +147,7 @@ class GroupSender(TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM agent_model_runs').fetchone()[0],len(packets))
         self.assertEqual([d[1]['body'] for d in deliveries],[answer]*len(originals))
         if local_effect:
-            self.assertEqual(json.loads(packets[1][0])['previous_local_results'],
+            self.assertEqual(local_status(json.loads(packets[1][0])['previous_local_results']),
                              {'schedule_reminder':dict(ok=True),'write_notepad':dict(ok=True)})
         if history:
             for i in range(1,len(packets),2):self.assertEqual([x['id'] for x in json.loads(packets[i][0])['local_history']['items']],[note])

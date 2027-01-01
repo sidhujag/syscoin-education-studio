@@ -1155,11 +1155,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return;
     }
     const rows=[...content.children];
-    const currentRows=previousContent&&(type==="people"||type==="task")?retainActions(previousContent,rows):rows;
+    let priorPerson=type==="person"&&person?el.firstElementChild:null;
+    if(priorPerson?.querySelector(".ph-heading h2")?.getAttribute("tabindex")==="-1"&&!head.querySelector(".ph-heading h2")?.hasAttribute("tabindex")){
+      priorPerson=priorPerson.cloneNode(true);
+      priorPerson.querySelector(".ph-heading h2").removeAttribute("tabindex");
+    }
+    const samePerson=priorPerson?.isEqualNode(head)&&(nextPager?nextPager.isEqualNode(pager):!pager);
+    const currentRows=previousContent&&(type==="people"||type==="task"||samePerson)?retainActions(previousContent,rows):rows;
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
     if(currentRows.some(row=>row.parentElement===previousContent)){
-      el.firstElementChild.replaceWith(head);
+      if(!samePerson)el.firstElementChild.replaceWith(head);
       updateRows(previousContent,currentRows);
       content=previousContent;
     }else if(nextPager)updateRows(el,[head,content,retainPager(pager,nextPager)]);
@@ -1173,7 +1179,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       fitInfoReader(content);
     }else if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
       const row=[...content.children].find(row=>row.dataset.anchor===focusedRow);
-      const target=row||head.querySelector("h2");
+      const target=row||el.querySelector(".ph-heading h2");
       if(!row)target.tabIndex=-1;
       restoreRowFocus(target,revealRow,row?content:null);
       // A short window may end above the bottom of the panel, even

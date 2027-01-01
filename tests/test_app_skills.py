@@ -471,12 +471,12 @@ class NativeAcquisition(TestCase):
         artifact=source_tool()
         release=self.approve(artifact,agent_apps.request_id())
         def described(client):
-            app,=client.catalog(app.APP.id)["items"]
-            tool,=[v for v in client.tools(app,"acquire_tool")["items"] if v["name"]=="acquire_tool"]
+            app_profile,=client.catalog(app.APP.id)["items"]
+            tool,=[v for v in client.tools(app_profile,"acquire_tool")["items"] if v["name"]=="acquire_tool"]
             self.assertNotIn("inputSchema",tool)
-            return app,client.describe(app,tool,source_check=True)
+            return app_profile,client.describe(app_profile,tool,source_check=True)
         reader=agent_apps.Client(self.agent,self.wire)
-        app,desc=described(reader)
+        reader_app,desc=described(reader)
         grant,=desc["inputSchema"]["properties"]["grant"]["enum"]
         self.assertEqual(grant,self.f.grants[1])
         author=agent_apps.Client(self.f.w.reopen(0),self.wire)

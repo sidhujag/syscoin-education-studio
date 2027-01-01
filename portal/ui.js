@@ -198,7 +198,7 @@ export function evidenceLabel(item){
 }
 export function reviewProgress(item){
   if(!inReview(item))return "";
-  const reviewer=item.reviewer_name||item.reviewer;
+  const reviewer=authoredDisplayName(item.reviewer_name||"")||item.reviewer;
   return line(reviewer?"Next review by "+memberDisplayName(reviewer):"Reviewer not assigned",
     item.reviews_left>0&&countLabel(item.reviews_left,"approval")+" left");
 }

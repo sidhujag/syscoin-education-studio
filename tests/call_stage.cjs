@@ -406,7 +406,9 @@ for(const width of [320,390,1040]){
     assert.equal(await p.locator("#stage").isVisible(),false);
     assert.equal(await p.locator("canvas,video").count(),0);
     await button(p,"Show Mika’s screen").click();
-    assert.equal(await p.locator("small").textContent(),"Changed");
+    const position="Step 1 of "+deck.steps.length;
+    assert.equal(await p.locator("small").textContent(),"Changed · "+position);
+    assert.equal(await p.locator("small > bdi.stage-position").textContent(),position);
     assert.equal(await p.locator("article strong").textContent(),deck.steps[0].title);
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.equal(await p.evaluate(()=>player.offer(null)),true);

@@ -1,4 +1,4 @@
-import { selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, visibleName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -301,7 +301,7 @@ const tools=conversationTools({api,name:memberName,recipientLabels:audienceLabel
   // panel scrolls independently to reach the composer and its warnings.
   focusMessage:(post,follow)=>follow?focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),
     document.activeElement===tools.reading()):markMessage(post),
-  assignment:id=>roster.get(id)?.assignment,standingChanged:profileAssignmentMarker,
+  assignment:id=>roster.get(id)?.assignment,
   workContact:memberContact,
   openContextTask:(key,back)=>openTeamTask(key,null,{back}),
   openChat:openTaskChat
@@ -3611,40 +3611,33 @@ function fitProfileWork(){
   }
   followChannelAction();
 }
-// This is only a display disambiguator between two currently rendered titles.
-function profileAssignmentMarker(){
-  const line=$("profile-assignment"),standing=$("profile-standing"),key=line.dataset.assignmentKey;
-  const reviewed=owner()&&!thread&&selected&&line.dataset.assignmentMember===selected&&
-    !standing.hidden&&standing.dataset.member===selected?standing.querySelector(":scope > button[data-key]"):null;
-  const reviewedTitle=reviewed?.querySelector(":scope > bdi")?.textContent;
-  const title=line.childNodes[1]?.textContent;
-  const marker=key&&reviewedTitle!==undefined&&title!==undefined&&reviewed.dataset.key!==key&&
-    visibleName(title).toLowerCase()===visibleName(reviewedTitle).toLowerCase()?key:"";
-  const prior=line.querySelector(":scope > [data-assignment-marker]");
-  if(prior?.lastChild.textContent===marker)return;
-  if(prior){const restore=prepareProfileFieldChange(prior);prior.remove();restore?.();}
-  if(marker){
-    const suffix=node("span");
-    suffix.dataset.assignmentMarker="";
-    suffix.append(" · ",node("bdi","",marker));line.append(suffix);
-  }
-}
 function profileAssignment(task){
-  // The age can tick while the reader is copying an unchanged title.
+  // Age, exact current key and authored title are independent display fields.
+  // A title can contain any apparent suffix; never infer identity from it.
   const line=$("profile-assignment");
-  const parts=task?[(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+"\n",task.title]:[];
-  if(!task){delete line.dataset.assignmentKey;delete line.dataset.assignmentMember;profileAssignmentMarker();}
-  if(task&&!line.firstChild)line.append(...parts);
-  else if(line.firstChild){
-    for(const [i,text] of [...line.childNodes].slice(0,task?2:undefined).entries()){
-      if(text.data===parts[i])continue;
-      prepareProfileFieldChange(text);
-      if(task)text.data=parts[i];
+  const marker=line.querySelector(":scope > [data-assignment-marker]");
+  const key=task?.key||"";
+  const age=task?(task.active?"Assigned":"Last task")+" · "+elapsed(task.at)+(key?" · ":""):"";
+  const update=(field,value)=>{
+    if(field.data===value)return;
+    const restore=prepareProfileFieldChange(field);
+    field.data=value;restore?.();
+  };
+  if(task){
+    if(!line.firstChild){
+      const identity=node("span");
+      identity.dataset.assignmentMarker="";
+      const exact=node("bdi");exact.append(key);identity.append(exact);
+      line.append(age,identity,"\n",task.title);
+    }else{
+      update(line.firstChild,age);
+      update(marker.lastChild.firstChild,key);
+      update(line.lastChild,task.title);
     }
-    if(!task)line.replaceChildren();
+  }else if(line.firstChild){
+    for(const child of line.childNodes)prepareProfileFieldChange(child);
+    line.replaceChildren();
   }
-  if(task){line.dataset.assignmentKey=task.key;line.dataset.assignmentMember=selected;}
-  profileAssignmentMarker();
   profileLabels=!task?["View tasks","Tasks"]:task.active?
     ["View assigned task","Assigned task","Task"]:["View last task","Last task","Task"];
   const [label]=profileLabels;

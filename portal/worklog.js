@@ -1888,7 +1888,7 @@ function standingReport(data,name,openTask){
 }
 
 export function conversationTools({api,name,recipientLabels,rememberAudience,thread,session,openChat,openContextTask,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,standingChanged=()=>{},apps,workContact,channelActionState,channelRestricted,acceptThreadStatus}){
+  version,busy,ready,renderPost,edits,focusMessage,seen,validate,assignment,apps,workContact,channelActionState,channelRestricted,acceptThreadStatus}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -1906,7 +1906,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     const active=document.activeElement;
     const prior=passive&&document.hasFocus()&&inside()&&panel==="profile"&&standing.contains(active)?active:null;
     pendingReview?.abort();pendingReview=null;nextReview=0;
-    standing.hidden=true;delete standing.dataset.member;standing.replaceChildren();standingChanged();
+    standing.hidden=true;standing.replaceChildren();
     // A current Profile may lose its reviews during a passive session
     // update. Keep the reader, not another task or the previous account.
     if(prior&&[prior,document.body,modal].includes(document.activeElement))
@@ -1919,7 +1919,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     next.append(title,report);
     // An unchanged read must not disturb a selection or a focused task.
     if(next.children.length===standing.children.length&&
-        [...next.children].every((el,i)=>el.isEqualNode(standing.children[i]))){standingChanged();return;}
+        [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
     // A native selection can span consecutive passive report rows. Keep
@@ -1969,7 +1969,6 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       restored=focus===retryAnchor?report:same||title;
       if(document.activeElement!==restored)restored.focus({preventScroll:true});
     }
-    standingChanged();
     targets.profile.scrollTop=top;
     if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -1984,10 +1983,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     // Retry action while the same read is pending, not after it settles.
     retrySource||=background?standing.querySelector(":scope > button[data-standing-retry]"):null;
     const owned=retrySource&&document.activeElement===retrySource;
-    if(!background||standing.hidden||retrySource){
-      delete standing.dataset.member;
-      showStanding(showProgress(node("small"),"Checking…","Still checking…",{announce:false}));
-    }
+    if(!background||standing.hidden||retrySource)showStanding(showProgress(node("small"),"Checking…","Still checking…",{announce:false}));
     standing.hidden=false;
     // The explicit retry owns its temporary heading only until focus leaves.
     let retryAnchor=owned&&document.activeElement===standing.firstElementChild?standing.firstElementChild:null;
@@ -1996,12 +1992,10 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
       if(data.member!==actor)throw Error();
-      standing.dataset.member=actor;
       showStanding(standingReport(data,name,
         key=>{if(active())setPanel("work",key);}));
     }catch(error){
       if(valid()){
-        delete standing.dataset.member;
         const retry=button("Retry reviews",()=>loadStanding(actor,false,retry));
         retry.dataset.standingRetry="";
         showStanding(retry,retryAnchor);

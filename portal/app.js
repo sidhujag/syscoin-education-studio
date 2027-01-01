@@ -1721,7 +1721,12 @@ function teamDirectoryFocus(){
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
   const moved=directoryReaders.map(reader=>reader.snapshot()).includes(focused)||directoryMotion.has(focused);
-  return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved,
+  // A native Tab can leave a viewer member card within fractional-pixel
+  // rounding of the viewport edge, while every glyph is still readable.
+  // Treat that prior landing as fully visible; keep the strict reveal below.
+  const placement=id&&!owner()&&!hasRail()?elementPlacement(focused):null;
+  const visible=placement?placement.visible&&placement.full:directoryFocusVisible(focused);
+  return {focused,group,id,clear,moved,visible:visible&&!moved,
     reading:!owner()&&!hasRail()&&id&&moved?directoryReadingMarker(focused):null};
 }
 function restoreTeamDirectoryFocus(anchor){

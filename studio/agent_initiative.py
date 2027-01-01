@@ -404,9 +404,11 @@ def _invitation(scope, ticket, options, seen):
     return _decision_key(digest([scope,ticket]), "accept" in options, seen)
 
 
-def _activity_keys(row, actor, seen, *, team, oversee, after=0):
+def _activity_keys(row, actor, seen, *, team, oversee, after=0, actionable=False):
     for event, steps, recipient in _notice_actions(row,actor,seen,oversee=oversee):
-        if event<=after:
+        # Limited interest is evidence on a displayed card. It must not
+        # reserve a slot ahead of a decision on a different task.
+        if event<=after or actionable and recipient is not None and not steps:
             continue
         key = _activity(event,team)
         if recipient is not None:
@@ -550,7 +552,7 @@ def _review(row, actor, seen, *, oversee):
     if not task["offers"] and not task.get("reply"):
         return None
     if oversee:
-        displayed = dict(row,task=dict(row["task"],commitments=task["commitments"]))
+        displayed = dict(row,task=task)
         signals = set(_activity_keys(displayed,actor,seen,team=True,oversee=True))
         if row["actor"]!=actor:
             signals.add(digest(["team",("opening",row["id"])]))
@@ -568,7 +570,7 @@ def _review(row, actor, seen, *, oversee):
 
 def _window(rows, actor, mine, recent, unseen, direct):
     """Keep the public need and the discussion together even on a busy board."""
-    pending = {r["id"] for r in rows if unseen(r)}
+    pending = {r["id"] for r in rows if unseen(r,actionable=True)}
     ranks = {r["id"]:tasks.priority(r,actor) for r in rows}
     def priority(r):
         rank = ranks[r["id"]]
@@ -648,8 +650,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     public_mark,_,private_mark = marks.partition(":")
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
-    def unseen(card):
-        pending = set(_activity_keys(card,actor,reviewed,team=False,after=seen,
+    def unseen(card, *, actionable=False):
+        pending = set(_activity_keys(card,actor,reviewed,team=False,after=seen,actionable=actionable,
                                      oversee=spec.get("oversee",False)))
         task = card.get("task",{})
         options = task.get("offers",{})
@@ -741,7 +743,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         cards = _window(rows,actor,mine,recent,unseen,direct)
         if reminder and ("reference" in reminder or reminder.get("service_result") or
                          changed==prior and reminder["purpose"].strip()
-                         and not any(unseen(card) for card in cards)):
+                         and not any(unseen(card,actionable=True) for card in cards)):
             live = {r["id"]:r for r in rows}
             if set(reminder["sources"]).issubset(live):
                 if "reference" in reminder:
@@ -1065,6 +1067,9 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             if timed and not reminder:
                 return "confirmed_wait" if distinguish_wait else "waiting"
             page = json.loads(prompt)
+            # A displayed check belongs to this reservation even when the
+            # same card carries an informational notice.
+            timed = timed or "personal_reminder" in page
             result_turn = "service_result" in page or "reference_guides" in page
             # A guide can inform a post, never another operation or a chain
             # of reminders, even when a peer update arrives at the same time.

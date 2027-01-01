@@ -547,3 +547,59 @@ class NativeBoardNotices(TestCase):
         self.assertEqual(shown, {key:set(names)|{"author"} for key in shown})
         self.assertEqual(self.wake(), "waiting")
         self.assertFalse(self.writes)
+
+    def test_unavailable_interest_off_card_cannot_hide_older_public_request(self):
+        self.add(offers={"offer":["early"]}, commitments=[
+            dict(member="early",state="interested",at=1,interest=1,output=0)])
+        for i in range(9):
+            # Four current recipients fill the card. A fifth worker already volunteered.
+            items = [dict(member=f"worker-{j}",state="interested",at=j,interest=10*i+10+j,output=0)
+                     for j in range(5)]
+            items[0]["state"] = "working"
+            task = self.add(offers={"offer":[item["member"] for item in items[1:]]}, commitments=items)
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(self.board("offer_1","early")), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        task["offers"]["offer"].append("worker-0")
+        task["commitments"][0]["state"] = "interested"
+        self.assertEqual(self.wake(self.board("offer_10","worker-0")), "ready")
+        self.assertEqual(self.writes, [(1,"offer"), (10,"offer")])
+        self.assertEqual(self.wake(), "waiting")
+
+    def test_team_acceptance_does_not_repeat_manager_review(self):
+        task = self.add(team=True,offers={"decline":[""],"useful":[""]}, commitments=[
+            dict(member="me",state="offered",at=1,offer_id=17,output=0)])
+        self.rows[0].update(exclusive=True,state="claimed")
+        self.assertEqual(self.wake(), "ready")  # Decline only.
+        self.assertEqual(self.wake(), "ready")  # Review the opening.
+        self.assertEqual(self.wake(), "waiting")
+        task["offers"]["accept"] = [""]
+        task["stamp"] = "mine"
+        self.assertEqual(self.wake(), "ready")
+        self.assertIn("accept_1", initiative._actions(self.model.call_args.args[1]))
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.writes)
+
+    def test_visible_limited_interest_consumes_the_displayed_reminder_once(self):
+        import json
+        from studio import agent_local
+
+        task,due = self.start_check(calls=6)
+        self.assertEqual(self.wake(self.timer()), "ready")  # Already saw this public card.
+        task["commitments"].append(dict(member="Bo", state="working", at=2, interest=7, output=0))
+        action = dict(choice="useful_1", title="Unlisted", text="Checked.", revisit=None)
+        with patch.object(agent_local, "now", return_value=due):
+            self.assertEqual(self.wake(("board_action", action)), "ready")
+            page = json.loads(self.model.call_args.args[1])
+            self.assertEqual(page["personal_reminder"], "Check the log again")
+            status = initiative.status(self.agent, "check")
+            self.assertEqual((status["last"], status["revisit_at"]), ("invalid", 0))
+            self.assertEqual(self.wake(), "waiting")
+            task["offers"]["offer"] = ["Bo"]
+            task["commitments"][0]["state"] = "interested"
+            self.assertEqual(self.wake(), "ready")
+            self.assertNotIn("personal_reminder", json.loads(self.model.call_args.args[1]))
+            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.model.call_count, 4)
+        self.assertFalse(self.writes)

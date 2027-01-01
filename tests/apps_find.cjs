@@ -1003,7 +1003,7 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
   const list=panel.locator(".ap-list");
   if(scale===2)await list.evaluate(box=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");});
   const results=[];
-  for(const title of [...titles,"Reference checklist"]){
+  for(const title of [...titles,"Reference checklist","Ordinary reference note"]){
     const row=pick(title),name=row.locator("strong");await row.focus();
     const seen=await name.evaluate(el=>{
       const row=el.closest("button"),body=row.closest(".ap-scroll"),text=el.firstChild,word=el.textContent.split(" ").at(-1),range=document.createRange();
@@ -1024,12 +1024,11 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
     assert.equal(seen.title,title);assert.equal(await row.locator(".ap-copy small").evaluate(el=>getComputedStyle(el).webkitLineClamp),"3");results.push(seen);
   }
   if(process.env.STUDIO_PASS42_GEOMETRY)console.log("PASS42 GUIDE "+JSON.stringify({width,height,scale,results}));
-  // Keep ordinary notes and all descriptions compact. Only the actual
-  // constrained text column of a Guide (like a Lesson) reveals full titles.
-  assert.equal(await pick("Ordinary reference note").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
+  // Current exact published references keep their full authored titles,
+  // including ordinary notes; only the descriptions keep their compact cap.
   assert.ok(results.slice(0,2).every(row=>row.complete&&row.visible&&row.focused&&row.horizontal),JSON.stringify(results));
-  for(const row of results)assert.equal(row.clamp,row.copyWidth<=16*row.copyFont?"none":"2",JSON.stringify(row));
-  const short=results[2];assert.ok(short.titleHeight<=2*short.lineHeight&&short.visible&&short.focused&&short.horizontal&&
+  for(const row of results)assert.equal(row.clamp,"none",JSON.stringify(row));
+  for(const short of results.slice(2))assert.ok(short.titleHeight<=2*short.lineHeight&&short.visible&&short.focused&&short.horizontal&&short.preRects.length>0&&
     short.preRects.every(r=>r.bottom<=short.titleHeight+.5&&r.left>=0&&r.right<=short.titleWidth+.5),JSON.stringify(short));
   assert.ok(calls.every(row=>["catalog","discover"].includes(row.action)),JSON.stringify(calls));assert.equal(calls.filter(row=>row.action==="discover").length,1);
 });
@@ -1049,16 +1048,14 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
     const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
     for(const [el,size] of sizes)if(Number.isFinite(size))el.style.setProperty("font-size",size*2+"px","important");
   });
-  // Guides now share the narrow educational-title breakpoint. A short
-  // Guide still fits within its previous two-line visual budget, and an
-  // ordinary note retains its existing title cap at every width.
+  // A short Guide still fits within its previous two-line visual budget.
+  // Exact authored guide and ordinary note titles are no longer capped.
   const short=await pick("Reference checklist").locator("strong").evaluate(el=>({
     clamp:getComputedStyle(el).webkitLineClamp,height:el.getBoundingClientRect().height,line:parseFloat(getComputedStyle(el).lineHeight),
     constrained:el.parentElement.getBoundingClientRect().width<=16*parseFloat(getComputedStyle(el.parentElement).fontSize)
   }));
-  assert.equal(short.clamp,short.constrained?"none":"2");assert.ok(short.height<=2*short.line,JSON.stringify(short));
-  assert.equal(await pick("Ordinary reference note").locator("strong").evaluate(el=>getComputedStyle(el).webkitLineClamp),"2");
-  for(const title of titles){
+  assert.equal(short.clamp,"none");assert.ok(short.height<=2*short.line,JSON.stringify(short));
+  for(const title of [...titles,"Ordinary reference note"]){
     const row=pick(title),name=row.locator("strong");await row.focus();
     const seen=await name.evaluate(el=>{
       const row=el.closest("button"),body=row.closest(".ap-scroll"),text=el.firstChild,word=el.textContent.split(" ").at(-1),
@@ -1073,10 +1070,12 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
       }
       const bounds=body.getBoundingClientRect(),top=Math.max(0,bounds.top+body.clientTop),bottom=Math.min(innerHeight,bounds.top+body.clientTop+body.clientHeight);
       return {title:el.textContent,complete,visible:pieces().every(r=>r.top>=top-.5&&r.bottom<=bottom+.5&&row.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))),
-        focused:row===document.activeElement,horizontal:body.scrollWidth<=body.clientWidth&&document.documentElement.scrollWidth<=innerWidth};
+        focused:row===document.activeElement,horizontal:body.scrollWidth<=body.clientWidth&&document.documentElement.scrollWidth<=innerWidth,
+        short:rect.height<=2*parseFloat(getComputedStyle(el).lineHeight)&&pieces().length>0&&pieces().every(r=>r.bottom<=el.getBoundingClientRect().bottom+.5&&r.left>=rect.left-.5&&r.right<=rect.right+.5)};
     });
     assert.equal(seen.title,title);
-    assert.ok(seen.complete&&seen.visible&&seen.focused&&seen.horizontal,JSON.stringify(seen));
+    assert.ok((title==="Ordinary reference note"?seen.short:seen.complete)&&seen.visible&&seen.focused&&seen.horizontal,JSON.stringify(seen));
+    assert.equal(await name.evaluate(el=>getComputedStyle(el).webkitLineClamp),"none");
     assert.equal(await row.locator(".ap-copy small").evaluate(el=>getComputedStyle(el).webkitLineClamp),"3");
   }
   assert.ok(calls.every(row=>["catalog","discover"].includes(row.action)),JSON.stringify(calls));
@@ -3219,7 +3218,7 @@ test("Find same-title reference identity remains stable through resize and enlar
 
 for(const width of [320,1180])test("Find references whose differing glyph is beneath horizontal line ellipsis "+width,async t=>{
  const {p,panel,directory,find,state,calls}=await mount(t,width,760);
- const sample=state.rows.find(r=>r.kind==="method"),initial="Shared local notes ".repeat(40);
+ const sample=state.rows.find(r=>r.kind==="method"),initial="ReferenceIdentifier".repeat(10).slice(0,180);
  const refs=[["Same reference",initial],["Same reference",initial],
    ["Distinct short reference","Visible different summary"]].map(([title,description],i)=>({...sample,id:"method:"+(121+i),
      reference:"method:"+(121+i),title,description,status:"reference",byline:"Sam Ray"}));
@@ -3231,15 +3230,41 @@ for(const width of [320,1180])test("Find references whose differing glyph is ben
  // synthetic source. Keep the native paint and geometry assertions.
  const probe=rows.nth(0).locator(".ap-copy small").first();
  await probe.scrollIntoViewIfNeeded();
- const tail=" following unchanged words ".repeat(12);
- const prefix="Shared local notes ".repeat(width===320?6:9).slice(0,width===320?113:168);
- const witness={offset:prefix.length,variants:["A","B"].map(c=>prefix+c+tail)};
- const paints=[];
- for(const variant of witness.variants){
-   await probe.evaluate((el,text)=>el.textContent=text,variant);
-   paints.push(await probe.screenshot({animations:"disabled"}));
+ // The server's published preview is at most 180 normalized codepoints.
+ // Find a legal A/B pair on this engine's actual final line, not a fixed
+ // prefix calibrated to an earlier font or an impossible longer preview.
+ const variantsAt=offset=>["A","B"].map(c=>initial.slice(0,offset)+c+initial.slice(offset+1));
+ const offsets=await probe.evaluate((el,initial)=>{
+   const possible=[];
+   for(let offset=1;offset<initial.length-1;offset++){
+     el.textContent=initial.slice(0,offset)+"A"+initial.slice(offset+1);
+     const r=new Range();r.setStart(el.firstChild,offset);r.setEnd(el.firstChild,offset+1);
+     const q=r.getBoundingClientRect(),box=el.getBoundingClientRect(),line=parseFloat(getComputedStyle(el).lineHeight);
+     if(el.scrollHeight>el.clientHeight+1&&q.width>0&&q.height>0&&q.top>=box.bottom-line-.5&&q.bottom<=box.bottom+.5&&q.right>=box.right-line)
+       possible.push(offset);
+   }
+   return possible;
+ },initial);
+ const capture=async variants=>{
+   const paints=[];
+   for(const variant of variants){
+     await probe.evaluate((el,text)=>el.textContent=text,variant);
+     paints.push(await probe.screenshot({animations:"disabled"}));
+   }
+   return paints;
+ };
+ let witness;
+ for(const offset of offsets){
+   const variants=variantsAt(offset),paints=await capture(variants);
+   if(paints[0].equals(paints[1])){witness={offset,variants};break;}
  }
- assert.ok(paints[0].equals(paints[1]),"actual horizontal ellipsis must conceal an A/B difference within the vertical Range");
+ assert.ok(witness,"actual legal horizontal ellipsis must conceal an A/B difference within the vertical Range");
+ assert.ok(witness.variants.every(v=>v.length===180&&v.trim()===v));
+ // The two supplied glyphs really differ when the clamp is removed.
+ const clamp=await probe.evaluate(el=>[el.style.getPropertyValue("-webkit-line-clamp"),el.style.getPropertyPriority("-webkit-line-clamp")]);
+ try{await probe.evaluate(el=>el.style.setProperty("-webkit-line-clamp","none","important"));
+   const visible=await capture(witness.variants);assert.ok(!visible[0].equals(visible[1]),"unclipped A/B glyphs must differ");}
+ finally{await probe.evaluate((el,[value,priority])=>{if(value)el.style.setProperty("-webkit-line-clamp",value,priority);else el.style.removeProperty("-webkit-line-clamp");},clamp);}
  for(let i=0;i<2;i++)refs[i].description=witness.variants[i];
  await find("method:121");await rows.nth(0).waitFor();
  await find("release");await rows.nth(2).waitFor();

@@ -178,6 +178,15 @@
   #knowledge .kb-row button{padding:0 4px;font-size:12px}
   #knowledge .kb-tally{display:grid}
 }
+/* At enlarged text sizes the three reader controls can consume most of
+   a compact modal's width. Preserve the heading's accessible name without
+   squeezing it into a tall column above the selected article. */
+@container library (width < 741px) and (width < 14em){
+  #knowledge.kb-selected:modal #knowledge-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  #knowledge.kb-selected:modal #knowledge-refresh{margin-inline-start:auto}
+  #knowledge.kb-selected:modal #knowledge-back{flex-shrink:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+  #knowledge.kb-selected:modal #knowledge-close{min-width:1em}
+}
 /* In a short, single-column reader the enlarged header can consume the
    entire reading aperture. Keep its accessible name but prioritize evidence. */
 @media(max-height:220px){

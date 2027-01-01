@@ -93,6 +93,8 @@ const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","met
   reports:["solution"],apps:["app"],operations:["operation"]};
 const findLabel=key=>key==="tools"?"Tools & skills":key==="reports"?"Field reports":label(key);
 const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
+// Match Knowledge's readable guide-title fallback without changing the authored reference.
+const findReferenceTitle=item=>item.kind==="guide"?(typeof item.title==="string"&&authoredDisplayName(item.title)||findKind.guide):item.title;
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
   const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];
   return line(opening?"Open "+sourceKind(item).toLowerCase():sourceKind(item),item.kind==="solution"?"Unverified":evidence,
@@ -2143,7 +2145,7 @@ export function createApps(host){
       // explicit Open needs no intermediate duplicate detail. Remote metadata
       // still requires the separate deliberate Open on its source detail.
       const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
-      const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
+      const result=row(findReferenceTitle(hit),hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
         ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative,
           referenceIdentity:result.querySelector(".ap-find-reference")?.textContent}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
@@ -2430,7 +2432,7 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title));
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(findReferenceTitle(item)));
       // The exact published reference already distinguished this choice in
       // Find. Keep that visible context with its matching read-only detail.
       if(v.referenceIdentity){
@@ -2447,7 +2449,7 @@ export function createApps(host){
         placeFormActions();
         for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
       }
-      body.role="region";body.ariaLabel=line(item.title,v.referenceIdentity);
+      body.role="region";body.ariaLabel=line(findReferenceTitle(item),v.referenceIdentity);
       fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
     }
@@ -2467,7 +2469,7 @@ export function createApps(host){
     }
     const hit=await exact();
     if(!live(token))return;
-    const label=heading(hit.title);
+    const label=heading(findReferenceTitle(hit));
     main.append(node("span","ap-kind",sourceLabel(hit)),label);
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));

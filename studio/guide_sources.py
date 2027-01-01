@@ -276,6 +276,11 @@ open work with client.work.sync() and service grants with client.work.catalog().
 Find people with client.chat.contacts(), apps with client.apps.catalog() and service offers
 with client.work.service_pages(). In an owner conversation, list_resources() shows the
 offered resources when available.
+For read_worklog, selector="" lists tasks. A peer:N or project:N string opens one.
+For a list page, supply member ("" for all) and before ("" to start or the returned string).
+For a task page, supply item and every integer cursor. Use 0 to start a section. For older
+entries copy before, links.before and outputs_before into before, linked_before and
+outputs_before respectively. Use 0 for project outputs. Returned 0 means no older entries.
 Search shared tools and skills with client.apps.discover(query). For an enabled operation,
 use app, tool = client.apps.resolve(hit) and inspect tool['inputSchema'] without running it.
 For a reviewed peer:ID:VERSION key, use client.work.fetch(key, grant=grant).

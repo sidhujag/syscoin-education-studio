@@ -116,6 +116,32 @@ class Conversations(TestCase):
         self.assertEqual(row["cost"], 40)
         self.assertEqual(row["reserve"], ((len(payload.encode()) + 512 + 1024) * 20 + 999) // 1000)
 
+    def test_native_worklog_page_selectors(self):
+        from studio.agent_mail_context import _Mail
+        offer = _Mail({"worklog": True}, {}, {}, 0, 0, "fixture")
+        functions = offer.native_contract()
+
+        def read(selector):
+            call = dict(id="work1", name="read_worklog", arguments=json.dumps(dict(selector=selector)))
+            turn = agent_models.native_turn("", call, functions)
+            return offer.native_unpack(turn)[1]["lookup"]
+
+        self.assertEqual(read(""), dict(action="worklog"))
+        for member in ("", "coordinator"):
+            for before in ("", "1699:peer:8"):
+                page = dict(member=member, before=before)
+                self.assertEqual(read(page), dict(action="worklog", **page))
+        for item, outputs in (("peer:8", 6), ("project:3", 0)):
+            self.assertEqual(read(item), dict(action="worklog", item=item))
+            for before, linked, cursor in ((0, 0, 0), (18, 39, outputs), (0, 12, 0)):
+                page = dict(item=item, before=before, linked_before=linked, outputs_before=cursor)
+                self.assertEqual(read(page), dict(action="worklog", **page))
+        detail = dict(item="peer:8", before=0, linked_before=0, outputs_before=0)
+        for bad in ("coordinator", "task:peer:8", dict(member="coordinator"), dict(member="", before=0),
+                    dict(item="peer:8", before=18), dict(detail, before="18"), dict(detail, linked_before=False)):
+            with self.subTest(selector=bad), self.assertRaises(ValueError):
+                read(bad)
+
     def test_native_card_is_typed_and_accepts_arbitrary_display_keys(self):
         from dataclasses import replace
         from studio.agent_mail_context import _Mail

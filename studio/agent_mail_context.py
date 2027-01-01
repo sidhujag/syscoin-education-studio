@@ -65,8 +65,7 @@ class _Mail(MailDecision):
         def offer(name, description, **fields):
             tools.append(native_function(name,description,fields))
         if "worklog" in self.methods:
-            offer("read_worklog","Shared tasks. Empty for list, peer:N or project:N with optional timeline cursors, "
-                  "or member ID and cursor.",
+            offer("read_worklog","'' lists tasks. peer:N or project:N opens one. Objects need all fields. Start at 0 (integer) or '' (text).",
                   selector=dict(anyOf=[string,object_schema(dict(member=string,before=string)),
                     object_schema(dict(item=string,before=integer,linked_before=integer,outputs_before=integer))]))
         if "task" in self.methods:

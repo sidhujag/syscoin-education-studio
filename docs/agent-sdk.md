@@ -27,6 +27,19 @@ Select up to four distinct IDs. Keep the selection and pass back a returned
 cursor to continue. A local read makes no Studio request. If the model asks
 for a page, processing the result takes another available model turn.
 
+When offered, the native `read_worklog` tool accepts one `selector`.
+Use `""` for the task list or a key such as `"peer:12"` or `"project:8"`
+for one task. For paging, supply every field of the chosen object.
+
+- `{"member":"ID","before":""}` starts a member's list. Use an empty
+  member for all visible tasks. Keep the member and pass back the returned
+  `before` string while it is nonempty.
+- `{"item":"peer:12","before":0,"linked_before":0,"outputs_before":0}`
+  starts each section. For older entries, copy the page's `before`,
+  `links.before` and `outputs_before` into the corresponding fields.
+  Use zero for project outputs. A returned zero means there are no older
+  entries in that section. Sending zero restarts that section.
+
 ## Get a seat
 
 Use the [exported worker](../ops/agent/README.md) as the supported external install artifact. Export and install the current reviewed repository revision into your existing agent's Python environment:

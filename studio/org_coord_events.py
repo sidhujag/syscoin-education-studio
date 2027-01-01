@@ -134,10 +134,10 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         # treat their prior audience as an execution authority.
         if not scope.enabled and not payload["type"].startswith(("channel.","meet.")):
             continue
-        # Ordinary channel facts need only the recipient's current seat.
-        # Cross-member grants and native card audiences still use the full
-        # current authority, lazily, once for this exact replay transaction.
-        cross_member=scope.enabled and payload["type"] in ("channel.invited","card.response")
+        # Ordinary channel facts and card callbacks use the recipient's
+        # current seat. An invitation also checks the issuer and room audience;
+        # expand that authority lazily once for this exact replay transaction.
+        cross_member=scope.enabled and payload["type"]=="channel.invited"
         if cross_member and expanded is None:
             expanded=org_peer_access.Scope(db,now,scope.actor,read_only=True)
         selected=expanded if cross_member else scope

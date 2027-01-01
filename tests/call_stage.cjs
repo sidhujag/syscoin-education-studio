@@ -968,3 +968,47 @@ test("Text-only accepted Unicode labels keep the entire meaningful deck visible"
     assert.deepEqual(item.items,[item.field==="item"?"\ufeff":"First","Second"]);
   }
 });
+
+for(const width of [320,390])test("Stage current semantic line matches paced compact presentation "+width,async t=>{
+  const p=await mount(t,width),time=Date.UTC(2026,0,1);
+  await p.clock.install({time});await p.clock.pauseAt(time+1000);
+  const data={title:"Fictional reading sequence",steps:[
+    {title:"Compare examples",text:"Follow the displayed order.",visual:"flow",items:["First sample","Second sample"]},
+    {title:"Independent summary",text:"No paced list on this slide.",items:[]},
+    {title:"Verify examples",text:"Compare the final sequence.",visual:"code",items:["Third sample","Fourth sample"]}
+  ]};
+  await p.getByLabel("Draft").fill("Keep independent focus");
+  await p.evaluate(data=>player.offer(data),data);
+  const inspect=async()=>{
+    const dom=await p.evaluate(()=>{
+      const caption=document.querySelector("#stage .stage-text"),items=[...caption.querySelectorAll("li")],active=caption.querySelector("li.current");
+      const r=active?.getBoundingClientRect(),center=r&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return {captionVisible:!!caption.getClientRects().length,canvasVisible:!!document.querySelector("#stage canvas").getClientRects().length,
+        current:active?.textContent??null,visible:active?active.contains(center):null,
+        marked:items.filter(el=>el.hasAttribute("aria-current")).map(el=>[el.textContent,el.getAttribute("aria-current")]),
+        other:caption.querySelectorAll(":not(li)[aria-current]").length,
+        live:caption.querySelectorAll("[aria-live],[role=status]").length,focus:document.activeElement.getAttribute("aria-label")};
+    });
+    const snapshot=await p.locator("#stage .stage-text").ariaSnapshot();
+    return {...dom,snapshot};
+  };
+  const ticks=[];
+  ticks.push(await inspect());
+  await p.clock.runFor(4200);ticks.push(await inspect());
+  await p.clock.runFor(4000);ticks.push(await inspect());
+  await p.clock.runFor(8000);ticks.push(await inspect());
+  await p.clock.runFor(4000);ticks.push(await inspect());
+  console.log("STAGE_CURRENT_SEMANTIC",JSON.stringify({width,ticks}));
+  const expected=["First sample","Second sample",null,"Third sample","Fourth sample"];
+  for(const [i,sample] of ticks.entries()){
+    assert.ok(sample.captionVisible&&!sample.canvasVisible);
+    assert.equal(sample.current,expected[i]);
+    assert.equal(sample.visible,expected[i]?true:null);
+    if(expected[i])assert.match(sample.snapshot,/listitem/);
+    assert.deepEqual(sample.marked,expected[i]?[[expected[i],"step"]]:[]);
+    assert.equal(sample.other,0);assert.equal(sample.live,0);assert.equal(sample.focus,"Draft");
+  }
+  await p.evaluate(()=>player.offer(null));
+  assert.equal(await p.locator("#stage [aria-current]").count(),0);
+  assert.equal(await p.getByLabel("Draft").inputValue(),"Keep independent focus");
+});

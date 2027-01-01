@@ -458,8 +458,10 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       const active=caption.querySelectorAll("li")[focus]||caption.querySelector("p");
       if(active!==line){
         line?.classList.remove("current");
+        line?.removeAttribute("aria-current");
         line=active;
         line.classList.add("current");
+        if(line.matches("li"))line.setAttribute("aria-current","step");
         reveal();
       }
       painted=!!canvas.getClientRects().length;

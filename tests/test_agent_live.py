@@ -1,6 +1,7 @@
 """Worker-only Live accounts and real signed local placements. No HTTP or provider calls."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 import os
 from secrets import token_hex
 from types import SimpleNamespace
@@ -10,6 +11,9 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_cloud, agent_hiring as hiring, agent_host as host
 from studio import agent_inference as ai, agent_live as live, agent_model_pool as pools, agent_resources
 from studio import cloud_operator_live as gateway, cloud_voice, org_arrivals, org_voice_access
+from studio import (agent_models, agent_peers, agent_wasm, app_knowledge, cloud_apps,
+                    cloud_assembly, org_apps, org_arrival_mail, org_store)
+from tests import peer_reviews
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests.borrowed_fixture import setup_fixture
@@ -803,3 +807,114 @@ class Live(TestCase):
             self.assertNotIn(ROUTE, [r["route"] for r in ai.discover(db, restored.actor)])
             self.assertEqual(ai._window(db, "self", self.now)[0], 1)
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone())
+
+
+class NativeAcquisition(TestCase):
+    def setUp(self):
+        from tests.test_app_skills import source_tool, WORKED
+        from tests.test_peer_records import need
+        self.live=setup_fixture(self,Live())
+        f=self.f=self.live.f
+        self.agent=self.live.agent
+        self.enterContext(patch.object(agent_models,"complete",side_effect=AssertionError("No text provider")))
+        self.enterContext(patch.object(agent_wasm,"run",side_effect=AssertionError("Read only")))
+        child=f.invite(self.live.cfg)
+        f.place()
+        f.sweep(self.live.cfg)
+        author=agent_peers.Client(child,f.send)
+        grant=author.sync()["grant"]
+        target=author.publish(need(),grant=grant,operation="fresh-live-request")["id"]
+        self.artifact=source_tool()
+        result=author.publish_tool(target,self.artifact,source="Synthetic label method",grant=grant,
+                                   operation="fresh-live-approved")
+        with f.db() as db:
+            peer_reviews.review(db,self.live.now,result["id"],WORKED)
+        self.release=f"peer:{result['id']}:1"
+        app=app_knowledge.APP
+        hub=org_apps.Hub(native=(app,))
+        service=SimpleNamespace(swarm=SimpleNamespace(db_path=f.path,model_provider="local",org_apps=hub),
+                   config=SimpleNamespace(deployment="test-build"),apps=hub)
+        self.enterContext(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:self.live.now)))
+        self.enterContext(patch.object(cloud_apps,"time",SimpleNamespace(time=lambda:self.live.now)))
+        signed=self.signed=[]
+        def exchange(packet):
+            if packet["action"]=="voice" and "sources" in packet["data"]:
+                with org_store.database(f.path,write=not org_arrivals.read_only(packet)) as db:
+                    return org_arrivals.exchange(db,self.live.now,packet,
+                        handler=partial(org_arrival_mail.handle,service=service),deployment="test-build")
+            if packet["action"]=="apps":
+                signed.append(packet)
+                return cloud_assembly.exchange(service,packet)
+            return f.send(packet)
+        exchange.studio_origin=f.send.studio_origin
+        self.enterContext(patch.object(wire,"https",return_value=exchange))
+        self.agent.continuation(dict(route=self.live.cfg.live_route,effort="low",steps=16,
+                                     budget_micros=100000,studio_actions=["apps"]))
+
+    def exercise(self,channel,known):
+        # Existing exact signed voice reservation, original local grant and
+        # real workspace voice observer. No media socket or provider starts.
+        call=self.live.open(channel)
+        self.live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        self.assertTrue(call.current() and call.observer_current())
+        reader=call.native_reader()
+        self.assertIsNotNone(reader)
+        self.addCleanup(reader.close)
+        self.assertEqual(reader.limit,7)
+        opening=call.instructions
+        # Only the actual returned model choices are used; no direct native
+        # plan insertion, synthetic source proof or guessed menu ID.
+        result=reader.choose("catalog","read-1")
+        self.assertEqual(result["state"],"read",result)
+        reader.finish_delivery("read-1",True)
+        observed=[result]
+        def choose(name,operation=None,selection=None):
+            nonlocal result
+            match,=[v for v in result["choices"] if v["name"]==name and
+                    (operation is None or v.get("operation")==operation)]
+            key=f"read-{len(observed)+1}"
+            result=reader.choose(match["id"],key,selection)
+            self.assertEqual(result["state"],"read",result)
+            reader.finish_delivery(key,True)
+            observed.append(result)
+            return result["observations"][-1]["result"]
+        choose("inspect_app")
+        if not known:
+            choose("inspect_operation","search")
+            data=choose("search",selection={"query":self.artifact["name"]})
+            self.assertEqual(data["data"]["tools"][0]["release"],self.release)
+            self.assertNotIn(self.artifact["source"],str(data))
+        description=choose("inspect_operation","acquire_tool")
+        grant,=description["inputSchema"]["properties"]["grant"]["enum"]
+        offered,=[v for v in result["choices"] if v["name"]=="acquire_tool"]
+        self.assertEqual(offered["contract"]["properties"]["grant"]["enum"],[grant])
+        self.assertNotIn(grant,opening)
+        self.assertFalse(any(grant in str(v) for v in observed[:-1]))
+        with self.f.db() as db:
+            before=db.execute("SELECT count(*) FROM org_peer_use WHERE resource='tools'").fetchone()[0]
+        self.assertFalse(any(p["data"].get("action")=="call" and p["data"].get("tool")=="acquire_tool" for p in self.signed))
+        value=choose("acquire_tool",selection=dict(grant=grant,target=self.release,purpose="Inspect selected approved method."))
+        self.assertEqual(value["data"]["artifact"],self.artifact)
+        self.assertEqual(value["data"]["record"]["release"],self.release)
+        self.assertEqual(reader.current_results({f"read-{len(observed)}"}),{f"read-{len(observed)}"})
+        self.assertEqual(len(observed),4 if known else 6)
+        acquired=[p for p in self.signed if p["data"].get("action")=="call" and p["data"].get("tool")=="acquire_tool"]
+        self.assertEqual(len(acquired),1)
+        self.assertFalse(any(p["data"].get("tool")=="opportunities" for p in self.signed))
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use WHERE resource='tools'").fetchone()[0],
+                             before+1)
+        self.assertTrue(call.current() and call.observer_current())
+        call.settle({"seconds":1},final=True)
+
+    def test_private_fresh_search(self):
+        self.exercise("Studio call",False)
+
+    def test_private_known_release(self):
+        self.exercise("Studio call",True)
+
+    def test_meet_fresh_search(self):
+        self.exercise("Meet",False)
+
+    def test_meet_known_release(self):
+        self.exercise("Meet",True)

@@ -398,70 +398,112 @@ class NativeAcquisition(TestCase):
         self.no_install()
 
     def test_ordinary_private_worker_selects_and_reads_actual_artifact_next_turn(self):
-        source=source_tool()
-        release=self.approve(source,"ordinary-approved-source")
+        artifact=source_tool()
+        release=self.approve(artifact,agent_apps.request_id())
+        exact_grant=self.f.grants[1]
         route="llama:private-studio"
         with self.agent.store(write=True) as db:
             agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=30,payer="own")
         self.agent.prefer(route)
-        self.agent.continuation(dict(route=route,effort="low",steps=15,budget_micros=0,studio_actions=["apps"]))
-        goal=self.agent.goal(f"Read the already discovered approved release {release} about preserving capitalization.")
+        self.agent.continuation(dict(route=route,effort="low",steps=16,budget_micros=0,studio_actions=["apps"]))
+        goal=self.agent.goal("Find the approved shared method for preserving capitalization, then inspect it if possible.")
         model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
-        def choose(name, operation=None, text="", check=lambda _data:None):
-            def next_model(_route,prompt,**kw):
-                packet=json.loads(prompt)
-                check(packet)
-                key,=[k for k,v in packet["methods"].items() if v["name"]==name and
+        seen=[]
+        def choose(name,operation=None,text=""):
+            def run(_route,prompt,**kw):
+                data=json.loads(prompt)
+                seen.append(data)
+                key,=[k for k,v in data["methods"].items() if v["name"]==name and
                       (operation is None or v.get("operation")==operation)]
                 return json.dumps(dict(action=key,text=text,next="keep")),(30,8)
-            return next_model
-        def step(answer=None):
-            if answer is not None:
-                model.side_effect=answer
-            return Agent(self.agent.path).run(goal=goal,steps=1)
-        def paired(decision):
-            for chosen in (decision,None):
-                result=step(chosen)
-                self.assertEqual(result["state"],"ready",dict(state=result["state"],
-                                 reason=result.get("reason"),calls=model.call_count))
-        paired(choose("catalog"))
-        paired(choose("inspect_app"))
-        # The exact release was discovered previously. Use the ordinary
-        # existing 16-step allowance; obtain a current signed board grant now.
-        paired(choose("inspect_operation","acquire_tool"))
-        paired(choose("inspect_operation","opportunities"))
-        selections={}
-        def grant_check(packet):
-            board=packet["studio_observations"][-1]
-            self.assertEqual(board["result"]["tool"],"opportunities")
-            selections["grant"]=board["result"]["data"]["grant"]
-            self.assertEqual(selections["grant"],self.f.grants[1])
-        paired(choose("opportunities"))
+            return run
+        def pair(decision):
+            model.side_effect=decision
+            for _ in range(2):
+                result=Agent(self.agent.path).run(goal=goal,steps=1)
+                self.assertEqual(result["state"],"ready",dict(state=result["state"],reason=result.get("reason")))
+        for name,op,text in (
+            ("catalog",None,""),("inspect_app",None,""),("inspect_operation","search",""),
+            ("search",None,{"query":artifact["name"]}),
+            ("inspect_operation","acquire_tool","")):
+            pair(choose(name,op,text))
         before=self.uses()
         def acquire(_route,prompt,**kw):
-            packet=json.loads(prompt)
-            grant_check(packet)
-            key,=[k for k,v in packet["methods"].items() if v["name"]=="acquire_tool"]
-            selection=dict(grant=selections["grant"],target=release,purpose="Inspect the exact approved implementation.")
+            data=json.loads(prompt)
+            key,=[k for k,v in data["methods"].items() if v["name"]=="acquire_tool"]
+            contract=data["methods"][key]["contract"]
+            selected,=contract["properties"]["grant"]["enum"]
+            self.assertEqual(selected,exact_grant)
+            self.assertTrue(any(release in str(s.get("studio_observations",[])) for s in seen))
+            self.assertFalse(any(exact_grant in str(s) for s in seen))
+            self.assertFalse(any(artifact["source"] in str(s) for s in [*seen,data]))
             schema=actual_functions(kw)["work_tool"]
+            selection=dict(grant=selected,target=release,purpose="Inspect the selected approved source.")
             args=dict(choice=key,text=selection)
             if "next" in schema["properties"]:
                 args["next"]="keep"
-            self.assertTrue(model_contract._matches(args,schema),"The actual native provider schema must admit this exact offered read.")
+            self.assertTrue(model_contract._matches(args,schema))
+            self.assertFalse(model_contract._matches(dict(args,text=dict(selection,grant="0"*64)),schema))
             return json.dumps(dict(action=key,text=selection,next="keep")),(30,8)
-        paired(acquire)
+        pair(acquire)
         def finish(_route,prompt,**kw):
-            item=json.loads(prompt)["studio_observations"][-1]
-            self.assertEqual((item["source"],item["audience"]),("studio_tool","agent_private"))
-            self.assertEqual(item["result"]["data"]["artifact"],source)
-            self.assertEqual(item["result"]["data"]["record"]["release"],release)
-            return json.dumps(dict(action="answer",text="I read the approved implementation.",next="keep")),(30,8)
-        self.assertEqual(step(finish)["text"],"I read the approved implementation.")
-        self.assertEqual(model.call_count,7)
+            data=json.loads(prompt)
+            last=data["studio_observations"][-1]
+            self.assertEqual((last["source"],last["audience"]),("studio_tool","agent_private"))
+            self.assertEqual(last["result"]["data"]["artifact"],artifact)
+            self.assertEqual(last["result"]["data"]["record"]["release"],release)
+            return json.dumps(dict(action="answer",text="I found and inspected the approved implementation.",next="keep")),(30,8)
+        model.side_effect=finish
+        result=Agent(self.agent.path).run(goal=goal,steps=1)
+        self.assertEqual(result["state"],"completed",result)
+        self.assertEqual(result["text"],"I found and inspected the approved implementation.")
         self.assertEqual(self.uses(),before+1)
+        self.assertEqual(model.call_count,7)
+        self.assertEqual(len([p for p in self.calls if p["action"]=="apps" and p["data"].get("tool")=="acquire_tool"
+                             and p["data"].get("action")=="call"]),1)
+        self.assertFalse(any(p["action"]=="apps" and p["data"].get("tool")=="opportunities" for p in self.calls))
         self.no_install()
         with self.agent.store() as db:
-            self.assertNotIn(source["source"],str([tuple(r) for r in db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(goal,))]))
+            self.assertNotIn(artifact["source"],str([tuple(r) for r in db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(goal,))]))
+
+    def test_grant_descriptor_is_bound_to_current_signed_actor_and_never_outsider(self):
+        from studio.app_native import Context
+        artifact=source_tool()
+        release=self.approve(artifact,agent_apps.request_id())
+        def described(client):
+            app,=client.catalog(app.APP.id)["items"]
+            tool,=[v for v in client.tools(app,"acquire_tool")["items"] if v["name"]=="acquire_tool"]
+            self.assertNotIn("inputSchema",tool)
+            return app,client.describe(app,tool,source_check=True)
+        reader=agent_apps.Client(self.agent,self.wire)
+        app,desc=described(reader)
+        grant,=desc["inputSchema"]["properties"]["grant"]["enum"]
+        self.assertEqual(grant,self.f.grants[1])
+        author=agent_apps.Client(self.f.w.reopen(0),self.wire)
+        other_app,other=described(author)
+        self.assertEqual(other["inputSchema"]["properties"]["grant"]["enum"],[self.f.grants[0]])
+        self.assertNotEqual(other["version"],desc["version"])
+        args=dict(grant=grant,target=release,purpose="A current private read.")
+        before=self.uses()
+        with self.assertRaises((self.http_error,ValueError,OSError)):
+            author.call(other_app,desc,args,request_id=agent_apps.request_id(),source_check=True)
+        with self.assertRaises((self.http_error,ValueError,OSError)):
+            author.call(other_app,other,args,request_id=agent_apps.request_id(),source_check=True)
+        with self.f.w.db() as db:
+            self.assertFalse(any(t.name=="acquire_tool" for t in app.APP.offer(Context(db,self.f.w.now,"owner"))))
+            self.assertFalse(list(app.APP.offer(Context(db,self.f.w.now,"human-noaccess"))))
+        outsider=Agent.create(self.f.w.root/"not-enrolled","No placement")
+        with self.assertRaises(ValueError):
+            agent_apps.Client(outsider,self.wire)
+        self.f.w.share(True,goal="A different authorized shared goal.")
+        current_app,current=described(reader)
+        fresh,=current["inputSchema"]["properties"]["grant"]["enum"]
+        self.assertNotEqual(fresh,grant)
+        self.assertNotEqual(current["version"],desc["version"])
+        for old,selection in ((desc,args),(current,args)):
+            with self.assertRaises((self.http_error,ValueError,OSError)):
+                reader.call(current_app,old,selection,request_id=agent_apps.request_id(),source_check=True)
+        self.assertEqual(self.uses(),before)
 
     def test_large_approved_artifact_keeps_existing_app_limit_and_sdk_transfer(self):
         artifact=dict(source_tool(),source="def preserve(label):\n    return label\n# "+"x"*22500)

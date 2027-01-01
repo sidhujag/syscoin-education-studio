@@ -26711,12 +26711,33 @@ test("Chat opening · a busy socket leaves HTTP history cancelable on switch",as
   handlers.messages=member=>member==="coordinator"?first.promise:{member,items:[
     {id:43,member_id:member,body:"Current DM",created_at:now}]};
   await ready();
+  // WebKit's intercepted route does not consistently emit requestfailed.
+  // Observe the same real browser AbortSignal passed into native fetch.
+  await p.evaluate(()=>{
+    const send=window.fetch;
+    window.historyAbort={signal:null,count:0,late:false};
+    window.fetch=function(input,init){
+      if(String(input).includes("op=messages&member=coordinator")){
+        window.historyAbort.signal=init.signal;
+        init.signal.addEventListener("abort",()=>++window.historyAbort.count,{once:true});
+      }
+      return send.apply(this,arguments);
+    };
+    new MutationObserver(()=>{
+      if(document.querySelector("#messages [data-message='88']"))window.historyAbort.late=true;
+    }).observe(document.querySelector("#messages"),{subtree:true,childList:true});
+  });
   const started=p.waitForRequest(r=>r.url().includes("op=messages&member=coordinator"));
   await p.click("#ask-aster");const old=await started;
-  const aborted=p.waitForEvent("requestfailed",request=>request===old);
+  const aborted=p.context().browser().browserType().name()==="chromium"?
+    p.waitForEvent("requestfailed",request=>request===old):null;
   await p.click("#rail-toggle");await p.click("#rail-dms [data-thread='dm:eng']");
-  first.resolve({member:"coordinator",items:[]});await aborted;
+  await p.waitForFunction(()=>window.historyAbort.signal?.aborted&&window.historyAbort.count===1);
+  first.resolve({member:"coordinator",items:[{id:88,member_id:"coordinator",body:"Late discarded DM",created_at:now}]});
+  if(aborted)await aborted;
   await p.waitForSelector("#messages:has-text('Current DM')");
+  assert.equal(await p.locator("#messages [data-message='88']").count(),0);
+  assert.equal(await p.evaluate(()=>window.historyAbort.late),false);
   assert.equal(requests("messages").length,0);
   dashboard.resolve(snapshot());
   assert.equal(reads.filter(op=>op==="messages").length,2);
@@ -35993,6 +36014,13 @@ for(const width of [320,1180])for(const mode of ["earlier","terminal","retry","p
   await draft.fill("Retain this private draft.");await draft.focus();
   for(let i=0;i<24&&!await control.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
   await exact(mode==="newer"?"newer":mode.startsWith("latest")?"latest":"older");
+  if(mode==="pointer")await p.evaluate(()=>{
+    const trace=window.__historyPointerTrace=[],pages=document.querySelector("#pages");
+    const snap=(event,target,detail)=>trace.push({event,target,detail,active:document.activeElement.id||document.activeElement.tagName,inert:pages.inert});
+    for(const name of ["pointerdown","pointerup","click","focusin","focusout"])document.addEventListener(name,e=>snap(name,e.target.id||e.target.tagName,e.detail),true);
+    new MutationObserver(()=>snap("pager inert")).observe(pages,{attributes:true,attributeFilter:["inert"]});
+    snap("before pointer");
+  });
   hold=true;if(mode==="pointer")await control[width===320?"tap":"click"]();else await p.keyboard.press("Enter");
   const {reply,cursor}=await started.promise;await status.waitFor();
   if(mode!=="pointer"){assert.ok(await status.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));assert.ok(await p.locator("#pages").evaluate(el=>el.inert));}
@@ -36026,7 +36054,15 @@ for(const width of [320,1180])for(const mode of ["earlier","terminal","retry","p
       const target=mode==="latest without pages"?"messages":mode==="terminal"||returning?"pages":"older";await exact(target);
       if(target!=="older"){const count=requests.length;await p.keyboard.press("Enter");await p.waitForTimeout(120);assert.equal(requests.length,count);await exact(target);}
     }
-    else assert.ok(!await p.locator("#older").evaluate(el=>el===document.activeElement));
+    else {
+      const evidence=await p.locator("#older").evaluate(el=>({focused:el===document.activeElement,trace:window.__historyPointerTrace}));
+      const {trace}=evidence,detail=JSON.stringify(evidence);
+      assert.ok(!evidence.focused,detail);
+      assert.equal(trace[0].active,"older",detail);
+      assert.ok(trace.some(e=>e.event==="click"&&e.target==="older"&&e.detail===1),detail);
+      const inert=trace.findIndex(e=>e.event==="pager inert"&&e.inert);
+      assert.ok(inert>0&&trace[inert].active!=="older"&&trace.slice(0,inert).some(e=>e.event==="focusout"&&e.target==="older"),detail);
+    }
     assert.equal(await draft.inputValue(),"Retain this private draft."+(mode==="newer draft"?" Newer typing.":""));
     assert.deepEqual(requests.slice(count),failure?[["eng",cursor]]:[]);
   }
@@ -36034,7 +36070,7 @@ for(const width of [320,1180])for(const mode of ["earlier","terminal","retry","p
 });
 
 for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipped origin","first blur"])test("Owner history pager · compact reader "+mode,async t=>{
-  const {p,open,handlers,posts}=await portal(t,{width:320});await p.setViewportSize({width:320,height:220});
+  const {p,open,handlers,posts}=await portal(t,{width:320,wheel:mode!=="first blur"});await p.setViewportSize({width:320,height:220});
   handlers.snapshot().members.find(member=>member.id==="eng").independent=true;
   const started=Promise.withResolvers(),pending=Promise.withResolvers(),page=(member,before)=>({member,media_previews:true,before:before?null:42,
     items:[{id:before?12:42,member_id:member,body:"Signed private note",created_at:now-15}]});
@@ -71778,4 +71814,83 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.deepEqual(states.map(x=>x.query),["","Kit","Sam","Tess","Kit","Kit","Kit"]);
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+// Passive owner message reads already have the polite conversation log.
+// Check its actual DOM and native AX roots, not synthesized speech.
+for(const width of [320,1180])test("Chat passive message loading has exactly one live root at "+width,async t=>{
+ const {p,handlers,start,posts}=await chatDesk(t,width);
+ const first=Promise.withResolvers(),firstEntered=Promise.withResolvers(),second=Promise.withResolvers(),secondEntered=Promise.withResolvers();
+ const accepted={member:"eng",items:[{id:78,member_id:"eng",body:"Fictional accepted message",created_at:now}]};
+ const refusal={status:503,error:"Fictional read unavailable."};
+ t.after(()=>{first.resolve(refusal);second.resolve(accepted);});
+ let n=0;
+ handlers.messages=member=>{
+   assert.equal(member,"eng");
+   if(++n===1){firstEntered.resolve();return first.promise;}
+   if(n===2)secondEntered.resolve();
+   return second.promise;
+ };
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");await firstEntered.promise;
+ const log=p.locator("#messages"),selector="#messages[aria-live],#messages [role=status],#messages [aria-live]";
+ await log.getByText("Loading messages…",{exact:true}).waitFor();
+ const initial=await exactPassiveLiveRoots(p,selector);
+ await p.clock.fastForward(2200);await log.getByText("Still loading messages…",{exact:true}).waitFor();
+ const slow=await exactPassiveLiveRoots(p,selector);
+ first.resolve(refusal);
+ const retry=log.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
+ const failed=await exactPassiveLiveRoots(p,selector);
+ await retry.press("Enter");await secondEntered.promise;
+ await log.getByText("Loading messages…",{exact:true}).waitFor();
+ const pendingRetry=await exactPassiveLiveRoots(p,selector);
+ assert.ok(await log.evaluate(el=>el===document.activeElement),"Retry keeps its current local log focus");
+ await p.clock.fastForward(2200);await log.getByText("Still loading messages…",{exact:true}).waitFor();
+ const slowRetry=await exactPassiveLiveRoots(p,selector);
+ second.resolve(accepted);
+ await log.getByText("Fictional accepted message",{exact:true}).waitFor();
+ const settled=await exactPassiveLiveRoots(p,selector);
+ assert.deepEqual(posts,[]);
+ console.log("CHAT_PASSIVE_LIVE_ROOTS",JSON.stringify({width,initial,slow,failed,pendingRetry,slowRetry,settled}));
+ for(const [roots,text] of [[initial,"Loading messages…"],[slow,"Still loading messages…"],[failed,"Couldn’t load messages."],[pendingRetry,"Loading messages…"],[slowRetry,"Still loading messages…"],[settled,"Fictional accepted message"]]){
+   assert.equal(roots.length,1,JSON.stringify({width,text,roots}));
+   assert.ok(roots[0].text.includes(text));
+   assert.equal(roots[0].role,"log");
+   if(p.context().browser().browserType().name()==="chromium")assert.equal(roots[0].native.live,"polite");
+ }
+});
+
+for(const width of [320,1180])test("Chat loading delay applies only to passive hints at "+width,async t=>{
+ const {p,handlers,start,posts}=await chatDesk(t,width);
+ const first=Promise.withResolvers(),older=Promise.withResolvers();
+ const messages=Array.from({length:41},(_,i)=>({id:77+i,member_id:"eng",body:"Current note "+i,created_at:now-40+i}));
+ const page={member:"eng",before:messages[1].id,items:messages.slice(1)};
+ const failure={status:503,error:"Older messages unavailable."};
+ t.after(()=>{first.resolve(page);older.resolve(failure);});
+ handlers.messages=(_member,before)=>before?older.promise:first.promise;
+ await p.emulateMedia({reducedMotion:"no-preference"});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ const hint=p.locator("#messages > .chat-loading > span");
+ await hint.waitFor();
+ // Check the configured delay even when the first frame has already passed.
+ assert.deepEqual(await hint.evaluate(el=>{
+   const style=getComputedStyle(el);
+   return [style.animationName,style.animationDuration];
+ }),["chatLoading","0.15s"]);
+ await p.emulateMedia({reducedMotion:"reduce"});
+ await p.clock.fastForward(2200);
+ await p.locator("#messages .still-loading").waitFor();
+ assert.equal(await hint.evaluate(el=>getComputedStyle(el,"::before").animationName),"none");
+ assert.equal(await p.locator("#messages[role=log][aria-live=polite]").count(),1);
+ assert.equal(await p.locator("#messages [role=status],#messages [aria-live]").count(),0);
+ first.resolve(page);
+ await p.locator('#messages [data-message="78"]').waitFor();
+ await p.emulateMedia({reducedMotion:"no-preference"});
+ await p.locator("#older").press("Enter");
+ await hint.waitFor();
+ assert.ok(await hint.evaluate(el=>el===document.activeElement&&getComputedStyle(el).animationName==="none"));
+ older.resolve(failure);
+ const retry=p.locator("#messages .read-retry");
+ await retry.waitFor();
+ assert.ok(await retry.evaluate(el=>el.contains(document.activeElement)&&getComputedStyle(el).animationName==="none"));
+ assert.deepEqual(posts,[]);
 });

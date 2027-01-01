@@ -343,14 +343,15 @@ export function threadFiles({root,api,name,jump}){
     if(parked.release&&parked.release===entryTab&&!parked.readerMoved&&document.activeElement===target)
       entryVisit={control:target,scroll:root.scrollTop,release:entryTab};
   }
-  function dispose(){
+  function dispose(focusRoot){
     scope?.abort();scope=null;busy=again=false;
     pendingRead=null;observed.clear();
-    for(const row of entries.values())row.release?.();
+    // A closing modal can return focus to its launcher during disposal.
+    for(const row of entries.values())row.release?.(false,focusRoot);
     entries.clear();viewer.reset();list.replaceChildren();
   }
-  function reset(){
-    entryTab=null;clearEntryVisit();clearPager();clearReaderFocus();dispose();thread=category="";pages=[];next=0;
+  function reset(focusRoot){
+    entryTab=null;clearEntryVisit();clearPager();clearReaderFocus();dispose(focusRoot);thread=category="";pages=[];next=0;
     explicitTab=null;status.classList.remove("sr");status.textContent="";shell.remove();
   }
   function readingAnchor(rows){

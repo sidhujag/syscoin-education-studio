@@ -61388,6 +61388,103 @@ test("Chat keyboard · "+(dm?"Emoji disappears after a member leaves":"Send beco
  assert.ok(await p.isVisible("#"+focus+":focus"));
 });
 
+for(const width of [320,1180])for(const moved of [false,true])
+test("Chat keyboard · focus through passive refresh · Shared Links to member review at "+width+(moved?" after moving focus":""),async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const note="Check the recipients.",url="https://example.invalid/update",item=state.roots.at(-1);
+ item.body="Read "+url;
+ handlers.thread_files=(thread,_before,_job,q)=>{
+   const category=q.get("category");
+   return {thread,category,items:category==="links"?[{id:item.id,created_at:item.created_at,member_id:item.member_id,links:[url]}]:[],before:0};
+ };
+ await enter();await p.fill("#draft",note);
+ if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+ await p.locator("#open-shared").press("Enter");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ await p.locator('.shelf-tab[data-category="links"]').press("Enter");
+ await p.locator(".shelf-link").focus();await p.keyboard.press("Tab");
+ const jump=await p.locator(".shelf-jump:focus-visible").elementHandle();
+ if(moved)await p.focus("#side-close");
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.ok(await jump.evaluate(el=>!el.isConnected));
+ // Sample before another Tab can recover from a lost focus.
+ const target=moved?"#side-close":"#chat-side";
+ assert.ok(await p.locator(target).evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return el.matches(":focus-visible")&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),note);
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const shared of [false,true])
+test("Chat keyboard · focus through passive refresh · "+(shared?"Shared":"Messages")+" photo to member review at "+width,async t=>{
+ const {p,state,enter,handlers,posts}=await channelFixture(t,width);
+ const note="Check who will see the photo.",item=state.roots.at(-1);
+ const data=await p.evaluate(()=>{
+   const canvas=document.createElement("canvas");canvas.width=canvas.height=8;
+   const ctx=canvas.getContext("2d");ctx.fillStyle="#45a981";ctx.fillRect(0,0,8,8);
+   return {original:canvas.toDataURL("image/png").split(",")[1],preview:canvas.toDataURL("image/jpeg").split(",")[1]};
+ });
+ const file={id:"00000000-0000-4000-8000-000000000061",mime:"image/png",size:Buffer.from(data.original,"base64").length};
+ item.media=[file];
+ handlers.media=body=>({data:body.part===-1?data.preview:data.original});
+ handlers.thread_files=thread=>({thread,category:"media",items:[item],before:0});
+ await enter();await p.fill("#draft",note);
+ if(shared){
+   if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+   await p.locator("#open-shared").press("Enter");
+ }
+ const launch=p.locator(shared?"#side-shared .photo-preview":"#messages .photo-preview");
+ const source=await launch.elementHandle();
+ await launch.press("Enter");await p.waitForSelector("#photo-view[open]");
+ await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===8);
+ const name=shared?"attachment-"+item.id+"-1.png":"attachment 1 from message #"+item.id;
+ assert.equal(await p.getAttribute("#photo-view","aria-label"),"Attached image · "+name);
+ assert.ok(await p.isVisible("#photo-close:focus"));
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ await p.waitForSelector("#photo-view",{state:"hidden"});
+ assert.ok(await source.evaluate(el=>!el.isConnected));
+ // The membership review retires both the shelf and the previous message
+ // controls. Sample the owning reader before another key can recover focus.
+ const target=shared?"#chat-side":"#messages";
+ assert.ok(await p.locator(target).evaluate(el=>document.activeElement===el&&el.matches(":focus-visible")));
+ assert.equal(await p.getAttribute("#photo-full","src"),null);
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),note);
+ assert.ok(posts.every(r=>r.op==="media"&&r.body.event_id===item.id&&r.body.id===file.id));
+ assert.equal(posts.filter(r=>r.body.part===0).length,1);
+ if(shared){
+   await p.keyboard.press("Tab");
+   assert.ok(await p.isVisible("#side-close:focus-visible"));
+ }
+});
+
+test("Chat keyboard · focus through passive refresh · docked Knowledge to member review",async t=>{
+ const {p,state,enter,handlers,posts,user}=await channelFixture(t,1180);
+ user.conversations=true;
+ handlers.knowledge=()=>({items:[],total:0,disputed:0,before:""});
+ await enter();await p.fill("#draft","Check the recipients.");
+ await p.press("#draft","Control+k");
+ await p.waitForSelector("#side-knowledge #knowledge-search:focus-visible");
+ state.group.members=["eng"];state.group.revision++;
+ await p.clock.fastForward(5200);await p.waitForSelector("#audience");
+ assert.ok(await p.isHidden("#knowledge"));
+ // Check the actual inset ring before Tab can restore keyboard modality.
+ const pane=await p.locator("#chat-side").evaluate(el=>{
+   const s=getComputedStyle(el),r=el.getBoundingClientRect();
+   return {active:document.activeElement===el&&el.matches(":focus"),keyboard:el.matches(":focus-visible"),
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tabIndex:el.tabIndex,
+     outline:[s.outlineStyle,s.outlineWidth,s.outlineOffset,s.outlineColor]};
+ });
+ assert.ok(pane.active&&pane.hit&&pane.tabIndex===-1,JSON.stringify(pane));
+ assert.deepEqual(pane.outline,["solid","2px","-2px","rgb(255, 203, 126)"],JSON.stringify(pane));
+ await p.keyboard.press("Tab");
+ assert.ok(await p.isVisible("#side-close:focus-visible"));
+ assert.ok(await p.isDisabled("#post"));assert.equal(await p.inputValue("#draft"),"Check the recipients.");
+ assert.deepEqual(posts,[]);
+});
+
 test("Chat keyboard · focus through passive refresh · Review members waits for the roster",async t=>{
  const {p,state,enter,handlers,posts}=await channelFixture(t,1180);
  const text="Who will run that check?";

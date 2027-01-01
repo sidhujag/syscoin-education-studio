@@ -107,6 +107,84 @@ class ChannelStateUpdates(TestCase):
             self.assertEqual(set(coord.recipients(db,p.now,event,placed)),remaining)
             self.assertEqual(set(coord.recipients(db,p.now,event,prior)),remaining)
 
+    def test_signed_channel_callbacks_scope_current_audience_lineage(self):
+        import json
+        from studio import org_coord_events as coord, org_peer_access as access, org_roster
+        from tests.test_agent_chat import Channels
+
+        f=setup_fixture(self,Channels())
+        p=f.team
+        room=f.create()
+        f.join(room,f.ada,f.bob)
+        ada,bob=f.ids["Ada"],f.ids["Bob"]
+        unrelated="coord-unrelated"
+        with p.db() as db:
+            db.execute(org_roster._INSERT,(unrelated,"coordinator","studio","staff",
+                "Unrelated callback worker","Reviewer","Global","","",p.now))
+            db.execute("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                (p.batch,unrelated,"3"*32,"4"*64,"5"*32,p.now+3600,p.now))
+        actual=coord.recipients
+        project=access._roster_projection
+        observed={}
+        narrow={"channel.membership","channel.agreement","channel.mention"}
+
+        def recipients(db,now,event,placed):
+            kind=json.loads(db.execute("SELECT payload FROM org_coord_events WHERE event=%s",(event,)).fetchone()[0])["type"]
+            projections=[]
+            def record(db,actors=None):
+                result=project(db,actors)
+                projections.append((actors is None,set(result[0])))
+                return result
+            with patch.object(access,"_roster_projection",side_effect=record):
+                result=list(actual(db,now,event,placed))
+            if kind in narrow:
+                # Independently follow the original current recipient paths,
+                # including ancestors but not an unrelated placed worker.
+                audience={actor for actor,ident in db.execute("""SELECT a.member,a.id
+                    FROM org_coord_audience c JOIN org_arrivals a ON a.id=c.applicant
+                    WHERE c.event=%s AND a.state='placed'""",(event,)) if placed.get(actor)==ident}
+                expected={r["id"] for actor in audience for r in org_roster._lineage(db,actor)}
+                self.assertEqual(projections[0],(False,expected))
+                self.assertNotIn(unrelated,expected)
+            elif kind=="channel.invited":
+                self.assertTrue(projections[0][0])
+                self.assertIn(unrelated,projections[0][1])
+            self.assertNotIn(unrelated,result)
+            observed[kind]=(event,result)
+            return result
+
+        with patch.object(coord,"recipients",side_effect=recipients):
+            msg=f.ada.chat.post(f.ada.chat.get(room),"Current report.",operation="scope-mention",mentions=[bob])
+            mention,targets=observed["channel.mention"]
+            self.assertEqual(targets,[bob])
+            addressed=next(m for m in f.bob.inbox()["result"]["messages"] if m["id"]==msg["event_id"])
+            self.assertTrue(addressed["can_acknowledge"])
+            self.assertEqual(set(f.bob.event_stamps([mention])),{mention})
+            self.assertEqual(f.dan.event_stamps([mention]),{})
+            self.assertEqual(f.bob.reply(addressed["id"],"",source=addressed["source"])["result"]["state"],"read")
+            self.assertFalse(f.ada.chat.conclude(f.ada.chat.get(room),operation="scope-agreement")["concluded"])
+            self.assertTrue(f.bob.chat.conclude(f.bob.chat.get(room),operation="scope-final")["concluded"])
+            agreement,targets=observed["channel.agreement"]
+            self.assertCountEqual(targets,[ada,bob])
+            f.owner_group(room,"archive_group")
+            f.owner_group(room,"restore_group")
+            f.ada.chat.remove(f.ada.chat.get(room),bob,operation="scope-remove")
+            self.assertEqual(f.bob.event_stamps([mention,agreement]),{})
+            self.assertIn("channel.membership",observed)
+            contact,=f.ada.chat.contacts(ids=[bob])["items"]
+            invite=f.ada.chat.invite(f.ada.chat.get(room),contact,operation="scope-invite")
+            self.assertEqual(observed["channel.invited"][1],[bob])
+            offered=next(i for i in f.bob.chat.invitations()["items"] if i["id"]==invite["invitation"])
+            self.assertEqual(f.bob.chat.accept(offered,operation="scope-rejoin")["state"],"accepted")
+            self.assertEqual(f.bob.event_stamps([mention,agreement]),{})
+        p.share(False)
+        with p.db() as db:
+            placed=org_updates._placed(db)
+            self.assertIn(unrelated,placed)
+            self.assertNotIn(bob,recipients(db,p.now,mention,placed))
+            self.assertNotIn(bob,recipients(db,p.now,agreement,placed))
+
     def test_signed_dm_and_mention_do_not_rewrite_the_recipient_record(self):
         from concurrent.futures import ThreadPoolExecutor
         from tests.test_agent_chat import Channels

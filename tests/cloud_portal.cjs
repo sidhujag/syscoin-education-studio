@@ -18117,8 +18117,8 @@ test("Shared work · reopening in another client retires an earlier pause receip
   assert.equal(posts.length,1);
 });
 
-async function taskChat(t,width=1180,long=false,duplicate=false,{wheel=false,rasterScreenshot=false}={}){
-  const shell=await portal(t,{width,wheel,rasterScreenshot});
+async function taskChat(t,width=1180,long=false,duplicate=false,{wheel=false,rasterScreenshot=false,streamed=false}={}){
+  const shell=await (streamed?streamPortal(t,{width,wheel,rasterScreenshot}):portal(t,{width,wheel,rasterScreenshot}));
   const {p,open,handlers}=shell;
   const names={owner:"Owner",eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"};
   const key="peer:31",title="Reproduce the wallet sync delay on Android";
@@ -18164,7 +18164,8 @@ async function taskChat(t,width=1180,long=false,duplicate=false,{wheel=false,ras
     Object.assign(dev,{name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
     names.eng=names["dev-1"]=link.title=eng.name;
   }
-  await open();await p.click("#branches button");await p.waitForSelector("#messages .linked-task");
+  await open();const linkSocket=streamed?await shell.ready():null;
+  await p.click("#branches button");await p.waitForSelector("#messages .linked-task");
   await chooseMessageAction(p,83,"Quote in chat");
   await p.fill("#draft","Keep this draft until the review.");
   shell.kept=async()=>{
@@ -18172,7 +18173,7 @@ async function taskChat(t,width=1180,long=false,duplicate=false,{wheel=false,ras
     assert.equal(await p.locator("#quote").evaluate(el=>!el.hidden),true);
     assert.equal(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
   };
-  return {...shell,card};
+  return {...shell,card,...(linkSocket?{link:linkSocket}:{})};
 }
 for(const [width,height] of [[320,220],[568,240],[1180,220]])for(const mode of ["direct","retry","newer focus"])test("Pass27 task linkage compact heading "+mode+" at "+width+"x"+height,async t=>{
  const {p,kept,posts,handlers,reads}=await taskChat(t,width===568?390:width);await p.setViewportSize({width,height});
@@ -73443,6 +73444,277 @@ for(const width of [320,1180])for(const mode of ["loading","slow","retry","moved
   assert.equal(count,mode==="retry"?2:1);
 });
 
+for(const width of [320,1180])for(const order of ["older Shared","older Chat"])
+test("Shared exact retained byline follows current read order "+width+" "+order,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,width);await pauseAfterSetup(p);
+ const current=handlers.messages,nowName="Samuel retained",source={id:81,member_id:"eng",created_at:now-468,links:["https://guide.invalid/"]};
+ const first=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>first.resolve());
+ let hold=true,named=false;
+ handlers.messages=async(...args)=>{
+   const data=current(...args),result= named?{...data,names:{eng:nowName}}:data;
+   if(order==="older Chat"&&hold){hold=false;started.resolve();await first.promise;}
+   return result;
+ };
+ handlers.thread_files=async(thread,_before,_job,q)=>{
+   const category=q.get("category"),items=category==="links"?[{...source,...(named?{byline:nowName}:{})}]:[];
+   if(category==="links"&&order==="older Shared"&&hold){hold=false;started.resolve();await first.promise;}
+   return {thread,category,before:0,items};
+ };
+ const open=async()=>{await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");};
+ if(order==="older Shared"){
+   await open();await started.promise;named=true;
+   await p.clock.fastForward(16000);
+   await p.waitForFunction(name=>document.querySelector('#messages [data-message="81"] .message-byline strong')?.textContent===name,nowName);
+   first.resolve();
+ }else{
+   await p.clock.fastForward(16000);await started.promise;named=true;
+   await open();await p.locator("#side-shared .shelf-jump").waitFor();
+   first.resolve();
+   await p.waitForTimeout(100);
+ }
+ const jump=p.locator("#side-shared .shelf-jump");await jump.waitFor();
+ assert.match(await jump.getAttribute("aria-label"),/message #81 · Samuel retained ·/);
+ const exact=await jump.elementHandle();await jump.focus();
+ await p.clock.fastForward(16000);
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement&&e.ariaLabel.includes("Samuel retained")));
+ assert.deepEqual(posts,[]);await kept();
+});
+
+for(const [old,mode] of [["chat","success"],["shared","success"],["chat","failure"],["chat","removal"],["chat","native action"],["chat","initial autoplay"],["chat","rejected initial"]])
+test("Shared latest recording intent fences delayed "+old+" "+mode,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,1180);await pauseAfterSetup(p);
+ // A long fictional silent PCM clip avoids an ending before the late read.
+ const wav=Buffer.alloc(44+16000*8);silence().buffer.copy(wav,0,0,44);
+ wav.writeUInt32LE(wav.length-8,4);wav.writeUInt32LE(wav.length-44,40);
+ const media=id=>({id,mime:"audio/wav",size:wav.length}),oldId="fixture-old-"+old,newId="fixture-new-"+old;
+ const chatId=old==="chat"?oldId:newId,shelfId=old==="shared"?oldId:newId;
+ const messages=handlers.messages;
+ let removed=false;
+ handlers.messages=(...args)=>{const data=messages(...args);return {...data,items:data.items.map(m=>m.id===81&&!removed?{...m,media:[media(chatId)]}:m)};};
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,items:q.get("category")==="media"?[{id:80,member_id:"eng",created_at:now-120,media:[media(shelfId)]}]:[]});
+ const waiting=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>waiting.resolve());
+ handlers.media=async body=>{
+   assert.equal(body.part,0);assert.equal(body.event_id,body.id===chatId?81:80);
+   if(mode==="initial autoplay"){
+     if(body.id===newId){started.resolve();await waiting.promise;}else assert.equal(body.id,oldId);
+   }else if(body.id===oldId){started.resolve();await waiting.promise;if(mode==="failure")return {status:503,error:"Fictional interrupted recording"};}
+   else assert.equal(body.id,newId);
+   return {data:wav.toString("base64")};
+ };
+ await p.clock.fastForward(16000);
+ await p.locator('#messages [data-message="81"] .preview').waitFor();
+ await p.click("#open-shared");
+ const chat=p.locator('#messages [data-message="81"] .chat-file'),shared=p.locator("#side-shared .shelf-entry");
+ await shared.locator(".preview").waitFor();
+ const older=old==="chat"?chat:shared,newer=old==="chat"?shared:chat;
+ await p.evaluate(()=>{window.recordingPlays=[];document.addEventListener("play",e=>{
+   if(e.target.matches("audio"))recordingPlays.push(e.target.closest("#side-shared")?"shared":"chat");
+ },true);});
+ // One fixture-only delay/rejection of Studio's own initial call, not a
+ // substitute for the genuine native Play action in the resume cases.
+ if(mode==="initial autoplay"||mode==="rejected initial")await p.evaluate(mode=>{
+   const play=HTMLMediaElement.prototype.play;
+   let first=true;
+   HTMLMediaElement.prototype.play=function(){
+     if(first){
+       first=false;
+       window.initialPlaybackCalled=true;
+       if(mode==="rejected initial")return Promise.reject(new Error("Fictional autoplay refusal"));
+       return new Promise((resolve,reject)=>{
+         window.releaseInitialPlayback=()=>play.call(this).then(resolve,reject);
+       });
+     }
+     return play.call(this);
+   };
+ },mode);
+ if(mode==="initial autoplay"){
+   // Let the old initial play() request exist, but defer its actual native
+   // transition until a newer explicit request owns the pending media read.
+   await older.locator(".preview").press("Enter");await older.locator("audio").waitFor();
+   await p.waitForFunction(()=>initialPlaybackCalled&&typeof releaseInitialPlayback==="function");
+   await newer.locator(".preview").press("Enter");await started.promise;
+   await p.evaluate(()=>releaseInitialPlayback());
+   await p.waitForFunction(()=>recordingPlays.length===1);
+   assert.deepEqual(await p.evaluate(()=>recordingPlays),["chat"]);
+   await older.locator("audio").evaluate(e=>e.pause());
+   waiting.resolve();
+   await newer.locator("audio").waitFor();
+   // The already initiated old autoplay's late event must not suppress this.
+   await p.waitForFunction(()=>recordingPlays.length===2);
+ }else if(mode==="native action"||mode==="rejected initial"){
+   await newer.locator(".preview").press("Enter");await newer.locator("audio").waitFor();
+   if(mode==="native action"){
+     await p.waitForFunction(()=>recordingPlays.length===1);
+     await newer.locator("audio").evaluate(e=>e.pause());
+   }else{
+     await p.waitForFunction(()=>initialPlaybackCalled);
+     assert.deepEqual(await p.evaluate(()=>recordingPlays),[]);
+   }
+   await older.locator(".preview").press("Enter");await started.promise;
+   // Real browser-native Play controls. Their measured raster shows
+   // Chromium leading Play at x28 and WebKit Play at x57 after rewind-15.
+   // The actual playback transition is mandatory in both engines.
+   const player=newer.locator("audio");
+   const bounds=await player.boundingBox();assert.ok(bounds&&bounds.width>80&&bounds.height>20);
+   const playX=process.env.ENGINE==="webkit"?57:28;
+   await p.waitForFunction(e=>e.paused&&e.controls&&e.readyState>=2,await player.elementHandle());
+   await player.click({position:{x:playX,y:bounds.height/2}});
+   await p.waitForFunction(n=>recordingPlays.length===n,mode==="native action"?2:1);
+   assert.ok(await player.evaluate(e=>!e.paused),"Native Play must actually resume the current recording.");
+ }else{
+   await older.locator(".preview").press("Enter");await started.promise;
+   await newer.locator(".preview").press("Enter");await newer.locator("audio").waitFor();
+   await p.waitForFunction(()=>recordingPlays.length===1);
+ }
+ const exact=await newer.locator("audio").elementHandle(),focus=await p.evaluateHandle(()=>document.activeElement);
+ if(mode==="removal"){
+   removed=true;await p.clock.fastForward(16000);await chat.waitFor({state:"detached"});
+ }
+ waiting.resolve();
+ if(mode==="failure")await older.locator(".preview").getByText("Try again",{exact:true}).waitFor();
+ else if(mode==="removal")await p.waitForTimeout(100);
+ else if(mode!=="initial autoplay"){await older.locator("audio").waitFor();assert.ok(await older.locator("audio").evaluate(e=>e.paused));}
+ const played=await p.evaluate(()=>recordingPlays.slice());
+ assert.deepEqual(played,mode==="initial autoplay"?["chat","shared"]:Array(mode==="native action"?2:1).fill(old==="chat"?"shared":"chat"));
+ assert.ok(await exact.evaluate(e=>e.isConnected));assert.ok(await focus.evaluate(e=>e===document.activeElement));
+ assert.ok(posts.every(r=>r.op==="media"));await kept();
+});
+
+
+for(const mode of ["resume","resume and pause","hidden","same recording","decode failure"])
+test("Shared latest recording intent during "+mode,async t=>{
+ const {p,handlers,posts,kept}=await taskChat(t,mode==="hidden"?320:1180);await pauseAfterSetup(p);
+ const wav=Buffer.alloc(44+16000*8);silence().buffer.copy(wav,0,0,44);
+ wav.writeUInt32LE(wav.length-8,4);wav.writeUInt32LE(wav.length-44,40);
+ const media=id=>({id,mime:"audio/wav",size:wav.length}),messages=handlers.messages;
+ handlers.messages=(...args)=>{
+   const data=messages(...args);return {...data,items:data.items.map(m=>m.id===81?{...m,media:[media("A")]}:m)};
+ };
+ const broken=mode==="decode failure",same=mode==="same recording"||broken,hidden=mode==="hidden";
+ let reads=0;
+ handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,items:[
+   {id:same?81:80,member_id:"eng",created_at:now-(same?468:120),media:same?[media("A")]:[media("B"),media("C")]}
+ ]});
+ const held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.media=async body=>{
+   assert.equal(body.part,0);assert.equal(body.event_id,body.id==="A"?81:80);
+   if(hidden||body.id!=="A")await held.promise;
+   const data=broken&&++reads===2?Buffer.alloc(wav.length):wav;
+   return {data:data.toString("base64")};
+ };
+ await p.clock.fastForward(16000);
+ const chat=p.locator('#messages [data-message="81"] .chat-file'),a=chat.locator("audio"),cells=p.locator("#side-shared .shelf-entry");
+ await p.evaluate(()=>{
+   window.recordingCalls=[];
+   const play=HTMLMediaElement.prototype.play;
+   HTMLMediaElement.prototype.play=function(){recordingCalls.push(this);return play.call(this);};
+ });
+ await chat.locator(".preview").press("Enter");
+ if(!hidden)await p.waitForFunction(()=>recordingCalls[0]?.currentTime>0);
+ if(!await p.isVisible("#open-shared"))await p.press("#chat-tools","Enter");
+ await p.press("#open-shared","Enter");await cells.first().waitFor();
+ if(hidden){
+   assert.ok(await chat.isHidden());
+   const selected=await p.evaluateHandle(()=>document.activeElement);
+   held.resolve();await a.waitFor({state:"attached"});
+   assert.ok(await a.evaluate(e=>e.controls&&recordingCalls.length===1&&recordingCalls[0]===e));
+   assert.ok(await selected.evaluate(e=>e===document.activeElement));
+ }else if(same){
+   assert.ok(await a.evaluate(e=>!e.paused));
+   const play=cells.first().locator(".preview");
+   await play.press("Enter");
+   if(broken){
+     await play.getByText("Try again",{exact:true}).waitFor();
+     assert.ok(await a.evaluate(e=>!e.paused));
+     await play.press("Enter");
+   }
+   await p.waitForFunction(()=>recordingCalls.length>1&&recordingCalls.at(-1)?.currentTime>0);
+   assert.equal(await p.evaluate(()=>recordingCalls.length),broken?3:2);
+   assert.ok(await a.evaluate(e=>!e.paused),"A second explicit Play must leave existing controls alone.");
+ }else{
+   await a.evaluate(e=>{e.addEventListener("pause",()=>{window.pausedA=true;},{once:true});e.pause();});
+   await p.waitForFunction(()=>window.pausedA);
+   // Make the two newer choices before the browser delivers A's queued
+   // resume event. Use the real paused state, including a second pause.
+   const queued=await a.evaluate((e,pause)=>{
+     window.resumedA=false;
+     e.addEventListener("play",()=>{window.resumedA=true;},{once:true});
+     e.play().catch(()=>{}); // A second pause can reject the pending promise.
+     const active=!e.paused;
+     if(pause)e.pause();
+     for(const button of document.querySelectorAll("#side-shared .preview"))button.click();
+     return active&&e.paused===pause&&!window.resumedA;
+   },mode==="resume and pause");
+   assert.ok(queued);await p.waitForFunction(()=>window.resumedA);held.resolve();
+   const b=cells.nth(0).locator("audio"),c=cells.nth(1).locator("audio");
+   await b.waitFor();await c.waitFor();
+   assert.ok(await b.evaluate(e=>e.paused));
+   assert.ok(await c.evaluate(e=>recordingCalls.length===3&&recordingCalls[2]===e&&!e.paused));
+ }
+ assert.ok(posts.every(r=>r.op==="media"));await kept();
+});
+
+for(const width of [320,1180])for(const newer of ["unrelated","same unknown","same known"])
+test("Shared exact retained byline survives intervening accepted page "+width+" "+newer,async t=>{
+ const {p,handlers,posts,kept,link,frames,until,requests}=await taskChat(t,width,false,false,{streamed:true});await pauseAfterSetup(p);
+ const original=handlers.messages,firstName="Current caption",laterName="Later caption",otherName="Unrelated page name",oldName="Old shelf name";
+ const source={id:81,member_id:"eng",created_at:now-468,byline:oldName,links:["https://guide.invalid/"]};
+ const fallback=await p.locator('#messages [data-message="81"] .message-byline strong').textContent();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve());
+ let phase=0,linksReads=0;
+ const pulse=async()=>{
+   const offered=requests("messages").length,pings=frames.filter(row=>row.type==="pong").length;
+   link.changed("chat");link.send({type:"ping"});
+   await until(()=>frames.filter(row=>row.type==="pong").length>pings);
+   await p.clock.fastForward(60);
+   await until(()=>requests("messages").length===offered+1);
+ };
+ handlers.messages=(...args)=>{
+   const data=original(...args);
+   if(phase===1)return {...data,names:{eng:firstName}};
+   if(phase===2){
+     if(newer==="unrelated")return {...data,names:{eng:otherName},items:data.items.filter(item=>item.id!==81)};
+     return {...data,names:newer==="same known"?{eng:laterName}:{},items:data.items.map(item=>item.id===81?{...item,body:"Accepted same exact event in a newer read."}:item)};
+   }
+   return data;
+ };
+ handlers.thread_files=async(thread,_before,_job,q)=>{
+   const category=q.get("category");
+   if(category==="links"){linksReads++;started.resolve();await held.promise;}
+   return {thread,category,before:0,items:category==="links"?[source]:[]};
+ };
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");
+ await started.promise;
+ phase=1;await pulse();
+ await p.waitForFunction(name=>document.querySelector('#messages [data-message="81"] .message-byline strong')?.textContent===name,firstName);
+ // Accept another complete Chat read before the same older Shared page
+ // settles. A different event cannot erase #81's newer exact byline.
+ phase=2;await pulse();
+ const expected=newer==="unrelated"?firstName:newer==="same known"?laterName:fallback;
+ if(newer==="unrelated"){
+   await p.waitForFunction(name=>document.querySelector('#messages [data-message="83"] .message-byline strong')?.textContent===name,otherName);
+ }else{
+   await p.waitForFunction(name=>{
+     const row=document.querySelector('#messages [data-message="81"]');
+     return row?.querySelector(".message-byline strong")?.textContent===name&&row.textContent.includes("Accepted same exact event");
+   },expected);
+ }
+ assert.equal(linksReads,1,"Both accepted Chat reads must happen during the same original Shared request.");
+ assert.equal(await p.locator(".shelf-panel").getAttribute("aria-busy"),"true");
+ held.resolve();
+ const jump=p.locator("#side-shared .shelf-jump");await jump.waitFor();
+ assert.equal(linksReads,1,"The original Shared read, not a new retry, supplies the displayed page.");
+ const label=await jump.getAttribute("aria-label"),visible=await jump.textContent(),title=await jump.getAttribute("title");
+ console.log("SHARED_INTERVENING_BYLINE",JSON.stringify({width,newer,expected,label,visible,title}));
+ assert.ok(label.startsWith("Go to message #81 · "+expected+" ·"),label);
+ assert.ok(visible.startsWith(expected+" ·"),visible);assert.equal(title,label);
+ assert.equal(await p.locator("#side-shared .shelf-link").getAttribute("href"),"https://guide.invalid/");
+ const exact=await jump.elementHandle();await jump.focus();
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.deepEqual(posts,[]);await kept();
+});
+
 for(const width of [320,1180])for(const mode of ["nonempty","empty","failed"])
 test("Pass291 Shared tab explicit metadata native completion "+width+" "+mode,async t=>{
  const {p,handlers,posts,reads,item,page}=await keyboardLinkIndex(t,width,"empty");
@@ -73791,4 +74063,44 @@ test("Workspace goal · native visible label names across Team and Work "+width+
    if(a.native)assert.deepEqual(a.native,{role:"link",name:a.expectedName,ignored:false},JSON.stringify(a));
    assert.ok(a.expectedName.toLowerCase().includes(a.text.toLowerCase()));
  }
+});
+
+for(const width of [360,1180])for(const mode of ["blank","retained"])
+test("Pass409 Chats explicit local Retry visible pending caption "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const attempts=[],entered=[Promise.withResolvers(),Promise.withResolvers()],held=[Promise.withResolvers(),Promise.withResolvers()];t.after(()=>held.forEach(h=>h.resolve()));
+ const prior={id:7,title:"Fictional first page outline",updated_at:now-20},next={id:8,title:"Fictional recovered local page",updated_at:now-40},cursor="c".repeat(34);let failures=0;
+ handlers.conversations=async(_m,before,_j,q)=>{assert.ok(!q.get("search"));attempts.push(before||"");if(mode==="retained"&&!before)return {channels:[prior],recent:[],before:cursor};assert.equal(before||"",mode==="retained"?cursor:"");
+   const n=failures++;if(n===0)return {status:503,error:"Fictional local list unavailable"};assert.ok(n<=2);entered[n-1].resolve();await held[n-1].promise;
+   return n===1?{status:503,error:"Fictional local list still unavailable"}:{channels:[next],recent:[],before:null};};
+ await p.setViewportSize({width,height:620});await p.emulateMedia({reducedMotion:"reduce"});await pauseBeforeOpen(p,2);await open();await p.locator("#show-chats").press("Enter");const retry=p.locator("#rail-retry"),channels=p.locator("#rail-channels"),status=p.locator("#rail-search-status");
+ if(mode==="retained"){await channels.locator('[data-thread="group:7"]').waitFor();await p.locator("#rail-more").press("Enter");}
+ await retry.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-retry").hasAttribute("aria-disabled"));
+ // A real native Tab lands on Retry, no displayed channel is opened.
+ await p.locator("#rail-search").focus();for(let i=0;i<16&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");assert.ok(await retry.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const handle=await retry.elementHandle(),priorHandle=mode==="retained"?await channels.locator('[data-thread="group:7"]').elementHandle():null;
+ const sample=()=>retry.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),c=document.querySelector("#rail-channels"),s=getComputedStyle(e),r=e.getBoundingClientRect(),a=elementPlacement(e),status=document.querySelector("#rail-search-status"),n=e.firstChild,q=new Range();let glyphs=0,hits=0;for(const m of n.textContent.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const b=q.getBoundingClientRect();glyphs++;if(e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)))hits++;}return {text:e.textContent,error:c.innerText,busy:c.getAttribute("aria-busy"),disabled:e.getAttribute("aria-disabled"),nativeDisabled:e.disabled,focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:a.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs,hits,status:status.textContent,style:[s.color,s.backgroundColor,s.opacity,s.cursor,s.outlineStyle,s.outlineWidth,s.outlineOffset],rect:r.toJSON(),errorRect:c.getBoundingClientRect().toJSON()};});
+ const verify=s=>assert.ok(s.focus&&s.keyboard&&s.full&&s.hit&&s.glyphs===s.hits&&!s.nativeDisabled,JSON.stringify(s)),before=await sample();verify(before);assert.equal(before.text,"Retry channels");assert.equal(before.disabled,null);assert.equal(before.busy,null);assert.equal(await retry.getByText("Retry channels",{exact:true}).count(),1);assert.match(await retry.ariaSnapshot(),/button "Retry channels"/);
+ const {rasterChange}=require("./support/static_raster.cjs"),seen=[];
+ for(let i=0;i<2;i++){
+   const paint=await controlPixels(p);await p.keyboard.press("Enter");await entered[i].promise;await p.waitForFunction(()=>document.querySelector("#rail-retry").getAttribute("aria-disabled")==="true");await p.clock.runFor(100);
+   const pending=await sample(),ax=await retry.ariaSnapshot(),image=await controlPixels(p),r=before.rect,ink=await rasterChange(p,paint,image,{left:Math.floor(r.left),top:Math.floor(r.top),right:Math.ceil(r.right),bottom:Math.ceil(r.bottom)});verify(pending);assert.equal(pending.disabled,"true");assert.equal(pending.busy,"true");assert.equal(pending.error,before.error);assert.equal(pending.status,"");assert.ok(await handle.evaluate(e=>e.isConnected&&e===document.activeElement));if(priorHandle)assert.ok(await priorHandle.evaluate(e=>e.isConnected&&e.dataset.thread==="group:7"));
+   seen.push({pending,ax,ink});console.log("PASS409_RETRY_HELD_VISIBLE",JSON.stringify({width,mode,i,before,pending,ax,ink}));
+   // Collect both transports even when baseline has no different painted cue.
+   held[i].resolve();
+   if(i===0){await p.waitForFunction(()=>!document.querySelector("#rail-retry").hasAttribute("aria-disabled"));const refused=await sample();verify(refused);assert.equal(refused.text,before.text);assert.equal(refused.error,before.error);assert.equal(refused.busy,null);assert.ok(await handle.evaluate(e=>e.isConnected&&e===document.activeElement));}
+ }
+ await channels.locator('[data-thread="group:8"]').waitFor();assert.ok(await retry.isHidden());assert.equal(await retry.textContent(),"Retry channels");assert.ok(await p.getByRole("button",{name:"Channels",exact:true}).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));assert.deepEqual(attempts,mode==="retained"?["",cursor,cursor,cursor]:["","",""]);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ for(const {pending,ax,ink} of seen){assert.equal(pending.text,"Retrying channels…");assert.match(ax,/button "Retrying channels…" \[disabled\]/);assert.ok(ink.sameSize&&ink.insideChanged>3&&ink.insideMaxRGB>2,JSON.stringify(ink));}
+});
+
+for(const width of [360,1180])test("Pass409 Chats explicit local Retry canceled by close and reopen "+width,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});Object.assign(user,{conversations:true,briefing:true});handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const entered=Promise.withResolvers(),held=Promise.withResolvers(),finished=Promise.withResolvers();t.after(()=>held.resolve());let attempts=0;
+ handlers.conversations=async(_m,before,_j,q)=>{assert.ok(!q.get("search")&&!before);switch(++attempts){case 1:return {status:503,error:"Fictional local list unavailable"};case 2:entered.resolve();await held.promise;finished.resolve();return {channels:[{id:7,title:"Fictional old delayed outline",updated_at:now}],recent:[],before:null};case 3:return {status:503,error:"Fictional fresh local list unavailable"};default:assert.fail("Unexpected local list read");}};
+ await p.setViewportSize({width,height:620});await pauseBeforeOpen(p,2);await open();const launch=p.locator("#show-chats"),retry=p.locator("#rail-retry");await launch.press("Enter");await retry.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-retry").hasAttribute("aria-disabled"));
+ for(let i=0;i<16&&!await retry.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");assert.ok(await retry.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));await p.keyboard.press("Enter");await entered.promise;await p.waitForFunction(()=>document.querySelector("#rail-retry").getAttribute("aria-disabled")==="true");
+ const pending=await retry.textContent();await p.keyboard.press("Escape");await p.locator("#detail").waitFor({state:"hidden"});assert.equal(await retry.textContent(),"Retry channels");assert.equal(await retry.getAttribute("aria-disabled"),null);assert.ok(await launch.evaluate(e=>e===document.activeElement));
+ await launch.press("Enter");await retry.waitFor();await p.waitForFunction(()=>!document.querySelector("#rail-retry").hasAttribute("aria-disabled"));assert.equal(await retry.textContent(),"Retry channels");assert.equal(await retry.getAttribute("aria-disabled"),null);assert.ok(await p.locator("#rail-search").evaluate(e=>e===document.activeElement));
+ held.resolve();await finished.promise;await p.clock.runFor(100);assert.equal(await retry.textContent(),"Retry channels");assert.equal(await retry.getAttribute("aria-disabled"),null);assert.ok(await retry.isVisible());assert.equal(await p.locator('#rail-channels [data-thread="group:7"]').count(),0);assert.ok(await p.locator("#rail-search").evaluate(e=>e===document.activeElement));assert.equal(attempts,3);assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));console.log("PASS409_RETRY_CANCELED",JSON.stringify({width,pending,attempts}));assert.equal(pending,"Retrying channels…");
 });

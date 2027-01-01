@@ -354,9 +354,9 @@ class NativeAcquisition(TestCase):
         agent_studio_turn.recheck(self.agent,rec,current=reader.current)
         self.assertEqual(self.uses(),before+2)
         # Explicit incorrect grant and version remain signed server denials.
-        app=rec[0]["plan"]["app"]
+        app_profile=rec[0]["plan"]["app"]
         client=agent_apps.Client(self.agent,self.wire)
-        contract=client.describe(app,desc,source_check=True)
+        contract=client.describe(app_profile,desc,source_check=True)
         # This native contract previously expressed a disjoint integer/string
         # union as oneOf. Preserve full server acceptance exactly; the existing
         # native model validator already supports anyOf.
@@ -377,7 +377,7 @@ class NativeAcquisition(TestCase):
         self.assertTrue(model_contract._matches(args,contract["inputSchema"]))
         for bad in (dict(args,grant="0"*64),dict(args,target=release[:-1]+"2")):
             with self.assertRaises((self.http_error,ValueError)):
-                client.call(app,contract,bad,request_id=agent_apps.request_id(),source_check=True)
+                client.call(app_profile,contract,bad,request_id=agent_apps.request_id(),source_check=True)
         self.assertEqual(self.uses(),before+2)
         self.lost=True
         old=perform("call","lost",lambda p:p["tool"]["name"]=="acquire_tool",
@@ -467,15 +467,15 @@ class NativeAcquisition(TestCase):
         artifact=dict(source_tool(),source="def preserve(label):\n    return label\n# "+"x"*22500)
         release=self.approve(artifact,"native-oversize-approved")
         client=agent_apps.Client(self.agent,self.wire)
-        app,=client.catalog(app.APP.id)["items"]
-        item,=[v for v in client.tools(app,"acquire_tool")["items"] if v["name"]=="acquire_tool"]
-        contract=client.describe(app,item,source_check=True)
+        app_profile,=client.catalog(app.APP.id)["items"]
+        item,=[v for v in client.tools(app_profile,"acquire_tool")["items"] if v["name"]=="acquire_tool"]
+        contract=client.describe(app_profile,item,source_check=True)
         before=self.uses()
         request=agent_apps.request_id()
         with self.assertRaises((self.http_error,ValueError,OSError)):
-            client.call(app,contract,dict(grant=self.f.grants[1],target=release,purpose="Inspect large source."),
+            client.call(app_profile,contract,dict(grant=self.f.grants[1],target=release,purpose="Inspect large source."),
                         request_id=request,source_check=True)
-        receipt=client.receipt(app,request)
+        receipt=client.receipt(app_profile,request)
         self.assertEqual(receipt["state"],"not_recorded")
         self.assertNotIn("data",receipt)
         self.assertEqual(self.uses(),before)

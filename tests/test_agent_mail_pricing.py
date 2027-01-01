@@ -352,6 +352,33 @@ class MailPricing(TestCase):
         self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"] == "deliver"], [direct, group])
         self.assertEqual(self.model.call_count, 2)
 
+    def test_lost_grant_does_not_request_an_unavailable_group_turn(self):
+        f = self.f
+        f.owner(body="Review report?\n" + "word " * 210)
+        _, group = f.group_question()
+        self.unspent()
+        cap = min((sum(q)*20+999)//1000 for q in self.bounds()) + 3
+        self.grant(FAST, cap, calls=1)
+        revoked = False
+
+        def refresh(packet):
+            nonlocal revoked
+            if packet["action"] == "poll":
+                self.assertNotEqual(set(packet["data"]), {"event", "source"})
+                if not revoked and "groups_after" in packet["data"]:
+                    with f.a.store(write=True) as db:
+                        ai.revoke(db, f.a.actor, FAST)
+                    revoked = True
+            return f.p.exchange(packet)
+
+        mail.run_one(Agent(f.a.path), refresh, automatic=True, mail_tools=True, decide=True)
+        self.assertTrue(revoked)
+        self.model.assert_not_called()
+        self.assertFalse(f.runs())
+        self.grant(FAST, cap, calls=1)
+        self.assertEqual(self.step()["event"], group)
+        self.model.assert_called_once()
+
     def test_refresh_reconsiders_expired_payer_usage(self):
         from studio import agent_local, agent_mail_context
         self.grant(FAST, 10000, calls=1)

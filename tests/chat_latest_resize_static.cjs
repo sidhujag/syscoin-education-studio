@@ -110,3 +110,51 @@ test("Upward travel offset by growth at the previous limit still belongs to the 
   box.grow(96);
   assert.equal(box.resize([560,391,4867,4180]),296);
 });
+
+for(const y of [4179,4180,4181])for(const pending of [false,true])
+test("ArrowDown after shrink, scroll to "+y+" with resize pending "+pending,async t=>{
+  const box=await log(t,[760,591,4771,y-40],90);
+  global.innerHeight=560;box.clientHeight=391;
+  if(!pending)box.resize([560,391,4771,y-40]);
+  box.emit("keydown",{key:"ArrowDown"});box.scrollTop+=40;
+  assert.equal(box.resize([560,391,4771,y]),4380-y);
+  box.emit("keydown",{key:"End"});box.scrollTop=4380;box.emit("scroll");
+  assert.equal(box.resize([760,591,4771,4180]),0);
+});
+
+// Movement following PageUp is either a settled reading anchor or still in flight.
+for(const [name,settled,nextKey,expected] of [
+  ["settled PageUp, then automatic movement",true,false,2056],
+  ["settled PageUp and a new ArrowUp",true,true,2064],
+  ["PageUp still moving during resize",false,false,2064]
+])test(name,async t=>{
+  const box=await log(t,[760,557,3071,2514],-430.5);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2068;box.emit("scroll");
+  if(settled)box.emit("scrollend");
+  if(nextKey)box.emit("keydown",{key:"ArrowUp"});
+  box.resize([560,399,3055,2064],-12);
+  assert.equal(box.scrollTop,expected);
+});
+test("PageUp followed by automatic growth above and a pending scroll event",async t=>{
+  const box=await log(t,[760,557,3071,2514],-430.5);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2068;box.emit("scroll");box.emit("scrollend");
+  box.grow(96);
+  box.resize([560,399,3151,2164],-12);
+  assert.equal(box.scrollTop,2152);
+  box.resize([760,557,3167,2152],12);
+  assert.equal(box.scrollTop,2164);
+});
+
+test("A prior PageUp scrollend arriving after a fresh ArrowUp must not cancel it",async t=>{
+  const box=await log(t,[760,557,3071,2514],-430.5);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=2068;box.emit("scroll");
+  box.emit("keydown",{key:"ArrowUp"});box.emit("scrollend");
+  box.resize([560,399,3055,2064],-12);
+  assert.equal(box.scrollTop,2064);
+});
+test("A prior PageUp scrollend arriving after a fresh End still follows End",async t=>{
+  const box=await log(t,[760,591,4771,4180],-380);
+  box.emit("keydown",{key:"PageUp"});box.scrollTop=3707;box.emit("scroll");
+  box.emit("keydown",{key:"End"});box.emit("scrollend");box.scrollTop=4180;
+  assert.equal(box.resize([560,391,4771,4180]),0);
+});

@@ -70,6 +70,11 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const pinned=logHeightChanged()&&previousLimit-top<1;
     if(box.clientHeight&&(!changed()||end&&!pinned&&atEnd()&&!mediaControl(focusedControl())))save();
   },{passive:true});
+  // Only a settled, saved row supersedes the gesture that selected it.
+  // A reader paused near the end still owns that position.
+  box.addEventListener("scrollend",()=>{
+    if(anchor&&!end&&document.activeElement===box&&!changed()&&box.scrollTop===top)motion.settle();
+  },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
     if(placement&&!placement.full)box.scrollTop+=controlOffset(target,placement);
@@ -150,6 +155,9 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.
+    // A natural step can also land at the previous limit after the pane
+    // shrinks. Only End asks for the new bottom in that case.
+    const returning=box.scrollTop===previousLimit&&motion.pendingKey==="End";
     const moved=box.scrollTop!==top&&!clamped&&
       (motion.snapshot()||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
     // A refresh can close a menu and then grow its message. Keep the
@@ -172,14 +180,12 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // or the viewport height before the rest of the layout settles.
     const y=box.scrollTop;
     const oldEnd=y>top&&y===previousLimit;
-    const arrived=oldEnd&&y+height===box.scrollHeight;
+    const arrived=returning&&oldEnd&&y+height===box.scrollHeight;
     const reached=oldEnd&&rect&&rect.top-edge<offset-.5;
     const pinned=end&&previousLimit-top<1&&(y+height===box.scrollHeight||
       y+box.clientHeight===top+height||y+innerHeight===top+viewportHeight||
       y-growth()+innerHeight===top+viewportHeight);
     const resized=logHeightChanged(),followEnd=resized&&(arrived||reached||pinned);
-    // With unchanged content, reaching the previous limit is the reader's
-    // return to the end. A coincident move during growth still wins.
     if(resized&&!arrived&&(end||reached)&&motion.snapshot())return save();
     if(end||followEnd){
       // An incoming post can hide the intermediate scroll event. If the

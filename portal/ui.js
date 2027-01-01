@@ -547,6 +547,13 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   // then discard its transient intent without erasing the focus lifetime.
   const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
   return {focused:currentMotion,snapshot,
+    // A previous scroll can end after the next key has been pressed.
+    // Release the completed movement while keeping any unobserved input.
+    settle(){
+      motion=lastScroll=null;
+      if(intent?.y!==viewport)intent=null;
+    },
+    get pendingKey(){confirm();return intent?.input?.key;},
     // Transfer a parked reading visit synchronously to its exact replacement.
     // The existing capture focusin marks it before any reveal listener; a
     // genuine later blur ends this visit just like actual scroll motion.

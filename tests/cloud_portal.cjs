@@ -71779,3 +71779,68 @@ for(const width of [320,1180])test("Team filtered activity caption states actual
  assert.ok(!reads.some(op=>["messages","conversation","worklog"].includes(op)));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+
+// A native range can end or start in a changed clock caption without
+// selecting any of that caption's text. Keep the actual copied passage.
+for(const [surface,role,width] of [["assignment","owner",1180],["description","viewer",320]])
+for(const backward of [false,true])test("Profile passive clock boundary preserves only adjacent selected text · "+surface+" "+(backward?"backward":"forward"),async t=>{
+  const {p,open,handlers,posts}=await portal(t,{role,width});
+  const snapshot=handlers.snapshot(),person=snapshot.members.find(m=>m.id==="eng");
+  person.working=false;delete person.live;delete person.activity_status;
+  person.assignment={key:"peer:71",title:"Fictional release notes",active:true,at:now-58};
+  handlers.snapshot=()=>snapshot;
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="eng"]').press("Enter");
+  const owner=role==="owner",exit=owner?"side-close":"close";
+  if(owner){
+    await p.waitForSelector("#messages article");
+    await p.fill("#draft","Fictional unsent reply");
+    await p.locator("#profile-toggle").press("Enter");
+  }
+  const caption=p.locator(surface==="assignment"?"#profile-assignment":"#description .profile-activity");
+  await caption.filter({hasText:"Just now"}).waitFor();await p.locator("#"+exit).focus();
+  const select=contributes=>p.evaluate(({surface,backward,contributes})=>{
+    const box=document.querySelector(surface==="assignment"?"#profile-assignment":"#description"),
+      age=surface==="assignment"?box.firstChild:box.querySelector(".profile-activity").firstChild,
+      stable=surface==="assignment"?box.lastChild:box.firstChild,s=getSelection();
+    const first=surface==="assignment"?age:stable,last=surface==="assignment"?stable:age,
+      start=surface==="assignment"?age.length-(contributes?3:0):0,
+      end=surface==="assignment"?stable.length:(contributes?3:0);
+    if(backward)s.setBaseAndExtent(last,end,first,start);
+    else s.setBaseAndExtent(first,start,last,end);
+    const range=s.getRangeAt(0),clipped=range.cloneRange();
+    if(!age.contains(clipped.startContainer))clipped.setStart(age,0);
+    if(!age.contains(clipped.endContainer))clipped.setEnd(age,age.length);
+    window.profileBoundary={stable,text:s.toString(),offset:surface==="assignment"?stable.length:0,backward,
+      stableAnchor:backward===(surface==="assignment")};
+    return {text:s.toString(),ageContribution:clipped.toString(),intersects:range.intersectsNode(age),
+      stableConnected:stable.isConnected};
+  },{surface,backward,contributes});
+  const state=()=>p.evaluate(()=>{
+    const s=getSelection(),old=window.profileBoundary;
+    return {text:s.toString(),range:s.rangeCount,collapsed:s.isCollapsed,stable:old.stable.isConnected,
+      sameStableEndpoint:old.stableAnchor?s.anchorNode===old.stable&&s.anchorOffset===old.offset:
+        s.focusNode===old.stable&&s.focusOffset===old.offset,
+      focus:document.activeElement.id};
+  });
+  const refresh=async seconds=>{
+    snapshot.now+=seconds;
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"&&r.ok());
+    await p.clock.fastForward(5300);await (await response).finished();await p.clock.runFor(75);
+  };
+  const before=await select(false);
+  assert.ok(before.text&&before.intersects&&before.stableConnected,JSON.stringify(before));
+  assert.equal(before.ageContribution,"");
+  if(surface==="assignment")assert.equal(before.text,person.assignment.title);
+  await refresh(5);await caption.filter({hasText:"1m ago"}).waitFor();
+  const after=await state();console.log("PROFILE_CLOCK_BOUNDARY",JSON.stringify({surface,backward,before,after}));
+  assert.deepEqual(after,{text:before.text,range:1,collapsed:false,stable:true,sameStableEndpoint:true,focus:exit});
+  // A truly selected part of the changed clock still retires the passage.
+  const changed=await select(true);
+  assert.ok(changed.text&&changed.intersects&&changed.ageContribution,JSON.stringify(changed));
+  await refresh(65);await caption.filter({hasText:"2m ago"}).waitFor();
+  assert.ok(await p.evaluate(()=>getSelection().isCollapsed&&!getSelection().toString()));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),exit);
+  if(owner)assert.equal(await p.inputValue("#draft"),"Fictional unsent reply");
+  assert.deepEqual(posts,[]);
+});

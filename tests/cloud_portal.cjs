@@ -27702,6 +27702,151 @@ test("DM recipient leaves during send · "+width+" "+via+" "+outcome,async t=>{
   assert.equal(posts.filter(r=>r.op==="message").length,1);
 });
 
+for(const width of [320,1180]){
+  for(const back of [false,true])for(const photo of [false,true])
+    test("Original DM destination survives detached send · "+width+" "+(back?"returned":"away")+" "+(photo?"photo":"plain"),
+      t=>detachedDestination(t,width,{back,photo}));
+  test("Detached DM warning distinguishes a new contact with the same visible name · "+width,
+    t=>detachedDestination(t,width,{collision:true}));
+}
+async function detachedDestination(t,width,{back=false,photo=false,collision=false}){
+  const {p,handlers,posts,open}=await portal(t,{width});
+  const base=handlers.snapshot(),recipient="dev-1",next="eng",sent=Promise.withResolvers(),answer=Promise.withResolvers();
+  let left=false;
+  t.after(()=>answer.resolve({status:503,error:"Unavailable."}));
+  const before=base.members.map(x=>x.id===recipient?{...x,independent:true}:x);
+  const after=before.filter(x=>x.id!==recipient);
+  if(collision)after.push({...before.find(x=>x.id===recipient),id:"dev-2",name:"Alex\u2800Reed"});
+  handlers.snapshot=()=>({...base,now:base.now+(left?6:0),version:base.version+(left?(collision?2:1):0),
+    activity:left?[]:base.activity,members:left?after:before});
+  handlers.messages=member=>({member,media_previews:member===recipient,
+    items:[{id:78,member_id:member,body:"Note for "+member,created_at:now-10}],
+    reports:[{id:84,title:"Review",kind:"progress",created_at:now-58}]});
+  handlers.upload=()=>({ok:true});
+  handlers.message=body=>{sent.resolve(body);return answer.promise};
+  await pauseBeforeOpen(p,3);await open();await p.click("#team-people");
+  const select=async id=>{
+    await p.click('#people [data-member="'+id+'"]');
+    await p.waitForSelector('#messages article[data-message="78"]');
+    await p.locator("#recent h3").filter({hasText:"Just now"}).waitFor({state:"attached"});
+  };
+  await select(recipient);
+  if(photo){await pasteMedia(p);await p.waitForSelector(".thumb img[src]");}
+  await p.fill("#draft","First question");await p.click("#post");
+  const body=await within(sent.promise,"Expected an owner message after the upload");
+  assert.equal(body.member_id,recipient);assert.equal(!!body.media,photo);
+  assert.ok(!Object.hasOwn(body,"destination"));
+  const prompt=Promise.withResolvers();p.once("dialog",async d=>{const msg=d.message();await d.accept();prompt.resolve(msg)});
+  await p.click("#close");assert.match(await within(prompt.promise,"Expected pending-send guard"),/may still be delivered/);
+  await select(next);
+  if(back){await p.click("#close");await select(recipient);}
+  const newer="A new independent thought";
+  await p.fill("#draft",newer);assert.ok(await p.isDisabled("#post"));
+  left=true;await p.clock.fastForward(5200);
+  // Both paths must consume an accepted post-departure snapshot before release.
+  await p.locator("#recent h3").filter({hasText:"1m ago"}).waitFor({state:"attached"});
+  assert.equal(await p.isVisible("#former-note"),back);
+  const refreshed=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+  answer.resolve(photo?{status:409,error:"Refused."}:{status:503,error:"Unavailable."});
+  await (await refreshed).finished();
+  assert.equal(await p.inputValue("#draft"),newer);
+  assert.equal(await p.textContent("#receipt"),"");
+  assert.equal(await p.isDisabled("#post"),back);
+  assert.deepEqual(posts.filter(x=>x.op==="message").map(x=>x.body),[body]);
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  const warning=p.locator("#alert .delivery-notice");await warning.waitFor();
+  const text=await warning.locator("span").textContent();
+  console.log("DETACHED_DM_DESTINATION",JSON.stringify({width,back,photo,collision,text}));
+  const name=collision?"Alex Reed · dev-1":"Alex Reed";
+  assert.equal(text,photo?"The message to "+name+" was not sent.":
+    "Could not confirm the message to "+name+". Check that conversation before retrying.");
+}
+
+for(const [width,end] of [[320,"dismiss"],[1180,"reload"]])
+test("Detached DM warnings · a matching contact arrives after the first warning · "+end+" "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const base=handlers.snapshot(),first="dev-1",next="dev-2",alias="Alex\u2800Reed";
+  const original={...base.members.find(x=>x.id===first),independent:true};
+  const others=base.members.filter(x=>x.id!==first);
+  const rosters=[[...others,original],others,[...others,{...original,id:next,name:alias}],others];
+  let stage=0;
+  handlers.snapshot=()=>({...base,activity:[],members:rosters[stage],version:base.version+stage,now:base.now+6*stage});
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"Chat with "+member,created_at:now-10}]});
+  const enter=async id=>{
+    await p.click('#people [data-member="'+id+'"]');
+    await p.locator("#messages article").filter({hasText:"Chat with "+id}).waitFor();
+  };
+  const rows=p.locator("#alert .delivery-notice"),reports=p.locator("#reports [data-report]");
+  const sample=async label=>{
+    const warnings=await rows.evaluateAll(list=>list.map(row=>({
+      text:row.querySelector("span").textContent,description:row.querySelector("button").ariaDescription,
+      action:row.querySelector("button").textContent
+    })));
+    console.log("DETACHED_LATE_WARNING",JSON.stringify({width,label,stage,warnings,targets:posts.map(x=>x.body.member_id)}));
+    for(const w of warnings){assert.equal(w.action,"Dismiss");assert.equal(w.description,w.text);}
+    return warnings.map(w=>w.text);
+  };
+  const advance=async step=>{
+    stage=step;await p.clock.fastForward(5200);
+    await reports.first().waitFor({state:step===2?"attached":"detached"});
+    assert.deepEqual(await reports.evaluateAll(a=>a.map(b=>b.dataset.report)),step===2?[next]:[]);
+  };
+  await pauseBeforeOpen(p,3);await open();await p.click("#team-people");
+  const bodies=[],notice=name=>"Could not confirm the message to "+name+". Check that conversation before retrying.";
+  assert.deepEqual(await sample("start"),[]);
+  let joined,pair,faded;
+  for(const [i,id] of [first,next].entries()){
+    const sent=Promise.withResolvers(),answer=Promise.withResolvers();
+    t.after(()=>answer.resolve({status:503,error:"Unavailable."}));
+    handlers.message=body=>{sent.resolve(body);return answer.promise;};
+    await enter(id);
+    const body="Question "+i;
+    await p.fill("#draft",body);await p.click("#post");
+    const wire=await within(sent.promise,"Expected deliberate DM");
+    assert.ok(wire.request_id);assert.deepEqual(wire,{body,member_id:id,version:base.version+2*i,request_id:wire.request_id});
+    bodies.push({op:"message",body:wire});
+    const prompt=Promise.withResolvers();
+    p.once("dialog",async d=>{const question=d.message();await d.accept();prompt.resolve(question);});
+    await p.click("#close");assert.match(await within(prompt.promise,"Pending-send guard"),/may still be delivered/);
+    await enter("eng");
+    const draft="Manager draft "+i;await p.fill("#draft",draft);assert.ok(await p.isDisabled("#post"));
+    assert.equal(await reports.getAttribute("data-report"),id);
+    if(!i){await advance(1);assert.deepEqual(await sample("first left"),[]);}
+    const previous=await p.textContent("#sync");await p.clock.fastForward(1100);
+    answer.resolve({status:503,error:"Unavailable."});
+    await p.locator("#sync").filter({hasNotText:previous}).waitFor({state:"attached"});
+    await p.waitForSelector("#post:enabled");
+    if(!i){
+      assert.deepEqual(await sample("first warning"),[notice("Alex Reed")]);
+      await advance(2);joined=await sample("new contact");
+    }else{
+      pair=await sample("both warnings");
+      await advance(3);faded=await sample("both contacts gone");
+    }
+    assert.equal(await p.inputValue("#draft"),draft);assert.equal(await p.textContent("#receipt"),"");
+    assert.deepEqual(posts,bodies);await p.fill("#draft","");await p.click("#close");
+  }
+  assert.notEqual(bodies[0].body.request_id,bodies[1].body.request_id);
+  await rows.nth(1).waitFor();assert.equal(await rows.count(),2);
+  await rows.first().locator("button").press("Enter");
+  const survivor=await sample("one dismissed");
+  assert.equal(survivor.length,1);assert.ok([notice(alias),notice(alias+" · "+next)].includes(survivor[0]));
+  if(end==="reload"){await p.reload();await p.waitForSelector("#workspace");}
+  else{
+    await p.keyboard.press("Enter");
+    const previous=await p.textContent("#sync");await p.clock.fastForward(5200);
+    await p.locator("#sync").filter({hasNotText:previous}).waitFor({state:"attached"});
+  }
+  assert.deepEqual(await sample(end),[]);assert.deepEqual(posts,bodies);
+  // Exercise each cleanup path before diagnosing an ambiguous label.
+  assert.deepEqual(joined,[notice("Alex Reed · "+first)]);
+  assert.deepEqual(pair,[...joined,notice(alias)]);
+  assert.equal(faded.length,2);
+  assert.ok([notice("Alex Reed"),joined[0]].includes(faded[0]));
+  assert.ok([notice(alias),notice(alias+" · "+next)].includes(faded[1]));
+  assert.equal(new Set(faded.map(s=>s.replace(/[\s\u2800]+/g," "))).size,2);
+});
+
 for(const width of [320,1180])test("Slow operations · a delayed DM receipt belongs only to the first draft at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width);
   const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
@@ -56387,6 +56532,36 @@ test("Channel delivery · late notice keeps exact original channel "+outcome+" "
  assert.ok(!text.includes("previous conversation"));
 });
 
+for(const first of ["channel","member"])
+test("Detached delivery · a member name matches the full channel label · "+first+" first",async t=>{
+  const {p,start,channel,aster,rail,handlers,posts}=await chatDesk(t,1180);
+  const label="#Wallet beta · Channel #7",dm="#rail-dms [data-thread='dm:eng']";
+  handlers.snapshot().members.find(m=>m.id==="eng").name=label;
+  const order=first==="channel"?[channel,dm]:[dm,channel];
+  const enter=async selector=>{
+    await rail();await p.locator(selector).press("Enter");
+    const body=selector===channel?"Test on Android":"Hello from "+(selector===dm?"eng":"coordinator");
+    await p.locator("#messages article").filter({hasText:body}).first().waitFor();
+  };
+  await start();await enter(order[0]);
+  for(const [i,selector] of order.entries()){
+    const sent=Promise.withResolvers(),gate=Promise.withResolvers();
+    t.after(()=>gate.resolve({status:409,error:"Refused."}));
+    handlers[selector===channel?"group-message":"message"]=wire=>{sent.resolve(wire);return gate.promise;};
+    await p.waitForSelector("#post:enabled");await p.fill("#draft","Question "+i);await p.click("#post");
+    const wire=await within(sent.promise,"Expected explicit send");
+    if(selector===channel)assert.equal(wire.group_id,7);else assert.equal(wire.member_id,"eng");
+    await p.fill("#draft","");await enter(order[i+1]||aster);
+    gate.resolve({status:409,error:"Refused."});await p.waitForSelector("#post:enabled");
+  }
+  await p.click("#close");
+  const rows=p.locator("#alert .delivery-notice");await rows.nth(1).waitFor();
+  const expected=order.map(s=>"The message to "+label+(s===dm?" · eng":"")+" was not sent.");
+  assert.deepEqual(await rows.locator("span").allTextContents(),expected);
+  assert.deepEqual(await rows.locator("button").evaluateAll(a=>a.map(b=>b.ariaDescription)),expected);
+  assert.equal(posts.filter(r=>["message","group-message"].includes(r.op)).length,2);
+});
+
 for(const width of [320,1180])for(const team of [false,true])
 test("Task reader · retain the exact visible key of a matching task "+width+" "+(team?"Team":"Tasks"),async t=>{
  const f=team?await boardDesk(t,width):await chatDesk(t,width),{p,handlers,posts}=f;
@@ -73358,6 +73533,40 @@ for(const width of [360,1180])test("Pass358e Knowledge empty local reader visibl
   native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};
  }
  console.log("PASS358_KNOWLEDGE_LABEL",JSON.stringify({width,visible,native,exactCount:await exact.count()}));assert.ok(visible.empty&&visible.shown&&visible.full&&visible.hit&&visible.focus);assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.equal(await exact.count(),1,"Accessible name should include the visible exact search cue");assert.ok(await exact.evaluate(e=>e.id==="knowledge-search"));if(native)assert.deepEqual(native,{role:"searchbox",name:expected,ignored:false});
+});
+
+for(const width of [360,1180])for(const operating of [true,false])
+test("Pass382 paused local Settings link exact native visible name "+width+" "+(operating?"compact":"plain"),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{width});
+ Object.assign(user,{conversations:true,briefing:true,team_board:operating});
+ const goal="Fictional local reading objective",snap=handlers.snapshot();snap.founder_pending=false;snap.shared_work={enabled:false,goal,revision:1};snap.members.forEach(m=>m.independent=true);handlers.snapshot=()=>snap;
+ handlers["team-board"]=(_a,_b,_c,q)=>emptyTeamBoard(snap.now,q);handlers.briefing=()=>({items:[],threads:[],retired:[]});handlers.inbox=()=>({unread:0,latest:[]});
+ await p.setViewportSize({width,height:640});await pauseBeforeOpen(p,2);await open();
+ const link=p.locator("#work-paused a"),seen=[],context="Shared work is paused. Agents can still exchange messages. Review shared work in Settings.";await link.waitFor();
+ async function sample(where){
+   const expectedText=operating||where==="Work"?"Shared work paused · Settings":"Settings";
+   const expectedName=expectedText==="Settings"?context:expectedText+". "+context;
+   const text=await link.innerText(),name=await link.getAttribute("aria-label"),exact=p.getByRole("link",{name:expectedName,exact:true});
+   assert.equal(text,expectedText);assert.equal(await link.getAttribute("href"),"#settings");assert.equal(await link.getAttribute("title"),null);
+   const visible=await link.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(e),r=a.rect;return {full:a.full,visible:a.visible,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+   let native=null;
+   if(p.context().browser()?.browserType().name()==="chromium"){
+     const cdp=await p.context().newCDPSession(p);
+     try{const {root}=await cdp.send("DOM.getDocument"),{nodeId}=await cdp.send("DOM.querySelector",{nodeId:root.nodeId,selector:"#work-paused a"}),{nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId,fetchRelatives:false});native={role:nodes[0].role.value,name:nodes[0].name.value,ignored:nodes[0].ignored};}finally{await cdp.detach();}
+   }
+   assert.ok(visible.full&&visible.visible&&visible.hit);
+   const roleCount=await exact.count(),exactLink=roleCount===1&&await exact.evaluate(e=>e===document.querySelector("#work-paused a"));
+   seen.push({where,text,name,expectedName,roleCount,exactLink,native,visible});
+ }
+ await sample("Team");await p.locator("#workspace-work").press("Enter");await p.locator("#activity").waitFor();await link.waitFor();await sample("Work");
+ await p.locator("#work-back").press("Enter");await p.locator("#team").waitFor();await link.waitFor();await sample("Team");
+ assert.ok(!reads.includes("settings")&&!reads.includes("assembly"));assert.deepEqual(posts,[]);
+ console.log("PASS382_PAUSED_NATIVE_LABEL",JSON.stringify({width,operating,seen,reads}));
+ for(const a of seen){
+   assert.equal(a.name,a.expectedName,JSON.stringify(a));assert.equal(a.roleCount,1,JSON.stringify(a));assert.ok(a.exactLink);
+   if(a.native)assert.deepEqual(a.native,{role:"link",name:a.expectedName,ignored:false},JSON.stringify(a));
+   assert.ok(a.expectedName.toLowerCase().includes(a.text.toLowerCase()));
+ }
 });
 
 for(const width of [360,1180])for(const operating of [true,false])

@@ -61,20 +61,24 @@ test("The page owns the projection and resets it with current labels",async()=>{
   assert.match(app,/rosterLabels\.clear\(\);rosterLabelProjection=undefined;/);
   const {projectMemberLabels,memberDisambiguators}=await ui;
   const adopt=app.match(/function adoptRoster\([\s\S]*?\n}/)[0];
-  const draw=Function("projectMemberLabels",`
+  let noticeRefreshes=0;
+  const draw=Function("projectMemberLabels","refreshDeliveryNames",`
     let state,calendarTime,roster,rosterLabelProjection,rosterLabels,reportsByManager;
     const calendarNow=()=>null,recordReportDeadlines=()=>{},teamTask=null,thread=null,view="team";
     const closedCalls=new Map(),closedDuringSnapshot=new Set(),plainDrafts=new Map(),branchChoices=new Map();
     ${adopt}
     return members=>{adoptRoster({now:100,members},0);return {roster,rosterLabels,rosterLabelProjection}};
-  `)(projectMemberLabels);
+  `)(projectMemberLabels,()=>noticeRefreshes++);
   const rows=fixture(12),first=draw(rows),current=rows.map(row=>({...row,working:true}));
+  assert.equal(noticeRefreshes,1);
   const next=draw(current);
+  assert.equal(noticeRefreshes,1);
   assert.deepEqual([...next.roster.keys()],rows.map(row=>row.id));
   for(const row of current)assert.strictEqual(next.roster.get(row.id),row);
   assert.strictEqual(next.rosterLabelProjection,first.rosterLabelProjection);
   assert.strictEqual(next.rosterLabels,first.rosterLabels);
   const remaining=current.slice(1),changed=draw(remaining);
+  assert.equal(noticeRefreshes,2);
   assert.notStrictEqual(changed.rosterLabelProjection,first.rosterLabelProjection);
   assert.deepEqual([...changed.rosterLabels],[...memberDisambiguators(roster(remaining))]);
 });
@@ -128,4 +132,28 @@ test("A fresh ordinary label projection normalizes each source name and role onl
   assert.strictEqual(projectMemberLabels(changed.values(),second),second);
   assert.equal(calls,0);
  }finally{String.prototype.normalize=normalize;}
+});
+
+test("A pending channel and a namesake DM stay distinct in either order",async()=>{
+  const {channelTitle,identitySuffixes,line}=await ui;
+  const app=source("app.js");
+  const functions=["deliveryWarning","refreshDeliveryNames"].map(name=>
+    app.match(new RegExp("function "+name+"\\([\\s\\S]*?\\n}"))[0]).join("\n");
+  const title=channelTitle("Work",11,"#","Channel #11");
+  for(const order of ["channel","dm"])for(const refused of [true,false]){
+    const children=[],alert={children};
+    const {deliveryWarning,refreshDeliveryNames}=Function("$","roster","identitySuffixes","line",
+      functions+"\nreturn {deliveryWarning,refreshDeliveryNames}")(id=>alert,new Map(),identitySuffixes,line);
+    const row=dataset=>({dataset,firstChild:{textContent:deliveryWarning(title,refused)},
+      lastElementChild:{ariaDescription:deliveryWarning(title,refused)}});
+    const dm=row({recipient:"member-a",destination:title,refused:String(refused)});
+    const channel=row({channelLabel:title});
+    for(const notice of order==="channel"?[channel,dm]:[dm,channel]){
+      children.push(notice);
+      refreshDeliveryNames();
+    }
+    assert.equal(channel.firstChild.textContent,deliveryWarning(title,refused));
+    assert.equal(dm.firstChild.textContent,deliveryWarning(line(title,"member-a"),refused));
+    for(const item of children)assert.equal(item.lastElementChild.ariaDescription,item.firstChild.textContent);
+  }
 });

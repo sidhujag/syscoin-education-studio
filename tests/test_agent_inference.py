@@ -47,6 +47,21 @@ class Personal(TestCase):
         ai.grant(self.db, "alice", **dict(params, **kw))
         self.db.commit()
 
+    def test_standalone_receipt_clock_survives_reinstall_and_rollback(self):
+        from studio import agent_store
+        db=self.open("independent")
+        self.assertFalse(db.in_transaction)
+        db.execute("INSERT INTO agent_model_runs(actor,request_id) VALUES('alice','first')")
+        db.execute("UPDATE agent_model_runs SET proposed=? WHERE request_id='first'",
+                   (json.dumps(dict(own_context={})),))
+        db.commit()
+        self.assertEqual(db.execute("SELECT position FROM agent_model_runs").fetchone()[0],1)
+        self.assertEqual(agent_store.observation_position(db),2)
+        db.rollback()
+        reopened=self.open("independent")
+        self.assertFalse(reopened.in_transaction)
+        self.assertEqual(agent_store.observation_position(reopened),2)
+
     def test_peer_limits_follow_only_the_same_actors_current_route(self):
         def terms(actor="alice"):
             return next((g["peer_calls"], g["peer_budget_micros"]) for g in ai.discover(self.db, actor)

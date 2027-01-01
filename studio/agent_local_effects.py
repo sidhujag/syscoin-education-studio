@@ -42,6 +42,13 @@ def settle_position(db,proposal,name,at):
     return position
 
 
+def recorded(db,actor,request,call):
+    """Check a call in the same local writer before applying a mutable operation."""
+    return db.execute("""SELECT 1 FROM agent_model_runs r, json_each(r.proposed,?) e
+        WHERE r.actor=? AND r.request_id=? AND json_extract(e.value,'$.key')=? LIMIT 1""",
+        ("$."+FIELD,actor,request,digest(call))).fetchone() is not None
+
+
 def record(db, actor, request, call, name, result, *, at, source, origins):
     """Record one exact completed local effect in the same writer as its action."""
     if (source not in SOURCES or type(at) is not int or not isinstance(origins,dict)

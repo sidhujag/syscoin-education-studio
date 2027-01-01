@@ -157,7 +157,8 @@ class LocalHistoryAccounting(TestCase):
             receipts = {r["request_id"]:ai.receipt(db,self.a.actor,r["request_id"]) for r in before}
         self.a.export(path)
         exported = json.loads(path.read_text())["data"]["inference"]["agent_model_runs"]
-        self.assertEqual(exported,before)
+        # A store's observation position is local. Every portable field must round trip.
+        self.assertEqual(exported,[{k:v for k,v in run.items() if k!="position"} for run in before])
         for stored in exported:
             self.assertEqual(stored["mail_turn"],before[0]["request_id"].partition(":")[2]
                              if stored["request_id"].startswith("mail-memory:") else None)

@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from . import agent_model_pool as pools, agent_models as models, model, client_expenses, text_rules
 from . import agent_local_effects, agent_outcomes, agent_usage
-from .agent_store import order_trigger, observation_position
+from .agent_store import OBSERVATION_CLOCK, order_trigger, observation_position
 from .agent_outcomes import deliveries, evaluate, tool_costs
 
 PROMPT_BYTES = 64000
@@ -30,6 +30,7 @@ _PREFERENCE_INDEX = """CREATE INDEX IF NOT EXISTS agent_model_preference_current
 
 
 _SCHEMA = (
+    OBSERVATION_CLOCK,
     """CREATE TABLE IF NOT EXISTS agent_model_grants(
        actor TEXT,route TEXT,payer TEXT,private INTEGER,calls INTEGER,budget INTEGER,
        input_rate INTEGER,output_rate INTEGER,key_env TEXT,pin TEXT,port INTEGER,

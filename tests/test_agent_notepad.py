@@ -32,6 +32,30 @@ class Notepad(TestCase):
         with self.agent.store(write=True) as db:
             return agent_notepad.write(db,self.agent.actor,dict(text=value),now=now)
 
+    def test_portable_recall_keeps_the_last_edit_order_within_a_second(self):
+        from studio import agent_local
+        now=1800000000
+        with patch.object(agent_local,"now",return_value=now):
+            self.write("Fern draft.",now)
+            other=self.agent.remember("Fern amber.")
+            self.write("Fern correction.",now)
+            archive=self.path.parent/"backup"
+            self.agent.export(archive)
+            restored=Agent.restore(self.path.parent/"restored",archive)
+            before=self.agent.history("Fern",limit=1)["personal"]["cursor"]
+            with self.assertRaisesRegex(ValueError,"Reopen"):
+                restored.history("Fern",limit=1,cursor=before)
+            expected=[agent_notepad.ID,other]
+            for agent in (self.agent,restored):
+                page=agent.history("Fern",limit=1)["personal"]
+                next_page=agent.history("Fern",cursor=page["cursor"])["personal"]
+                self.assertEqual([row["id"] for row in page["items"]+next_page["items"]],expected)
+                with agent.store() as db:
+                    rows=agent_recall.model_page(db,agent,dict(query="",cursor="",open=[]))["items"]
+                    self.assertEqual([row["id"] for row in rows],expected)
+            last=restored.remember("Fern follow-up.")
+            self.assertEqual(restored.history("Fern")["personal"]["items"][0]["id"],last)
+
     def test_same_current_note_search_exact_open_and_clear_preserve_other_notes(self):
         self.assertEqual(self.page()["items"],[])
         other=self.agent.remember("Independent pinned identity preference.")
@@ -213,6 +237,10 @@ class Notepad(TestCase):
         self.assertTrue(edit("replace","Deliberate replacement")["updated"])
         self.assertTrue(edit("delete","")["updated"])
         self.assertEqual(read(),[])
+        # A callback retry after the clear cannot bring the previous note back.
+        for body in ("Deliberate replacement","Another replacement"):
+            self.assertIn("error",edit("replace",body))
+            self.assertEqual(read(),[])
         self.write("Short lived")
         self.write("")
         self.assertIn("error",edit("stale-empty","Stale creation"))

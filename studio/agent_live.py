@@ -686,6 +686,8 @@ class Grant:
                 keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
                 _require(not contains_key(args,keys))
                 from . import agent_local_effects
+                if agent_local_effects.recorded(db,self._agent.actor,call["request"],call_id):
+                    return {"result":{"error":"This local tool call was already handled."}}
                 at=int(time.time())
                 note=_call_note(self)
                 source="meet" if self.context=="meet" else "private_call"

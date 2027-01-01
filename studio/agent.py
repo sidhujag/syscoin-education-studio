@@ -179,12 +179,13 @@ class Agent:
             if limit not in (3, 6):
                 raise ValueError("Set recall (3 or 6).")
             def candidates():
-                for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
+                for row in db.execute("SELECT id,text,provenance,created,position FROM memories"):
                     score=_match_score(row["text"],terms,identifiers,soft)
                     if score:
-                        yield score,row
+                        yield (score,row["created"],row["position"]),row
             # Stable bounded ranking projects only the notes being returned.
-            return [dict(row) for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
+            return [{k: row[k] for k in row.keys() if k != "position"}
+                    for _, row in nlargest(limit, candidates(), key=lambda pair: pair[0])]
 
     def preferences(self, **changes):
         """Edit personal display preferences independently of provider grants."""
@@ -663,7 +664,7 @@ class Agent:
                             if agent_iterative._standing(db) else {})
             return dict(person=person, goals=goals, checkpoints=checkpoints, **continuation,
                 storage=agent_store.capacity(db),
-                memories=[dict(r) for r in db.execute("SELECT id,text,provenance,created FROM memories ORDER BY rowid")],
+                memories=[dict(r) for r in db.execute("SELECT id,text,provenance,created FROM memories ORDER BY position")],
                 selected=[dict(r) for r in db.execute("SELECT * FROM selected ORDER BY rowid")],
                 tools=agent_tools.versions(db, self.actor), models=agent_inference.inspect_grants(db, self.actor, agent_local.now()),
                 connected=self._studio is not None, costs=costs, unreconciled=unreconciled)

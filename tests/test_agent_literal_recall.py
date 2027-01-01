@@ -14,6 +14,22 @@ class LiteralRecall(TestCase):
             self.enterContext(patch(target,side_effect=AssertionError("Offline only")))
         self.agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
 
+    def test_revised_note_orders_tied_matches_without_exposing_local_positions(self):
+        from studio import agent_local,agent_notepad
+        a=self.agent
+        a.memory(enabled=True)
+        with patch.object(agent_local,"now",return_value=1800000000):
+            def write(body):
+                with a.store(write=True) as db:
+                    agent_notepad.write(db,a.actor,dict(text=body),now=agent_local.now())
+            write("Fern draft.")
+            notes=[a.remember(f"Fern amber {n}.") for n in range(6)]
+            write("Fern correction.")
+            self.assertEqual([r["id"] for r in a.recall("Fern")],[agent_notepad.ID,*notes[:0:-1]])
+            self.assertEqual([r["id"] for r in a.recall("Fern amber")],notes[::-1])
+            self.assertEqual(set(a.recall("Fern")[0]),{"id","text","provenance","created"})
+            self.assertEqual([r["id"] for r in a.inspect()["memories"]],[*notes,agent_notepad.ID])
+
     def test_explicit_words_and_rank_hints_do_not_create_unrelated_matches(self):
         a=self.agent
         key=a.remember("The IT budget uses HTTP.")

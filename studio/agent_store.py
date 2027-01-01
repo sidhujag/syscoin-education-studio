@@ -16,25 +16,29 @@ _FORMAT = "studio.agent/2"
 _LOCAL_MODELS = ("local:extractive", "bm25:passages")
 
 
+OBSERVATION_CLOCK = """CREATE TABLE IF NOT EXISTS agent_observation_clock(
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL)"""
+_TICK = """INSERT INTO agent_observation_clock VALUES(1,1)
+    ON CONFLICT(singleton) DO UPDATE SET position=position+1"""
+
+
 def order_trigger(table, *, change="INSERT", condition="", name="ordered", before=None):
     """Retain a private local position in the writer transaction for each new record."""
     position="(SELECT position FROM agent_observation_clock)"
     if before:
         position=f"coalesce(({before}),{position})"
     return f"""CREATE TRIGGER IF NOT EXISTS {table}_{name} AFTER {change} ON {table} {condition} BEGIN
-        UPDATE agent_observation_clock SET position=position+1;
+        {_TICK};
         UPDATE {table} SET position={position} WHERE rowid=NEW.rowid;
         END"""
 
 
 def observation_position(db):
-    return db.execute("UPDATE agent_observation_clock SET position=position+1 RETURNING position").fetchone()[0]
+    return db.execute(_TICK+" RETURNING position").fetchone()[0]
 
 
 _SCHEMA = (
-    """CREATE TABLE agent_observation_clock(
-       singleton INTEGER PRIMARY KEY CHECK(singleton=1), position INTEGER NOT NULL)""",
-    "INSERT INTO agent_observation_clock VALUES(1,0)",
+    OBSERVATION_CLOCK,
     """CREATE TABLE person (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT UNIQUE NOT NULL,
        actor TEXT NOT NULL, name TEXT NOT NULL, preferences TEXT NOT NULL,
@@ -459,8 +463,11 @@ def _expenses(db, actor):
 def export(db, path, *, include_outgoing=False):
     """Read all modules under one snapshot. Never overwrite an older checkpoint."""
     from . import agent_inference, agent_tools
-    data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
-            for table, fields in _COLUMNS.items()}
+    data = {}
+    for table, fields in _COLUMNS.items():
+        # In-place edits keep their rowid. Restore assigns positions in archive order.
+        order = "position" if table == "memories" else "rowid"
+        data[table] = [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY {order}")]
     actor = data["person"][0][1]
     data.update(format=_FORMAT,
                 inference=agent_inference.export_state(db, actor),

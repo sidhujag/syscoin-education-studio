@@ -127,8 +127,37 @@ def stage_local(agent,transport,ident,checksum,*,id=None,current=lambda db:True)
     return client.upload(info["name"],mime,raw,id=id)
 
 
-def imported_local(db,agent,event,slot,checksum,*,operation):
-    """Reopen only the exact local file committed for this selected signed read."""
-    from . import agent_files, agent_store
+def imported_local(db,agent,event,slot,checksum,*,operation,edits=()):
+    """Recover the pinned import through this reply's own committed appends."""
+    import json
+    from . import agent_files, agent_store, agent_local_effects
     ident="file:"+agent_store.digest([agent.identity,["shared-file",operation,event,slot,checksum]])
-    return agent_files.metadata(db,agent.actor,ident,checksum)
+    row=agent_store.has_table(db,"actor_files") and db.execute(
+        "SELECT sha256 FROM actor_files WHERE id=?",(ident,)).fetchone()
+    if not row:
+        raise ValueError("Review the original local file.")
+    original=agent_files.metadata(db,agent.actor,ident,row["sha256"])
+    # Validate the current private bytes before following any recorded edge.
+    try:
+        agent_files.read_bytes(db,agent.actor,ident,row["sha256"],0,0)
+    except OSError:
+        raise ValueError("Review the original local file.") from None
+    if original["sha256"]==checksum:
+        return original
+    # Newest first. A different local edit cannot establish continuity.
+    for request in edits:
+        receipt=db.execute("""SELECT proposed FROM agent_model_runs WHERE actor=? AND request_id=?
+            AND kind='ordinary' AND scope='private' AND state='completed'""",(agent.actor,request)).fetchone()
+        if not receipt:
+            continue
+        for effect in reversed(json.loads(receipt[0] or "{}").get(agent_local_effects.FIELD,())):
+            result=effect["result"]
+            if (effect["name"]!=agent_files.NAME or effect["source"] not in ("direct","group")
+                    or result.get("id")!=ident or "_append_from" not in result):
+                continue
+            if any(result.get(k)!=v for k,v in original.items()):
+                raise ValueError("Review the changed local file.")
+            original.update(result["_append_from"])
+            if original["sha256"]==checksum:
+                return original
+    raise ValueError("Review the changed local file.")

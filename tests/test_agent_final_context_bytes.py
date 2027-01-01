@@ -30,7 +30,7 @@ class FinalContextBytes(TestCase):
                           return_value=practice.response("answer", "Actual earlier model text. " * 90)):
             self.assertEqual(self.agent.run(goal=self.earlier, route=practice.ROUTE, decide=True)["state"], "completed")
 
-    def selected(self, size, *, raw=False, ambient=False, held=False):
+    def selected(self, size, *, raw=False, ambient=False, partial=False):
         a = self.agent
         ids = [self.note, self.incoming, self.outgoing, self.tool]
         selector = dict(query="", cursor="", open=ids)
@@ -46,7 +46,14 @@ class FinalContextBytes(TestCase):
         def inspect(prompt, kw):
             self.assertLessEqual(len(prompt.encode()), 64000)
             body = json.loads(prompt)
-            self.assertEqual(body["brief"], "Current work detail. " * (size // 21))
+            brief="Current work detail. " * (size // 21)
+            if partial:
+                start,end,total=body["brief"]["range"]
+                self.assertEqual((start,total),(0,len(brief)))
+                self.assertEqual(body["brief"]["text"],brief[:end])
+                self.assertTrue(body["brief"]["excerpt"])
+            else:
+                self.assertEqual(body["brief"],brief)
             context = body.get("your_memory", {})
             if raw:
                 self.assertEqual(body["local_history"], page)
@@ -68,11 +75,6 @@ class FinalContextBytes(TestCase):
         with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
                           return_value=practice.response("answer", "Checked.")) as model:
             result = Agent(a.path).run(goal=goal, steps=1)
-            if held:
-                model.assert_not_called()
-                self.assertEqual(result["state"], "held")
-                self.assertIn("bounded observation packet", result["reason"])
-                return
             self.assertEqual(result["state"], "completed")
             model.assert_called_once()
             inspect(model.call_args.args[1], model.call_args.kwargs)
@@ -94,8 +96,8 @@ class FinalContextBytes(TestCase):
     def test_original_exact_page_survives_when_reminder_wrapper_cannot_fit(self):
         self.selected(56000, raw=True)
 
-    def test_an_original_page_over_the_hard_bound_is_held_before_inference(self):
-        self.selected(57000, held=True)
+    def test_an_explicit_page_precedes_repeating_the_full_brief(self):
+        self.selected(57000, raw=True, partial=True)
 
     def test_ordinary_work_keeps_actual_part_of_the_recent_window_and_marks_omission(self):
         for decide in (False, True):

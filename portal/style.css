@@ -620,7 +620,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @keyframes chatLoading{from{opacity:0}}
 .still-loading{color:var(--mint)}
 .still-loading::before{
- content:"";display:inline-block;vertical-align:-.1em;margin-right:.48em;
+ content:"";display:inline-block;vertical-align:-.1em;margin-inline-end:.48em;
  width:.8em;height:.8em;border:2px solid #42705b;border-top-color:currentColor;
  border-radius:50%;box-sizing:border-box
 }

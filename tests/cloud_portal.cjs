@@ -72974,3 +72974,120 @@ for(const width of [320,1180])for(const mode of ["loading","slow","retry","moved
   assert.equal(await draft.inputValue(),edited);assert.ok(await p.isVisible(".thumb img[src]"));assert.deepEqual(posts,[]);
   assert.equal(count,mode==="retry"?2:1);
 });
+
+for(const width of [320,1180])for(const mode of ["nonempty","empty","failed"])
+test("Pass291 Shared tab explicit metadata native completion "+width+" "+mode,async t=>{
+ const {p,handlers,posts,reads,item,page}=await keyboardLinkIndex(t,width,"empty");
+ const original=handlers.thread_files,old=Promise.withResolvers(),oldEntered=Promise.withResolvers(),current=Promise.withResolvers(),currentEntered=Promise.withResolvers();
+ handlers.thread_files=(thread,_prior,_job,q)=>{
+  const category=q.get("category");
+  if(category==="media"){oldEntered.resolve();return old.promise;}
+  if(category==="links"){currentEntered.resolve();return current.promise;}
+  return original(thread,_prior,_job,q);
+ };
+ t.after(()=>{old.resolve({status:503,error:"Obsolete synthetic media metadata unavailable"});current.resolve(page("dm:eng",[]));});
+ const tabs=p.locator(".shelf-tabs"),links=tabs.locator('[data-category="links"]'),media=tabs.locator('[data-category="media"]');
+ const selector=".shelf-status[role=status]";
+ const sample=async()=>{
+  const rows=await exactPassiveLiveRoots(p,selector);
+  const cdp=await p.context().newCDPSession(p),{root:doc}=await cdp.send("DOM.getDocument");
+  const {nodeIds}=await cdp.send("DOM.querySelectorAll",{nodeId:doc.nodeId,selector});
+  for(let i=0;i<nodeIds.length;i++){
+   const {nodes}=await cdp.send("Accessibility.getPartialAXTree",{nodeId:nodeIds[i],fetchRelatives:false});
+   rows[i].ignored=nodes[0].ignored;
+  }
+  await cdp.detach();return rows;
+ };
+ const initial=await sample();await links.press("ArrowLeft");await oldEntered.promise;const older=await sample();
+ await media.press("ArrowRight");await currentEntered.promise;const pending=await sample();
+ current.resolve(mode==="failed"?{status:503,error:"Synthetic links unavailable"}:page("dm:eng",mode==="empty"?[]:[item(81)]));
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const done=await sample(),count=await p.locator(".shelf-entry").count();
+ old.resolve({status:503,error:"Obsolete synthetic media metadata unavailable"});await p.clock.fastForward(100);
+ const late=await sample();
+ console.log("PASS291_SHARED_TAB",JSON.stringify({width,mode,initial,older,pending,done,late,count,focus:await links.evaluate(e=>e===document.activeElement)}));
+ assert.deepEqual([initial,older,pending,done,late].map(x=>x.length),[1,1,1,1,1]);
+ assert.match(initial[0].text,/No links/);assert.match(older[0].text,/Loading/);assert.match(pending[0].text,/Loading/);
+ assert.equal(count,mode==="nonempty"?1:0);assert.deepEqual(done,late);
+ assert.ok(await links.evaluate(e=>e===document.activeElement&&e.ariaSelected==="true"));
+ assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+ if(mode==="nonempty"){assert.match(done[0].text,/1 link/,"explicit selected metadata category should announce successful page-local result");}
+ else assert.match(done[0].text,mode==="failed"?/Couldn’t load links/:/No links/);
+ assert.ok([initial,older,pending,done,late].flat().every(x=>!x.ignored&&x.native.role==="status"&&x.native.live==="polite"));
+});
+
+for(const width of [320,1180])for(const mode of ["pointer","departed"])test("Pass291 Shared explicit tab ownership and passive refresh "+width+" "+mode,async t=>{
+ const {p,state,item,page,tab:links,reads,posts}=await keyboardLinkIndex(t,width,"empty");
+ const media=p.locator('.shelf-tab[data-category="media"]'),status=p.locator(".shelf-status");
+ await links.press("ArrowLeft");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+ t.after(()=>held.response.resolve(page("dm:eng",[])));
+ if(mode==="pointer")await links.click();else await media.press("ArrowRight");
+ await held.started.promise;
+ if(mode==="departed"){await p.locator("#side-close").focus();await links.focus();}
+ state.held=null;held.response.resolve(page("dm:eng",[item(81)]));
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ assert.ok(await links.evaluate(e=>e===document.activeElement&&e.ariaSelected==="true"));
+ assert.equal(await p.locator(".shelf-entry").count(),1);
+ assert.equal(await status.textContent(),mode==="pointer"?"1 link on this page.":"");
+ assert.equal(await status.evaluate(e=>e.classList.contains("sr")),mode==="pointer");
+ if(mode==="pointer")assert.ok(await status.evaluate(e=>getComputedStyle(e).position==="absolute"&&getComputedStyle(e).clipPath==="inset(50%)"));
+ const before=state.reads,copy=await status.textContent();
+ await links.press("Enter");await p.clock.fastForward(100);
+ assert.equal(state.reads,before);assert.equal(await status.textContent(),copy);
+ const next={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=next;
+ t.after(()=>next.response.resolve(page("dm:eng",[])));
+ const tick=p.clock.fastForward(16000);await next.started.promise;
+ state.held=null;next.response.resolve(page("dm:eng",[item(82),item(81)]));await tick;
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ assert.equal(await p.locator(".shelf-entry").count(),2);
+ assert.equal(await status.textContent(),"");assert.ok(!await status.evaluate(e=>e.classList.contains("sr")));
+ assert.ok(await links.evaluate(e=>e===document.activeElement));
+ assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+});
+
+
+for(const [width,input] of [[320,"tap"],[320,"click"],[1180,"click"]])for(const departed of [false,true])
+test("Pass291 Shared trusted category pointer completion "+width+" "+input+" "+(departed?"departed":"owned"),async t=>{
+ const {p,handlers,item,page,tab:links,posts,reads}=await keyboardLinkIndex(t,width,"empty");
+ const media=p.locator('.shelf-tab[data-category="media"]'),status=p.locator(".shelf-status"),outside=p.locator("#side-close");
+ const old=Promise.withResolvers(),oldEntered=Promise.withResolvers(),current=Promise.withResolvers(),currentEntered=Promise.withResolvers();
+ let categories=[];
+ handlers.thread_files=(thread,_prior,_job,q)=>{
+  const category=q.get("category");categories.push(category);
+  if(category==="media"){oldEntered.resolve();return old.promise;}
+  currentEntered.resolve();return current.promise;
+ };
+ t.after(()=>{old.resolve({status:503,error:"Obsolete synthetic media metadata unavailable"});current.resolve(page("dm:eng",[]));});
+ const activate=target=>input==="tap"?target.tap():target.click();
+ await outside.focus();
+ await activate(media);await oldEntered.promise;
+ const firstFocus=await media.evaluate(e=>document.activeElement===e);
+ await activate(links);await currentEntered.promise;
+ const secondFocus=await links.evaluate(e=>document.activeElement===e&&e.ariaSelected==="true");
+ if(departed)await outside.focus();
+ current.resolve(page("dm:eng",[item(81)]));await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const selector=".shelf-status[role=status], .shelf-status [role=status]";
+ const done=await exactPassiveLiveRoots(p,selector);
+ old.resolve({status:503,error:"Obsolete synthetic media metadata unavailable"});await p.clock.fastForward(100);
+ assert.deepEqual(await exactPassiveLiveRoots(p,selector),done);
+ assert.equal(await p.locator(".shelf-entry").count(),1);
+ const copy=departed?"":"1 link on this page.";
+ assert.equal(done.length,1);assert.equal(done[0].role,"status");assert.equal(done[0].text,copy);
+ // A blank departed status is intentionally display:none. The stable
+ // DOM role remains, but Chromium must not expose an accessible live node.
+ if(done[0].native){
+  if(departed){
+   assert.ok(done[0].native.role==="none"||done[0].native.role==null);
+   assert.equal(done[0].native.live,undefined);
+  }else assert.deepEqual(done[0].native,{role:"status",live:"polite"});
+ }
+ assert.equal(await status.evaluate(e=>getComputedStyle(e).display==="none"),departed);
+ assert.equal(await status.evaluate(e=>e.classList.contains("sr")),!departed);
+ assert.ok(await (departed?outside:links).evaluate(e=>e===document.activeElement));
+ assert.ok(firstFocus&&secondFocus,JSON.stringify({firstFocus,secondFocus,width,input,departed}));
+ await activate(links);await p.clock.fastForward(100);
+ assert.deepEqual(categories,["media","links"]);
+ assert.deepEqual(await exactPassiveLiveRoots(p,selector),done);
+ assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+});

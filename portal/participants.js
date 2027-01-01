@@ -408,6 +408,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
   let channelLabels=new Map(),taskMarks=new Map();
+  const directoryTaskMarks=new WeakMap();
   const channelName=g=>line(channelLabel(authoredDisplayName(g.title)),channelLabels.get(g.id));
   let directoryMembers=new Map();
   const member=id=>directoryMembers.get(id);
@@ -850,6 +851,23 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       node("small","",row.names));
     return b;
   }
+  // Filtered task results can lose siblings without changing the surviving
+  // buttons. Reuse the exact current display before building detached rows.
+  function directoryTaskRows(tasks){
+    const previous=uniqueAnchors(list.children),counts=new Map();
+    for(const item of tasks)counts.set(item.key,(counts.get(item.key)||0)+1);
+    return tasks.map(item=>{
+      const row=taskRow(item),fields=[row.key,row.title,row.state,row.names,row.mark];
+      // The button opens the exact task key, not a captured worker list.
+      const old=counts.get(row.key)===1&&previous.get("task:"+row.key);
+      const prior=old&&directoryTaskMarks.get(old);
+      if(prior&&fields.every((value,i)=>Object.is(value,prior[i])))return old;
+      const fresh=taskButton(item);
+      const current=old&&old.isEqualNode(fresh)?old:fresh;
+      directoryTaskMarks.set(current,fields);
+      return current;
+    });
+  }
   function taskPager(){
     const row=node("div","ph-pages");
     function page(label,path){
@@ -947,7 +965,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return b;
     }));
     section("Members",directoryMemberRows(list,members,directoryNames,directoryMemberMarks,p=>memberButton(p)));
-    if(q)section("Tasks",tasks.map(taskButton));
+    if(q)section("Tasks",directoryTaskRows(tasks));
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
     if(q&&(pages.length||overview.before))rows.push(taskPager());
     replaceDirectory(list,rows,input,directoryReader);

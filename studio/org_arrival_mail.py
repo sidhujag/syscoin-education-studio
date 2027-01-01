@@ -264,7 +264,8 @@ def _card_audience(db,now,applicant,room,*,scope=None):
         if scope is None:
             scope=org_peer_access.Scope(db,now,applicant["member"])
         elif (scope.db is not db or scope.now!=now or scope.actor!=applicant["member"]
-                or scope.owner or not scope.enabled or not getattr(scope,"grant",None)):
+                or scope.owner or not scope.enabled
+                or (not getattr(scope,"grant",None) and (room is not None or not scope.narrow))):
             return
         current=channels._placed(db,applicant["member"],scope)
         if not current or current["id"]!=applicant["id"]:
@@ -461,6 +462,10 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     card_scope=scope if getattr(scope,"grant",None) else None
     def offered_card(room):
         nonlocal card_scope
+        # The private owner card offer only binds this receiving seat. A
+        # channel card still needs the complete exact room audience below.
+        if room is None and scope is not None:
+            return _card_audience(db,now,applicant,room,scope=scope)
         if scope is not None and card_scope is None:
             try:
                 card_scope=org_peer_access.Scope(db,now,actor)
@@ -637,7 +642,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         org_chat_sources.annotate(db,now,actor,direct)
         card_questions=(_private_text(db,now,actor,direct) if not source_only and ctl["enabled"]
                         and not applicant["sponsor"] else ())
-        # Reuse this inbox read's current full scope; every card still checks its
+        # Reuse this inbox read's current scope; every card still checks its
         # exact placement and audience. No scope is retained for a later write.
         card_audience=offered_card(None) if card_questions else None
         for item in direct:

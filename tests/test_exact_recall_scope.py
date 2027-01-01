@@ -46,10 +46,7 @@ class ExactRecallScope(TestCase):
         private_scope=context._private_scope
         def broad(db,now,who,applicant,msg,**_):
             return private_scope(db,now,who,applicant,msg,actor_only=False)
-        question=mail._question
-        def with_offer(db,now,who,applicant,ctl,event,data,**kwargs):
-            kwargs["source_only"]=False
-            return question(db,now,who,applicant,ctl,event,data,**kwargs)
+        from tests.test_exact_read_projection import full_question
         def anchors(keys):
             with store.database(f.team.path) as db:
                 return history.anchors(db,f.team.now,self.actor,owner,keys)
@@ -123,7 +120,7 @@ class ExactRecallScope(TestCase):
                 active=db.execute("""SELECT count(*) FROM org_members m WHERE active=1
                     AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""").fetchone()[0]
             for label,read,want in (("signed anchored sources",lambda:recalled(ids),expected[1]),):
-                with patch.object(mail,"_question",side_effect=with_offer):
+                with full_question():
                     with patch.object(context,"_private_scope",side_effect=broad):
                         read();old=observed(read)
                     read();middle=observed(read)

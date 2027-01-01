@@ -31,7 +31,7 @@ class InboxCardScope(TestCase):
         def independent(db, now, applicant, room, **kwargs):
             return audience(db, now, applicant, room)
 
-        def snapshot(cursor=None, *, enabled=True):
+        def snapshot(cursor=None, *, full_scopes=1):
             with patch.object(mail, "_card_audience", independent):
                 expected = read(cursor)
             with patch.object(access, "Scope", wraps=access.Scope) as scopes:
@@ -39,7 +39,7 @@ class InboxCardScope(TestCase):
             self.assertEqual(actual, expected)
             work = [call for call in scopes.call_args_list if call.args[2] == actor
                     and not call.kwargs.get("owner") and not call.kwargs.get("read_only")]
-            self.assertEqual(len(work), int(enabled))
+            self.assertEqual(len(work), full_scopes)
             return actual
 
         initial, _ = snapshot()
@@ -49,7 +49,9 @@ class InboxCardScope(TestCase):
         with f.team.db() as db:
             dm = store.event(db, f.team.now, "owner", "message", "Question",
                              "Show a private report.", peer=actor, notify=True)
-        private, cursor = snapshot()
+        # Only channel offers need one full current roster, even across rooms.
+        # The owner DM already has its exact receiving seat.
+        private, cursor = snapshot(full_scopes=0)
         self.assertEqual([m["id"] for m in private["messages"]], [dm])
         self.assertIn("reply_card", private["messages"][0])
         self.assertTrue(cursor)
@@ -71,13 +73,16 @@ class InboxCardScope(TestCase):
             return f.bob.reply(msg["id"], source=msg["source"], attachment=card, reply_card=pin)["result"]
         self.assertRaises(ValueError, send, current, prior["reply_card"])
         f.team.share(False)
-        paused, paused_cursor = snapshot(enabled=False)
-        paused_groups, _ = snapshot(paused_cursor, enabled=False)
+        paused, paused_cursor = snapshot(full_scopes=0)
+        paused_groups, _ = snapshot(paused_cursor, full_scopes=0)
         self.assertEqual([m["id"] for m in paused_groups["messages"]], events)
         self.assertTrue(all("reply_card" not in m for m in paused["messages"] + paused_groups["messages"]))
         self.assertRaises(ValueError, send, current, current["reply_card"])
         f.team.share(True)
-        _, cursor = snapshot()
+        resumed, cursor = snapshot(full_scopes=0)
+        restored, = resumed["messages"]
+        self.assertEqual(restored["id"], dm)
+        self.assertNotEqual(restored["reply_card"], private["messages"][0]["reply_card"])
         reopened, _ = snapshot(cursor)
         fresh = reopened["messages"][0]
         self.assertEqual(fresh["id"], current["id"])

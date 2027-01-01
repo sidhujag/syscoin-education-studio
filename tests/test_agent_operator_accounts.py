@@ -279,6 +279,24 @@ class Accounts(TestCase):
         self.assertEqual(self.send("different", route=OTHER)["state"], "held")
         self.client.request.assert_called_once()
 
+    def test_pool_cooldown_is_visible_in_peer_status_across_payers(self):
+        self.f.grant(self.a, private=True)
+        self.f.grant(self.a, OTHER, private=True, payer="review", peer_calls=2)
+        self.client.getresponse.return_value = reply(dict(usage=USAGE, error=dict(
+            code="rate_limit_exceeded", type="requests")), 429, **{"Retry-After":"35"})
+        self.send()
+        with self.a.store() as db:
+            def status(now):
+                return [g["peer_replies"] for g in ai.inspect_grants(db, self.a.actor, now)
+                        if "peer_replies" in g]
+            with patch.object(pools, "cooling", wraps=pools.cooling) as check:
+                waiting = status(NOW)
+                check.assert_called_once()
+            self.assertEqual(len(waiting), 2)
+            self.assertTrue(all("cooldown" in reason for reason in waiting))
+            self.assertTrue(all("cooldown" not in reason for reason in status(NOW + 60)))
+        self.client.request.assert_called_once()
+
     def test_headers_block_a_sibling_before_the_lost_body_settles(self):
         self.f.grant(self.a)
         self.f.grant(self.a, OTHER, payer="review")

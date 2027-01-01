@@ -73322,6 +73322,47 @@ function expectOperationStatus(samples){
  }
 }
 
+
+for(const visit of ["Chats","DM","channel"])test("Chats · enlarged search survives a height-only resize in "+visit,async t=>{
+ const width=1180,{p,open,channel,aster,posts,queries}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ await p.setViewportSize({width,height:240});await open();
+ await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);
+ const search=p.locator("#rail-search"),draft=p.locator("#draft");
+ if(visit!=="Chats"){
+   await p.locator(visit==="channel"?channel:aster).press("Enter");
+   await p.waitForSelector("#messages article");
+   await draft.fill("Keep this draft.");await search.focus();
+ }
+ await p.keyboard.insertText("Café");await p.waitForSelector("#rail-channels [data-thread='group:25']");
+ await search.evaluate(e=>e.setSelectionRange(1,3));
+ const count=queries.length;
+ const sample=async()=>{
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   return search.evaluate(async e=>{
+     const {rect,clip,full}=(await import("/ui.js")).elementPlacement(e);
+     const rail=document.querySelector("#chat-rail"),wrapper=e.closest(".rail-find").getBoundingClientRect();
+     const hit=[rect.top+2,rect.bottom-2].every(y=>e.contains(document.elementFromPoint(rect.x+rect.width/2,y)));
+     return {focus:e===document.activeElement,full,hit,rect:rect.toJSON(),clip,outer:rail.scrollTop,
+       wrapper:[wrapper.width,wrapper.height],value:e.value,selection:[e.selectionStart,e.selectionEnd]};
+   });
+ };
+ await p.locator("#chat-rail,#chat-rail *").evaluateAll(nodes=>{
+   const sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+   nodes.forEach((el,i)=>el.style.fontSize=3*sizes[i]+"px");
+ });
+ const tall=await sample();
+ assert.ok(tall.focus&&tall.full&&tall.hit,JSON.stringify(tall));
+ for(const height of [120,760,120]){
+   await p.setViewportSize({width,height});
+   const row=await sample();
+   console.log("RAIL_HEIGHT_ONLY",JSON.stringify({visit,height,tall,row}));
+   assert.ok(row.focus&&row.full&&row.hit,JSON.stringify(row));
+   assert.equal(row.value,"Café");assert.deepEqual(row.selection,[1,3]);
+   if(visit!=="Chats")assert.equal(await draft.inputValue(),"Keep this draft.");
+ }
+ assert.equal(queries.length,count);assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,mode] of [[860,120,"stationary"],[1180,160,"stationary"],[860,120,"parked"],[1180,120,"parked"]])test("Chat search text growth follows only owned visible reader · "+width+" "+mode,async t=>{
  const {p,open,channel,posts,queries}=await chatDesk(t,width,{nativeClock:true,wheel:true});
  await p.setViewportSize({width,height});await open();await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);

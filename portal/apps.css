@@ -392,7 +392,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-card-head .ap-copy strong{font-size:14px}
 .ap-card-head .ap-copy small{font-size:12px;margin-top:1px}
 .ap-card-head .ap-snapshot{color:var(--ap-note);font-size:12px}
-.ap-live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:6px}
+.ap-live::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-inline-end:6px}
 /* A card previews its summary until the reader opens the full result. */
 .ap-card .ap-summary{-webkit-line-clamp:4}
 [data-app-full="true"] .ap-summary{display:block;overflow:visible;-webkit-line-clamp:unset}

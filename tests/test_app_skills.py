@@ -154,6 +154,26 @@ class SignedSkills(TestCase):
         self.assertRaises(ValueError, f.a.publish_skill, f.target, dict(artifact, instructions="Changed."), **options)
         self.assertEqual(f.count("org_peer_entries"), before + 1)
 
+    def test_note_review_and_release_keep_numeric_contribution_references(self):
+        f = self.f
+        ga, gb = f.grants
+        note = f.a.publish(dict(self.recipe, format="note"), grant=ga, operation="share-note")["id"]
+        source = source_tool()
+        entry = f.a.publish_tool(f.target, source, source="Label guide", grant=ga, operation="share-tool")["id"]
+        reviewer = f.w.leads["engineering"].work
+        page = reviewer.sync()
+        card = next(r for r in page["records"] if r["id"] == entry)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection only")):
+            self.assertNotIn("artifact", f.b.fetch(note, grant=gb))
+            self.assertEqual(reviewer.review_source(card, grant=page["grant"])["artifact"], source)
+            with f.w.db(write=True) as db:
+                peer_reviews.review(db, f.w.now, entry, WORKED)
+            release = agent_release.release_key(entry, 1)
+            self.assertEqual(f.b.fetch(release, grant=gb)["artifact"], source)
+        with f.w.db() as db:
+            uses = db.execute("SELECT reference FROM org_peer_use WHERE resource='tools' ORDER BY id")
+            self.assertEqual([row[0] for row in uses], [note, entry, entry])
+
     def test_signed_generic_source_and_referenced_skill_are_only_read_on_explicit_selection(self):
         f = self.f
         ga, gb = f.grants

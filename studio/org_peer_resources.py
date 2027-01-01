@@ -183,7 +183,7 @@ def tools(db, scope, signed, purpose, result):
     # Only the intended audience can read a team artifact. The use ledger
     # records the identifier and version, never its source or test data.
     release = row.get("release")
-    reference = row["id"] if not release or release.startswith("peer:") else 0
+    reference = row["id"]
     summary = f"Fetched {release}" if release else f"Fetched contribution #{reference}"
     return _record(db,scope,"tools",signed,_purpose(purpose),
                    f"{summary} · {row['fingerprint'][:16]}",result,reference,operation=operation)

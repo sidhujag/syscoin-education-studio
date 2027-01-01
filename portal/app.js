@@ -1426,22 +1426,30 @@ function directory(passive=false){
   if(visibleMark!==null&&visibleMark===directoryRendered&&$("people").childElementCount)return;
   directoryRendered=null;
   const list=$("people"),rows=people.length?people:[null];
-  // Each card action captures only the exact member and (when shown) task
-  // key in its DOM. Skip detached construction when all current display
-  // inputs, including the compact contact title, agree at this position.
+  // Each card action captures only its exact member and current task key.
+  // Reuse an unchanged display projection at any position, not the old slot.
   const compact=!!operatingRoster(),rail=!!hasRail();
   let settled=!passive;
   const beforeChange=()=>{if(!settled){settled=true;settleOwnerPeopleLayout(list);}};
-  for(const [i,p] of rows.entries()){
-    const prior=list.children[i],card=p&&cardState(p);
-    const mark=JSON.stringify([compact,rail,card,p?(compact?rosterContact(p):null):empty]);
-    if(prior&&personDirectoryVersions.get(prior)===mark)continue;
-    const row=p?personCard(p,"",0,card):node("p","",empty);
-    if(!prior){beforeChange();list.append(row);}
-    else if(!prior.isEqualNode(row)){beforeChange();prior.replaceWith(row);}
-    personDirectoryVersions.set(list.children[i],mark);
+  const existing=new Map([...list.children].map(row=>[personDirectoryVersions.get(row),row]));
+  const desired=rows.map((p,i)=>{
+    const card=p&&cardState(p),mark=JSON.stringify([compact,rail,card,p?(compact?rosterContact(p):null):empty]);
+    const same=existing.get(mark);
+    if(same)return same;
+    const row=p?personCard(p,"",0,card):node("p","",empty),prior=list.children[i];
+    const current=prior?.isEqualNode(row)?prior:row;
+    personDirectoryVersions.set(current,mark);
+    return current;
+  });
+  const active=document.activeElement,focused=desired.find(row=>row.contains(active)),keep=new Set(desired);
+  for(const row of [...list.children])if(!keep.has(row)){beforeChange();row.remove();}
+  // As in direct reports, move surrounding rows, never the exact focus.
+  let anchor=null;
+  for(let i=desired.length-1;i>=0;i--){
+    const row=desired[i];
+    if(row!==focused&&(row.parentNode!==list||row.nextSibling!==anchor)){beforeChange();list.insertBefore(row,anchor);}
+    anchor=row;
   }
-  while(list.children.length>rows.length){beforeChange();list.lastElementChild.remove();}
   directoryRendered=visibleMark;
 }
 const narrowRoster=matchMedia("(max-width:959px)");

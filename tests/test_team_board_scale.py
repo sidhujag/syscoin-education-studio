@@ -1,4 +1,5 @@
 """Current lane continuations survive an unrelated committed or rolled-back burst."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from unittest import TestCase
 from unittest.mock import patch
@@ -78,6 +79,76 @@ class TeamBoardScale(TestCase):
         self.assertEqual([size for size, _ in reads], [27, 24])
         for size, rows in reads:
             self.assertLessEqual(rows, 3 * size)
+
+    def test_dense_handoffs_replay_the_participants_without_every_unrelated_report(self):
+        from studio import org_peer_access, org_peer_tasks
+
+        team = setup_fixture(self, bench.Placement())
+        day = (team.now // bench.DAY + 2) * bench.DAY
+        members = bench.roster(team, 48, departments=True)
+        tasks = bench.dense_tasks(team, members[:-2], day)
+        keys = [int(ref.split(":")[1]) for ref in tasks["attention"]]
+        sender, recipient, successor = members[1], members[-2], members[-1]
+
+        def act(targets, actor, step, member=""):
+            with team.db() as db:
+                board = org_peers.Board(org_peer_access.Scope(db, day+5, actor), opportunities=targets)
+                for key in targets:
+                    task = org_peer_tasks.summary(board, key)
+                    org_peer_tasks.apply(board, dict(target=key, step=step, member=member,
+                        body="Check the remaining package.", stamp=task["stamp"]))
+
+        select = org_team_board._card_events
+
+        def measured(board, roots):
+            rows = select(board, roots)
+            self.assertLessEqual(rows.rowcount, 8 * len(roots))
+            reports = Counter()
+            for row in rows:
+                if row["step"] == "update":
+                    reports[row["target"], row["actor"]] += 1
+                yield row
+            self.assertLessEqual(max(reports.values()), 2)
+
+        def full(board, roots):
+            return board.scope.db.execute("""SELECT *, NULL AS workers FROM org_peer_task_events
+                WHERE target=ANY(%s::bigint[]) ORDER BY id""", (roots,))
+
+        def compare():
+            with org_store.database(team.path) as db:
+                with patch.object(org_team_board, "_card_events", measured):
+                    first = bench.read(db, day)
+                    cursor = next(row["before"] for row in first["lanes"] if row["id"] == "attention")
+                    more = bench.read(db, day, lane="attention", before=cursor)
+                with patch.object(org_team_board, "_card_events", full):
+                    self.assertEqual(first, bench.read(db, day))
+                    self.assertEqual(more, bench.read(db, day, lane="attention", before=cursor))
+
+        # At the same timestamp a plain update carries the sender's blocker.
+        # Only acceptance retires that sender and reveals the competing report.
+        act(keys, sender, "transfer", recipient)
+        act(keys, members[2], "update")
+        for _ in range(8):
+            act(keys, sender, "update")
+        compare()
+        act(keys[1:], recipient, "decline")
+        act(keys[:1], recipient, "accept")
+        compare()
+        act(keys[:1], recipient, "transfer", successor)
+        act(keys[:1], successor, "accept")
+        act(keys[:1], successor, "submit")
+        act(keys[:1], members[0], "approve", successor)
+        compare()
+
+        # Other people's handoffs do not change the sender's blocker.
+        # Keep its source and the latest plain update, even across a tied report.
+        target = keys[1:2]
+        act(target, members[2], "transfer", successor)
+        act(target, sender, "update")
+        act(target, successor, "accept")
+        act(target, members[3], "update")
+        act(target, sender, "update")
+        compare()
 
     def test_dense_submissions_skip_unrelated_transfer_scans(self):
         import sys

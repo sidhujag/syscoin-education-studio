@@ -2053,8 +2053,13 @@ export function createApps(host){
     const referenceLabels=new WeakMap();
     function distinguishReferences(out){
       const rows=[...out.children].filter(el=>referenceLabels.has(el)).map(el=>({el,...referenceLabels.get(el)}));
-      const marks=identitySuffixes(rows,row=>row.parts.join(" "),row=>"Reference "+row.id,{
-        labels:(row,mark)=>[[...row.parts,mark].filter(Boolean).join(" ")]
+      // A reference title and source context identify the chooser.
+      // The summary is a preview, so neither its hidden tail nor viewport
+      // measurements can decide whether an exact reference marker appears.
+      const context=row=>[row.parts[0],row.parts[1],...row.parts.slice(3)];
+      const marks=identitySuffixes(rows,row=>context(row).join(" "),row=>"Reference "+row.id,{
+        labels:(row,mark)=>[[...context(row),mark].filter(Boolean).join(" "),
+          [...row.parts,mark].filter(Boolean).join(" ")]
       });
       for(const {el,id} of rows){
         const copy=el.querySelector(".ap-copy"),old=copy.querySelector(".ap-find-reference"),mark=marks.get(id);
@@ -2124,7 +2129,8 @@ export function createApps(host){
       // still requires the separate deliberate Open on its source detail.
       const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative}));
+        ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative,
+          referenceIdentity:result.querySelector(".ap-find-reference")?.textContent}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
       const counts=hit.kind==="tool"&&hit.release?line(hit.version&&"Revision "+hit.version,releaseUsage(hit)):
@@ -2132,13 +2138,16 @@ export function createApps(host){
       if(counts)result.querySelector(".ap-copy").append(node("small","",counts));
       // Published Knowledge references already have readable exact keys.
       // Distinguish matching list captions without exposing opaque IDs.
-      if(["method","solution","note","guide","tool"].includes(kind)&&hit.reference===id)
+      if(["method","solution","note","guide","tool"].includes(kind)&&hit.reference===id){
+        result.classList.add("ap-reference-row");
         referenceLabels.set(result,{id,parts:[...result.querySelector(".ap-copy").children].map(el=>el.textContent)});
+      }
       if(kind!=="person")return result;
       const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
     }
     const ready=list(v,token,{name:"Find in Studio",filters,read,item,distinguish:distinguishReferences,empty:v.author?"No published references found.":"No apps available here."});
+
     if(v.searchOnOpen&&live(token)){
       delete v.searchOnOpen;
       const input=main.querySelector(".ap-search input");
@@ -2221,8 +2230,8 @@ export function createApps(host){
     remember();
     current().focus=direct.dataset.returnKey;
     Object.assign(current(),position);
-    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref})=>
-      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref}));
+    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref,referenceIdentity})=>
+      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref,referenceIdentity}));
     const closed=serial+1;
     return launcher=>{
       // Closing the old panel advances its generation once. A newer
@@ -2406,8 +2415,13 @@ export function createApps(host){
       const {item}=await host.knowledge(id);
       if(!live(token))return;
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
-      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
-        node("p","ap-reading",item.body));
+      main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title));
+      // The exact published reference already distinguished this choice in
+      // Find. Keep that visible context with its matching read-only detail.
+      if(v.referenceIdentity){
+        const mark=node("bdi","ap-kind ap-match-reference",v.referenceIdentity);mark.dir="ltr";main.append(mark);
+      }
+      main.append(node("p","ap-reading",item.body));
       if(item.release)main.append(hint(line(item.release,reviewProgress(item)||releaseUsage(item))));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));

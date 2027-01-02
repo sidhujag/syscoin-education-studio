@@ -1694,20 +1694,30 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             remaining=agent_iterative.remaining(db,actor,goal) if iterative and (not release or paid_review) else None
             if (kind=="ordinary" and context=="private" and file_input is None
                     and (not decision["available"] or remaining is not None and decision["reserve_micros"]>remaining)):
-                compact=(agent_files.compact_result_prompt(db,actor,prompt) if not release
+                # A previous large receipt may crowd out the exact byte
+                # range selected after compaction. Drop the optional older
+                # observations before shortening this newest result.
+                text,guide=prompt,instructions
+                packet=json.loads(prompt) if iterative and not release else None
+                if packet and packet.pop("earlier_local_results",None):
+                    from . import agent_context
+                    text=_json(packet)
+                    guide=agent_context.with_history_hint(instructions,True)
+                compact=(agent_files.compact_result_prompt(db,actor,text) if not release
                          and any(tool["name"]==agent_files.NAME for tool in functions) else None)
-                if compact or paid_review:
-                    # Keep exact evidence when a shorter reply fits. A paid
-                    # result does not have to buy the full default output
-                    # allowance merely to be considered by the model.
-                    views=((prompt,None),compact) if compact else ((prompt,None),)
+                if compact or paid_review or text!=prompt:
+                    views=[(prompt,instructions,None)]
+                    if text!=prompt:
+                        views.append((text,guide,None))
+                    if compact:
+                        views.append((compact[0],guide,compact[1]))
                     floor=minimum_output if minimum_output is not None else 16
-                    for text,revision in views:
-                        size=_bound(text,instructions,functions or schema,preview_count=preview_count,
+                    for text,guide,revision in views:
+                        size=_bound(text,guide,functions or schema,preview_count=preview_count,
                                     frame=frame,prior=prior)
                         fit=admit(size,floor,remaining)
                         if fit["available"]:
-                            decision,prompt,projected_file=fit,text,revision
+                            decision,prompt,instructions,projected_file=fit,text,guide,revision
                             break
         output_limit = decision.get("output_limit", requested_output)
         target = decision["route"]

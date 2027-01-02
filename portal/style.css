@@ -27,7 +27,7 @@ input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);m
 /* Enter accepts the keyboard choice, even when the pointer is over another name. */
 .ap-member-option:hover,:is(#mentions,.mention-menu) button:hover{background:#21382f}
 .ap-member-option[aria-selected=true],:is(#mentions,.mention-menu) button[aria-selected=true]{
- color:var(--mint);background:#304f43;box-shadow:inset var(--choice-edge,3px) 0 var(--mint)}
+ color:var(--mint);background:#2b463b;box-shadow:inset var(--choice-edge,3px) 0 var(--mint)}
 [role=option]:dir(rtl){--choice-edge:-3px}
 .primary{background:var(--mint);font-weight:650;color:#0e241c}
 .primary:hover:enabled{background:#c7fcda}

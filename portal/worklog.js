@@ -1122,7 +1122,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           let sampled=false,selection;
           const replaceLabel=(t,label)=>{
             if(t.textContent===label)return;
-            if(!sampled){sampled=true;if(document.hasFocus())selection=document.getSelection();}
+            if(!sampled){sampled=true;selection=document.getSelection();}
             updateTaskTime(t,label,selection);
           };
           // Linked discussions have absolute message times, but no observed

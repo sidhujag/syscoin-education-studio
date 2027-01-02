@@ -79546,3 +79546,111 @@ test("Member standing · repeated review wheel ownership "+height+" "+mode,async
  assert.equal(reads.filter(op=>op==="member-standing").length,count+2);
  assert.equal(await p.inputValue("#draft"),"Keep this fictional private draft.");assert.deepEqual(posts,[]);
 });
+
+
+// A fully visible keyed review can retain deliberate motion after an 8px
+// trusted native wheel, with or without a subsequent same-key replacement.
+for(const height of [360,395])for(const direction of [0,-1,1])
+test("Member standing · fully visible native wheel parking "+height+" "+direction,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,320,{wheel:true});
+ user.standing=true;
+ const latest={key:"peer:31",title:"Fictional review",outcome:"approved",at:now-80,reviewer:"coordinator"};
+ let report={approved:1,latest,contributions:3,checked:2,used:1,adopters:2,contested:1};
+ handlers["member-standing"]=member=>({member,as_of:now,work:report});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional private draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more"),review=panel.locator("button[data-key]"),heading=panel.locator("h3");
+ await review.waitFor();await p.setViewportSize({width:320,height});
+ const measure=loc=>loc.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),a=elementPlacement(el),r=a.rect,b=a.clip,pane=el.closest("#person-more");
+  return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),visible:a.visible,full:a.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),x:r.x+r.width/2,center:r.y+r.height/2,y:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,top:r.top,bottom:r.bottom,clip:[b.top,b.bottom]};
+ });
+ await heading.focus();await p.keyboard.press("Tab");
+ await p.clock.runFor(100);
+ // A fully visible review should not lose reader ownership after a short wheel.
+ // Establish both wheel directions from its actual aperture midpoint.
+ // The no-gesture case uses the native Tab placement unchanged.
+ if(direction){await review.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(el);el.closest("#person-more").scrollTop+=(a.rect.top+a.rect.bottom-a.clip.top-a.clip.bottom)/2;});await p.clock.runFor(100);}
+ const initial=await measure(review);
+ assert.ok(initial.focus&&initial.keyboard&&initial.hit&&initial.visible&&initial.full,JSON.stringify(initial));
+ if(direction){
+ await reader.evaluate(el=>{window.standingWheel=[];window.standingWheelEnd=[];el.addEventListener("wheel",e=>standingWheel.push([e.isTrusted,e.deltaY]),{once:true});el.addEventListener("scrollend",e=>standingWheelEnd.push([e.isTrusted,el.scrollTop,standingWheel.length]));});
+ await p.mouse.move(initial.x,initial.center);await p.mouse.wheel(0,8*direction);
+ await p.waitForFunction(({y,direction})=>standingWheelEnd.some(([trusted,at,after])=>trusted&&after&&Math.sign(at-y)===direction&&document.querySelector("#person-more").scrollTop===at),{y:initial.y,direction});
+ }
+ const chosen=await measure(review);assert.ok(chosen.focus&&chosen.keyboard&&chosen.hit&&chosen.visible&&chosen.full,JSON.stringify({initial,chosen}));
+ if(direction){assert.deepEqual(await p.evaluate(()=>standingWheel),[[true,8*direction]]);
+ assert.equal(chosen.y-initial.y,8*direction);}
+ const old=await review.elementHandle(),count=reads.filter(op=>op==="member-standing").length;
+ report={approved:0,contributions:3,checked:2,used:1,adopters:2,contested:1};
+ const request=p.waitForResponse(r=>r.url().includes("op=member-standing"));
+ await p.clock.fastForward(13000);await (await request).finished();await review.waitFor({state:"detached"});
+ const after=await measure(heading);
+ assert.ok(after.focus&&after.keyboard&&!await old.evaluate(el=>el.isConnected),JSON.stringify(after));
+ if(direction)assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));else assert.ok(after.full&&after.hit,JSON.stringify({chosen,after}));
+ assert.equal(reads.filter(op=>op==="member-standing").length,count+1);
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional private draft.");assert.deepEqual(posts,[]);
+});
+
+for(const height of [360,395])for(const mode of ["stationary","up","down","refocus","newer"])
+test("Member standing · fully visible repeated review wheel ownership "+height+" "+mode,async t=>{
+ const direction=mode==="stationary"?0:mode==="up"?-1:1;
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,320,{wheel:true});
+ user.standing=true;
+ const latest={key:"peer:31",title:"Fictional review",outcome:"approved",at:now-80,reviewer:"coordinator"};
+ let report={approved:1,latest,contributions:3,checked:2,used:1,adopters:2,contested:1};
+ handlers["member-standing"]=member=>({member,as_of:now,work:report});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional private draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more"),review=panel.locator("button[data-key]"),heading=panel.locator("h3");
+ await review.waitFor();await p.setViewportSize({width:320,height});
+ const measure=loc=>loc.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),a=elementPlacement(el),r=a.rect,b=a.clip,pane=el.closest("#person-more");
+  return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),visible:a.visible,full:a.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),x:r.x+r.width/2,center:r.y+r.height/2,y:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,top:r.top,bottom:r.bottom,clip:[b.top,b.bottom]};
+ });
+ await heading.focus();await p.keyboard.press("Tab");
+ await p.clock.runFor(100);
+ // A fully visible review should not lose reader ownership after a short wheel.
+ // Establish both wheel directions from its actual aperture midpoint.
+ // The no-gesture case uses the native Tab placement unchanged.
+ if(direction){await review.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),a=elementPlacement(el);el.closest("#person-more").scrollTop+=(a.rect.top+a.rect.bottom-a.clip.top-a.clip.bottom)/2;});await p.clock.runFor(100);}
+ const initial=await measure(review);
+ assert.ok(initial.focus&&initial.keyboard&&initial.hit&&initial.visible&&initial.full,JSON.stringify(initial));
+ if(direction){
+ await reader.evaluate(el=>{window.standingWheel=[];window.standingWheelEnd=[];el.addEventListener("wheel",e=>standingWheel.push([e.isTrusted,e.deltaY]),{once:true});el.addEventListener("scrollend",e=>standingWheelEnd.push([e.isTrusted,el.scrollTop,standingWheel.length]));});
+ await p.mouse.move(initial.x,initial.center);await p.mouse.wheel(0,8*direction);
+ await p.waitForFunction(({y,direction})=>standingWheelEnd.some(([trusted,at,after])=>trusted&&after&&Math.sign(at-y)===direction&&document.querySelector("#person-more").scrollTop===at),{y:initial.y,direction});
+ }
+ const chosen=await measure(review);assert.ok(chosen.focus&&chosen.keyboard&&chosen.hit&&chosen.visible&&chosen.full,JSON.stringify({initial,chosen}));
+ if(direction){assert.deepEqual(await p.evaluate(()=>standingWheel),[[true,8*direction]]);
+ assert.equal(chosen.y-initial.y,8*direction);}
+ const old=await review.elementHandle(),count=reads.filter(op=>op==="member-standing").length;
+ const changedTitle=latest.title.replace("review","result");
+ const refresh=async()=>{const request=p.waitForResponse(r=>r.url().includes("op=member-standing"));await p.clock.fastForward(13000);await (await request).finished();};
+ report={...report,latest:{...latest,title:changedTitle}};
+ await refresh();await p.waitForFunction(title=>document.querySelector("#profile-standing button[data-key]")?.title==="Open task · "+title,changedTitle);
+ const retained=await measure(review);
+ assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.equal(await review.getAttribute("data-key"),latest.key);
+ assert.ok(retained.focus&&retained.keyboard&&retained.visible&&retained.hit&&retained.full,JSON.stringify({chosen,retained}));
+ if(direction)assert.equal(retained.y,Math.min(chosen.y,retained.max),JSON.stringify({chosen,retained}));
+ const replacement=await review.elementHandle();
+ if(mode==="refocus"){await heading.focus();await p.keyboard.press("Tab");await p.clock.runFor(100);const refocused=await measure(review);assert.ok(refocused.focus&&refocused.keyboard&&refocused.visible&&refocused.hit,JSON.stringify(refocused));}
+ if(mode==="newer"){await p.locator("#draft").focus();await p.locator("#draft").evaluate(el=>el.setSelectionRange(3,8));}
+ report={approved:0,contributions:3,checked:2,used:1,adopters:2,contested:1};
+ await refresh();await review.waitFor({state:"detached"});
+ assert.ok(!await replacement.evaluate(el=>el.isConnected));
+ if(mode==="newer"){
+   assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+   assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
+ }else{
+   const after=await measure(heading);
+   assert.ok(after.focus&&after.keyboard,JSON.stringify(after));
+   if(mode==="up"||mode==="down")assert.equal(after.y,Math.min(retained.y,after.max),JSON.stringify({chosen,retained,after}));
+   else assert.ok(after.full&&after.hit,JSON.stringify({chosen,retained,after}));
+ }
+ assert.equal(reads.filter(op=>op==="member-standing").length,count+2);
+ assert.equal(await p.inputValue("#draft"),"Keep this fictional private draft.");assert.deepEqual(posts,[]);
+});

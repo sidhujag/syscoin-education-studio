@@ -1988,7 +1988,8 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       placement.rect.top+placement.rect.height/2>=placement.clip.top&&
       placement.rect.top+placement.rect.height/2<placement.clip.bottom;
     const moved=standingMotion.snapshot();
-    const reveal=placement?.full||centered&&!moved;
+    // A short wheel can leave the reviewed task fully visible too.
+    const reveal=(placement?.full||centered)&&(!moved||!focus.matches("button[data-key]"));
     const previous=[...standing.children],fresh=[...next.children];
     // The same absolute receipt time can age between polls. Compare
     // every attribute and other visible field, with only that label current.

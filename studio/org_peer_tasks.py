@@ -276,10 +276,11 @@ def _project(board,entry,*,actions=True):
             help_id=work.get(member,{}).get(help_key) if row["step"]=="update" else None
             if "progress" in row.keys() and row["progress"] is not None:
                 report=json.loads(row["progress"])
-                # Repeating the same requested help doesn't create a new
-                # manager notice merely because the actor updated other fields.
-                if participation.reported_help(report)!=participation.reported_help(progress):
-                    help_id=row["id"] if participation.reported_help(report) and (
+                # Submission retires the request but preserves the report.
+                # Only deduplicate against a request that is still active.
+                request=participation.reported_help(report)
+                if not help_id or request!=participation.reported_help(progress):
+                    help_id=row["id"] if request and (
                         member==scope.actor or scope.oversees(member)) else None
                 progress,source=report,dict(id=row["id"],at=row["at"])
                 reports[member]=progress,source

@@ -636,7 +636,7 @@ def _granted(db, actor, run):
 def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None, isolate_work=False,
               pinned_discussion=None):
     rows, people, addressed, reviews = [], {}, [], []
-    replies, reply_bytes = {}, {}
+    replies, reply_bytes, public_help = {}, {}, {}
     actor = spec["member"]
     with client.agent.store() as db:
         # A guide check belongs to one model approval. Retire it like a
@@ -657,6 +657,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     def unseen(card, *, actionable=False):
         pending = set(_activity_keys(card,actor,reviewed,team=False,after=seen,actionable=actionable,
                                      oversee=spec.get("oversee",False)))
+        if card["id"] in public_help:
+            pending.add(discussion_mark(card))
         task = card.get("task",{})
         options = task.get("offers",{})
         reviewers = _reviewable(options)
@@ -739,10 +741,17 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             # With a standing private continuation, a public commitment can
             # use the same isolated self-assignment path. Invitations and
             # ordinary public discussion otherwise retain their existing view.
-            if (isolate_work and (recheck is None or r["id"]==recheck)
-                    and task and "submit" in task["offers"]
+            if (task and "submit" in task["offers"]
+                    and (recheck is None or r["id"]==recheck or not isolate_work and recheck==0)
                     and (assignment:=_assignment(r,spec,invited,reviewed,recheck,new_discussion=unseen_discussion(r)))):
-                addressed.append(assignment)
+                if isolate_work:
+                    addressed.append(assignment)
+                else:
+                    # Public discussion stays public. Current help answers
+                    # use the same bounded notice window as other activity.
+                    for answer in own_discussion(r):
+                        if discussion_mark(answer) not in reviewed:
+                            public_help[answer["id"]]=answer
             rows.append(r)
 
 
@@ -784,7 +793,10 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         # Reserve its context once, without displacing notices for an
         # already seen reply when only the offers change.
         direct = None
-        if changed!=prior and watch and watch[0].get("target") in mine:
+        if public_help:
+            direct=public_help[min(public_help)]
+            discussion=discussion_mark(direct)
+        elif changed!=prior and watch and watch[0].get("target") in mine:
             discussion = digest(["discussion",public(watch[0])])
             if discussion not in reviewed:
                 direct = watch[0]
@@ -877,7 +889,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 # Only settle notices that made it through the card and
                 # prompt limits. Other offers remain available next turn.
                 pending = sorted({s for card in visible for s in unseen(card)})
-                if direct and any(card["id"]==direct["id"] for card in visible):
+                if direct and discussion not in pending and any(card["id"]==direct["id"] for card in visible):
                     pending.append(discussion)
                 if pending:
                     stamps["reviews"] = pending

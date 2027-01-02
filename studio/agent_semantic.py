@@ -286,7 +286,16 @@ def _goal_room(db,goal,config,used,*,after_decision):
     return limit is None or limit-used>=(2 if after_decision else 3)
 
 
-def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=False):
+def _answer_room(db,actor,anchor,now,needed,peer_reply):
+    # The ordinary model and helper share a payer, but their call
+    # ceilings can differ. The result needs a subsequent model decision.
+    from . import agent_inference as ai
+    terms=ai.own_allowance(db,actor,now,route=anchor,peer_reply=peer_reply)
+    left=terms.get(anchor,{}).get("remaining_calls",0)
+    return left is None or left>=needed
+
+
+def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=False,live=False):
     """Only currently compatible explicit embedding grants, never a model preference."""
     from . import agent_inference as ai, agent_iterative, agent_assignment, agent_local, agent_public_scope
     if not anchor or not db.execute("SELECT 1 FROM agent_model_grants WHERE actor=? AND private=1 AND route IN (?,?)",
@@ -302,6 +311,9 @@ def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=Fa
         used,unknown=agent_assignment._counts(db,actor,goal)
         if unknown or not _goal_room(db,goal,config,used,after_decision=after_decision):
             return ()
+    if not live and not _answer_room(db,actor,anchor,agent_local.now() if now is None else now,
+                                     2 if after_decision else 3,peer_reply):
+        return ()
     offered=[]
     for route in ROUTES:
         if _pair(db,actor,route,anchor,peer_reply):
@@ -394,6 +406,15 @@ def fulfill(agent,parent,*,current,goal="",peer_reply=False,verify_source=None,v
         operation="semantic:"+agent_store.digest([parent,key])
     def authorized(tx):
         original=_pending(tx,agent.actor,parent,key)
+        if row["kind"]=="ordinary":
+            helper=tx.execute("SELECT state,ended FROM agent_model_runs WHERE actor=? AND request_id=?",
+                              (agent.actor,operation)).fetchone()
+            # Admission counts our reservation once; a completed exact
+            # receipt still returns its paid result if later work uses room.
+            if ((helper is None or helper["state"]=="unknown" and helper["ended"] is None)
+                    and not _answer_room(tx,agent.actor,anchor,agent_local.now(),
+                                         1 if helper else 2,peer_reply)):
+                return False
         return bool(original and original[2]["key"]==key and original[3]==value
                     and current(tx) and generation(tx,agent.actor,value["name"])==approved
                     and _pair(tx,agent.actor,value["name"],anchor,peer_reply))

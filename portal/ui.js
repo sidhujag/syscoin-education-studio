@@ -17,6 +17,7 @@ let copyInProgress;
 export function clearChatCopy(){
   const prior=copyInProgress;
   copyInProgress=null;
+  prior?.waiting?.abort();
   prior?.observer?.disconnect();
   prior?.feedback?.close?.();
   prior?.feedback?.remove();
@@ -29,7 +30,7 @@ export async function copyChatLink(thread,id,source){
   url.hash=params;
   const root=source.closest("dialog[open],#participant-home")||document.body;
   clearChatCopy();
-  const current=copyInProgress={};
+  const waiting=new AbortController(),current=copyInProgress={waiting};
   const destination=destinations.get(source);
   const active=()=>copyInProgress===current&&source.isConnected&&!document.hidden&&
     !root.matches("dialog:not([open]),[hidden]")&&destination===destinations.get(source);
@@ -41,10 +42,17 @@ export async function copyChatLink(thread,id,source){
     current.observer=new MutationObserver(()=>{if(current===copyInProgress&&!active())clearChatCopy();});
     current.observer.observe(root,{childList:true,subtree:true});
   }
+  // A permission prompt can outlive the action. A newer interaction owns
+  // focus, including typing into a draft that already had focus on touch.
+  for(const type of ["pointerdown","keydown","input","focusin","visibilitychange"])
+    document.addEventListener(type,clearChatCopy,{capture:true,passive:true,signal:waiting.signal});
+  let copied=false;
   try{
     await navigator.clipboard.writeText(url.href);
-  }catch{
-    if(!active())return;
+    copied=true;
+  }catch{}finally{waiting.abort();}
+  if(!active())return;
+  if(!copied){
     // Clipboard permission is optional. Leave a selectable address in the same chat.
     const dialog=node("dialog","message-dialog copy-link-dialog"),bar=node("form","row");
     bar.method="dialog";dialog.ariaLabel="Copy link";
@@ -56,7 +64,6 @@ export async function copyChatLink(thread,id,source){
     show(dialog);dialog.showModal();input.focus();input.select();
     return;
   }
-  if(!active())return;
   const status=node("div","chat-copy-status");
   status.setAttribute("role","status");status.popover="manual";
   show(status);status.showPopover?.();

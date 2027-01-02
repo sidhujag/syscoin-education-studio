@@ -30086,6 +30086,24 @@ for(const width of [320,1180])test("Owner links · copy a read-only chat without
   assert.deepEqual(posts,[]);
 });
 
+test("Owner links · delayed clipboard refusal yields to a newer draft",async t=>{
+  const {p,open,posts}=await chatDesk(t,320);
+  await p.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{
+    writeText:()=>new Promise((_,reject)=>{window.denyLink=reject;})
+  }}));
+  await open("/#chat=dm%3Aeng");
+  await p.waitForSelector('#messages [data-message="78"]');
+  await chooseMessageAction(p,78,"Copy message link");
+  await p.waitForFunction(()=>!!window.denyLink);
+  const draft=p.locator("#draft");
+  await draft.fill("New draft");
+  await p.evaluate(()=>window.denyLink(Error("Clipboard unavailable")));
+  await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),"New draft!");
+  assert.equal(await p.locator(".copy-link-dialog").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Owner links · clipboard denial leaves a selectable message address and the draft",async t=>{
   const {p,open,posts}=await chatDesk(t,320);
   await p.addInitScript(()=>{

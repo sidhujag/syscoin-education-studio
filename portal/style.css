@@ -676,8 +676,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .edit-history{color:var(--muted);text-decoration:none}
 .edit-history:is(:hover,:focus-visible){color:var(--mint);text-decoration:underline}
 .chat-copy-status{
-  position:fixed;inset:auto 0 max(1.25rem,env(safe-area-inset-bottom)) 0;width:fit-content;
+  position:fixed;inset:auto 0 max(min(1.25rem,5dvh),env(safe-area-inset-bottom)) 0;width:fit-content;
   max-width:calc(100vw - 24px);margin:auto;padding:7px 14px;pointer-events:none;
+  text-align:center;line-height:1.2;overflow-wrap:anywhere;
   background:#23473a;color:var(--fg);border:1px solid var(--hair);border-radius:10px
 }
 .copy-link-dialog .row{display:flex;align-items:center;justify-content:space-between}

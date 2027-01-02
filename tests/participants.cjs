@@ -10394,6 +10394,80 @@ for(const width of [320,1180]){
  });
 }
 
+test("Participant chat links · typing while copy is pending keeps the draft focused",async t=>{
+  const p=await mount(t,1180),main=p.locator(".ph-main"),draft=main.locator("textarea").first();
+  await p.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+    writeText:()=>new Promise((_,reject)=>{window.denyLink=reject;})
+  }}));
+  await button(main,"Copy chat link").press("Enter");
+  await p.waitForFunction(()=>!!window.denyLink);
+  await draft.fill("New draft");
+  await p.evaluate(()=>window.denyLink(Error("Clipboard unavailable")));
+  await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),"New draft!");
+  assert.equal(await p.locator(".copy-link-dialog").count(),0);
+  await noParticipantWrites(p);
+});
+
+for(const width of [320,390])for(const dir of ["ltr","rtl"])
+test("Participant chat links · short screen copy feedback "+dir+" "+width,async t=>{
+  const p=await mount(t,width,"UTC",{height:180}),main=p.locator(".ph-main");
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{async writeText(){}}});
+  },dir);
+  for(const kind of ["Chat","Message"]){
+    const source=button(kind==="Chat"?main:main.locator('[data-message="42"]'),"Copy "+kind.toLowerCase()+" link");
+    await source.press("Enter");
+    const status=p.locator(".chat-copy-status[role=status]");
+    assert.equal(await status.textContent(),kind+" link copied");
+    const layouts=await status.evaluate(el=>{
+      const target=document.documentElement,states=[];
+      for(const scale of [1,2,3]){
+        target.style.fontSize=el.style.fontSize=(scale*15)+"px";
+        const box=el.getBoundingClientRect(),range=document.createRange();
+        range.selectNodeContents(el);
+        const lines=[...range.getClientRects()].filter(r=>r.width&&r.height);
+        states.push({scale,top:box.top,height:box.height,
+          fits:box.top>=-.5&&box.bottom<=innerHeight+.5&&box.left>=-.5&&box.right<=innerWidth+.5&&
+            lines.length>0&&lines.every(r=>r.top>=box.top&&r.bottom<=box.bottom&&r.left>=box.left&&r.right<=box.right),
+          inert:getComputedStyle(el).pointerEvents==="none"});
+      }
+      target.style.fontSize="";
+      return states;
+    });
+    assert.ok(layouts.every(s=>s.fits&&s.inert),JSON.stringify(layouts));
+    assert.ok(await source.evaluate(el=>el===document.activeElement));
+  }
+  await noParticipantWrites(p);
+});
+
+for(const target of ["message","root","latest"])
+test("Participant chat links · new reply during a linked "+target+" read",async t=>{
+  const p=await mount(t,1180),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  const latest=target==="latest",id=latest?91:43;
+  if(latest)await p.evaluate(async()=>{
+    for(let i=43;i<=90;i++)fixture.add(1,i,"ana","Later reply "+i,40);
+    await home.refresh();
+    await home.openChatLink({thread:"group:1",id:41});
+  });
+  await p.evaluate(target=>{
+    fixture.wait=fixture.waitForThread=true;
+    if(target!=="latest")fixture.opening=home.openChatLink({thread:"group:1",id:target==="message"?41:40});
+  },target);
+  if(latest)await button(side,"Latest replies").press("Enter");
+  await p.waitForFunction(()=>!!fixture.release);
+  const row='[data-message="'+id+'"]';
+  try{
+    await p.evaluate(async id=>{fixture.add(1,id,"ana","Another reply",40);await home.refresh();},id);
+    await main.locator(row).waitFor();
+  }finally{await p.evaluate(()=>{fixture.release();return fixture.opening;});}
+  await side.locator(row).waitFor();
+  assert.equal(await side.locator(row).count(),1);
+  assert.equal(await side.locator("article:focus").getAttribute("data-message"),target==="message"?"41":"40");
+  await noParticipantWrites(p);
+});
+
 for(const outcome of ["sent","lost receipt","declined"])test("Participant chat links · reply from an earlier page · "+outcome,async t=>{
   const p=await mount(t,320),side=p.locator(".ph-side"),draft=side.locator("textarea");
   await p.evaluate(async outcome=>{

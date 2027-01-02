@@ -575,6 +575,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
+  const chatStamp=(room,anchor=0)=>JSON.stringify([anchor,room.title,room.latest,room.updated_at,
+    room.revision,room.app_revision,room.portrait_revision,overview.members.map(m=>[m.id,m.name])]);
   let channelLabels=new Map(),taskMarks=new Map();
   const directoryTaskMarks=new WeakMap();
   const channelName=g=>line(channelLabel(authoredDisplayName(g.title)),channelLabels.get(g.id));
@@ -893,7 +895,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const query="&member="+thread+(id?"&root="+id:"");
     const allowed=page=>page?.thread===thread&&page.group?.id===room&&page.group.revision===revision&&
       Array.isArray(page.items)&&(!id||Number.isSafeInteger(page.root?.id)&&page.root.id>0&&page.root.id<=id);
-    let page,anchor=0;
+    let page,anchor=0,stamp=chatStamp(grant);
     try{
       page=await api("channel-read",null,query,false,signal);
       if(!current())return false;
@@ -903,6 +905,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         // A reply outside the newest page has a bounded seek. Never stitch
         // disjoint history together or page through the rest of the room.
         anchor=id;
+        stamp=chatStamp(channel(room),anchor);
         page=await api("channel-read",null,query+"&before="+(id+1),false,signal);
         if(!current())return false;
         if(!allowed(page)||page.root.id!==root)return failure();
@@ -918,7 +921,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }finally{controller.abort();}
     const keep=id&&main?.type==="chat"&&main.id===room;
     if(apps()?.leave(keep?side:space)===false)return false;
-    const panel=chat(room,id?page.root.id:0,page,anchor);
+    const panel=chat(room,id?page.root.id:0,{page,stamp},anchor);
     if(!keep)main=id?chat(room):panel;
     detail=id?panel:null;menu=false;stack=[];directoryVersion=null;
     layout();
@@ -2132,11 +2135,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       // A poll can see the submitted reply before its receipt arrives. Switching
       // from linked history to latest still needs a fresh page in that case.
-      const stamp=JSON.stringify([anchor,current.title,current.latest,current.updated_at,current.revision,current.app_revision,
-        current.portrait_revision,overview.members.map(m=>[m.id,m.name])]);
+      const stamp=chatStamp(current,anchor);
       if(firstPage){
-        const page=firstPage;firstPage=null;snapshot=stamp;appRevision=current.app_revision;
-        render(page,false,readNumber);return;
+        // The linked read represents the room at request time. A reply can
+        // arrive while it is in flight, just as during an ordinary read.
+        const {page,stamp:requested}=firstPage;
+        firstPage=null;snapshot=requested;appRevision=current.app_revision;
+        render(page,false,readNumber);
+        if(stamp!==snapshot)return read(0,stamp);
+        return;
       }
       // Recheck a deferred answer on return even if the question and
       // channel revision stayed the same while this tab was hidden.

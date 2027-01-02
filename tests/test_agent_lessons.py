@@ -70,7 +70,7 @@ class Lessons(TestCase):
         def reference(query, operation):
             seen = self.reader.guides(query,purpose=PURPOSE,operation=operation,
                                       grant=self.author["resources"]["knowledge"])
-            self.assertIn(original["id"],{row["id"] for row in seen["cards"]})
+            self.assertIn(original["id"],{row.get("id") for row in seen["cards"]})
             return seen["reference"]
         title = "Independent authentication architecture"
         body = "Current verification comparison."

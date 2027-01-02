@@ -1896,7 +1896,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const interrupted=position,reveal=followPendingFeed(feed);
       const active=document.activeElement;
       const owned=unavailable&&active!==feed&&(feed.contains(active)||write.el.contains(active))&&el.getClientRects().length;
-      if(unavailable)reset();
+      if(unavailable){
+        const people=entry===main&&detail?.type==="people"?detail:null;
+        if(people){
+          const selection=document.getSelection();
+          if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.getRangeAt(0).intersectsNode(people.el))
+            selection.removeAllRanges();
+        }
+        reset();
+        // The terminal read can arrive after layout already updated People
+        // against the previous room. Retire its projection now, without a new read.
+        people?.update();
+      }
       note.replaceChildren(...content);
       interrupted?.reveal(note);
       // A terminal read retires current message actions and the composer.

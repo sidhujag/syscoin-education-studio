@@ -42,13 +42,19 @@ def scope(db):
         return [row[k] for k in ("origin","workspace","reference","member")]
 
 
+def sdk_available():
+    """A prior signed placement does not install an optional local SDK."""
+    from importlib.util import find_spec
+    return find_spec("cryptography") is not None
+
+
 def _scope_matches(db, config):
-    return config.get("studio_scope") is not None and scope(db)==config["studio_scope"]
+    return sdk_available() and config.get("studio_scope") is not None and scope(db)==config["studio_scope"]
 
 
 def own_meet(db, *, read=False):
     """Own attendance or current visit; signed Studio checks actual authority."""
-    if not (placed:=scope(db)):
+    if not sdk_available() or not (placed:=scope(db)):
         return None
     from . import client_live
     app=_pin(client_live.meet_app_profile())
@@ -59,7 +65,7 @@ def own_meet(db, *, read=False):
 
 def _plan_scope(db,config,plan):
     if plan["studio"] in OWN_MEET:
-        return plan["placement"] if scope(db)==plan["placement"] else None
+        return plan["placement"] if sdk_available() and scope(db)==plan["placement"] else None
     return config.get("studio_scope") if _scope_matches(db,config) else None
 
 
@@ -1033,7 +1039,6 @@ def refresh_observations(agent,wire,*,current,config=None):
 
 def execute(agent,goal,step,plan,config,route,*,current):
     """One local reservation before effect; after loss recover the exact ID."""
-    from . import agent_apps, agent_chat
     agent_store._check(plan)
     operation="st-"+step
     with agent.store(write=True) as db:
@@ -1049,6 +1054,7 @@ def execute(agent,goal,step,plan,config,route,*,current):
         if not row:
             db.execute("INSERT INTO agent_studio_turn VALUES(?,?,?,?,?,'prepared','')",
                        (goal,step,encode(plan),encode(placed),route))
+    from . import agent_apps, agent_chat
     attempted=bool(row and row["state"]=="unknown")
     def dispatch(pin=None):
         with agent.store(write=True) as db:

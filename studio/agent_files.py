@@ -37,8 +37,7 @@ def shared_scope(db):
     if placement:
         # A reopened signed actor can run the base package without its SDK.
         # A local placement is not an installed optional dependency.
-        from importlib.util import find_spec
-        if find_spec("cryptography") is None:
+        if not agent_studio_turn.sdk_available():
             return None
         actor=db.execute("SELECT identity,epoch FROM person WHERE NOT paused").fetchone()
         if actor:

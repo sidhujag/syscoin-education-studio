@@ -19,6 +19,8 @@ goal=agent.goal("Ordinary private local work with standing communication.")
 def choose(route,prompt,**kw):
     names={t['name'] for t in kw['functions']}
     assert 'studio_message' not in names,names
+    assert 'local_file' in names,names
+    assert not any(key.startswith('studio:') for key in json.loads(prompt).get('methods',{})),prompt
     return agent_models.NativeTurn("Local work remains available."),(30,8)
 with patch('socket.socket.connect',side_effect=AssertionError('Offline only.')), \
      patch('socket.getaddrinfo',side_effect=AssertionError('Offline only.')), \

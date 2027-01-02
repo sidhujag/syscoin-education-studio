@@ -388,6 +388,23 @@ def _contact_changes(db, changed, placed, arrivals):
         elif different:
             yield from recipients-different
         return
+    # Every eligible placed colleague is in every other independent reader's
+    # directory, whatever their current relationship. A changed descriptor,
+    # seat or eligible set proves those readers changed without projecting
+    # their whole directories. Only the changed reader itself (or a
+    # relationship-only change) still needs the existing exact comparison.
+    old_keys=old_grants.keys() & old_siblings - readers
+    new_keys=grants.keys() & siblings - readers
+    different=old_keys ^ new_keys
+    different.update(key for key in old_keys & new_keys if
+                     old_grants[key]!=grants[key] or
+                     mail._contact_descriptor(old[key])!=mail._contact_descriptor(roster[key]))
+    if len(different)>1:
+        yield from recipients
+        return
+    if different:
+        yield from recipients-different
+        recipients &= different
     for actor in recipients:
         old_items=mail._eligible_contacts(mail._contact_view(old_snapshot,actor),old_grants,actor)
         new_items=mail._eligible_contacts(mail._contact_view(current,actor),grants,actor)

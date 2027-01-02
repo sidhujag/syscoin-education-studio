@@ -84,16 +84,16 @@ def source_filter(db):
 
 def _forward_pairs(db, params, names, count):
     """A sparse committed replay can find pair candidates by its own event range."""
-    if "after" not in params or count <= 2:
+    if "after" not in params or count is not None and count <= 2:
         return None  # Two endpoint seeks cannot improve on at most two peer seeks.
-    # Bound the discovery work by the smaller of the existing page window
-    # and the covering peer-seek count. One extra raw event detects an
+    # Without a directory, use the existing page window. With one, use the
+    # smaller of that window and peer-seek count. One extra raw event detects an
     # incomplete interval, which uses the unchanged full pair seek below.
     # This is not a history budget: every visible thread remains eligible.
     # Bind both the composite actor edge and scalar ID. The former avoids
     # a broad primary-key scan under skewed recipient/sender statistics;
     # the latter bounds the existing mixed-direction endpoint index.
-    size = min(count,params.get("batch",20))+1
+    size = (params.get("batch",20) if count is None else min(count,params.get("batch",20)))+1
     rows = db.execute("""WITH sent AS MATERIALIZED (
         SELECT id,peer_id AS other,kind FROM org_events
         WHERE member_id=%(actor)s AND id>%(after)s AND id<%(before)s
@@ -106,8 +106,8 @@ def _forward_pairs(db, params, names, count):
         ORDER BY id LIMIT %(size)s
     ), coverage AS (
         SELECT (SELECT count(*) FROM sent)<%(size)s AND (SELECT count(*) FROM received)<%(size)s AS complete
-    ) SELECT c.complete,p.other,p.thread FROM coverage c LEFT JOIN LATERAL (
-        SELECT DISTINCT e.other,l.thread FROM (SELECT * FROM sent UNION ALL SELECT * FROM received) e
+    ) SELECT c.complete,p.other,p.thread,p.id FROM coverage c LEFT JOIN LATERAL (
+        SELECT DISTINCT e.other,l.thread,e.id FROM (SELECT * FROM sent UNION ALL SELECT * FROM received) e
         CROSS JOIN LATERAL (SELECT thread FROM org_chat_log WHERE event_id=e.id
             AND starts_with(thread,'pair:') LIMIT 1) l
         WHERE c.complete AND e.kind IN ('handoff','coach','recognize')
@@ -115,7 +115,9 @@ def _forward_pairs(db, params, names, count):
     if not rows[0][0]:
         return None
     actor=params["actor"]
-    return {thread for _,other,thread in rows if other in names and other!=actor
+    if count is None:
+        names.update(_names(db,actor=actor,ids={key for _,_,_,key in rows if key is not None}))
+    return {thread for _,other,thread,_ in rows if other in names and other!=actor
             and thread==org_chat.pair(actor,other)}
 
 
@@ -123,7 +125,8 @@ def _pair_threads(db, params, names, indexed):
     pairs = [org_chat.pair(params["actor"], other) for other in names if other != params["actor"]]
     if not indexed or not pairs:
         return pairs
-    if (found := _forward_pairs(db,params,names,len(pairs))) is not None:
+    found = params["pair_threads"] if "pair_threads" in params else _forward_pairs(db,params,names,len(pairs))
+    if found is not None:
         return [thread for thread in pairs if thread in found]
     # One covering seek discards empty pair intervals before preparing their
     # full history cursors. Only the existing stream decides event visibility.
@@ -290,7 +293,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
         visible = org_task_threads._messages(db, now, actor, ids, history=True, retain_authors=True,
                     wire=params.get("wire",False),committed=params.get("replay",False))
         names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
-        if ("ids" not in params and params["thread"].startswith("group:")
+        if ("ids" not in params and (params["thread"].startswith("group:") or params.get("pair_threads") is not None)
                 and any(row["id"] in visible and row["member_id"] not in names for row in batch)):
             # An exact room page only needs active names on its visible source
             # batch, including former participants who remain active elsewhere.
@@ -608,7 +611,14 @@ def _event_view(db,now,applicant,after,limit,*,ids=None,scope=None):
     # text must not be reopened as historical context. Include precisely the
     # existing eligible delivery, not arbitrary private historical text.
     from . import org_arrival_mail, org_shared_work
-    who, names = store.member(db,actor), _names(db,actor=actor,ids=ids)
+    who = store.member(db,actor)
+    names = {}
+    if ids is None:
+        # A complete bounded actor interval names every possible pair. Only
+        # dense intervals need the full directory to find remaining threads.
+        params["pair_threads"] = _forward_pairs(db,params,names,None)
+    if params.get("pair_threads") is None:
+        names = _names(db,actor=actor,ids=ids)
     # Replay annotates the combined history and incoming-only delivery once.
     visible = {item["id"]:item for item in islice(_items(db,now,params,names,(),annotate=False),limit)}
     # An exact read already covering every requested ID cannot gain an

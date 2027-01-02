@@ -463,7 +463,7 @@ class ReplayScaleCases:
                     return value,len(queries)
                 values=[]
                 for read in checks:
-                    with patch.object(org_agent_history,"_pair_threads",all_pairs):
+                    with patch.object(org_agent_history,"_pair_threads",all_pairs), patch.object(org_agent_history,"_forward_pairs",return_value=None):
                         expected,old_queries=capture(read)
                     actual,new_queries=capture(read)
                     self.assertEqual(actual,expected)

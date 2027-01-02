@@ -113,6 +113,47 @@ class Knowledge(TestCase):
                 record = resources.inspect(db, self.w.now, None, row["id"])
                 agent_resources.verify(record, workspace=self.b.workspace, event=row["id"])
 
+    def test_signed_reference_scope_uses_selected_current_people(self):
+        from studio import org_knowledge, org_peer_access, org_roster
+        with self.w.db(write=True) as db:
+            info=dict(sector="engineering",kind="note",title="Amber manual",source="Handbook",now=self.w.now)
+            public=org_knowledge.remember(db,shared=True,body="Choose chapter six.",**info)
+            private=org_knowledge.remember(db,member_id=self.w.members[1],body="Private exception.",**info)
+        method=self.publish(recipe(self.target),request="method-scope")["id"]
+        tool=self.publish(dict(recipe(self.target),format="tool",artifact=echo()),request="tool-scope")["id"]
+        queries=(f"knowledge:{public}",f"knowledge:{private}","knowledge:9223372036854775807",
+                 f"method:{method}",f"tool:{tool}")
+        def read(query):
+            reply=self.b._send(agent_history.selector(query),channel="history")
+            return reply["library"],reply.get("binding")
+        expected=[read(query) for query in queries]
+        self.assertEqual([row["id"] for row in expected[0][0]["notes"]],[public])
+        self.assertFalse(expected[1][0]["notes"])
+        self.assertFalse(expected[2][0]["notes"])
+        self.assertEqual([row["id"] for row in expected[3][0]["contributions"]],[method])
+        self.assertEqual([row["id"] for row in expected[4][0]["tools"]],[tool])
+        with self.w.db(write=True) as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            actors=[f"reference-worker-{i:05d}" for i in range(100)]
+            db.executemany(org_roster._INSERT,((actor,"coordinator" if i==0 else actors[(i-1)//16],
+                "studio","manager" if i*16+1<len(actors) else "staff",
+                f"Unrelated worker {i}","Reviewer","Global","","",self.w.now)
+                for i,actor in enumerate(actors)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((self.w.batch,actor,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+                  self.w.now+3600,self.w.now) for i,actor in enumerate(actors)))
+        for query,prior in zip(queries,expected):
+            with patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as full, \
+                    patch.object(org_peer_access,"_roster_projection",wraps=org_peer_access._roster_projection) as project:
+                actual=read(query)
+            self.assertEqual(actual,prior)
+            full.assert_not_called()
+            self.assertTrue(project.call_args_list)
+            for call in project.call_args_list:
+                selected=call.args[1]
+                self.assertFalse(set(actors)&set(selected))
+
     def test_public_owner_navigation_uses_existing_cursors_and_denies_guests(self):
         for i in range(9):
             self.a.publish(dict(recipe(self.target), title=f"Label guide {i}"),

@@ -5938,6 +5938,47 @@ test("Public member detail · role insertion at a selected boundary and retired 
 });
 
 for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · exact selection survives reordered tasks and focus repair "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(async dir=>{
+   document.documentElement.dir=dir;fixture.info.tasks[1].workers=["ana"];await home.refresh();
+ },dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task strong").nth(1).waitFor();
+ await button(side,"Back").focus();
+ for(const backward of [false,true]){
+   const result=await side.evaluate(async(panel,backward)=>{
+     const s=getSelection(),item=panel.querySelectorAll(".ph-task strong")[1].firstChild;
+     const a=backward?4:0,f=backward?0:4;
+     s.setBaseAndExtent(item,a,item,f);
+     const before=String(s);
+     fixture.info.tasks.reverse();await home.refresh();
+     return {before,sameText:String(s)===before,first:panel.querySelector(".ph-task strong").firstChild===item,
+       exact:s.anchorNode===item&&s.focusNode===item&&s.anchorOffset===a&&s.focusOffset===f};
+   },backward);
+   assert.deepEqual(result,{before:backward?"Chec":"Test",sameText:true,first:true,exact:true});
+ }
+ await side.locator(".ph-task").first().focus();
+ const result=await side.evaluate(async panel=>{
+   const s=getSelection(),role=panel.querySelector(".ph-heading small").firstChild;
+   const label=panel.querySelector(".ph-label").firstChild;
+   const member=fixture.info.members.find(m=>m.id==="ana");
+   s.setBaseAndExtent(label,4,role,role.data.indexOf("engineer"));
+   const before=String(s);
+   member.role="Platform quality engineer";await home.refresh();
+   const kept=String(s)===before&&s.anchorNode===label&&s.focusNode===role;
+   member.role="Reviewer Reviewer";await home.refresh();
+   s.setBaseAndExtent(role,role.data.lastIndexOf("Reviewer"),role,role.length);
+   const selected=String(s);
+   member.role="Reviewer";await home.refresh();
+   return {before:before.replace(/\s+/g," "),kept,selected,after:String(s)};
+ });
+ assert.deepEqual(result,{before:"engineer Publ",kept:true,selected:"Reviewer",after:""});
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
 test("Public member detail · a refreshed passage is exact or cleared "+width+" "+dir,async t=>{
  const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);

@@ -107,9 +107,13 @@ function preserveTaskSelection(pane,rows){
   // Local search, heading or Close can own focus while the exact task
   // passage is selected. Capture the Range directly without requiring a
   // task row to be the active control.
-  const range=selection.getRangeAt(0),children=[...pane.children],
-    first=children.findIndex(row=>row.contains(range.startContainer)),last=children.findIndex(row=>row.contains(range.endContainer));
-  const selected=!rows?[pane]:first>=0&&last>=first?children.slice(first,last+1):[];
+  function span(left,right){
+    if(!rows)return [pane];
+    const children=[...pane.children],first=children.findIndex(row=>row.contains(left)),
+      last=children.findIndex(row=>row.contains(right));
+    return first>=0&&last>=first?children.slice(first,last+1):[];
+  }
+  const range=selection.getRangeAt(0),selected=span(range.startContainer,range.endContainer);
   const channelRow=row=>row.matches(".ph-nav[data-anchor]")&&row.dataset.anchor.startsWith("channel:");
   const channels=pane.matches?.(".ph-list")&&selected.length&&selected.every(channelRow);
   if(!selected.length||rows&&!channels&&!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
@@ -129,16 +133,6 @@ function preserveTaskSelection(pane,rows){
   }
   const prior=pieces(range,selected);
   if(!prior.length)return;
-  // A visible detail may have lost focus. Validate the browser's passage
-  // without restoring a range or taking focus. A heading splice can move
-  // the offsets of surviving text without changing its contribution.
-  if(!rows)return ()=>{
-    if(selection.rangeCount!==1||!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))return;
-    const after=pieces(selection.getRangeAt(0),selected);
-    if(selection.anchorNode!==anchor||selection.focusNode!==focus||selection.toString()!==copy||
-       after.length!==prior.length||after.some(([n,,,text],i)=>n!==prior[i][0]||text!==prior[i][3]))
-      selection.removeAllRanges();
-  };
   // A selected channel passage can end at the empty edge of an adjacent
   // caption. Only its positive characters belong to the selected passage.
   // Resolve an empty retired edge to the exact surviving channel boundary
@@ -166,7 +160,9 @@ function preserveTaskSelection(pane,rows){
     return pane.contains(part[0])?[part[0],part[first?1:2]]:null;
   }
   return ()=>{
-    if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
+    if((rows&&(!document.hasFocus()||!localFocus()))||document.getSelection()!==selection)return;
+    // Respect a newer selection, including one made inside this panel.
+    if(!rows&&selection.rangeCount&&selection.getRangeAt(0)!==range&&selection.toString())return;
     // A synchronous focus repair may clear the native Range. An actual
     // newer nonempty selection outside this pane is not ours to change.
     if(selection.rangeCount&&(!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))&&selection.toString())return;
@@ -174,9 +170,7 @@ function preserveTaskSelection(pane,rows){
       const left=channelBoundary(start,from,startEdge,true),right=channelBoundary(end,to,endEdge,false);
       let same=false;
       if(left&&right)try{
-        const children=[...pane.children],first=children.findIndex(row=>row.contains(left[0])),
-          last=children.findIndex(row=>row.contains(right[0]));
-        const current=first>=0&&last>=first?children.slice(first,last+1):[];
+        const current=span(left[0],right[0]);
         if(current.length&&current.every(channelRow)){
           const next=document.createRange();next.setStart(...left);next.setEnd(...right);
           const after=pieces(next,current);
@@ -198,9 +192,7 @@ function preserveTaskSelection(pane,rows){
     }
     let same=false;
     if(pane.contains(start)&&pane.contains(end)){
-      const children=[...pane.children],first=children.findIndex(row=>row.contains(start)),
-        last=children.findIndex(row=>row.contains(end));
-      const current=first>=0&&last>=first?children.slice(first,last+1):[];
+      const current=span(start,end);
       if(current.length===selected.length&&current.every((row,i)=>row===selected[i]))try{
         const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
         const after=pieces(next,current);
@@ -1280,13 +1272,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   input.onkeydown=e=>{if(e.key==="Escape"&&!e.repeat&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!input.value)showMenu(false);};
 
   function info(type,id){
-    return {type,id,el:node("section","ph-panel"),update(){
-      // The public list already handles its own row moves. Each detail
-      // reads the live selection here, after any pending request resolved.
-      const verify=type==="tasks"?null:preserveTaskSelection(this.el);
-      renderInfo.call(this);
-      verify?.();
-    }};
+    return {type,id,el:node("section","ph-panel"),update:renderInfo};
   }
   function taskDiscussions(item){
     const discussions=[];
@@ -1500,18 +1486,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const title=keepHead&&priorHead.querySelector(".ph-heading h2"),nextTitle=keepHead&&head.querySelector(".ph-heading h2");
     const portrait=keepHead&&priorHead.querySelector(".ph-face"),nextPortrait=keepHead&&head.querySelector(".ph-face");
     const sameFace=portrait===nextPortrait||portrait?.isEqualNode(nextPortrait);
-    const samePerson=keepHead&&samePager&&sameFace&&title.textContent===nextTitle.textContent&&
-      caption.textContent===nextCaption.textContent;
-    const updateHeading=()=>{
+    const sameTitle=keepHead&&title.textContent===nextTitle.textContent;
+    const samePerson=sameTitle&&sameFace&&samePager&&caption.textContent===nextCaption.textContent;
+    const updateCaption=()=>{
       if(keepHead&&caption.textContent!==nextCaption.textContent)updateChannelHeadingCaption(caption,nextCaption.textContent);
-      if(keepHead&&title.textContent!==nextTitle.textContent)title.replaceWith(nextTitle);
-      if(!sameFace)portrait.replaceWith(nextPortrait);
     };
-    if(previousContent&&!hasInfoActions(previousContent)&&samePager&&
-       previousContent.childNodes.length===content.childNodes.length&&
-       [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
-      updateHeading();
-      if(!keepHead)priorHead.replaceWith(head);
+    const sameBody=previousContent&&!hasInfoActions(previousContent)&&samePager&&
+      previousContent.childNodes.length===content.childNodes.length&&
+      [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]));
+    // With no structural or action changes, only splice the role text.
+    if(sameBody&&sameTitle&&sameFace){
+      updateCaption();
       if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
       restoreHeading();watchInfoReaders();
       return;
@@ -1520,7 +1505,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const currentRows=previousContent&&(type==="people"||type==="task"||samePerson)?retainActions(previousContent,rows):rows;
     // Selection can span the heading and the first lines of detail. Keep
     // unchanged text in place independently of pressed action identities.
-    if(keepHead&&samePager&&previousContent){
+    if(sameBody||keepHead&&samePager&&previousContent){
       for(const [i,row] of currentRows.entries()){
         const prior=previousContent.children[i];
         if(!row.matches(infoAction)&&!hasInfoActions(row)&&prior?.isEqualNode(row))currentRows[i]=prior;
@@ -1529,8 +1514,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
     // Measure the old row positions before a longer role can wrap.
-    updateHeading();
-    if(keepHead)head=priorHead;
+    updateCaption();
+    // Capture the actual post-splice offsets before any node can move.
+    // A changed selection already cleared by the splice stays cleared.
+    const restoreSelection=preserveTaskSelection(el);
+    if(keepHead){
+      if(!sameTitle)title.replaceWith(nextTitle);
+      if(!sameFace)portrait.replaceWith(nextPortrait);
+      head=priorHead;
+    }
     if(currentRows.some(row=>row.parentElement===previousContent)){
       if(!keepHead)priorHead.replaceWith(head);
       updateRows(previousContent,currentRows);
@@ -1552,6 +1544,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       else restoreRowFocus(target,revealRow);
     }else restoreHeading();
     watchInfoReaders();
+    restoreSelection?.();
   }
   function portrait(id,room){
     if(id==="owner")return overview.owner_portrait;

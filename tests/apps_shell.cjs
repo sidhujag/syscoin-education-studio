@@ -463,7 +463,7 @@ test("Attachment keyboard · a locally enlarged caption stays readable through f
   const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
   await choosePhoto(p,true);await choosePhoto(p,true,true);
   await enlargeComposerText(p,3,scope);
-  await p.setInputFiles("#files",{name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
   await p.waitForSelector(".file-rejection");await p.setViewportSize({width:320,height:180});
   const draft=p.locator("#draft");
   const typeCaption=async text=>{

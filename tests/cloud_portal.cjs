@@ -76642,6 +76642,7 @@ for(const width of [320,1180])test("Native End while earlier input settles throu
   await log.evaluate(el=>{if(!el.hasAttribute("tabindex"))el.tabIndex=-1;el.focus({preventScroll:true});});
   const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
   const sample=()=>log.evaluate(el=>({
+    at:performance.now(),eventCount:el.endEvents?.length,viewport:innerHeight,
     top:el.scrollTop,limit:el.scrollHeight-el.clientHeight,height:el.clientHeight,
     last:el.querySelector('[data-message="40"]').getBoundingClientRect().bottom,bottom:el.getBoundingClientRect().bottom,
     focus:document.activeElement===el&&document.hasFocus(),draft:document.querySelector("#draft").value
@@ -76652,10 +76653,13 @@ for(const width of [320,1180])test("Native End while earlier input settles throu
   const before=await sample();assert.ok(before.focus&&before.top>500&&before.limit-before.top>100);
   const r=await log.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
   await log.evaluate(el=>{
-    el.endEvents=[];
+    el.endEvents=[];el.afterEnds=[];
+    const position=()=>({at:performance.now(),top:el.scrollTop,limit:el.scrollHeight-el.clientHeight,
+      height:el.clientHeight,viewport:innerHeight});
     for(const type of ["keydown","wheel","scroll","scrollend"])
-      el.addEventListener(type,e=>{if(e.isTrusted)el.endEvents.push({type,key:e.key,delta:e.deltaY,top:el.scrollTop});},{capture:true,passive:true});
-    window.addEventListener("resize",()=>el.endEvents.push({type:"resize",top:el.scrollTop}),{passive:true});
+      el.addEventListener(type,e=>{if(e.isTrusted)el.endEvents.push({type,key:e.key,delta:e.deltaY,...position()});},{capture:true,passive:true});
+    el.addEventListener("scrollend",e=>{if(e.isTrusted)el.afterEnds.push({eventCount:el.endEvents.length,...position()});},{passive:true});
+    window.addEventListener("resize",()=>el.endEvents.push({type:"resize",...position()}),{passive:true});
   });
   // No settle between the second PageUp, wheel, viewport change and End.
   await p.keyboard.press("PageUp");await p.mouse.wheel(0,-240);
@@ -76663,13 +76667,35 @@ for(const width of [320,1180])test("Native End while earlier input settles throu
   await p.waitForFunction(()=>{
     const el=document.querySelector("#messages"),a=el.endEvents,end=a.findLastIndex(e=>e.type==="scrollend");
     const resize=a.findIndex(e=>e.type==="resize"),input=a.findLastIndex(e=>e.type==="keydown"||e.type==="wheel");
-    return resize>=0&&end>Math.max(resize,input)&&a[end].top===el.scrollTop&&el.scrollHeight-el.clientHeight-el.scrollTop<1;
+    const ready=resize>=0&&end>Math.max(resize,input)&&a[end].top===el.scrollTop&&el.scrollHeight-el.clientHeight-el.scrollTop<1;
+    if(ready)el.endReady={at:performance.now(),end,top:el.scrollTop,limit:el.scrollHeight-el.clientHeight};
+    return ready;
   });
   await paint();const chosen=await sample(),events=await log.evaluate(el=>el.endEvents);
   const input=events.filter(e=>e.type==="wheel"||e.type==="keydown");
   assert.deepEqual(input.map(e=>e.type==="wheel"?e.delta:e.key),["PageUp",-240,"End"]);
   assert.ok(!events.slice(events.indexOf(input[0])+1,events.indexOf(input[1])).some(e=>e.type==="scrollend"),JSON.stringify(events));
-  assert.equal(events.findLast(e=>e.type==="scrollend").top,chosen.top);
+  try{
+    assert.equal(events.findLast(e=>e.type==="scrollend").top,chosen.top);
+  }catch(error){
+    console.log("NATIVE_END_MISMATCH",JSON.stringify({width,before,chosen,events}));
+    try{
+      const frames=await log.evaluate(async el=>{
+        const rows=[];
+        for(let i=0;i<24;i++){
+          await new Promise(requestAnimationFrame);
+          rows.push({at:performance.now(),eventCount:el.endEvents.length,top:el.scrollTop,
+            limit:el.scrollHeight-el.clientHeight,height:el.clientHeight,viewport:innerHeight});
+        }
+        return rows;
+      });
+      const tail=await sample();
+      await p.setViewportSize({width,height:760});await paint();const back=await sample();
+      const trace=await log.evaluate((el,n)=>({ready:el.endReady,afterEnds:el.afterEnds,later:el.endEvents.slice(n)}),events.length);
+      console.log("NATIVE_END_FOLLOWUP",JSON.stringify({width,frames,tail,back,...trace}));
+    }catch(diagnostic){console.log("NATIVE_END_TRACE_ERROR",String(diagnostic));}
+    throw error;
+  }
   await p.setViewportSize({width,height:760});await paint();const back=await sample();
   assert.ok(chosen.height<before.height&&back.height===before.height);
   for(const s of [chosen,back])assert.ok(s.focus&&s.draft==="Unrelated draft"&&s.limit-s.top<1&&s.last<=s.bottom+1,JSON.stringify({s,events}));

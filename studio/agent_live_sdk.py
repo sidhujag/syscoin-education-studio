@@ -372,6 +372,14 @@ class _Relay:
         self._visit=True  # Current, refused (False), or awaiting proof (None).
         self._visit_epoch=object()  # A refusal retires all earlier checks and prepared turns.
         self._visit_check=self._visit_epoch
+        if bind:=getattr(grant,"for_relay",None):
+            self.grant=bind(self._check_visit)
+        if native is not None:
+            from functools import partial
+            from .agent_studio_turn import NativeReader
+            if isinstance(native,NativeReader):
+                native.observer=partial(self._check_visit,native.observer)
+                native.snapshot=partial(self._check_visit,native.snapshot)
         self._pending_sources=WeakSet()
         self._last_chat_inputs={}
         self.recall_sources=set()
@@ -1807,7 +1815,7 @@ class _Relay:
             if value.get("state")=="read":
                 if call not in await asyncio.to_thread(self._probe,self.native.current_results,{call}):
                     value=dict(state="unavailable")
-            elif not await asyncio.to_thread(self._probe,read_current,lambda:self._current(self.grant.observer_current),self._current):
+            elif not await asyncio.to_thread(self._probe,read_current,lambda:self._current(self._check_visit,self.grant.observer_current),self._current):
                 return
             if not await asyncio.to_thread(self._current) or not self._can_deliver(call):
                 return

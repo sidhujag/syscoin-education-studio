@@ -5,7 +5,7 @@ Only a dispatch consumes a call. Losing an acknowledgment never selects another 
 """
 import asyncio
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import sqlite3
 import os
@@ -249,6 +249,13 @@ def _call_note(grant):
     return grant._notepad
 
 
+def _tool_visit(grant,read,*args):
+    """The observer answers for this visit, independently of the tool outcome."""
+    from .agent_studio_turn import read_current
+    check=getattr(grant,"_check_visit",None)
+    return read_current(lambda:check(read,*args) if check else read(*args),grant.current)
+
+
 @dataclass(frozen=True, repr=False)
 class Grant:
     api_key: str
@@ -267,6 +274,11 @@ class Grant:
     _reminder_tools: tuple = ()
     _notepad: dict[str, str | None] = field(default_factory=dict, compare=False)
     _semantic_routes: dict[str,str] = field(default_factory=dict, compare=False)
+
+    _check_visit: object = field(default=None,compare=False)
+
+    def for_relay(self,check):
+        return replace(self,_check_visit=check)
 
     @property
     def media(self):
@@ -514,8 +526,7 @@ class Grant:
 
     def local_recall(self,arguments,*,defer_note=False):
         from . import agent_call_memory,agent_context,agent_notepad,agent_recall
-        from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not _tool_visit(self,self.observer_current):
             # No provider continuation after a known denied visit.
             return None
         if not self.local_recall_allowed():
@@ -595,9 +606,8 @@ class Grant:
         if not self.current():
             return None
         try:
-            from .agent_studio_turn import read_current
             # Recheck the visit itself without reopening any historical group.
-            read_current(lambda:self.source_snapshot({},[]),self.current)
+            _tool_visit(self,self.source_snapshot,{},[])
         except (OSError,ValueError,TypeError,KeyError):
             return None
         return self.recall_current(value,pins,{})
@@ -627,8 +637,7 @@ class Grant:
 
     def local_reminder(self,name,call_id,arguments):
         from . import agent_reminders, agent_models
-        from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not _tool_visit(self,self.observer_current):
             return None
         try:
             with self._agent.store(write=True) as db:
@@ -666,8 +675,7 @@ class Grant:
 
     def local_notepad(self,call_id,arguments):
         from . import agent_notepad, agent_models, agent_local_effects
-        from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not _tool_visit(self,self.observer_current):
             return None
         try:
             with self._agent.store(write=True) as db:
@@ -718,9 +726,8 @@ class Grant:
 
     def local_file(self,call_id,arguments):
         from . import agent_files,agent_models,agent_semantic
-        from .agent_studio_turn import read_current
         from .client_json import contains_key
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not _tool_visit(self,self.observer_current):
             return None
         try:
             with self._agent.store(write=True) as db:
@@ -777,7 +784,7 @@ class Grant:
                 # The exact native user-selected operation is external work;
                 # neither provider connection nor embedding POST holds the writer.
                 result=agent_semantic.fulfill(self._agent,request,current=self.current,key=digest(call_id),
-                    verify_source=lambda:read_current(self.observer_current,self.current),
+                    verify_source=lambda:_tool_visit(self,self.observer_current),
                     validate=lambda value:not contains_key(value,keys)) or dict(state="held",reason="Check the current file search.")
             return {"result":result}
         except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):

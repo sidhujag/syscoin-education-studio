@@ -436,6 +436,54 @@ class SpokenTurn(PrivateTurn):
                     asyncio.run(relay.refresh_context())
                     self.assertIn(ANSWER,relay.renderer_context[0])
 
+    def test_tool_visit_refusal_stops_prepared_and_new_responses(self):
+        f=setup_fixture(self,meet.Recall())
+        f.agent.memory(enabled=True,profile="",core=[])
+        for kind in ("private","meet"):
+            for tool in ("local_file","local_recall","write_notepad","schedule_reminder","recall result"):
+                with self.subTest(kind=kind,tool=tool):
+                    relay=self.opening(f.grant,kind)
+                    grant=relay.grant
+                    _,_,pending=relay.current_renderer_context("",set())
+                    with (patch.object(type(grant),"observer_current",return_value=False),
+                          patch.object(type(grant),"source_snapshot",side_effect=ValueError("Visit ended"))):
+                        if tool=="recall result":
+                            self.assertIsNone(grant.current_recall({}, {}, {}))
+                        else:
+                            self.assertIsNone(grant.live_tool(tool,"blocked","{}"))
+                        for attempt in (pending,lambda:relay.current_renderer_context("",set())):
+                            with self.assertRaisesRegex(ValueError,"current call authority"):
+                                attempt()
+                    asyncio.run(relay.refresh_context())
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        pending()
+                    # A local tool error under an approved visit leaves speech available.
+                    self.assertIsNotNone(grant.live_tool("local_recall","malformed","{}"))
+                    _,_,fresh=relay.current_renderer_context("",set())
+                    self.assertEqual(fresh()[1],set())
+
+    def test_native_observer_and_snapshot_refusals_stop_pending_speech(self):
+        from studio.agent_studio_turn import NativeReader
+        f=setup_fixture(self,meet.Recall())
+        for kind in ("private","meet"):
+            for snapshot in (False,True):
+                with self.subTest(kind=kind,snapshot=snapshot):
+                    grant=replace(f.grant,context=kind,_media_json=json.dumps(MEDIA))
+                    with (patch.object(type(grant),"observer_current",return_value=False),
+                          patch.object(type(grant),"source_snapshot",side_effect=ValueError("Visit ended"))):
+                        reader=NativeReader(f.agent,None,dict(steps=3),current=grant.current,
+                            observer=grant.observer_current,snapshot=grant.source_snapshot,ticket=grant.ticket)
+                        relay=agent_live_sdk._Relay(grant,SimpleNamespace(),None,{"studio_native"},"fixture",native=reader)
+                        _,_,pending=relay.current_renderer_context("",set())
+                        if snapshot:
+                            with self.assertRaisesRegex(ValueError,"Visit ended"):
+                                reader.current_results({"read"})
+                        else:
+                            with patch.object(reader,"_menu",return_value={"catalog":dict(studio="catalog")}):
+                                self.assertIsNone(reader.choose("catalog","read"))
+                        with self.assertRaisesRegex(ValueError,"current call authority"):
+                            pending()
+
     def test_pause_during_status_formatting_stops_prepared_response(self):
         f=setup_fixture(self,meet.Recall())
         f.agent.memory(enabled=True,profile="",core=[])

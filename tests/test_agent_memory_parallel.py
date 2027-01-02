@@ -191,9 +191,22 @@ class ParallelMemory(TestCase):
         self.check_plain("private")
 
     def check_plain(self, context):
-        self.grant()
+        # Discover the actual private menu quote without changing the goal.
+        # Minimal context still uses the original small ceiling.
+        self.grant(budget=500 if context=="private" else 25)
         offered,option = self.offer(context=context)
         self.assertEqual(option["route"],MODEL)
+        if context=="private":
+            cap=option["reserve_micros"]
+            self.assertGreater(cap,25)
+            self.grant(budget=cap)
+            with self.a.store() as db:
+                row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+                offered,option=agent_parallel._offer(db,self.a,row)
+            self.assertEqual(option["route"],MODEL)
+            self.assertLessEqual(option["reserve_micros"],cap)
+            self.client.request.assert_not_called()
+            self.assertFalse(self.runs())
         self.client.getresponse.return_value = accounts.success()
         self.assertEqual(offered.run(),"completed")
         packet = json.loads(self.client.request.call_args.kwargs["body"])
@@ -386,9 +399,34 @@ class ParallelMemory(TestCase):
         self.assertFalse(self.runs())
 
     def test_changed_memory_at_dispatch_cannot_quietly_switch_models(self):
-        self.grant()
-        self.goal = self.a.goal(PROMPT,text=BRIEF)
-        old, = agent_parallel.choose(self.a,2)
+        # Price both actual menus on the same goal; choose a ceiling that
+        # affords plain private work but not the memory-enabled preference.
+        self.a.memory(enabled=False)
+        self.grant(budget=500)
+        _,plain=self.offer()
+        self.assertEqual(plain["route"],MODEL)
+        cap=plain["reserve_micros"]
+        self.a.memory(enabled=True)
+        with self.a.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+            _,full=agent_parallel._offer(db,self.a,row)
+        self.assertEqual(full["route"],MODEL)
+        self.assertGreater(full["reserve_micros"],cap)
+        self.a.memory(enabled=False)
+        self.grant(budget=cap)
+        with self.a.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+            _,affordable=agent_parallel._offer(db,self.a,row)
+        self.assertEqual(affordable["route"],MODEL)
+        self.assertLessEqual(affordable["reserve_micros"],cap)
+        self.a.memory(enabled=True)
+        with self.a.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+            old,option=agent_parallel._offer(db,self.a,row)
+        self.assertEqual(option["route"],OTHER)
+        self.assertEqual(agent_parallel.choose(self.a,2),[old])
+        self.client.request.assert_not_called()
+        self.assertFalse(self.runs())
         infer = ai.infer
 
         def withdraw(*args,**kwargs):

@@ -910,10 +910,19 @@ class NativeReader:
             value=read_current(invoke,current)
             record=dict(kind=plan["studio"],plan=plan,value=_compact(plan,value),call_id=call_id)
             records=[*self.records,record]
-            read_current(lambda:recheck(self.agent,[record],current=current),current)
+            # A confirmed operation has spent its slot even if its visit
+            # ends before source verification or delivery.
+            self.records=records
+            try:
+                if not current():
+                    return dict(state="unavailable")
+                read_current(lambda:recheck(self.agent,[record],current=current),current)
+            except (OSError,ValueError,TypeError,KeyError):
+                if not current():
+                    return dict(state="unavailable")
+                raise
             if not current():
                 return dict(state="unavailable")
-            self.records=records
             # Prior results already belong to the actor's current session.
             # Return only the fresh bounded page and its exact next choices.
             choices=[]

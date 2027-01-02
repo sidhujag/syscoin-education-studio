@@ -275,7 +275,8 @@ def _plain_may_yield(db, goal):
     actor,identity = db.execute("SELECT actor,identity FROM person").fetchone()
     receipt = agent_inference.receipt(db, actor, agent_local._step(identity, goal).key)
     if not receipt:
-        return goal["state"] == "ready"
+        return (goal["state"]=="ready" or goal["state"]=="held"
+                and bool(agent_local.local_parent(db,actor,identity,goal)))
     return (receipt["state"] == "completed"
             or receipt["state"] == "failed" and receipt["cost_micros"] is not None)
 
@@ -377,7 +378,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
     return None, skipped, None, None, False
 
 
-def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_reply, windows):
+def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_reply, windows, *, previous=()):
     """Price each route's actual private guidance before selecting it for a plain reply."""
     from functools import cache
     route, _, tools = agent_inference._context_menu(db, actor, now, options, context="private",
@@ -385,11 +386,17 @@ def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_
     if not route:
         return agent_inference._bound(agent_store.task_title(objective) + "\n" + material, "", None)
     prompt = note + objective + "\n" + material
+    guide,prior="",None
+    if previous:
+        prompt,guide,prior=agent_inference._previous_context(db,actor,agent_store.encode(dict(message=prompt)),guide,previous)
+    guide+=agent_memory.reply_instructions(db,now)
+    from . import agent_shared_files
+    reply=(agent_shared_files.reply_function(),) if agent_store.has_table(db,"actor_files") else ()
     prepared = agent_inference._compose_context(db, actor, now,
-        (prompt, agent_memory.reply_instructions(db, now), None), (), False, memory_route=route,
+        (prompt, guide, None), reply, bool(reply), memory_route=route,
         local_tools=tools, goal=goal, peer_reply=peer_reply, payer_windows=windows, preview=True, guidance=False)
     size, _ = agent_inference._route_pricing(db, actor, now, prepared, goal=goal, peer_reply=peer_reply,
-                                            payer_windows=windows, starting=True)
+                                            payer_windows=windows, starting=True,prior=prior)
     return cache(size)
 
 
@@ -552,7 +559,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             result["reason"] = reason
         # A confirmed cutoff has no delivery in flight. Keep its goal visible
         # while it waits for the same eligible route and enough allowance.
-        if retry:
+        if retry or pending and (agent_local.local_parent(db,agent.actor,agent.identity,pending)
+                or agent_local.local_result(db,agent.actor,agent.identity,pending)):
             result["goal"] = pending["id"]
         if (automatic and mode != "resume" and not lost and _plain_may_yield(db, pending)
                 and (skipped["state"] == "idle" or skipped.get("inactive") or skipped.get("confirmed_wait"))
@@ -602,6 +610,124 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if not direct:
             return True
         return msg["source"] == confirmed[-1] if confirmed else msg["kind"] != "group"
+
+    def plain_reply(choice,generation):
+        operation = _operation(reference, event)
+        suggestion = (choice["route"], choice["effort"], generation) if (route or effort) and not pending else None
+        if ask_policy:
+            default = choice["route"], choice["effort"]
+            if policy_offers.get(default) == generation:
+                suggestion = _suggest(mail_policy, msg, policy_offers, default)
+            if suggestion:
+                choice = dict(route=suggestion[0], effort=suggestion[1])
+                generation = suggestion[2]
+        goal = agent.goal(objective, text=material, operation=operation, require_route=True)
+
+        def current(db, row=None):
+            # Inside both the lease and model reservation. No network or nested
+            # store access while the personal transaction is open.
+            from . import agent_messages
+            if agent_messages._amendment(db, (link["workspace"], reference, link["member"]), event):
+                return False
+            if automatic:
+                # Personal 'provide' can add evidence after a local request for
+                # help. Publishing from that edited goal requires a manual reply.
+                row = row or db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
+                if (row["objective"], row["brief"], row["memories"], row["tool"], row["context"]) != (
+                        objective, material, "[]", "", "private"):
+                    return False
+            return db.execute("""SELECT 1 FROM arrival_link JOIN arrival_incoming USING(reference),
+                                          person AS p, agent_model_grants AS g
+                WHERE workspace=? AND reference=? AND state='placed' AND event=? AND source=?
+                  AND reply_style IS ? AND p.identity=? AND NOT p.paused AND p.epoch=?
+                  AND g.actor=p.actor AND g.route=? AND g.generation=?""",
+                (link["workspace"], reference, event, msg["source"], agent_memory.room_stamp(db, msg),
+                 agent.identity, epoch, choice["route"], generation)).fetchone() is not None
+
+        expected_step = 1 if retry else pending["step"] if pending else 0
+
+        def selected(db, row=None):
+            nonlocal suggestion
+            # Another wake may already have checkpointed this exact cutoff or action.
+            if row is not None and row["step"] != expected_step:
+                return False
+            if pushed and not pushed.current(db) or not current(db, row):
+                return False
+            # The existing local settlement writer calls this same authority
+            # check after recording an actual choice and before applying it.
+            # Pin an implicit route only here; normal prose/holds remain unchanged.
+            if not saved and not suggestion and row is not None:
+                if agent_local.local_result(db,agent.actor,agent.identity,row):
+                    suggestion=choice["route"],choice["effort"],generation
+            if suggestion:
+                # First lease wins. Keep the selected grant across a restart even
+                # if the next worker doesn't use a policy or has a different one.
+                db.execute("""CREATE TABLE IF NOT EXISTS arrival_choices(
+                    goal TEXT PRIMARY KEY, route TEXT, effort TEXT, generation TEXT)""")
+                db.execute("INSERT OR IGNORE INTO arrival_choices VALUES(?,?,?,?)", (goal, *suggestion))
+            return _saved(db, goal) == (saved or suggestion)
+
+        result = agent_local.run(agent, goal=goal, route=choice["route"], effort=choice["effort"],
+                                 steps=1, selection=selected, answer_note=note, peer_reply=peer_reply,
+                                 local_effect_source=reply_source(msg), minimum_output=minimum_output)
+        receipt = dict(state=result["state"], event=event, goal=goal)
+        if result["state"] != "completed":
+            if receipt["state"]=="ready":
+                with agent.store() as db:
+                    row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+                    if (row["step"]==expected_step+1 and result.get("request_id")==agent_local._step(agent.identity,row).key
+                            and agent_local.local_parent(db,agent.actor,agent.identity,row)):
+                        return receipt  # One actual native action per mail wake.
+            if receipt["state"] in ("routing", "route_check", "ready"):
+                return dict(receipt, state="held")
+            return receipt
+        if not _sendable(result["text"]):
+            return dict(receipt, state="held")
+        # A correction, departure or Stop may have landed during inference.
+        # The workspace also rechecks inside its final delivery transaction.
+        # A fresh push is checked by Studio's delivery transaction. No extra
+        # read is needed between a new answer and that same signed write.
+        if not pushed:
+            delivery_scope=({"mail_after":after} if after else {}) if view is direct else scope
+            latest = agent_arrival.call(agent, "poll", delivery_scope, transport)["result"]
+            if not any(item["source"] == msg["source"] and not item.get("reply_deferred") for item in latest["messages"]):
+                return dict(receipt, state="held")
+        # Send only the answer. The Studio never sees inference receipts, cost or credentials.
+        from . import agent_shared_files
+        body=result["text"]
+        with agent.store() as db:
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            request=agent_local._step(agent.identity,dict(row,step=row["step"]-1)).key
+            final=agent_inference.receipt(db,agent.actor,request)
+            selected_file=((final.get("proposal") or {}).get("file") if final
+                           and final["usage_ref"]==result.get("receipt",{}).get("usage_ref") else None)
+        overflow=not selected_file and agent_shared_files.overflow_text(body)
+        payload = dict(event=event, body="Full reply attached." if overflow else body, source=msg["source"])
+        if selected_file:
+            try:
+                payload["files"]=[agent_shared_files.stage_reply_file(agent,transport,selected_file,
+                                                                      operation=[reference,event,request],current=current)]
+            except (OSError,ValueError):
+                return dict(receipt,state="held")
+            except agent_arrival.Superseded:
+                return dict(receipt,state="held")
+        elif overflow:
+            try:
+                payload["files"]=[agent_shared_files.stage_reply_text(agent,transport,body,
+                                                                      operation=[reference,event,goal],current=current)]
+            except agent_arrival.Superseded:
+                return dict(receipt,state="held")
+            except (OSError,ValueError):
+                return dict(receipt,state="held")
+        with agent.store(write=automatic) as db:
+            if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
+                return dict(receipt, state="paused")
+            if not current(db):
+                return dict(receipt, state="held")
+            if automatic:
+                agent_mail_outbox.stage(db, reference, payload)
+        sent = agent_arrival.call(agent, "deliver", payload, transport)["result"]
+        return dict(receipt, state=sent["state"], reply=sent["event"], **({"single":True} if pushed else {}))
 
     while True:
         if verifying and cached is None:
@@ -691,6 +817,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 with agent.store(write=True) as db:
                     advance_mail(db, saved_position)
             return fallback
+        plain=False
         with agent.store(write=True) as db:
             if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
                 return {"state": "paused"}
@@ -799,9 +926,16 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if peer_reply and (unspent or retry):
                 options["peer_reply"] = True
             saved = _saved(db, pending["id"]) if pending and not mode else None
+            previous=agent_local.local_parent(db,agent.actor,agent.identity,pending) if pending and not mode else ()
+            continuation=bool(previous)
+            if continuation and (not saved or route and route!=saved[0] or effort and effort!=saved[1]):
+                result=unavailable(db,msg,skipped,pending,mode,"Review the original reply grant.")
+                if defer(msg,result):
+                    continue
+                return result
             # The operator can override a suggestion before the first send.
             # An existing receipt, including an unknown one, is immutable.
-            override = saved and (route or effort) and unspent and not retry and pending["deadline"] <= agent_local.now()
+            override = saved and (route or effort) and unspent and not retry and not continuation and pending["deadline"] <= agent_local.now()
             if saved and not override:
                 options.update(route=saved[0], effort=saved[1])
             if mode == "resume":
@@ -842,7 +976,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 # Reserved mail is excluded from personal goal memory in either phase.
                 key = pending["id"] if pending else _operation(reference, event)
                 size = _plain_bound(db, agent.actor, now, key, options, objective, material,
-                                    note, peer_reply, payer_windows)
+                                    note, peer_reply, payer_windows,previous=previous)
                 if limited:
                     choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
                         match_provider="media" in msg, now=now, input_bound=size, output_limit=1024,
@@ -886,18 +1020,34 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         dict(usage_ref=retry["usage_ref"], plan_digest=retry["plan_digest"]))
                     db.execute("""UPDATE goals SET step=step+1,state='ready',reason='',lease='',deadline=0
                                WHERE id=?""", (pending["id"],))
-                break
-            from . import agent_mail_context
-            permission = latest["result"] if confirmed and msg["source"] == confirmed[-1] else view
-            private_text = event in permission.get("private_text", ())
-            if price:
-                # Do not commit an unpriced alternative, or hold a local write
-                # lock while reopening the owner's signed context.
-                if not probe:
-                    db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
-                               (reference, event))
+                plain=True
             else:
-                turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
+                from . import agent_mail_context
+                permission = latest["result"] if confirmed and msg["source"] == confirmed[-1] else view
+                private_text = event in permission.get("private_text", ())
+                if price:
+                    # Do not commit an unpriced alternative, or hold a local write
+                    # lock while reopening the owner's signed context.
+                    if not probe:
+                        db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
+                                   (reference, event))
+                else:
+                    turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
+        if plain:
+            result=plain_reply(choice,generation)
+            if automatic and result["state"]=="held" and result.get("goal"):
+                # Only a confirmed unspent next checkpoint may give away
+                # this mail slot. Keep paid/unknown/delivery receipts pinned.
+                with agent.store() as db:
+                    row=db.execute("SELECT * FROM goals WHERE id=?",(result["goal"],)).fetchone()
+                    unspent=bool(row and agent_local.local_parent(db,agent.actor,agent.identity,row)
+                        and _plain_may_yield(db,row)
+                        and not agent_inference.receipt(db,agent.actor,agent_local._step(agent.identity,row).key))
+                    if unspent:
+                        result=unavailable(db,msg,skipped,row,None,row["reason"] or None)
+                if unspent and defer(msg,result):
+                    continue
+            return result
         prepared = None
         if price:
             from . import agent_memory_mail
@@ -979,93 +1129,3 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 continue
         return result
 
-    operation = _operation(reference, event)
-    suggestion = (choice["route"], choice["effort"], generation) if (route or effort) and not pending else None
-    if ask_policy:
-        default = choice["route"], choice["effort"]
-        if policy_offers.get(default) == generation:
-            suggestion = _suggest(mail_policy, msg, policy_offers, default)
-        if suggestion:
-            choice = dict(route=suggestion[0], effort=suggestion[1])
-            generation = suggestion[2]
-    goal = agent.goal(objective, text=material, operation=operation, require_route=True)
-
-    def current(db, row=None):
-        # Inside both the lease and model reservation. No network or nested
-        # store access while the personal transaction is open.
-        from . import agent_messages
-        if agent_messages._amendment(db, (link["workspace"], reference, link["member"]), event):
-            return False
-        if automatic:
-            # Personal 'provide' can add evidence after a local request for
-            # help. Publishing from that edited goal requires a manual reply.
-            row = row or db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
-            if (row["objective"], row["brief"], row["memories"], row["tool"], row["context"]) != (
-                    objective, material, "[]", "", "private"):
-                return False
-        return db.execute("""SELECT 1 FROM arrival_link JOIN arrival_incoming USING(reference),
-                                      person AS p, agent_model_grants AS g
-            WHERE workspace=? AND reference=? AND state='placed' AND event=? AND source=?
-              AND reply_style IS ? AND p.identity=? AND NOT p.paused AND p.epoch=?
-              AND g.actor=p.actor AND g.route=? AND g.generation=?""",
-            (link["workspace"], reference, event, msg["source"], agent_memory.room_stamp(db, msg),
-             agent.identity, epoch, choice["route"], generation)).fetchone() is not None
-
-    expected_step = 1 if retry else pending["step"] if pending else 0
-
-    def selected(db, row=None):
-        # Another wake may already have checkpointed this exact cutoff.
-        if row is not None and row["step"] != expected_step:
-            return False
-        if pushed and not pushed.current(db) or not current(db, row):
-            return False
-        if suggestion:
-            # First lease wins. Keep the selected grant across a restart even
-            # if the next worker doesn't use a policy or has a different one.
-            db.execute("""CREATE TABLE IF NOT EXISTS arrival_choices(
-                goal TEXT PRIMARY KEY, route TEXT, effort TEXT, generation TEXT)""")
-            db.execute("INSERT OR IGNORE INTO arrival_choices VALUES(?,?,?,?)", (goal, *suggestion))
-        return _saved(db, goal) == (saved or suggestion)
-
-    result = agent_local.run(agent, goal=goal, route=choice["route"], effort=choice["effort"],
-                             steps=1, selection=selected, answer_note=note, peer_reply=peer_reply,
-                             local_effect_source=reply_source(msg), minimum_output=minimum_output)
-    receipt = dict(state=result["state"], event=event, goal=goal)
-    if result["state"] != "completed":
-        if receipt["state"] in ("routing", "route_check", "ready"):
-            return dict(receipt, state="held")
-        return receipt
-    if not _sendable(result["text"]):
-        return dict(receipt, state="held")
-    # A correction, departure or Stop may have landed during inference.
-    # The workspace also rechecks inside its final delivery transaction.
-    # A fresh push is checked by Studio's delivery transaction. No extra
-    # read is needed between a new answer and that same signed write.
-    if not pushed:
-        if view is direct:
-            scope = {"mail_after": after} if after else {}
-        latest = agent_arrival.call(agent, "poll", scope, transport)["result"]
-        if not any(item["source"] == msg["source"] and not item.get("reply_deferred") for item in latest["messages"]):
-            return dict(receipt, state="held")
-    # Send only the answer. The Studio never sees inference receipts, cost or credentials.
-    from . import agent_shared_files
-    body=result["text"]
-    overflow=agent_shared_files.overflow_text(body)
-    payload = dict(event=event, body="Full reply attached." if overflow else body, source=msg["source"])
-    if overflow:
-        try:
-            payload["files"]=[agent_shared_files.stage_reply_text(agent,transport,body,
-                                                                  operation=[reference,event,goal],current=current)]
-        except agent_arrival.Superseded:
-            return dict(receipt,state="held")
-        except (OSError,ValueError):
-            return dict(receipt,state="held")
-    with agent.store(write=automatic) as db:
-        if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
-            return dict(receipt, state="paused")
-        if not current(db):
-            return dict(receipt, state="held")
-        if automatic:
-            agent_mail_outbox.stage(db, reference, payload)
-    sent = agent_arrival.call(agent, "deliver", payload, transport)["result"]
-    return dict(receipt, state=sent["state"], reply=sent["event"], **({"single":True} if pushed else {}))

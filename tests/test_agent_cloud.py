@@ -87,7 +87,8 @@ with deployment() as f:
         def check(route, prompt, **options):
             self.assertNotIn(VALUE, prompt + options["instructions"])
             self.assertEqual(options["key"], expected)
-            return "Use the second build.", (3, 4)
+            answer="Use the second build."
+            return (agent_models.NativeTurn(answer) if options.get("functions") else answer), (3, 4)
         with patch.object(agent_models, "complete", side_effect=check) as sent:
             for agent, route, expected in ((a, ROUTE, VALUE), (a, OTHER, VALUE + "-alternate"),
                                            (b, ROUTE, VALUE + "-second")):

@@ -48,7 +48,18 @@ def contract(db, actor, *, inspect=False,semantic_routes=()):
                 "selected-file page. Approved routes (USD micros/1k input tokens): "+", ".join(
                     f"{route}={db.execute('SELECT input_rate FROM agent_model_grants WHERE actor=? AND route=?',(actor,route)).fetchone()[0]}"
                     for route in semantic_routes)+". Reuses exact local chunk vectors; query and missing chunks use approved embedding route. Follow next_offset for remaining bytes.")
-    return (native_function(NAME, guide, properties),)
+    from . import agent_shared_files
+    shared=agent_shared_files.scope(db)
+    if shared:
+        source=dict(type="object",properties=dict(event=dict(type="integer"),slot=dict(type="integer"),sha256=dict(type="string")),
+                    required=["event","slot","sha256"],additionalProperties=False)
+        properties=dict(properties,action=dict(type="string",enum=[*properties["action"]["enum"],"import"]),
+                        source=dict(anyOf=[source,dict(type="null")]))
+        guide+=" Import(source={event,slot,sha256}) copies one authorized Studio file into private files. Use the returned local ID. Other fields empty; source null for other actions."
+    function=native_function(NAME, guide, properties)
+    if shared:
+        function["parameters"]["required"].remove("source")
+    return (function,)
 
 
 def _install(db):
@@ -307,16 +318,24 @@ def _search(handle,row,offset,query):
     return page(row["size"])
 
 
-def run(db,actor,value,*,operation,validate=lambda result: True,inspect=False,semantic_routes=()):
+def run(db,actor,value,*,operation,validate=lambda result: True,inspect=False,semantic_routes=(),shared_scope=None):
     """One scoped UTF-8 file operation. Caller holds the actor's transaction."""
     identity,_=_owner(db,actor)
-    if type(value) is not dict or set(value)!=set(PROPERTIES):
+    if type(value) is not dict or set(value)-{"source"}!=set(PROPERTIES):
         raise ValueError("Choose an exact local file action.")
     action,ident,name,sha,offset,body=(value[k] for k in ("action","id","name","sha256","offset","text"))
     if (action not in PROPERTIES["action"]["enum"] and not (inspect and action=="inspect")
-            and not (action=="semantic" and name in semantic_routes)
+            and not (action=="semantic" and name in semantic_routes) and not (action=="import" and shared_scope)
             or any(type(x) is not str for x in (ident,name,sha,body)) or type(offset) is not int or offset<0):
         raise ValueError("Choose valid local file arguments.")
+    if action=="import":
+        from . import agent_shared_files
+        if ident or name or sha or offset or body or agent_shared_files.scope(db)!=shared_scope:
+            raise ValueError("Choose a current shared file reference.")
+        agent_shared_files.reference(value.get("source"))
+        return dict(state="requested",_shared=value,_shared_scope=shared_scope)
+    if value.get("source") is not None:
+        raise ValueError("Shared source is only for import.")
     if action=="list":
         if name or sha or body or offset or ident and not ID.fullmatch(ident):
             raise ValueError("Use an empty selector or the previous file-list cursor.")
@@ -397,7 +416,7 @@ def run(db,actor,value,*,operation,validate=lambda result: True,inspect=False,se
         os.close(directory)
 
 
-def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,inspect=False,semantic_routes=()):
+def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,inspect=False,semantic_routes=(),shared_scope=None):
     from . import agent_local_effects
     # Live tool replay can reach this writer again. Never append a second time.
     row=db.execute("SELECT proposed FROM agent_model_runs WHERE actor=? AND request_id=?",(actor,request)).fetchone()
@@ -409,7 +428,7 @@ def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,
             if prior["name"]!=NAME or prior["source"]!=source or prior["result"].get("_request")!=checksum:
                 raise ValueError("This local file call was already handled.")
             return agent_local_effects.visible_result(prior["result"])
-    result=run(db,actor,value,operation=[request,call],validate=validate,inspect=inspect,semantic_routes=semantic_routes)
+    result=run(db,actor,value,operation=[request,call],validate=validate,inspect=inspect,semantic_routes=semantic_routes,shared_scope=shared_scope)
     if not validate(result):
         raise ValueError("The local file result contains protected information.")
     if value["action"]=="append" and source in ("direct","group"):

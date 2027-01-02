@@ -77595,3 +77595,102 @@ test("Team Work held card · "+width+" "+driver+" "+kind+" "+mode,async t=>{
  assert.ok(exact.slice(before.length).every(x=>kind==="task"?x.op==="worklog"&&x.key==="peer:31":x.op==="briefing"&&x.key==="decision:13"));
  assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
 });
+
+for(const width of [320,1180])for(const driver of ["Space","pointer"])for(const kind of ["task","decision"])for(const mode of ["stationary","minute","timestamp","authored","retired","newer"])
+test("Team Work held age · "+width+" "+driver+" "+kind+" "+mode,async t=>{
+ const {p,board,data,cards,question,handlers,ready,reads,posts}=await boardDesk(t,width);
+ const second={...question,id:41,revision:46,lead_id:"eng",title:"Independent second question",question:"Can we use the backup device?"};
+ if(kind==="decision"){data.decisions.items.push(second);data.decisions.count++;}
+ const selected=kind==="task"?cards[0]:question,sibling=kind==="task"?cards[3]:second;
+ const action=kind==="task"?board.locator('[data-task-key="peer:31"]'):board.locator('[data-decision-id="13"]');
+ const other=kind==="task"?board.locator('[data-task-key="peer:34"]'):board.locator('[data-decision-id="41"]');
+ if(kind==="task")selected.updated=now-57;else selected.updated_at=now-57;
+ let clockNow=now;const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({...snapshot(),now:clockNow});
+ const exact=[];
+ for(const op of ["worklog","briefing"]){
+   const old=handlers[op];
+   handlers[op]=(...args)=>{
+     const key=args[3].get("item");if(key)exact.push({op,key});
+     const result=old(...args);
+     if(op==="briefing"&&["decision:13","decision:41"].includes(key)){
+       const current=key==="decision:13"?question:second;
+       return {...result,...current,work:{...result.work,title:current.title}};
+     }
+     return result;
+   };
+ }
+ await pauseBeforeOpen(p,2);await ready();
+ if(kind==="decision"){await board.locator('[data-board-action="decisions-expand"]').press("Enter");await other.waitFor();}
+ await action.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ assert.match(await action.innerText(),/Just now/);
+ const age=action.locator(kind==="task"?"time.team-updated":"time.decision-updated"),beforeAge=await age.evaluate(e=>({text:e.textContent,datetime:e.dateTime,title:e.title,label:e.ariaLabel}));
+ const ageNode=await age.elementHandle();
+ const old=await action.elementHandle(),point=await old.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(x,y)),focus:e===document.activeElement,rect:r.toJSON()};
+ });
+ assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
+ await old.evaluate(e=>{window.cardPress=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>cardPress.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e||e.contains(event.target)}),true);});
+ if(driver==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ assert.ok(await p.evaluate(driver=>cardPress.some(e=>e.trusted&&e.old&&e.type===(driver==="Space"?"keydown":"pointerdown")),driver));
+ const count=reads.filter(op=>op==="team-board").length,before=exact.slice();
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+ if(mode!=="stationary"&&mode!=="timestamp")clockNow=now+5;
+ if(mode==="timestamp"){
+   if(kind==="task")selected.updated=now-56;else selected.updated_at=now-56;
+ }
+ if(mode==="authored"){
+   if(kind==="task")selected.title="Review the updated wallet upgrade";
+   else {selected.question="Can we publish the revised Q&A?";selected.revision++;}
+ }
+ if(mode==="retired"){
+   const group=kind==="task"?data.lanes.find(g=>g.id==="working"):data.decisions;
+   group.items=group.items.filter(x=>x!==selected);group.count--;
+ }
+ if(mode==="newer"){
+   const outside=p.locator("#team-work");await outside.focus();
+   if(driver==="pointer"){const r=await outside.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);}
+ }
+ await p.clock.fastForward(5200);await (await response).finished();
+ if(["minute","authored","newer"].includes(mode))await p.waitForFunction(selector=>document.querySelector(selector)?.textContent==="1m ago",kind==="task"?'[data-task-key="peer:31"] time.team-updated':'[data-decision-id="13"] time.decision-updated');
+ if(mode==="authored")await action.getByText(kind==="task"?selected.title:selected.question,{exact:true}).waitFor();
+ if(mode==="timestamp")await p.waitForFunction(({selector,iso})=>document.querySelector(selector)?.dateTime===iso,
+   {selector:kind==="task"?'[data-task-key="peer:31"] time.team-updated':'[data-decision-id="13"] time.decision-updated',iso:new Date((now-56)*1000).toISOString()});
+ if(mode==="retired")await action.waitFor({state:"detached"});
+ await p.waitForSelector('#team-board:not([aria-busy="true"])');
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);assert.deepEqual(exact,before);
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.dataset.taskKey||document.activeElement.dataset.decisionId||document.activeElement.id}),point);
+ const current=mode==="retired"?null:await action.evaluate((e,{x,y})=>({hit:e.contains(document.elementFromPoint(x,y)),rect:e.getBoundingClientRect().toJSON()}),point);
+ const afterAge=mode==="retired"?null:await age.evaluate(e=>({text:e.textContent,datetime:e.dateTime,title:e.title,label:e.ariaLabel}));
+ if(mode==="minute"||mode==="newer"){
+   assert.ok(await ageNode.evaluate(e=>e.isConnected));
+   assert.equal(afterAge.datetime,beforeAge.datetime);assert.equal(afterAge.title,beforeAge.title);
+   assert.equal(afterAge.text,"1m ago");assert.match(afterAge.label,/1m ago/);
+ }else if(mode==="timestamp"){
+   assert.equal(afterAge.text,beforeAge.text);assert.notEqual(afterAge.datetime,beforeAge.datetime);
+ }
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={task:await p.locator("#team-task").evaluate(e=>e.open),reads:exact.slice(before.length),trace:await p.evaluate(()=>cardPress.slice())};
+ console.log("TEAM_AGE_HELD",JSON.stringify({width,driver,kind,mode,point,observation,current,result}));
+ if(["timestamp","authored","retired","newer"].includes(mode)){
+   assert.deepEqual(result.reads,[]);assert.ok(!result.task&&!await p.getByRole("dialog",{name:"Owner decision"}).isVisible());
+   if(mode==="newer"){
+     assert.ok(observation.connected&&!observation.focused);assert.equal(observation.active,"team-work");
+   }else assert.ok(!observation.connected);
+   const target=mode==="retired"?other:action,entry=mode==="retired"?sibling:selected;
+   await target.press("Enter");
+   if(kind==="task"){await p.locator("#team-task[open]").waitFor();assert.ok(exact.slice(before.length).some(x=>x.op==="worklog"&&x.key===entry.key));}
+   else {await p.getByRole("dialog",{name:"Owner decision"}).getByText(entry.question,{exact:true}).waitFor();assert.ok(exact.slice(before.length).some(x=>x.op==="briefing"&&x.key==="decision:"+entry.id));}
+   assert.ok(exact.slice(before.length).every(x=>kind==="task"?x.op==="worklog"&&x.key===entry.key:x.op==="briefing"&&x.key==="decision:"+entry.id));
+   assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));return;
+ }
+ assert.ok(current.hit,"Fixture keeps unchanged current card under pointer");
+ assert.ok(observation.connected&&observation.focused&&observation.hit,"Unchanged exact Team timestamp must retain native held identity");
+ assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+ if(kind==="task"){await p.locator("#team-task[open]").waitFor();assert.ok(exact.slice(before.length).some(x=>x.op==="worklog"&&x.key==="peer:31"));}
+ else {await p.getByRole("dialog",{name:"Owner decision"}).getByText(question.question,{exact:true}).waitFor();assert.ok(exact.slice(before.length).some(x=>x.op==="briefing"&&x.key==="decision:13"));}
+ assert.ok(exact.slice(before.length).every(x=>kind==="task"?x.op==="worklog"&&x.key==="peer:31":x.op==="briefing"&&x.key==="decision:13"));
+ assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+});

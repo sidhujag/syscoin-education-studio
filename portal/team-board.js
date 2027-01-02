@@ -375,7 +375,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     // even if the visible prompt prefix and author are indistinguishable.
     const identity=showQuestions?"Decision #"+item.id:"";
     const department=departmentCaption(lead?.sector);
-    const detail=node("span","",line(elapsed(item.updated_at),identity));
+    const detail=node("span");
+    detail.append(showWhen(node("time","decision-updated"),item.updated_at,elapsed));
+    if(identity)detail.append(" · ",identity);
     if(department.text){
       const place=copy("bdi","decision-place",department.text);
       place.title=department.title;
@@ -448,11 +450,33 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   }
   // Keep unchanged controls attached through a passive update to another
   // item. The key includes the action's exact current identity.
+  // Relative age is presentation, not a different action. The exact
+  // timestamp, absolute tooltip and every other part of the row must agree.
+  function sameRow(old,next){
+    if(old.isEqualNode(next))return true;
+    const selector="time.team-updated,time.team-reported,time.decision-updated";
+    const prior=[...old.querySelectorAll(selector)],fresh=[...next.querySelectorAll(selector)];
+    if(!prior.length||prior.length!==fresh.length)return false;
+    const matching=next.cloneNode(true),ages=[...matching.querySelectorAll(selector)];
+    for(let i=0;i<prior.length;i++){
+      const a=prior[i],b=fresh[i],c=ages[i];
+      if(!a.dateTime||a.dateTime!==b.dateTime||a.childNodes.length!==1||b.childNodes.length!==1||
+         a.firstChild.nodeType!==3||b.firstChild.nodeType!==3)return false;
+      c.firstChild.data=a.firstChild.data;c.ariaLabel=a.ariaLabel;
+    }
+    if(!old.isEqualNode(matching))return false;
+    for(let i=0;i<prior.length;i++){
+      const a=prior[i],b=fresh[i];
+      if(a.firstChild.data!==b.firstChild.data)a.firstChild.data=b.firstChild.data;
+      if(a.ariaLabel!==b.ariaLabel)a.ariaLabel=b.ariaLabel;
+    }
+    return true;
+  }
   function keepRows(oldRows,nextRows,key){
     const existing=new Map([...oldRows.children].filter(row=>row.dataset[key]).map(row=>[row.dataset[key],row]));
     const desired=[...nextRows.children].map(row=>{
       const same=existing.get(row.dataset[key]);
-      return same?.isEqualNode(row)?same:row;
+      return same&&sameRow(same,row)?same:row;
     });
     const focused=desired.find(row=>row.contains(document.activeElement)),keep=new Set(desired);
     for(const row of [...oldRows.children])if(!keep.has(row))row.remove();

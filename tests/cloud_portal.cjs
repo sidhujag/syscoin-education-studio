@@ -39240,6 +39240,35 @@ for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mo
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Owner links · a copied exchange returns to the exact read-only message at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  const pair="pair:dev-1:eng",path="/#chat=pair%3Adev-1%3Aeng",seen=[];
+  const read=handlers.conversation;
+  handlers.conversation=(thread,before,...rest)=>{
+    if(thread!==pair)return read(thread,before,...rest);
+    seen.push([thread,before]);
+    return {thread,group:{},items:[{id:11,member_id:"dev-1",body:"Historical question",created_at:now-3},
+      {id:12,member_id:"eng",body:"Historical reply",created_at:now}]};
+  };
+  await p.addInitScript(()=>{
+    window.copied=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>copied.push(value)}});
+  });
+  await open(path);
+  const post=p.locator('#messages article[data-message="12"]');
+  await post.waitFor();assert.ok(await p.isHidden("#send"));
+  await post.locator(".message-more").press("Enter");
+  await post.getByRole("menuitem",{name:"Copy message link",exact:true}).press("Enter");
+  const address=await p.evaluate(()=>copied[0]);
+  assert.equal(address,origin+path+"&message=12");
+  await p.click("#close");
+  await p.evaluate(url=>location.href=url,address);
+  await p.waitForSelector('#messages article[data-message="12"]:focus');
+  assert.ok(seen.some(([id,before])=>id===pair&&Number(before)===13),JSON.stringify(seen));
+  assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["different names","same name and role","withdrawal","rename"])for(const order of (mode==="withdrawal"||mode==="rename"?["roster first","read first"]:["read first"]))test("Historical private exchange · exact current contact and retained reader "+width+" "+mode+" "+order,async t=>{
  const {p,start,handlers,posts,rail}=await chatDesk(t,width);
  const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
@@ -39261,7 +39290,8 @@ for(const width of [320,1180])for(const mode of ["different names","same name an
  const draft="Keep this exact colleague draft.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,14));
  const openPair=async()=>{await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');};
  await openPair();assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
- assert.ok(await p.isHidden("#copy-chat-link"));assert.equal(await p.locator("#messages .copy-message-link").count(),0);
+ // The owner can copy addresses for a readable exchange. It is still read-only.
+ assert.ok(await p.isVisible("#copy-chat-link"));assert.equal(await p.locator("#messages .copy-message-link").count(),2);
  const first=p.locator('#reports button[data-pair-contact="dev-1"]'),second=p.locator('#reports button[data-pair-contact="eng"]');
  await first.waitFor();await second.waitFor();
  const firstLabel=mode==="same name and role"?"Message Alex Reed · dev-1":"Message Alex Reed",secondLabel=mode==="same name and role"?"Message Alex Reed · eng":"Message Alex Green";

@@ -825,6 +825,7 @@ class NativeReader:
         self.agent,self.wire,self.config=agent,wire,config
         self.authorized,self.observer,self.ticket=current,observer,ticket
         self.snapshot=snapshot
+        self.admit=None
         self.stopped=Event()
         self.records=[]
         self._delivery={}
@@ -864,7 +865,9 @@ class NativeReader:
                     for p in plans if p["studio"] in NATIVE_READS}
 
     def choose(self,choice,call_id,selection=None):
-        from . import agent_apps
+        from . import agent_apps,agent_arrival
+        current=self.current
+        dispatching=attempted=False
         # Use the same exact signed read and typed choice as a private goal.
         # A live call is not a new approval to disclose memory or buy a service.
         try:
@@ -878,18 +881,36 @@ class NativeReader:
             if plan["studio"]=="call" and any(r["plan"]==plan for r in self.records):
                 # A completed operation stays spent even if its output was interrupted.
                 return dict(state="unavailable")
-            if not read_current(self.observer,self.current):
-                return None
-            if not self.current():
+            try:
+                if self.admit:
+                    current=self.admit(lambda:read_current(self.observer,self.current),
+                                       call_id=call_id,current=self.current)
+                    if not current:
+                        return None
+                elif not read_current(self.observer,self.current):
+                    return None
+            except (OSError,ValueError) as error:
+                if agent_arrival.temporary_read_failure(error):
+                    return dict(state="unavailable")
+                raise
+            if not current():
                 return dict(state="unavailable")
-            apps=agent_apps.Client(self.agent,self.wire,before_dispatch=self.current)
-            operation="st-live-"+digest([self.ticket,call_id])
-            attempted=False
-            def dispatch():
+            def wire_current(db):
                 nonlocal attempted
-                if not self.current():
+                if not current(db):
+                    return False
+                # The signed connection is about to hand off its request.
+                # A stale pre-dispatch choice has not attempted the operation.
+                if dispatching:
+                    attempted=True
+                return True
+            apps=agent_apps.Client(self.agent,self.wire,before_dispatch=wire_current)
+            operation="st-live-"+digest([self.ticket,call_id])
+            def dispatch():
+                nonlocal dispatching
+                if not current():
                     raise ValueError("Check the current native read approval.")
-                attempted=True
+                dispatching=True
             def invoke():
                 # Once the call may have dispatched, all further requests
                 # on this operation are reads of its original receipt.
@@ -897,16 +918,25 @@ class NativeReader:
                 try:
                     return native_read(apps,plan,operation,attempted=attempted,dispatch=dispatch)
                 except OSError:
-                    if was_attempted or not attempted or not self.current():
+                    if was_attempted or not attempted or not current():
                         raise
                     return native_read(apps,plan,operation,attempted=True)
-            value=read_current(invoke,self.current)
+            value=read_current(invoke,current)
             record=dict(kind=plan["studio"],plan=plan,value=_compact(plan,value),call_id=call_id)
             records=[*self.records,record]
-            read_current(lambda:recheck(self.agent,[record],current=self.current),self.current)
-            if not self.current():
-                return dict(state="unavailable")
+            # A confirmed operation has spent its slot even if its visit
+            # ends before source verification or delivery.
             self.records=records
+            try:
+                if not current():
+                    return dict(state="unavailable")
+                read_current(lambda:recheck(self.agent,[record],current=current),current)
+            except (OSError,ValueError,TypeError,KeyError):
+                if not current():
+                    return dict(state="unavailable")
+                raise
+            if not current():
+                return dict(state="unavailable")
             # Prior results already belong to the actor's current session.
             # Return only the fresh bounded page and its exact next choices.
             choices=[]
@@ -921,6 +951,10 @@ class NativeReader:
                 raise ValueError("Choose a smaller Studio result.")
             return result
         except (OSError,ValueError,TypeError,KeyError):
+            # A visit cancelled before the signed operation was handed off
+            # has not spent a read. Keep the reader for a new approved turn.
+            if current and not attempted and not current():
+                return dict(state="unavailable")
             self.close()
             return dict(state="unavailable")
 

@@ -404,6 +404,7 @@ class ContextPins(dict):
     omitted=False
     bodies=()
     authority=None
+    check_visit=None
     visit=None  # No conclusive signed answer in this sweep.
     needs_snapshot=False
 
@@ -543,7 +544,7 @@ def live_context(grant,query="",seen=None):
         seen.authority=None
         seen.needs_snapshot=True
         try:
-            result=read(*args)
+            result=seen.check_visit(read,*args) if seen.check_visit else read(*args)
         except (OSError,ValueError,KeyError,TypeError) as error:
             if wire.temporary_read_failure(error):
                 seen.authority=allowed

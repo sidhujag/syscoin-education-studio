@@ -72,6 +72,51 @@ class Conversations(TestCase):
         values=dict(topic=topic,insight=insight,summary='',importance='high',feeling='',performance=None,used=[],replaces=0)
         return ('remember_reflection',{k:values[k] for k in props})
 
+    def test_linked_file_keeps_the_recipients_mail_policy(self):
+        for kind in ("handoff","group"):
+            for mode in ("choose","decline","explicit"):
+                with self.subTest(kind=kind,mode=mode):
+                    self.linked_file_policy(kind,mode)
+
+    def linked_file_policy(self,kind,mode):
+        from unittest.mock import Mock
+        from studio import agent_inference as ai, cloud_usage
+        f=self.fresh(kind,memory=False)
+        f.send.studio_origin="https://example.invalid:443"
+        link="https://example.invalid/#chat=group%3A4&message=42&file=0"
+        f.msg["body"]=f.rows[-1]["text"]="Please check this report: "+link
+        usual=("openai:usual","low")
+        other=("openai:second","high")
+        self.enterContext(patch.dict("os.environ",MAIL_TEST_KEY="synthetic-model-for-offline-mail"))
+        with f.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET origin=?",(f.send.studio_origin,))
+            for route,_ in (usual,other):
+                ai.grant(db,f.agent.actor,route=route,payer="demo",private=True,calls=20,
+                         key_env="MAIL_TEST_KEY",efforts=["low","high"],input_rate=2,output_rate=4,budget_micros=5000)
+        f.agent.prefer(usual[0],effort=usual[1])
+        policy=Mock(return_value=None if mode=="decline" else other)
+        f.model.side_effect=None
+        f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
+        result=agent_arrival_mail.run_one(f.agent,f.send,automatic=True,mail_tools=True,mail_policy=policy,
+                                          route=other[0] if mode=="explicit" else "")
+        self.assertEqual(result["state"],"delivered")
+        f.model.assert_called_once()
+        args,options=f.model.call_args
+        self.assertIn(link,args[1])
+        self.assertIn("import_linked_file",{t["name"] for t in options["functions"]})
+        self.assertFalse(any(r["action"]=="files" for r in f.requests))
+        self.assertEqual([m["text"] for m in f.delivered],["Confirmed."])
+        if mode=="explicit":
+            policy.assert_not_called()
+            self.assertEqual((args[0],options["effort"]),(other[0],usual[1]))
+        else:
+            self.assertEqual((args[0],options["effort"]),other if mode=="choose" else usual)
+            policy.assert_called_once()
+            brief,choices,default=policy.call_args.args
+            self.assertEqual(brief,{k:f.msg[k] for k in ("kind","subject","body")})
+            self.assertEqual(default,usual)
+            self.assertIn(other,choices)
+
     def test_short_owner_mail_keeps_full_menu_and_prices_the_entire_request(self):
         self.short_owner_mail(automatic=False)
 

@@ -400,9 +400,14 @@ def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="
                  local_files=local_files and agent_store.has_table(db,"actor_files") and (not check or local_check))
 
 
-def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps,
-          automatic=False, payer_windows=None):
-    """Quote the same decision and eligible preview slots that a fresh turn would use."""
+def price(db, agent, msg, seat, options, frame, **kwargs):
+    quote = pricing(db, agent, msg, seat, options, frame, **kwargs)
+    return ai.choose(db, agent.actor, **options, **quote)
+
+
+def pricing(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps,
+            automatic=False, payer_windows=None):
+    """Use the same decision and preview slots for local offers and final selection."""
     methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
     offer = _offer(db, agent, msg, methods, sender=sender, card=msg.get("reply_card",""),
                    mail_route=_private_route(msg,private_text,route))
@@ -444,10 +449,10 @@ def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, re
                                 minimum_output=16 if automatic else None)
         return result["size"] if automatic else result
 
-    return ai.choose(db,agent.actor,**options,tools=required,match_structure=True,match_provider=True,
-                     now=now,input_bound=size(route,route) if options.get("route") else size,output_limit=1024,
-                     _payer_windows=payer_windows,minimum_output=16 if automatic else None,
-                     steering="resources" in methods or "apps" in methods)
+    return dict(tools=required, match_structure=True, match_provider=True, now=now,
+                input_bound=size(route,route) if options.get("route") else size, output_limit=1024,
+                _payer_windows=payer_windows, minimum_output=16 if automatic else None,
+                steering="resources" in methods or "apps" in methods)
 
 
 def _memory_request(key,check):

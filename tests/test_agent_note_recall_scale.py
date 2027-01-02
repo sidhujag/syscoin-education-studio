@@ -24,7 +24,8 @@ class NoteRecallScale(TestCase):
             for row in db.execute("SELECT * FROM memories ORDER BY rowid DESC"):
                 score = len(terms.intersection(_terms(row["text"])))
                 if score:
-                    matches.append((score, dict(row)))
+                    # Preserve every original public field; private ordering is not output.
+                    matches.append((score, {k:row[k] for k in row.keys() if k!="position"}))
             matches.sort(key=lambda pair: -pair[0])
             return [item for _, item in matches[:profile.get("recall", 6)]]
 

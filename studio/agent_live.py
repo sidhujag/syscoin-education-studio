@@ -5,7 +5,7 @@ Only a dispatch consumes a call. Losing an acknowledgment never selects another 
 """
 import asyncio
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import sqlite3
 import os
@@ -249,6 +249,16 @@ def _call_note(grant):
     return grant._notepad
 
 
+def _tool_visit(grant,read,*args,call_id=None):
+    """Return a local check tied to this tool's signed visit, or no admission."""
+    from .agent_studio_turn import read_current
+    def verify():
+        return read_current(lambda:read(*args),grant.current)
+    if admit:=getattr(grant,"_admit_tool",None):
+        return admit(verify,call_id=call_id)
+    return grant.current if verify() else None
+
+
 @dataclass(frozen=True, repr=False)
 class Grant:
     api_key: str
@@ -267,6 +277,11 @@ class Grant:
     _reminder_tools: tuple = ()
     _notepad: dict[str, str | None] = field(default_factory=dict, compare=False)
     _semantic_routes: dict[str,str] = field(default_factory=dict, compare=False)
+
+    _admit_tool: object = field(default=None,compare=False)
+
+    def for_relay(self,admit):
+        return replace(self,_admit_tool=admit)
 
     @property
     def media(self):
@@ -512,15 +527,16 @@ class Grant:
     def local_recall_allowed(self):
         return self.context_access()
 
-    def local_recall(self,arguments,*,defer_note=False):
+    def local_recall(self,arguments,*,defer_note=False,call_id=None):
         from . import agent_call_memory,agent_context,agent_notepad,agent_recall
-        from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current,call_id=call_id)):
             # No provider continuation after a known denied visit.
             return None
         if not self.local_recall_allowed():
             return {"result":"Local memory is not available under the current grant."}
         with self._agent.store() as db:
+            if not current(db):
+                return None
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
             if not authority:
                 return {"result":"Local memory is not available under the current grant."}
@@ -595,9 +611,9 @@ class Grant:
         if not self.current():
             return None
         try:
-            from .agent_studio_turn import read_current
             # Recheck the visit itself without reopening any historical group.
-            read_current(lambda:self.source_snapshot({},[]),self.current)
+            if not _tool_visit(self,self.source_snapshot,{},[]):
+                return None
         except (OSError,ValueError,TypeError,KeyError):
             return None
         return self.recall_current(value,pins,{})
@@ -627,12 +643,11 @@ class Grant:
 
     def local_reminder(self,name,call_id,arguments):
         from . import agent_reminders, agent_models
-        from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current,call_id=call_id)):
             return None
         try:
             with self._agent.store(write=True) as db:
-                if not self.current(db):
+                if not current(db):
                     return None
                 # The observer read retries only the original voice authority.
                 # Recheck the admitted local session and own standing here;
@@ -666,12 +681,11 @@ class Grant:
 
     def local_notepad(self,call_id,arguments):
         from . import agent_notepad, agent_models, agent_local_effects
-        from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current,call_id=call_id)):
             return None
         try:
             with self._agent.store(write=True) as db:
-                if not self.current(db) or not self.context_access(db=db):
+                if not current(db) or not self.context_access(db=db):
                     return None
                 call=_row(db,self.ticket)
                 if call["state"]!="open" or not call["session"]:
@@ -718,13 +732,12 @@ class Grant:
 
     def local_file(self,call_id,arguments):
         from . import agent_files,agent_models,agent_semantic
-        from .agent_studio_turn import read_current
         from .client_json import contains_key
-        if not self.current() or not read_current(self.observer_current,self.current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current,call_id=call_id)):
             return None
         try:
             with self._agent.store(write=True) as db:
-                if not self.current(db):
+                if not current(db):
                     return None
                 call=_row(db,self.ticket)
                 if call["state"]!="open" or not call["session"]:
@@ -776,8 +789,8 @@ class Grant:
             if args["action"]=="semantic" and result.get("state")=="requested":
                 # The exact native user-selected operation is external work;
                 # neither provider connection nor embedding POST holds the writer.
-                result=agent_semantic.fulfill(self._agent,request,current=self.current,key=digest(call_id),
-                    verify_source=lambda:read_current(self.observer_current,self.current),
+                result=agent_semantic.fulfill(self._agent,request,current=current,key=digest(call_id),
+                    verify_source=lambda:bool(_tool_visit(self,self.observer_current,call_id=call_id)),
                     validate=lambda value:not contains_key(value,keys)) or dict(state="held",reason="Check the current file search.")
             return {"result":result}
         except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
@@ -792,7 +805,7 @@ class Grant:
         if name in agent_reminders.FUNCTIONS:
             return self.local_reminder(name,call_id,arguments)
         if name=="local_recall":
-            return self.local_recall(arguments,defer_note=True)
+            return self.local_recall(arguments,defer_note=True,call_id=call_id)
         if not self.current():
             raise ValueError("Check the current call authority.")
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,tool=dict(

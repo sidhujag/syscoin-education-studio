@@ -935,6 +935,157 @@ class NativeAcquisition(TestCase):
         self.assertEqual(self.agent.continuation()["steps"],41)
         call.settle({"seconds":1},final=True)
 
+    def _retired_native_read_remains_spent(self,channel):
+        from studio import agent_live_sdk,agent_studio_turn
+        call=self.live.open(channel)
+        self.live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        reader=call.native_reader()
+        self.assertIsNotNone(reader)
+        self.addCleanup(reader.close)
+        relay=agent_live_sdk._Relay(call,SimpleNamespace(),None,{"studio_native"},"spent-read",native=reader)
+        result=reader.choose("catalog","catalog")
+        self.assertEqual(result["state"],"read")
+        reader.finish_delivery("catalog",True)
+        app,=[v for v in result["choices"] if v["name"]=="inspect_app"]
+        result=reader.choose(app["id"],"app")
+        self.assertEqual(result["state"],"read")
+        reader.finish_delivery("app",True)
+        describe,=[v for v in result["choices"] if v["name"]=="inspect_operation" and v.get("operation")=="acquire_tool"]
+        result=reader.choose(describe["id"],"describe")
+        self.assertEqual(result["state"],"read")
+        reader.finish_delivery("describe",True)
+        selected,=[v for v in result["choices"] if v["name"]=="acquire_tool"]
+        grant,=selected["contract"]["properties"]["grant"]["enum"]
+        args=dict(grant=grant,target=self.release,purpose="Inspect selected approved method.")
+        with self.f.db() as db:
+            before=db.execute("SELECT count(*) FROM org_peer_use WHERE resource='tools'").fetchone()[0]
+        check=agent_studio_turn.recheck
+        def interrupt(agent,records,*,current):
+            self.assertEqual(records[0]["value"]["state"],"succeeded")
+            def lost():
+                raise TimeoutError("No current visit proof.")
+            with self.assertRaises(TimeoutError):
+                relay._check_visit(lost)
+            # The next genuine signed approval restores only new work.
+            self.assertTrue(relay._check_visit(call.observer_current))
+            self.assertFalse(current())
+            return check(agent,records,current=current)
+        with patch.object(agent_studio_turn,"recheck",side_effect=interrupt) as interrupted:
+            result=reader.choose(selected["id"],"retired",args)
+        interrupted.assert_called_once()
+        self.assertEqual(result,{"state":"unavailable"})
+        reader.finish_delivery("retired",False)
+        self.assertTrue(reader.current())
+        self.assertEqual(len(reader.records),4)
+        self.assertEqual(reader.records[-1]["call_id"],"retired")
+        self.assertEqual(reader.selected_results({"retired"}),{})
+        packets=len(self.signed)
+        self.assertEqual(reader.choose(selected["id"],"new-id",args),{"state":"unavailable"})
+        self.assertEqual(len(self.signed),packets)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use WHERE resource='tools'").fetchone()[0],before+1)
+        acquired=[p for p in self.signed if p["data"].get("action")=="call" and p["data"].get("tool")=="acquire_tool"]
+        self.assertEqual(len(acquired),1)
+        call.settle({"seconds":1},final=True)
+
+    def test_private_retired_native_read_remains_spent(self):
+        self._retired_native_read_remains_spent("Studio call")
+
+    def test_meet_retired_native_read_remains_spent(self):
+        self._retired_native_read_remains_spent("Meet")
+
+    def _catalog_recovers_from_cancelled_visit(self,channel,*,slots=1,lost=False):
+        from time import sleep
+        from studio import agent_live_sdk
+        self.agent.continuation(dict(route=self.live.cfg.live_route,effort="low",steps=2*slots+1,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        call=self.live.open(channel)
+        self.live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        reader=call.native_reader()
+        self.assertIsNotNone(reader)
+        self.assertEqual(reader.limit,slots)
+        self.addCleanup(reader.close)
+        observer=reader.observer
+        if lost:
+            dropped=False
+            def drop():
+                nonlocal dropped
+                approved=observer()
+                if not dropped:
+                    self.assertTrue(approved)
+                    dropped=True
+                    sleep(1.05)  # Existing bounded read retry excludes a slow lost response.
+                    raise OSError("Lost affirmative voice observer response.")
+                return approved
+            reader.observer=drop
+        relay=agent_live_sdk._Relay(call,SimpleNamespace(),None,{"studio_native"},"catalog-recovery",native=reader)
+        packets=len(self.signed)
+        if lost:
+            self.assertEqual(reader.choose("catalog","retired"),{"state":"unavailable"})
+            self.assertTrue(dropped)
+            self.assertTrue(relay._check_visit(call.observer_current))
+        else:
+            exchange=wire.Connection._exchange
+            local_current=reader.current
+            in_check=interrupted=False
+            def pause(db=None):
+                nonlocal interrupted
+                approved=local_current(db)
+                if in_check and not interrupted:
+                    self.assertTrue(approved)
+                    interrupted=True
+                    # Normal local grant approval just completed; the
+                    # original queued visit comparison is still ahead.
+                    relay._check_visit(lambda:False)
+                    relay._check_visit(lambda:True)
+                return approved
+            def wrapped(client,channel,request,**kwargs):
+                nonlocal in_check
+                if channel!="apps" or request.get("action")!="catalog":
+                    return exchange(client,channel,request,**kwargs)
+                original=client.before_dispatch
+                def during(db):
+                    nonlocal in_check
+                    in_check=True
+                    try:
+                        return original(db)
+                    finally:
+                        in_check=False
+                client.before_dispatch=during
+                return exchange(client,channel,request,**kwargs)
+            with (patch.object(wire.Connection,"_exchange",new=wrapped),
+                  patch.object(reader,"current",side_effect=pause)):
+                self.assertEqual(reader.choose("catalog","retired"),{"state":"unavailable"})
+            self.assertTrue(interrupted)
+        self.assertEqual(reader.records,[])
+        self.assertEqual(len(self.signed),packets)
+        self.assertTrue(reader.current())
+        fresh=reader.choose("catalog","fresh")
+        self.assertEqual(fresh["state"],"read")
+        reader.finish_delivery("fresh",True)
+        self.assertEqual([r["call_id"] for r in reader.records],["fresh"])
+        self.assertEqual(len(self.signed),packets+1)
+        self.assertEqual(self.signed[-1]["data"]["action"],"catalog")
+        call.settle({"seconds":1},final=True)
+
+    def test_private_catalog_recovers_after_predispatch_cancel(self):
+        self._catalog_recovers_from_cancelled_visit("Studio call")
+
+    def test_meet_catalog_recovers_after_predispatch_cancel(self):
+        self._catalog_recovers_from_cancelled_visit("Meet")
+
+    def test_private_one_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Studio call",lost=True)
+
+    def test_meet_one_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Meet",lost=True)
+
+    def test_private_two_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Studio call",slots=2,lost=True)
+
+    def test_meet_two_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Meet",slots=2,lost=True)
+
     def test_private_fresh_search(self):
         self.exercise("Studio call",False)
 

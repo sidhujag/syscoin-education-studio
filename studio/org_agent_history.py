@@ -566,7 +566,7 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
         if person not in names:
             names = _names(db)
     else:
-        names = _names(db)
+        names = _names(db) if direct_only else None
     target = _resolve(person, names) if person else ""
     if (person and not target or group and not room or direct_only and (group or target not in ("", "owner"))):
         return dict(items=[], before=0)
@@ -580,6 +580,14 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
         thread = org_chat.pair(actor, target)
     params = dict(placed=placed, now=now, search=bool(terms), actor=actor, direct=direct, thread=thread,
                   direction=direction, author=target if room else "", before=before or 2**63-1, exclude=exclude, wire=wire)
+    if names is None:
+        # Prove the complete actor endpoint interval through this exclusive
+        # historical cursor. Dense intervals keep the original directory and
+        # exact per-thread seeks; the proof never limits the returned history.
+        names = {}
+        params["pair_threads"] = _forward_pairs(db,dict(params,after=0),names,None)
+        if params["pair_threads"] is None:
+            names = _names(db)
     items, more = _bounded_page(_items(db, now, params, names, terms), limit, history=True)
     return dict(items=items, before=items[-1]["id"] if more else 0)
 

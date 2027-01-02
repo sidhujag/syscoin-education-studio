@@ -210,8 +210,15 @@ class Board:
                 FROM {source} e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
                 WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params)
         batch, metadata = None, {}
-        if scope.db.repeatable_snapshot:
+        if references and scope.narrow:
+            # Public reference selection already identifies its authors and
+            # evidence. Resolve their current paths, not every unrelated seat.
             rows = rows.fetchall()
+            actors={r["actor"] for r in rows} | {r["claimant"] for r in rows if r["claimant"]}
+            self.scope=scope=scope.with_actors(actors)
+        if scope.db.repeatable_snapshot:
+            if not isinstance(rows,list):
+                rows = rows.fetchall()
             metadata = {r["id"]:json.loads(r["details"]) for r in rows
                         if r["kind"] == "contribution" and r["audience"] == "studio"}
             tools = {i:d for i,d in metadata.items() if d.get("format") == "tool"}

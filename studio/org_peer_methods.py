@@ -187,9 +187,7 @@ def _reference_board(scope, ids, *, partial=False):
             actors.update((row["actor"], row["parent"]))
             ids.update(earlier)
     if scope.narrow:
-        from . import org_peer_access, org_roster
-        members = org_roster.active_lineages(scope.db,actors | {scope.actor})
-        scope = org_peer_access.Scope(scope.db,scope.now,scope.actor,owner=scope.owner,_lineage=members.values())
+        scope = scope.with_actors(actors)
     return org_peers.Board(scope,opportunities=parents,descendants=entries,defer_tasks=True,
                            _references_complete=True)
 

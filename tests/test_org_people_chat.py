@@ -354,16 +354,12 @@ class HumanChat(TestCase):
 
     def active_channel(self, room):
         with self.p.db() as db:
-            status = org_groups.groups(db, self.p.now)[room]["status"]
+            group = org_groups.groups(db, self.p.now)[room]
+            status = group["status"]
             self.assertFalse(status["concluded"])
             self.assertFalse(status["archived"])
-            context = dict(review_due=True)
-            manager = store.member(db, "coordinator")
-            org_groups.attach(db, self.p.now, manager, context)
-            self.assertNotIn(room, [op["group_id"] for op in context.get("group_review", ())
-                                    if op["action"] == "archive_group"])
-            self.assertRaises(store.Conflict, org_groups.dispatch, db, self.p.now, manager,
-                              dict(action="archive_group", group_id=room), context)
+            self.assertRaises(store.Conflict, org_groups._change, db, self.p.now, group,
+                              "coordinator", "archive_group")
             return status
 
     def test_owner_can_create_before_first_invitation_but_needs_a_recipient_to_post(self):
@@ -406,9 +402,7 @@ class HumanChat(TestCase):
             self.assertEqual(org_groups.quiet(db, self.p.now), [])
             self.assertRaises(store.Conflict, org_groups.owner, db, self.p.now,
                               dict(action="archive_quiet", selected=[old["key"]]))
-            context = dict(group_chats=[dict(id=room, title="News", posts=[], earlier=[])])
-            org_groups.attach(db, self.p.now, store.member(db, "coordinator"), context)
-            self.assertTrue(context["group_chats"][0]["human_participants"])
+            self.assertTrue(org_groups.groups(db,self.p.now,[room])[room]["has_people"])
         status = self.active_channel(room)
         self.assertFalse(status["can_agree"])
         self.t.owner("archive_group", group_id=room, checkpoint=status["checkpoint"])

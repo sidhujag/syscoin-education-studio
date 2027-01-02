@@ -52,8 +52,8 @@ class Resources(TestCase):
             from tests.native_work_fixture import native_fixture
             return native_fixture((json.dumps(response),(60,35)),kw)
         self.assertIsNone(kw["schema"])
-        for schema in actual_functions(kw).values():
-            strict_schema.check(schema)
+        for function in agent_models.strict_functions(kw.get("functions",())):
+            strict_schema.check(function["parameters"])
         if "resources" in body:
             method=next(row for row in body["resources"] if row["method"]==self.method)
             arguments=self.args if isinstance(self.args,str) else json.dumps(self.args or {})

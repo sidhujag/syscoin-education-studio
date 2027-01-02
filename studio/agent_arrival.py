@@ -45,6 +45,12 @@ class SequenceRejected(ResponseRejected):
     """An authenticated stale sequence refused by Studio's transport."""
 
 
+def temporary_read_failure(error):
+    """A fresh signed read may still verify the same sources."""
+    return (isinstance(error, (Superseded, StaleSequence, SequenceRejected))
+            or isinstance(error, OSError) and not isinstance(error, ResponseRejected))
+
+
 STALE_SEQUENCE = "stale_sequence"
 
 

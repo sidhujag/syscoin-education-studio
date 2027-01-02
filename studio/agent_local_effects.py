@@ -24,12 +24,17 @@ def settled(proposal):
             if item["key"]!=waiting}
 
 
+def visible_result(result):
+    """Keep private receipt metadata out of tool responses and recall."""
+    return {k:v for k,v in result.items() if not k.startswith("_")}
+
+
 def outcomes(proposal):
     """The next decision sees actual local outcomes in their original call order."""
     grouped={}
     for index,effect in settled(proposal).items():
         name=proposal["own_requests"][index]["name"]
-        detail={k:v for k,v in effect["result"].items() if not k.startswith("_")} if effect is not None else None
+        detail=visible_result(effect["result"]) if effect is not None else None
         grouped.setdefault(name,[]).append(detail)
     result={}
     for name,details in grouped.items():

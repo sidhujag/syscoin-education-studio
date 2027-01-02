@@ -758,11 +758,12 @@ def _local_effect_observations(db,agent=None,*,only=None,recent=None,memo=None):
                 or type(item.get("at")) is not int or not isinstance(item.get("origins"),dict)
                 or not isinstance(item.get("name"),str) or not isinstance(item.get("result"),dict)):
             continue
-        data=item["result"]
+        data=agent_local_effects.visible_result(item["result"])
         if item["name"]=="local_file":
             # Retain the fact and exact reference, not a second automatic
             # import of the explicitly requested file slice.
-            data={k:v for k,v in data.items() if k not in ("text","matches") and not k.startswith("_")}
+            data.pop("text",None)
+            data.pop("matches",None)
         result=agent_store.encode(data)
         origins={k:v for k,v in item["origins"].items() if k not in ("parents","recent")}
         if not _safe(row["request_id"],item["name"],result) or not agent_memory._valid(db,origins,memo):

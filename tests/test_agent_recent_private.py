@@ -230,6 +230,127 @@ class SpokenTurn(PrivateTurn):
             self.assertEqual(set(proof.call_args.args[0]),{first,second})
             poll.assert_not_called()
 
+    def test_next_question_reselects_after_temporary_shared_snapshot_loss(self):
+        from studio import agent_arrival, agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        from tests.received_speech_fixture import received, SPEECH
+
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up") as poll,
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+            proof.side_effect=OSError("Temporary source snapshot loss.")
+            for relay in relays:
+                self.assertIn(first,relay.renderer_context[0])
+                asyncio.run(relay.refresh_context())
+                self.assertFalse(relay.renderer_context[0])
+            received(Agent(f.agent.path))
+            poll.reset_mock()
+            for relay in relays:
+                proof.reset_mock()
+                proof.side_effect=lambda pins,checks:({second:pins[second]},set())
+                view,_,admit=relay.current_renderer_context("Anything new?",set())
+                self.assertEqual(admit(),(view,set()))
+                self.assertEqual(view.count(SPEECH),1)
+                self.assertIn(second,view)
+                self.assertNotIn(first,view)
+                proof.assert_called_once()
+            # Losing both shared rows must not skip the visit check on recovery.
+            f.agent.consume_observations([first,second],retain=False)
+            for relay in relays:
+                proof.reset_mock()
+                proof.side_effect=ValueError("Visit ended.")
+                with self.assertRaises(ValueError):
+                    relay.current_renderer_context("Anything new?",set())
+                proof.assert_called_once_with({},[])
+            poll.assert_not_called()
+
+    def test_discarding_every_source_does_not_settle_an_interrupted_read(self):
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        f.agent.memory(profile="",core=[])
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up") as poll,
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+            proof.side_effect=OSError("Temporary source snapshot loss.")
+            for relay in relays:
+                self.assertIn(first,relay.renderer_context[0])
+                for _ in range(2):
+                    asyncio.run(relay.refresh_context())
+            f.agent.consume_observations([first,second],retain=False)
+            poll.reset_mock()
+            for relay in relays:
+                with self.subTest(kind=relay.grant.context):
+                    proof.reset_mock()
+                    proof.side_effect=ValueError("Visit ended.")
+                    with self.assertRaises(ValueError):
+                        relay.current_renderer_context("Anything new?",set())
+                    proof.assert_called_once_with({},[])
+            poll.assert_not_called()
+
+    def test_rejected_background_proof_does_not_authorize_reselection(self):
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        from tests.received_speech_fixture import received,SPEECH
+
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up"),
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relay=self.opening(f.grant,"private")
+            self.assertIn(first,relay.renderer_context[0])
+            proof.side_effect=agent_arrival.ResponseRejected("Visit rejected.")
+            asyncio.run(relay.refresh_context())
+            received(Agent(f.agent.path))
+            proof.reset_mock()
+            with self.assertRaisesRegex(ValueError,"current call authority"):
+                relay.current_renderer_context("Anything new?",set())
+            self.assertFalse(relay.renderer_context[0])
+            proof.assert_not_called()
+            # A successful new sweep reopens the visit on current sources only.
+            proof.side_effect=lambda pins,checks:({second:pins[second]},set())
+            asyncio.run(relay.refresh_context())
+            view,_,admit=relay.current_renderer_context("Anything new?",set())
+            self.assertEqual(admit(),(view,set()))
+            self.assertIn(second,view)
+            self.assertNotIn(first,view)
+            self.assertIn(SPEECH,view)
+
+    def test_either_visit_read_can_recover_or_stop_a_prepared_turn(self):
+        f=setup_fixture(self,meet.Recall())
+        f.agent.memory(enabled=True,core=[])
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+        relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+        empty=[relay.current_renderer_context("",set())[2] for relay in relays]
+        self.seed(Agent(f.agent.path))
+        for relay,admit_empty in zip(relays,empty):
+            for before in ([],[True]):
+                with self.subTest(kind=relay.grant.context,check=1+len(before)):
+                    with patch.object(type(f.grant),"observer_current",side_effect=[*before,OSError()]):
+                        asyncio.run(relay.refresh_context())
+                    self.assertFalse(relay.renderer_context[0])
+                    with patch.object(type(f.grant),"source_snapshot",return_value=({},set())) as proof:
+                        view,_,admit=relay.current_renderer_context("Anything new?",set())
+                        self.assertEqual(view.count(ANSWER),1)
+                        self.assertEqual(admit(),(view,set()))
+                        proof.assert_called_once_with({},[])
+                        _,_,pending=relay.current_renderer_context("Anything new?",set())
+                    with patch.object(type(f.grant),"observer_current",side_effect=[*before,False]):
+                        asyncio.run(relay.refresh_context())
+                    for prepare in (admit_empty,pending,lambda:relay.current_renderer_context("Again?",set())):
+                        with self.assertRaisesRegex(ValueError,"current call authority"):
+                            prepare()
+                    asyncio.run(relay.refresh_context())
+                    self.assertIn(ANSWER,relay.renderer_context[0])
+
 
 class MixedSources(PrivateTurn):
     def test_private_sources_share_the_bounded_window_with_each_observation_source(self):

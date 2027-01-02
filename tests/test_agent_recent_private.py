@@ -230,6 +230,43 @@ class SpokenTurn(PrivateTurn):
             self.assertEqual(set(proof.call_args.args[0]),{first,second})
             poll.assert_not_called()
 
+    def test_newer_proof_retires_only_the_checked_source_for_a_pending_turn(self):
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        from tests.received_speech_fixture import received,SPEECH
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        allow=lambda pins,checks:(pins,set())
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up") as poll,
+              patch.object(type(f.grant),"source_snapshot",side_effect=allow) as proof):
+            relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+            received(Agent(f.agent.path))
+            for relay in relays:
+                for change in ("omitted","corrected"):
+                    with self.subTest(kind=relay.grant.context,change=change):
+                        view,_,admit=relay.current_renderer_context("Anything new?",set())
+                        self.assertIn(first,view)
+                        self.assertIn(second,view)
+                        self.assertIn(SPEECH,view)
+                        proof.side_effect=lambda pins,checks:(
+                            {second:pins[second],**({first:"revised"} if change=="corrected" else {})},set())
+                        asyncio.run(relay.refresh_context())
+                        # A later approval permits fresh turns, never a stale selection.
+                        proof.side_effect=allow
+                        asyncio.run(relay.refresh_context())
+                        proof.reset_mock()
+                        poll.reset_mock()
+                        final,_=admit()
+                        self.assertNotIn(first,final)
+                        self.assertIn(second,final)
+                        self.assertIn(SPEECH,final)
+                        proof.assert_not_called()
+                        poll.assert_not_called()
+                        _,_,new=relay.current_renderer_context("Again?",set())
+                        self.assertIn(first,new()[0])
+                        proof.assert_called_once()
+
     def test_next_question_reselects_after_temporary_shared_snapshot_loss(self):
         from studio import agent_arrival, agent_messages
         from tests.test_agent_practice_history_provenance import seed_messages
@@ -350,6 +387,33 @@ class SpokenTurn(PrivateTurn):
                             prepare()
                     asyncio.run(relay.refresh_context())
                     self.assertIn(ANSWER,relay.renderer_context[0])
+
+    def test_pending_empty_turn_needs_current_visit_proof_after_timeout(self):
+        f=setup_fixture(self,meet.Recall())
+        f.agent.memory(enabled=True,profile="",core=[])
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+        for kind in ("private","meet"):
+            with self.subTest(kind=kind), patch.object(type(f.grant),"source_snapshot",return_value=({},set())) as proof:
+                relay=self.opening(f.grant,kind)
+                _,_,empty=relay.current_renderer_context("",set())
+                _,_,waiting=relay.current_renderer_context("",set())
+                with patch.object(type(f.grant),"observer_current",side_effect=OSError()):
+                    asyncio.run(relay.refresh_context())
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        empty()
+                    proof.assert_not_called()
+                    _,_,proved=relay.current_renderer_context("",set())
+                    self.assertEqual(proved()[1],set())
+                    _,_,stale=relay.current_renderer_context("",set())
+                    asyncio.run(relay.refresh_context())
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        stale()
+                self.assertEqual(proof.call_count,2)
+                proof.reset_mock()
+                asyncio.run(relay.refresh_context())
+                self.assertEqual(waiting()[1],set())
+                proof.assert_not_called()
 
     def test_skipping_recall_does_not_approve_a_refused_visit(self):
         f=setup_fixture(self,meet.Recall())

@@ -177,9 +177,10 @@
     position:relative;height:calc(100cqh - 116px);max-height:none;
     padding:6px calc(50% + 6px) 6px 6px;gap:4px;justify-content:safe center
   }
-  #call-bar.call-pane-wide #call-tools{gap:5px}
-  #detail #call-bar.call-pane-wide #call-tools button{width:44px;height:44px}
-  #detail #call-bar.call-pane-wide #call-tools #hangup{width:56px;flex-shrink:1}
+  /* Size the buttons before the media pane mounts and measures its width. */
+  #call-bar #call-tools{gap:5px}
+  #detail #call-bar #call-tools button{width:44px;height:44px}
+  #detail #call-bar #call-tools #hangup{width:56px;flex-shrink:1}
   #detail #call-bar.call-pane-wide #call-controls{flex-wrap:nowrap}
   #detail #call-bar.call-pane-wide #call-controls button{padding-inline:6px;flex:1}
   #call-bar.call-pane-wide #call-media:has(#call-presentation[hidden]),#call-bar.call-pane-wide #call-presentation{
@@ -198,6 +199,28 @@
     flex:auto;max-width:none
   }
   #call-bar.call-pane-wide #call-visual :is(.call-room :is(canvas,video),.call-preview :is(canvas,video)){height:100%;min-height:0;max-height:100%}
+}
+
+/* Keep another header action from sliding under the pointer after Call.
+   A compact tools menu closes on launch and needs no reserved slot. */
+@container chat (height > 320px) or ((width > 500px) and (height > 280px)){
+  #detail:has(#hangup:not([hidden])) #chat-actions #call[hidden]{display:inline-grid!important;visibility:hidden}
+}
+/* Keep End call on the same edge from the microphone prompt through
+   connection. A picture or presentation keeps its own stacked layout. */
+@container chat (height > 280px){
+  #detail #call-bar:has(#hangup:not([hidden])):not(:has(#call-visual>:not([hidden]))){
+    display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:8px;padding:8px 16px;
+    @container chat (max-width:540px){padding-inline:8px}
+    & >*{grid-column:1/-1;min-width:0}
+    & #call-tools{grid-area:1/2}
+    & #call-status{grid-area:1/1;align-self:center;text-align:start;overflow-wrap:anywhere}
+    /* Extra sharing buttons need the full width in a narrow pane. */
+    &:not(.call-pane-wide):has(#call-screen:not([hidden])){
+      & #call-tools{grid-area:1/1/2/-1;justify-content:flex-end;margin-inline:0}
+      & #call-status{grid-area:2/1/3/-1;text-align:center}
+    }
+  }
 }
 
 /* Reserve the buttons' row from microphone permission through hangup.

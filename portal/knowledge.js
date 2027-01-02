@@ -126,14 +126,14 @@ function refreshFactDates(reader){
   }
 }
 function evidence(item){
-  const panel=node("section","kb-evidence");
-  panel.append(node("h4","","Evidence"));
   const check="Independent check passed.";
   if(inReview(item)){
-    if(item.state==="checked")panel.append(node("p","kb-meta",check));
-    panel.append(node("p","kb-meta",reviewProgress(item)));
-    return panel;
+    const review=node("div","kb-review",reviewProgress(item));
+    if(item.state==="checked")review.append(node("p","kb-meta",check));
+    return review;
   }
+  const panel=node("section","kb-evidence");
+  panel.append(node("h4","","Evidence"));
   if(item.citation===""){
     panel.append(node("p","kb-meta",releaseUsage(item)),node("p","kb-meta","Description and source are unavailable to share."));
     return panel;
@@ -631,7 +631,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // For a public guide the introductory UTC date is the source check date.
     const showSourceDate=item.scope!=="Public guide";
     if(item.source||(showSourceDate&&item.checked))parts.push(source(item,showSourceDate));
-    if(item.release||item.status!=="reference")parts.push(evidence(item));
+    if(inReview(item))intro.append(evidence(item));
+    else if(item.release||item.status!=="reference")parts.push(evidence(item));
     // A selection can run from the body into the example. Leave its native
     // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);

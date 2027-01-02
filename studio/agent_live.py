@@ -715,7 +715,7 @@ class Grant:
             if not self.current(db):
                 return ()
             ready=_row(db,self.ticket)["state"]=="ready"
-            routes=agent_semantic.routes(db,self._agent.actor,self._cfg.live_route,after_decision=not ready)
+            routes=agent_semantic.routes(db,self._agent.actor,self._cfg.live_route,after_decision=not ready,live=True)
             self._semantic_routes.clear()
             self._semantic_routes.update((route,agent_semantic.generation(db,self._agent.actor,route)) for route in routes)
             return agent_files.contract(db,self._agent.actor,semantic_routes=routes)
@@ -733,7 +733,7 @@ class Grant:
                 call=_row(db,self.ticket)
                 if call["state"]!="open" or not call["session"]:
                     return None
-                routes=tuple(route for route in agent_semantic.routes(db,self._agent.actor,self._cfg.live_route,after_decision=True)
+                routes=tuple(route for route in agent_semantic.routes(db,self._agent.actor,self._cfg.live_route,after_decision=True,live=True)
                     if self._semantic_routes.get(route)==agent_semantic.generation(db,self._agent.actor,route))
                 # An exact prior call can return its own local outcome after
                 # consuming the last granted request; this does not offer or

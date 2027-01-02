@@ -1,5 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
+import {documentSummary,fileIcon,downloadIcon,canPreviewDocument,openDocumentReader,closeDocumentReader} from "./document-reader.js";
 import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments,attachmentCaption} from "./media.js";
 import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText} from "./ui.js";
 
@@ -50,9 +51,13 @@ function previews(post){
     visual.test(v.mime)&&/^[a-f0-9]{64}$/.test(v.preview));
 }
 function documents(post){
-  if(post?.held||post?.simulated||!Array.isArray(post.files)||post.files.length>4)return [];
+  if(post?.held||post?.simulated||!Array.isArray(post?.files)||post.files.length>4)return [];
   const files=post.files.filter(f=>isDocument(f)&&Number.isInteger(f.slot)&&f.slot>=0&&f.slot<4);
   return new Set(files.map(f=>f.slot)).size===files.length?files:[];
+}
+function sameDocument(current,file){
+  return current&&current.slot===file.slot&&current.sha256===file.sha256&&current.filename===file.filename&&
+    current.mime===file.mime&&current.size===file.size;
 }
 async function jpeg(data,expected){
   if(typeof data!=="string"||data.length>65536)throw Error();
@@ -610,13 +615,24 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   let open;
   const previewReaders=new WeakMap(),parkedPreviewFocus=new WeakSet();
-  // One requested JPEG across both panes. It lives only in this view,
+  // One requested preview across both panes. It lives only in this view,
   // never in the draft, message cache or storage.
   function closePreview(message=""){
     if(!open)return;
     const view=open;open=null;
-    const restore=view.box.getClientRects().length?rememberPosition(view.feed):null;
     clearTimeout(view.timer);view.controller.abort();
+    if(view.file){
+      const owned=closeDocumentReader(view.toggle);
+      view.finish(message);
+      // A closing dialog can retain focus briefly if its launcher was hidden.
+      if(owned&&(document.activeElement===document.body||document.getElementById("document-reader")?.contains(document.activeElement))){
+        if(view.feed.getClientRects().length)view.feed.focus({preventScroll:true});
+        else if(view.panel===main&&detailOnly.matches&&detail&&!side.hidden)
+          focusNavigation(side.querySelector(".ph-heading h2"));
+      }
+      return;
+    }
+    const restore=view.box.getClientRects().length?rememberPosition(view.feed):null;
     if(view.url){
       view.frame.querySelector("img")?.removeAttribute("src");URL.revokeObjectURL(view.url);
     }
@@ -626,6 +642,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     restore?.();
   }
   function retirePreview(view){
+    if(view.file){view.retire();closePreview();return;}
     const owned=document.activeElement===view.toggle;
     const reveal=!!(owned&&!view.reader?.moved()&&elementPlacement(view.toggle)?.full);
     closePreview("This preview is no longer available.");view.toggle.remove();
@@ -638,7 +655,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function checkPreview(){
     if(!open)return;
     const left=session()?.expires_at*1000-Date.now();
-    if(!(left>0)||document.hidden||!open.box.getClientRects().length||
+    if(!(left>0)||document.hidden||!open.box.getClientRects().length||(open.file&&!open.toggle.getClientRects().length)||
        open.revision!==channel(open.id)?.revision)return closePreview();
     clearTimeout(open.timer);open.timer=setTimeout(checkPreview,Math.min(left,2147483647));
     return true;
@@ -740,9 +757,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     try{
       const result=await api("channel-read",null,"&member=group:"+id+"&before="+(event+1));
       if(!current())return;
-      const files=previews(result.items.find(m=>m.id===event));
-      if(result.group?.id!==id||result.group.revision!==revision||
-         !files.some(f=>f.slot===slot&&f.preview===preview&&f.mime===mime)){
+      const post=result.items.find(m=>m.id===event);
+      const present=view.file?documents(post).some(f=>sameDocument(f,view.file)):
+        previews(post).some(f=>f.slot===slot&&f.preview===preview&&f.mime===mime);
+      if(result.group?.id!==id||result.group.revision!==revision||!present){
         retirePreview(view);
       }
     }catch{
@@ -815,6 +833,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   // The CSS-only detail breakpoint is separate from the compact drawer.
   // Hand over only focus in the exact main pane before that pane retires.
   function handoffDetailFocus(){
+    // Modal focus sits outside the pane being hidden by this CSS breakpoint.
+    if(detailOnly.matches&&!side.hidden&&detail&&open?.file&&open.panel===main)closePreview();
     const active=document.activeElement;
     if(detailOnly.matches&&!side.hidden&&detail&&base.contains(active))
       focusNavigation(side.querySelector(".ph-heading h2"),revealMainHandoff(active));
@@ -936,6 +956,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!compact.matches)menu=false;
     // A direct desktop-to-phone change can hide the current main pane via
     // an HTML hidden flag before the separate detail breakpoint callback.
+    if(open?.file&&compact.matches&&(menu||detail&&open.panel===main))closePreview();
     const priorMainFocus=document.activeElement;
     const retiringMain=compact.matches&&!menu&&!!detail&&base.contains(priorMainFocus);
     const mainReveal=retiringMain&&revealMainHandoff(priorMainFocus);
@@ -1525,6 +1546,109 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }else if(!active.isConnected)feed.focus({preventScroll:true});
       };
     }
+    let drawingRows=false;
+    function fileControls(item,file){
+      // A new reply can replace the row without changing this exact file.
+      if(open?.panel===entry&&open.event===item.id&&sameDocument(open.file,file))return open.box;
+      const box=node("li","ph-file"),details=node("span","ph-file-details");
+      const size=byteLabel(file.size),key=[file.slot,file.sha256,file.filename,file.mime,file.size];
+      const label="Download "+file.filename+" · "+size+" · "+file.mime+" · Message #"+item.id+" · file "+(file.slot+1);
+      const previewLabel="Preview "+file.filename;
+      const preview=node("button","ph-preview document-open"),download=node("button","ph-preview ph-document");
+      const progress=node("small","ph-file-status");
+      progress.setAttribute("role","status");
+      details.append(node("bdi","ph-file-name",file.filename),node("small","ph-file-size",documentSummary(file.size,file.mime,file.filename)),progress);
+      const primary=canPreviewDocument(file.mime,file.filename)?preview:download;
+      primary.classList.add("ph-file-main");
+      primary.append(fileIcon(file.filename),details);
+      if(primary===preview){
+        preview.type="button";preview.ariaLabel=preview.title=previewLabel;
+        preview.setAttribute("aria-haspopup","dialog");
+        preview.setAttribute("aria-description",size+" · "+file.mime+" · Message #"+item.id+" · file "+(file.slot+1));
+        preview.dataset.postAction=JSON.stringify(["document-preview",...key]);
+        preview.onclick=()=>readFile(true);
+        box.append(preview);
+      }
+      download.type="button";download.ariaLabel=label;download.title="Download "+file.filename;
+      download.dataset.postAction=JSON.stringify(["document",...key]);
+      download.append(downloadIcon());
+      box.append(download);
+      download.onclick=()=>readFile(false);
+      let pending,retired=false;
+      function retire(){
+        retired=true;
+        progress.textContent="File unavailable";
+        preview.ariaLabel="File unavailable · "+previewLabel;
+        download.ariaLabel="File unavailable · "+label;
+        preview.ariaDisabled=download.ariaDisabled="true";
+      }
+      async function readFile(show){
+        if(pending||retired||!box.isConnected)return;
+        const source=show?preview:download,action=show?previewLabel:label;
+        const visit=epoch,revision=entry.room?.revision,controller=new AbortController();
+        const valid=()=>!controller.signal.aborted&&isCurrent(visit)&&session().expires_at*1000>Date.now()&&!document.hidden&&
+          !!revision&&revision===entry.room?.revision&&revision===channel(id)?.revision&&
+          source.isConnected&&source.getClientRects().length>0;
+        if(!valid())return;
+        function finish(message){
+          if(pending!==controller&&(pending||!message))return;
+          pending=null;
+          if(retired)return;
+          preview.removeAttribute("aria-disabled");download.removeAttribute("aria-disabled");
+          progress.textContent=message||"";
+          source.ariaLabel=message?message+" · "+action:action;
+        }
+        // A later keyboard or pointer action owns focus, even if the reader
+        // returns to this button before the last file part arrives.
+        function cancel(){if(open?.controller===controller)closePreview();}
+        // Moving the same launcher into a refreshed post can fire blur.
+        // rememberPostAction restores only the exact, still-authorized action.
+        function blur(){if(!drawingRows)cancel();}
+        if(show){
+          closePreview();
+          preview.focus({preventScroll:true});
+          if(document.activeElement!==preview||!valid())return;
+          open={panel:entry,feed,id,event:item.id,file,box,toggle:preview,revision,controller,finish,retire};
+          if(!checkPreview())return;
+          preview.addEventListener("blur",blur,{signal:controller.signal});
+        }
+        let shown=false;
+        pending=controller;
+        preview.ariaLabel=previewLabel;download.ariaLabel=label;
+        preview.ariaDisabled=download.ariaDisabled="true";progress.textContent=show?"Loading…":"Downloading…";
+        try{
+          const blob=await readDocumentBlob(file,async part=>{
+            const reply=await api("channel-file",{group_id:id,event:item.id,slot:file.slot,part,sha256:file.sha256},"",false,controller.signal);
+            if(reply.event!==item.id||reply.part!==part||!sameDocument(reply.file,file))throw Error("File changed.");
+            return reply.data;
+          },valid);
+          if(!blob||!valid())return;
+          if(show){
+            preview.removeEventListener("blur",blur);
+            if(document.activeElement!==preview)return;
+            finish();
+            if(!openDocumentReader({source,filename:file.filename,mime:file.mime,blob,valid}))return;
+            const dialog=document.getElementById("document-reader");
+            dialog.addEventListener("close",()=>{if(!dialog.open)cancel();},{signal:controller.signal});
+            shown=true;
+            return;
+          }
+          const url=URL.createObjectURL(blob);
+          try{downloadDocumentURL(url,file.filename);}finally{URL.revokeObjectURL(url);}
+          finish();
+        }catch(error){
+          if(!valid())return;
+          if([403,404,409].includes(error.status))retire();
+          else finish("Try again");
+        }finally{
+          if(!shown){
+            finish();
+            if(show)cancel();else controller.abort();
+          }
+        }
+      }
+      return box;
+    }
     function postRow(item,original,shortTime){
       const who=item.member_id,person=member(who),label=name(who);
       const human=who==="owner"||who.startsWith("human-")||who===overview.id;
@@ -1557,49 +1681,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(files.length)text.append(visuals(entry,feed,item,files));
       const docs=documents(item);
       if(docs.length){
-        const box=node("div","ph-documents");
-        for(const file of docs){
-          const label="Download "+file.filename+" · "+byteLabel(file.size)+" · "+file.mime+" · Message #"+item.id+" · file "+(file.slot+1);
-          const download=node("button","ph-preview ph-document"),status=node("small","ph-file-status","Download");
-          download.type="button";download.ariaLabel=label;
-          download.dataset.postAction=JSON.stringify(["document",file.slot,file.sha256,file.filename,file.mime,file.size]);
-          download.append(node("bdi","ph-file-name",file.filename),node("small","ph-file-size",byteLabel(file.size)+" · "+file.mime+" · Message #"+item.id+" · file "+(file.slot+1)),status);
-          let pending=false,retired=false;
-          download.onclick=async()=>{
-            if(pending||retired||!download.isConnected)return;
-            const visit=epoch,revision=entry.room?.revision;
-            const valid=()=>isCurrent(visit)&&session().expires_at*1000>Date.now()&&!document.hidden&&
-              !!revision&&revision===entry.room?.revision&&revision===channel(id)?.revision&&
-              download.isConnected&&download.getClientRects().length>0;
-            if(!valid())return;
-            const controller=new AbortController();
-            pending=true;download.ariaDisabled="true";status.textContent="Downloading…";
-            try{
-              const blob=await readDocumentBlob(file,async part=>{
-                const reply=await api("channel-file",{group_id:id,event:item.id,slot:file.slot,part,sha256:file.sha256},"",false,controller.signal);
-                const current=reply.file;
-                if(reply.event!==item.id||reply.part!==part||!current||
-                   current.slot!==file.slot||current.sha256!==file.sha256||current.filename!==file.filename||
-                   current.mime!==file.mime||current.size!==file.size)throw Error("File changed.");
-                return reply.data;
-              },valid);
-              if(!blob||!valid())return;
-              const url=URL.createObjectURL(blob);
-              try{downloadDocumentURL(url,file.filename);}finally{URL.revokeObjectURL(url);}
-              status.textContent="Download";download.ariaLabel=label;
-            }catch(error){
-              if(!valid())return;
-              retired=[403,404,409].includes(error.status);
-              status.textContent=retired?"File unavailable":"Try again";
-              download.ariaLabel=(retired?"File unavailable · ":"Try again · ")+label;
-            }finally{
-              controller.abort();pending=false;if(!retired)download.removeAttribute("aria-disabled");
-              if(!valid()&&download.isConnected)status.textContent="Download";
-            }
-          };
-          box.append(download);
-        }
-        text.append(box);
+        const list=node("ul","ph-documents");
+        list.setAttribute("role","list");list.ariaLabel="Attachments · Message #"+item.id;
+        for(const file of docs)list.append(fileControls(item,file));
+        text.append(list);
       }
       if(!thread){
         const n=item.discussion?.count||0;
@@ -1730,7 +1815,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       apps()?.updateQuestion(page,items);
       const answers=apps()?.rememberResponses(feed);
-      drawRows(shortTimeFormatter(),page);
+      drawingRows=true;
+      try{drawRows(shortTimeFormatter(),page);}finally{drawingRows=false;}
       answers?.();
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
@@ -1884,15 +1970,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function reset(recheck=false){
       stopResume();
       if(open?.panel===entry)closePreview();
+      // The dialog can return focus to a launcher about to be removed.
+      // Leave the keyboard in this reader during the membership check.
+      if(recheck&&feed.contains(document.activeElement)&&document.activeElement.matches(".document-open"))
+        feed.focus({preventScroll:true});
       // Retain only local reading and editing positions until a fresh page
       // confirms this room. A refusal or mismatched page cancels the return.
       if(!recheck)position=null;
       else if(entry.room&&el.getClientRects().length)position=write.pause(feed);
       ++serial;loading=snapshot=entry.room=labels=null;retryEarlier=false;items=[];before=null;people={};
-      drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
+      drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset(recheck);
       refreshHeading();
     }
     function readError(unavailable,...content){
+      if(unavailable&&open?.file&&open.panel===entry)closePreview();
       const interrupted=position,reveal=followPendingFeed(feed);
       const active=document.activeElement;
       const owned=unavailable&&active!==feed&&(feed.contains(active)||write.el.contains(active))&&el.getClientRects().length;
@@ -2171,17 +2262,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       sync();
     }
-    const splice=(value,replace=true)=>draft.value.slice(0,replace?draft.selectionStart:draft.selectionEnd)+value+draft.value.slice(draft.selectionEnd);
+    const splice=value=>draft.value.slice(0,draft.selectionStart)+value+draft.value.slice(draft.selectionEnd);
     const fileDraft=documentDraft({input:draft,holder:el,files:draftFiles,update:save,
       locked:()=>!key||!panel.room||!session()||draft.disabled||!el.isConnected,
       feedback(message){const item=drafts.get(key);if(item){item.error=message;sync();}else note.textContent=message;},
-      pasteOver:value=>messageSize(splice(value),1200).over,
-      inlineFits:value=>{const size=messageSize(splice(value,false),1200);return !size.over&&!size.invalid;},
-      showText(value){
-        draft.focus({preventScroll:true});const at=draft.selectionEnd;draft.setSelectionRange(at,at);
-        mentions.before({inputType:"insertText"});draft.setRangeText(value,at,at,"end");
-        draft.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
-      }
+      pasteOver:value=>messageSize(splice(value),1200).over
     });
     fileDraft.attach.classList.add("ph-control");
     box.prepend(fileDraft.chooser,fileDraft.attach);box.before(fileDraft.strip);
@@ -2232,10 +2317,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
       };
     }
-    function reset(){
+    function reset(recheck){
       if(landing?.composer===el)releaseJump();
       clearReview();
-      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();fileDraft.draw();el.hidden=true;
+      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();
+      // Keep the same private draft mounted during reauthorization. The room
+      // is absent, so saving and sending stay locked until the read returns.
+      if(!recheck)key=undefined;
+      counter.textContent="";note.replaceChildren();fileDraft.draw();el.hidden=true;
     }
     const recheck=()=>{if(implicit&&!mentions.ownsCaret(implicit))dismiss();};
     function selectMention(pick,selected){
@@ -2488,6 +2577,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const unavailable=!!request.reply_to&&error.status===409&&error.code==="thread_unavailable";
         const staleAudience=error.status===409&&error.code==="audience_changed";
         if(!dispatched||unavailable||staleAudience||!retry&&[400,403,404,409,422].includes(error.status)){
+          if(!retry&&error.code==="expired")for(const f of documents)f.next=0;
           item.staleAudience=staleAudience;
           item.request=null;
           item.standalone=unavailable;
@@ -2555,9 +2645,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
     }catch(error){
       if(serial!==readNumber||!isCurrent(visit))return;
+      closePreview();
       const active=document.activeElement,owned=root.contains(active)||portraits.contains(active);
       const reveal=owned&&elementPlacement(active)?.full;
-      closePreview();
       if([401,403].includes(error.status)){
         retryPane=null;
         clear();root.append(notice);notice.textContent="This workspace is unavailable.";
@@ -2607,6 +2697,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     taskMarks=identitySuffixes((overview.tasks||[]).map(({key,title})=>({id:key,title})),
       row=>row.title,row=>row.id);
     apps()?.workspace({space,sidebar,side,list});
+    if(open?.file)checkPreview();
     // Capture the current keyboard stop in a pane that is being withdrawn,
     // before hiding or replacing it. The response owns only this exact
     // retired target, never a later directory or composer selection.

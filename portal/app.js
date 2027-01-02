@@ -223,9 +223,10 @@ function unconfirmedFile(id){
   return pendingPost?.uncertain&&pendingPost.payload.media?.includes(id);
 }
 const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refresh,
-  canRemoveFile(id,label){
-    if(!unconfirmedFile(id)||pendingPost.fileRemoved)return true;
-    if(!confirm("Your message may have arrived. Remove this file and make your next send a new message?\n\n"+recipientLines([label])))return false;
+  canRemoveFile(id,label,{editing=false,warning=""}={}){
+    if(!unconfirmedFile(id)||pendingPost.fileRemoved)return !warning||confirm(warning);
+    const change=editing?"Replace this file":"Remove this file";
+    if(!confirm("Your message may have arrived. "+change+" and make your next send a new message?\n\n"+(warning||recipientLines([label]))))return false;
     pendingPost.fileRemoved=true;
     return true;
   },

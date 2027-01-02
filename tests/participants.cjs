@@ -35,8 +35,9 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
       '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/participants.css"><link rel="stylesheet" href="/portraits.css">'+
       '<header><div class="shell mast"><a class="brand"><img src="/syscoin.svg" width="31" height="31">Syscoin <b>Studio</b></a>'+
       '<div class="actions" id="profile"><button class="quiet">Sign out</button></div></div></header>'+
-      '<main class="shell"><div id="alert" hidden></div><section id="participant-home"></section></main>'});
-    if(url.origin!==origin||!/^\/((participants|ui|chat|message-edits|media|work|portraits|portrait-image)\.js|(participants|style|portraits)\.css|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
+      '<main class="shell"><div id="alert" hidden></div><section id="participant-home"></section></main>'+
+      require("node:fs").readFileSync(path.join(__dirname,"../portal/index.html"),"utf8").match(/<dialog id="document-reader"[\s\S]*?<\/dialog>/)[0]});
+    if(url.origin!==origin||!/^\/((participants|ui|chat|message-edits|media|document-reader|pdf-reader|work|portraits|portrait-image)\.js|(participants|style|portraits)\.css|pdf(?:\.worker)?\.mjs|(?:jbig2|openjpeg)_nowasm_fallback\.js|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
       errors.push("Unexpected request");return route.abort();
     }
     return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});
@@ -127,6 +128,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
       if(op==="channel-upload"){
         if(!channels.some(c=>c.id===body.group_id))throw Object.assign(Error("No current channel"),{status:403});
         if(f.holdUpload){f.holdUpload=false;await new Promise(resolve=>{f.finishUpload=resolve;});}
+        if(f.expirePart===body.part){delete f.expirePart;throw Object.assign(Error("Upload expired"),{status:400,code:"expired"});}
         if(f.failUpload){f.failUpload=false;throw Error("Upload receipt unavailable");}
         return {ok:true};
       }
@@ -9723,9 +9725,9 @@ test("Pass593 public Tasks local passage repair "+[width,backward?"backward":"fo
  else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
 });
 
-async function participantFile(t,width){
+async function participantFile(t,width,bytes){
  const p=await mount(t,width);
- const bytes=Buffer.alloc(256*1024+11,65);Buffer.from("<script>inert</script>").copy(bytes);
+ if(!bytes){bytes=Buffer.alloc(256*1024+11,65);Buffer.from("<script>inert</script>").copy(bytes);}
  const file={slot:0,filename:"review.json",mime:"application/json",size:bytes.length,sha256:require("node:crypto").createHash("sha256").update(bytes).digest("hex")};
  const split=data=>[data.subarray(0,256*1024).toString("base64"),data.subarray(256*1024).toString("base64")];
  await p.evaluate(async({file,parts,bad})=>{
@@ -9740,15 +9742,61 @@ async function participantFile(t,width){
    for await(const part of await download.createReadStream())parts.push(part);assert.deepEqual(Buffer.concat(parts),bytes);};
  return {p,file,control,requests,read};
 }
+for(const width of [320,1180])test("Participant files · long single-line JSON paints and pages without changing the text "+width,async t=>{
+ const json=JSON.stringify("A".repeat(256*1024+9));
+ const {p}=await participantFile(t,width,Buffer.from(json));
+ const open=p.locator('.ph-main [data-message="43"] .document-open');
+ await open.press("Enter");
+ const text=p.locator("#document-text"),more=p.locator("#document-more");
+ for(const end of [128*1024,256*1024,json.length]){
+   await p.waitForFunction(size=>document.querySelector("#document-text").textContent.length===size,end);
+   assert.equal(await text.textContent(),json.slice(0,end));
+   assert.ok(await text.evaluate(async el=>{
+     await new Promise(requestAnimationFrame);
+     const pane=el.parentElement;
+     return el.clientHeight>0&&pane.scrollWidth<=pane.clientWidth+1;
+   }));
+   if(end<json.length)await more.press("Enter");
+ }
+ assert.ok(await more.isHidden());
+ assert.ok(await text.evaluate(el=>el.parentElement===document.activeElement));
+ await p.keyboard.press("Escape");
+ assert.equal(await text.textContent(),"");assert.ok(await open.evaluate(e=>e===document.activeElement));
+});
+
+test("Participant files · malformed last page leaves the earlier text keyboard accessible",async t=>{
+ const prefix="Read this line.\n".repeat(16384);
+ const bytes=Buffer.concat([Buffer.from(prefix),Buffer.from([255])]);
+ const {p}=await participantFile(t,320,bytes);
+ const open=p.locator('.ph-main [data-message="43"] .document-open');
+ await open.press("Enter");
+ const text=p.locator("#document-text"),more=p.locator("#document-more");
+ await more.waitFor();
+ assert.equal(await text.textContent(),prefix.slice(0,128*1024));
+ await more.press("Enter");
+ await p.waitForFunction(n=>document.querySelector("#document-text").textContent.length===n,prefix.length);
+ await more.press("Enter");await more.waitFor({state:"hidden"});
+ assert.match(await p.locator("#document-status").textContent(),/isn’t valid UTF-8 text/);
+ assert.equal(await text.textContent(),prefix);
+ const top=await text.evaluate(el=>el.parentElement.scrollTop);
+ assert.ok(await text.evaluate(el=>el.parentElement===document.activeElement));
+ await p.keyboard.press("PageUp");
+ await p.waitForFunction(y=>document.querySelector("#document-text").parentElement.scrollTop<y,top);
+ await p.keyboard.press("Escape");assert.ok(await open.evaluate(el=>el===document.activeElement));
+});
+
 for(const width of [320,1180])test("Participant files · exact inert download, retry and native target at "+width,async t=>{
  const {p,file,control,requests,read}=await participantFile(t,width);
- assert.equal(await control.locator(".ph-file-name").textContent(),file.filename);
- assert.match(await control.locator(".ph-file-size").innerText(),/KiB · application\/json/);
+ const row=control.locator("..");
+ assert.equal(await row.locator(".ph-file-name").textContent(),file.filename);
+ assert.equal(await row.locator(".ph-file-size").innerText(),"257 KiB · JSON");
+ assert.ok(await row.locator(".ph-file-size").evaluate(e=>e.clientHeight>0&&e.scrollWidth<=e.clientWidth+1));
+ assert.equal(await control.getAttribute("aria-label"),"Download "+file.filename+" · 257 KiB · application/json · Message #43 · file 1");
  await control.scrollIntoViewIfNeeded();await control.focus();
  assert.ok(await control.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&r.height>=44&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.deepEqual(await requests(),[]);
  await p.evaluate(()=>fixture.fileCorrupt=true);await control.press("Enter");
- await control.getByText("Try again",{exact:true}).waitFor();
+ await row.getByText("Try again",{exact:true}).waitFor();
  assert.deepEqual((await requests()).map(c=>c.part),[0,1]);
  await p.evaluate(()=>fixture.fileCorrupt=false);
  const done=p.waitForEvent("download");await control.press("Enter");await read(await done);
@@ -9777,7 +9825,7 @@ for(const width of [320,1180])test("Participant files · current stay or message
 for(const width of [320,1180])test("Participant files · exact authority refusal is not a download or automatic retry at "+width,async t=>{
  const {p,control,requests}=await participantFile(t,width),downloads=[];
  p.on("download",d=>downloads.push(d));await p.evaluate(()=>fixture.fileError=409);
- await control.press("Enter");await control.getByText("File unavailable",{exact:true}).waitFor();
+ await control.press("Enter");await control.locator("..").getByText("File unavailable",{exact:true}).waitFor();
  assert.equal(await control.getAttribute("aria-disabled"),"true");
  await control.press("Enter");await p.waitForTimeout(120);
  assert.deepEqual((await requests()).map(c=>c.part),[0]);assert.deepEqual(downloads,[]);
@@ -9831,6 +9879,16 @@ for(const width of [320,1180])test("Participant file drafts · upload-only failu
  await send.press("Enter");await scope.locator(".document-thumb").waitFor({state:"detached"});
  assert.deepEqual(await uploads(),[before[0],before[0]]);assert.deepEqual((await posts())[0].files,[before[0].id]);
 });
+test("Participant file drafts · expired partial upload restarts on explicit send",async t=>{
+ const {p,scope,picker,send,uploads,posts}=await participantDraftFiles(t,1180);
+ await picker.setInputFiles({name:"stage.txt",mimeType:"text/plain",buffer:Buffer.alloc(256*1024+7,71)});
+ await p.evaluate(()=>fixture.expirePart=1);await send.press("Enter");
+ await scope.getByText("Upload expired",{exact:true}).waitFor();
+ const before=await uploads();assert.deepEqual(before.map(x=>x.part),[0,1]);assert.deepEqual(await posts(),[]);
+ await send.press("Enter");await scope.locator(".document-thumb").waitFor({state:"detached"});
+ assert.deepEqual(await uploads(),[...before,...before]);
+ const sent=await posts();assert.equal(sent.length,1);assert.deepEqual(sent[0].files,[before[0].id]);
+});
 for(const width of [320,1180])test("Participant file drafts · changed recipients during upload requires ordinary review "+width,async t=>{
  const {p,scope,picker,send,uploads,posts}=await participantDraftFiles(t,width),bytes=Buffer.alloc(256*1024+7,72);
  await picker.setInputFiles({name:"report.pdf",mimeType:"application/pdf",buffer:bytes});
@@ -9846,7 +9904,7 @@ for(const width of [320,1180])test("Participant file drafts · changed recipient
  assert.equal(staged.length,2);assert.deepEqual(staged.map(u=>u.part),[0,1]);assert.equal(staged[0].id,staged[1].id);
  assert.equal(actual.length,1);assert.deepEqual(actual[0].files,[staged[0].id]);assert.equal(actual[0].revision,3);
 });
-for(const width of [320,1180])test("Participant file drafts · large native paste preserves unrelated text and inline return "+width,async t=>{
+for(const width of [320,1180])test("Participant file drafts · editing and removing a paste preserves the caption "+width,async t=>{
  const {p,scope,draft,uploads,posts}=await participantDraftFiles(t,width);
  const clip="z".repeat(1000);
  await draft.fill("a".repeat(300));
@@ -9865,8 +9923,123 @@ for(const width of [320,1180])test("Participant file drafts · large native past
  assert.equal(await draft.inputValue(),"a".repeat(300));
  const chip=scope.locator(".document-thumb");await chip.waitFor();
  await draft.fill("prefix");await draft.evaluate(e=>e.setSelectionRange(0,3,"backward"));
- await chip.getByRole("button",{name:"Show in text field",exact:true}).press("Enter");
- await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"pre"+clip+"fix");
+ const edit=chip.getByRole("button",{name:/^Edit Pasted text/});
+ await edit.press("Enter");const editor=p.locator("#document-editor");
+ assert.equal(await editor.inputValue(),clip);await editor.fill("Shorter");
+ await p.locator("#document-save").click();await editor.waitFor({state:"hidden"});
+ assert.equal(await draft.inputValue(),"prefix");
+ assert.equal(await chip.locator("button").count(),2);
+ assert.equal(await chip.locator(".document-size").textContent(),"7 B · text/plain");
+ const frame=await chip.evaluate(el=>{
+   const visible=[...el.querySelectorAll(".document-name,.document-size")].every(part=>
+     part.clientHeight>0&&part.scrollWidth<=part.clientWidth+1&&part.scrollHeight<=part.clientHeight+1);
+   const r=el.getBoundingClientRect(),x=el.querySelector(".remove"),area=x.getBoundingClientRect();
+   const icon=area.width-2*parseFloat(getComputedStyle(x).borderLeftWidth);
+   return {visible,height:r.height,width:area.width,hit:area.height,icon};
+ });
+ assert.ok(frame.visible&&frame.height>=44&&frame.height<=48&&frame.width>=44&&frame.hit>=44&&frame.icon===24,JSON.stringify(frame));
+ await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
+ const remove=chip.getByRole("button",{name:/^Remove Pasted text/});
+ p.once("dialog",dialog=>dialog.dismiss());await remove.press("Enter");
+ await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
+ p.once("dialog",dialog=>dialog.accept());await remove.press("Enter");
+ await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"prefix");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+});
+
+async function openParticipantPaste(draft,scope){
+ await draft.evaluate(el=>{
+   const clip=new DataTransfer();clip.setData("text/plain","z".repeat(1500));
+   el.dispatchEvent(new ClipboardEvent("paste",{clipboardData:clip,bubbles:true,cancelable:true}));
+ });
+ await scope.locator(".document-thumb .document-open").click();
+}
+
+test("Participant file drafts · enlarged Save stays reachable when the keyboard reduces height",async t=>{
+ const {p,scope,draft}=await participantDraftFiles(t,320);
+ await openParticipantPaste(draft,scope);
+ const editor=p.locator("#document-editor");await editor.fill("Edited on a phone");
+ const failures=[];
+ for(const width of [240,320,390,568,1180])for(const height of [180,260,300,760]){
+   await p.setViewportSize({width,height});
+   failures.push(...await p.evaluate(()=>{
+     const root=document.documentElement,dialog=document.querySelector("#document-reader");
+     const save=dialog.querySelector("#document-save"),close=dialog.querySelector(".icon");
+     const failed=[];
+     for(const scale of [1,2,3])for(const dir of ["ltr","rtl"]){
+       root.dir=dir;root.style.fontSize=15*scale+"px";
+       const visible=el=>{
+         const r=el.getBoundingClientRect(),a=dialog.getBoundingClientRect();
+         return r.width>=44&&r.height>=44&&r.left>=a.left&&r.right<=a.right&&r.top>=a.top&&r.bottom<=a.bottom&&
+           el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+       };
+       const glyph=document.createRange();glyph.selectNodeContents(save);
+       const line=glyph.getBoundingClientRect(),button=save.getBoundingClientRect();
+       const body=dialog.querySelector("section").clientHeight;
+       if(!visible(save)||!visible(close)||glyph.getClientRects().length!==1||
+          line.width>button.width+1||body<44||dialog.scrollWidth>dialog.clientWidth+1)
+         failed.push([innerWidth,innerHeight,scale,dir,button.width,button.height,body]);
+     }
+     root.dir="ltr";root.style.fontSize="";
+     return failed;
+   }));
+ }
+ assert.deepEqual(failures,[]);
+ await p.setViewportSize({width:320,height:180});
+ await p.evaluate(()=>document.documentElement.style.fontSize="45px");
+ await p.locator("#document-save").press("Enter");
+ await editor.waitFor({state:"hidden"});
+ assert.equal(await scope.locator(".document-size").textContent(),"17 B · text/plain");
+});
+
+for(const width of [320,1180])for(const thread of [false,true])
+test("Participant file drafts · roster change keeps the open paste private "+width+" "+thread,async t=>{
+ const {p,scope,draft,uploads,posts}=await participantDraftFiles(t,width,thread);
+ const chip=scope.locator(".document-thumb"),editor=p.locator("#document-editor");
+ await draft.fill("Here are my notes.");
+ await openParticipantPaste(draft,scope);await editor.fill("My unfinished edit");
+ await editor.evaluate(el=>el.setSelectionRange(3,13,"backward"));
+ p.once("dialog",d=>d.dismiss());await editor.press("Escape");assert.ok(await editor.isVisible());
+ await p.evaluate(async()=>{fixture.info.channels[0].revision++;fixture.people.push(fixture.joined);await home.refresh("chat");});
+ await chip.waitFor();
+ assert.ok(await editor.isVisible(),"A membership refresh closed the local edit");
+ assert.deepEqual(await editor.evaluate(e=>[e.value,e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),
+   ["My unfinished edit",true,3,13,"backward"]);
+ assert.equal(await draft.inputValue(),"Here are my notes.");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+ await p.locator("#document-save").click();await editor.waitFor({state:"hidden"});
+ assert.equal(await chip.locator(".document-size").textContent(),"18 B · text/plain");
+ await chip.locator(".document-open").click();assert.equal(await editor.inputValue(),"My unfinished edit");
+ await p.evaluate(()=>fixture.logout());
+ await editor.waitFor({state:"hidden"});assert.equal(await editor.inputValue(),"");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+});
+
+for(const width of [320,1180])for(const result of ["retry","withdrawn"])
+test("Participant file drafts · interrupted membership read "+result+" "+width,async t=>{
+ const {p,scope,draft,uploads,posts}=await participantDraftFiles(t,width);
+ const chip=scope.locator(".document-thumb"),editor=p.locator("#document-editor"),save=p.locator("#document-save");
+ await draft.fill("My caption");
+ await openParticipantPaste(draft,scope);await editor.fill("Private edit");
+ await p.evaluate(code=>{fixture.wait=true;fixture.channelError=code;
+   fixture.info.channels[0].revision++;fixture.recheck=home.refresh("chat");},result==="retry"?503:403);
+ await p.waitForFunction(()=>!!fixture.release);
+ try{
+   assert.ok(await editor.isVisible());
+   await save.click();
+   assert.match(await p.locator("#document-status").innerText(),/temporarily unavailable/);
+   assert.equal(await editor.inputValue(),"Private edit");
+ }finally{await p.evaluate(async()=>{fixture.release();await fixture.recheck;});}
+ if(result==="withdrawn"){
+   await editor.waitFor({state:"hidden"});
+   assert.equal(await editor.inputValue(),"");assert.equal(await chip.count(),0);
+ }else{
+   assert.equal(await editor.inputValue(),"Private edit");
+   await p.evaluate(async()=>{fixture.channelError=0;await home.refresh("chat");});
+   await chip.waitFor();await save.click();await editor.waitFor({state:"hidden"});
+   assert.equal(await draft.inputValue(),"My caption");
+   assert.equal(await chip.locator(".document-size").textContent(),"12 B · text/plain");
+ }
  assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
 });
 
@@ -9907,6 +10080,183 @@ test("Participant attachment caption · file name is not authored mention "+widt
  assert.equal(all.length,2);assert.equal(sent.length,2);assert.equal(all[1].filename,"@Kai.txt");
  assert.deepEqual(sent[1].files,[all[1].id]);assert.equal(sent[1].body,authored);assert.deepEqual(sent[1].mentions,["ana"]);
  assert.equal(sent[1].reply_to,thread?40:undefined);
+});
+for(const width of [320,1180]){
+ test("Participant files · verified preview and access retirement at "+width,async t=>{
+   const {p,file,control,requests}=await participantFile(t,width),downloads=[];
+   p.on("download",d=>downloads.push(d));
+   const preview=p.locator('.ph-main [data-message="43"] .document-open');
+   const dialog=p.getByRole("dialog",{name:file.filename,exact:true});
+   assert.equal(await preview.getAttribute("aria-label"),"Preview "+file.filename);
+   assert.equal(await preview.getAttribute("type"),"button");
+   await preview.scrollIntoViewIfNeeded();await preview.focus();
+   assert.ok(await preview.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&
+     r.height>=44&&r.width>=44&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   assert.deepEqual(await requests(),[]);
+   await preview.press("Enter");await dialog.waitFor();
+   await p.waitForFunction(()=>document.querySelector("#document-text").textContent.startsWith("<script>inert</script>"));
+   assert.equal(await dialog.locator("#document-text script").count(),0);
+   assert.ok(await dialog.evaluate(e=>e.contains(document.activeElement)&&e.scrollWidth<=e.clientWidth+1));
+   assert.deepEqual((await requests()).map(r=>[r.group_id,r.event,r.slot,r.part,r.sha256]),[0,1].map(i=>[1,43,0,i,file.sha256]));
+   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+   assert.ok(await preview.evaluate(e=>e===document.activeElement));
+   await preview.press("Enter");await dialog.waitFor();
+   await p.evaluate(async()=>{
+     fixture.add(1,44,"ana","I can check the attached result.",43);
+     await home.refresh("chat");
+   });
+   assert.ok(await dialog.isVisible());
+   await dialog.getByRole("button",{name:"Close preview"}).click();await dialog.waitFor({state:"hidden"});
+   assert.ok(await preview.evaluate(e=>e===document.activeElement));
+   await preview.press("Enter");await dialog.waitFor();
+   // Removing a file need not advance the newest message cursor.
+   await p.evaluate(async()=>{fixture.messages[1].find(m=>m.id===43).files=[];await home.refresh("chat");});
+   await dialog.waitFor({state:"hidden"});
+   assert.equal(await p.locator("#document-text").textContent(),"");
+   assert.equal(await preview.getAttribute("aria-disabled"),"true");
+   assert.equal(await control.getAttribute("aria-disabled"),"true");
+   assert.deepEqual(downloads,[]);
+ });
+ test("Participant files · delayed preview yields to Download focus at "+width,async t=>{
+   const {p,control,requests}=await participantFile(t,width);
+   const preview=p.locator('.ph-main [data-message="43"] .document-open');
+   await p.evaluate(()=>fixture.fileDelay=true);await preview.press("Enter");
+   await p.waitForFunction(()=>typeof fixture.finishFile==="function");
+   try{await control.focus();}finally{await p.evaluate(()=>fixture.finishFile());}
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.deepEqual((await requests()).map(r=>r.part),[0]);
+   assert.ok(await control.evaluate(e=>e===document.activeElement));
+   assert.equal(await preview.getAttribute("aria-disabled"),null);
+   assert.equal(await p.locator("#document-reader").isVisible(),false);
+ });
+}
+// Append to tests/participants.cjs, after participantFile.
+for(const width of [320,1180]){
+ const select=p=>p.locator('.ph-main [data-message="43"] .document-open');
+ const current=el=>el.evaluate(e=>e===document.activeElement);
+ test("Participant files · same-file reply during loading "+width,async t=>{
+   const {p,file,requests}=await participantFile(t,width),preview=select(p);
+   const launcher=await preview.elementHandle();
+   const draft=p.locator(".ph-main textarea");
+   await draft.fill("Keep my unsent note.");
+   await p.evaluate(()=>fixture.fileDelay=true);
+   await preview.press("Enter");await p.waitForFunction(()=>!!fixture.finishFile);
+   let before;
+   try{
+     await p.evaluate(async()=>{fixture.add(1,44,"ana","I will review this.",43);await home.refresh("chat");});
+     before=await launcher.evaluate(e=>({sameSource:e.isConnected,focus:e===document.activeElement,busy:e.getAttribute("aria-disabled")}));
+   }finally{await p.evaluate(()=>fixture.finishFile());}
+   assert.deepEqual(before,{sameSource:true,focus:true,busy:"true"});
+   const dialog=p.getByRole("dialog",{name:file.filename,exact:true});await dialog.waitFor();
+   await p.waitForFunction(()=>document.querySelector("#document-text").textContent.startsWith("<script>inert</script>"));
+   assert.deepEqual((await requests()).map(c=>[c.event,c.slot,c.part]),[[43,0,0],[43,0,1]]);
+   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+   assert.ok(await current(launcher));assert.equal(await draft.inputValue(),"Keep my unsent note.");
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post"||c.op==="channel-upload")),[]);
+ });
+ test("Participant files · access reset returns to channel reader "+width,async t=>{
+   const {p,file,requests}=await participantFile(t,width),preview=select(p);
+   const launcher=await preview.elementHandle(),feed=p.locator(".ph-main .ph-feed");
+   const dialog=p.getByRole("dialog",{name:file.filename,exact:true});
+   await preview.press("Enter");await dialog.waitFor();
+   await p.waitForFunction(()=>!!document.querySelector("#document-text").textContent);
+   await p.evaluate(()=>{fixture.wait=true;fixture.info.channels[0].revision++;fixture.recheck=home.refresh("chat");});
+   await p.waitForFunction(()=>!!fixture.release);
+   let state;
+   try{
+     state=await p.evaluate(()=>({reader:document.activeElement.getAttribute("aria-label"),open:document.querySelector("#document-reader").open,
+       body:document.querySelector("#document-text").textContent,stale:!!document.querySelector('.ph-main [data-message="43"] .document-open')}));
+   }finally{await p.evaluate(async()=>{fixture.release();await fixture.recheck;});}
+   assert.deepEqual(state,{reader:"Channel messages",open:false,body:"",stale:false});
+   assert.ok(await current(feed));assert.ok(await launcher.evaluate(e=>!e.isConnected));
+   await preview.waitFor();assert.equal(await dialog.isVisible(),false);
+   assert.deepEqual((await requests()).map(c=>c.part),[0,1]);
+ });
+ test("Participant files · finishing a different upload leaves the sent reader in place "+width,async t=>{
+   const {p,file,requests}=await participantFile(t,width),preview=select(p),launcher=await preview.elementHandle();
+   const main=p.locator(".ph-main"),chip=main.locator(".document-thumb");
+   await main.locator(".document-picker").setInputFiles({name:"note.txt",mimeType:"text/plain",buffer:Buffer.from("draft note")});
+   await p.evaluate(()=>fixture.holdUpload=true);
+   await button(main,"Send message").press("Enter");await p.waitForFunction(()=>!!fixture.finishUpload);
+   const dialog=p.getByRole("dialog",{name:file.filename,exact:true});
+   try{
+     await preview.press("Enter");await dialog.waitFor();
+     await p.waitForFunction(()=>!!document.querySelector("#document-text").textContent);
+   }finally{await p.evaluate(()=>fixture.finishUpload());}
+   await chip.waitFor({state:"detached"});await main.locator('[data-message="101"]').waitFor();
+   assert.ok(await dialog.evaluate(d=>d.open&&d.contains(document.activeElement)));
+   assert.match(await dialog.locator("#document-text").textContent(),/^<script>inert<\/script>/);
+   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.ok(await current(launcher));
+   assert.deepEqual((await requests()).map(c=>c.part),[0,1]);
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post"||c.op==="channel-upload").map(c=>c.op)),["channel-upload","channel-post"]);
+ });
+}
+// Append to tests/participants.cjs after participantFile.
+for(const width of [900,320])for(const pane of ["main","side"])
+test("Participant files · responsive reader owns only its visible pane "+width+" "+pane,async t=>{
+ const {p,file,requests}=await participantFile(t,1180);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side");
+ await main.locator('[data-message="43"] .ph-reply').press("Enter");
+ await side.locator("textarea").waitFor();
+ const source=(pane==="main"?main:side).locator('[data-message="43"] .document-open');
+ const dialog=p.getByRole("dialog",{name:file.filename,exact:true});
+ await source.press("Enter");await dialog.waitFor();
+ await p.waitForFunction(()=>!!document.querySelector("#document-text").textContent);
+ await p.setViewportSize({width,height:760});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ assert.ok(await main.isHidden());
+ if(pane==="main"){
+   assert.equal(await dialog.isVisible(),false);
+   assert.equal(await p.locator("#document-text").textContent(),"");
+   assert.ok(await side.locator(".ph-heading h2").evaluate(e=>e===document.activeElement));
+ }else{
+   assert.ok(await dialog.evaluate(e=>e.open&&e.contains(document.activeElement)));
+   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+   assert.ok(await source.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual((await requests()).map(r=>[r.event,r.slot,r.part]),[[43,0,0],[43,0,1]]);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post"||c.op==="channel-upload")),[]);
+});
+for(const width of [320,1180])test("Participant files · compact list, persistent feedback and ZIP "+width,async t=>{
+ const {p,file,requests}=await participantFile(t,width);
+ await p.evaluate(async file=>{
+   const post=fixture.messages[1].find(m=>m.id===43);
+   post.files.push({...file,slot:1,mime:"text/plain",filename:"תיק-"+("x".repeat(96))+".txt"},
+     {...file,slot:2,mime:"application/octet-stream",filename:"report.zip"});
+   fixture.info.channels[0].updated_at++;await home.refresh();
+ },file);
+ const list=p.locator('.ph-main [data-message="43"] .ph-documents');
+ const rows=list.locator(".ph-file"),first=rows.first(),zip=rows.last();
+ assert.equal(await list.count(),1);assert.equal(await rows.count(),3);
+ assert.equal(await list.locator(".file-icon").count(),3);assert.equal(await list.locator(".download-icon").count(),3);
+ assert.equal(await list.locator(".document-open").count(),2);
+ assert.ok(await list.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&[...el.querySelectorAll("button")].every(b=>{
+   const r=b.getBoundingClientRect();return r.width>=44&&r.height>=44&&b.scrollWidth<=b.clientWidth+1;
+ })));
+ const launch=first.locator(".document-open"),tray=first.locator(".ph-document");
+ const shown=control=>control.evaluate(el=>getComputedStyle(el).opacity==="1");
+ const quiet=await p.evaluate(()=>matchMedia("(hover:hover) and (pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches);
+ await launch.scrollIntoViewIfNeeded();await p.mouse.move(0,0);
+ assert.equal(await shown(tray),!quiet);
+ if(quiet){await launch.hover();assert.ok(await shown(tray));}
+ await launch.focus();await p.mouse.move(0,0);assert.ok(await shown(tray));
+ assert.deepEqual(await requests(),[]);
+ await p.evaluate(()=>{fixture.fileDelay=fixture.fileCorrupt=true;});await tray.press("Enter");
+ await p.waitForFunction(()=>!!fixture.finishFile);
+ try{
+   await p.locator(".ph-main textarea").focus();
+   assert.ok(await shown(tray));assert.ok(await first.getByText("Downloading…",{exact:true}).isVisible());
+   assert.ok(await first.locator(".ph-file-size").isHidden());
+ }finally{await p.evaluate(()=>fixture.finishFile());}
+ await first.getByText("Try again",{exact:true}).waitFor();assert.ok(await shown(tray));
+ assert.equal(await zip.locator("button").count(),1);
+ const full=zip.locator(".ph-document");
+ assert.ok(await shown(full));assert.ok(await full.evaluate(b=>b.clientWidth>=b.parentElement.clientWidth-10));
+ await p.evaluate(()=>fixture.fileCorrupt=false);
+ const downloading=p.waitForEvent("download");await full.press("Enter");
+ assert.equal((await downloading).suggestedFilename(),"report.zip");
+ assert.deepEqual((await requests()).map(r=>[r.slot,r.part]),[[0,0],[0,1],[2,0],[2,1]]);
+ assert.equal(await p.locator("#document-reader").isVisible(),false);
 });
 
 for(const mode of ["terminal","temporary"])test("Participant People · same-revision read refusal "+mode,async t=>{

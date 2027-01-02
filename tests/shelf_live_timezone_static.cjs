@@ -7,6 +7,7 @@ let browser;
 before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
 const site="https://media.example.invalid",at=Date.UTC(2026,10,2,3,4)/1000;
+const shelfAssets=new Set(["/style.css","/thread-files.js","/media.js","/document-reader.js","/pdf-reader.js","/ui.js"]);
 for(const [width,dir,pending] of [[320,"ltr",false],[1180,"rtl",true]])test("Shared media retained timezone labels at "+width+" "+dir,async t=>{
   const p=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block",locale:"en-US"});t.after(()=>p.close());
   const cdp=await p.context().newCDPSession(p),requests=[],errors=[];
@@ -17,7 +18,7 @@ for(const [width,dir,pending] of [[320,"ltr",false],[1180,"rtl",true]])test("Sha
     const u=new URL(route.request().url());
     if(u.origin===site&&u.pathname==="/")return route.fulfill({contentType:"text/html",body:
       '<!doctype html><meta charset=utf-8><link rel=stylesheet href="/style.css"><div id="side-shared"></div><dialog id="photo-view"><img id="photo-full"></dialog>'});
-    if(u.origin===site&&/^\/(style.css|thread-files.js|media.js|ui.js)$/.test(u.pathname))
+    if(u.origin===site&&shelfAssets.has(u.pathname))
       return route.fulfill({path:path.join(__dirname,"../portal",u.pathname)});
     requests.push(u.href);return route.abort();
   });
@@ -128,7 +129,7 @@ test("Shared links retained timezone labels at "+width,async t=>{
     const u=new URL(route.request().url());
     if(u.origin===site&&u.pathname==="/")return route.fulfill({contentType:"text/html",body:
       '<!doctype html><meta charset=utf-8><link rel=stylesheet href="/style.css"><div id="side-shared"></div><dialog id="photo-view"><img id="photo-full"></dialog>'});
-    if(u.origin===site&&/^\/(style.css|thread-files.js|media.js|ui.js)$/.test(u.pathname))
+    if(u.origin===site&&shelfAssets.has(u.pathname))
       return route.fulfill({path:path.join(__dirname,"../portal",u.pathname)});
     requests.push(u.href);return route.abort();
   });
@@ -203,7 +204,7 @@ test("Shared links · repeated URL names exact source message "+width+" "+dir+(v
  await p.route("**/*",route=>{const u=new URL(route.request().url());
   if(u.origin===site&&u.pathname==="/")return route.fulfill({contentType:"text/html",body:
     '<!doctype html><meta charset=utf-8><link rel=stylesheet href="/style.css"><div id="side-shared"></div><dialog id="photo-view"><img id="photo-full"></dialog>'});
-  if(u.origin===site&&/^\/(style.css|thread-files.js|media.js|ui.js)$/.test(u.pathname))return route.fulfill({path:path.join(__dirname,"../portal",u.pathname)});
+  if(u.origin===site&&shelfAssets.has(u.pathname))return route.fulfill({path:path.join(__dirname,"../portal",u.pathname)});
   requests.push(u.href);return route.abort();});
  await p.goto(site+"/");
  await p.evaluate(async({at,dir,variant})=>{document.documentElement.dir=dir;const {threadFiles}=await import("/thread-files.js"),root=document.getElementById("side-shared");

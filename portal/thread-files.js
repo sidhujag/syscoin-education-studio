@@ -137,7 +137,7 @@ export function threadFiles({root,api,name,jump}){
   const entryControl=control=>list.contains(control)&&(
     control.matches(".shelf-jump")||
     category==="links"&&control.matches(".shelf-link")||
-    category==="media"&&control.matches(".preview,.shelf-save,audio,video"));
+    category==="media"&&control.matches(".preview,.document-open,.shelf-save,audio,video"));
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
@@ -312,7 +312,10 @@ export function threadFiles({root,api,name,jump}){
   function revealReaderControl(target){
     // Both immediate restoration and a held Tab release own this scroll.
     if(fullyVisible(target)&&(!pagerControl(target)||elementPlacement(target)?.full))return;
-    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    // Nearest can leave the center of a tall control outside the reader.
+    const area=elementPlacement(target);
+    const oversized=area&&area.rect.height>area.clip.bottom-area.clip.top;
+    target.scrollIntoView({block:oversized?"center":"nearest",inline:"nearest",behavior:"instant"});
     if(!pagerControl(target)||document.activeElement!==target)return;
     // Nearest can round a fitting button past the pane or a clipping ancestor.
     const placement=elementPlacement(target);

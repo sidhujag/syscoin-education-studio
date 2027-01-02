@@ -631,6 +631,21 @@
 <p id="versions-status" role="status"></p>
 <button id="versions-more" type="button" hidden>Earlier version</button>
 </dialog>
+<dialog id="document-reader" class="message-dialog" aria-labelledby="document-title" aria-describedby="document-info">
+<form method="dialog" class="row">
+<button class="icon" aria-label="Close preview" autofocus>
+<svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+<div dir="auto"><h2 id="document-title"></h2><small id="document-info" dir="auto"></small></div>
+<button type="button" id="document-save" hidden>Save</button>
+</form>
+<section tabindex="0" aria-labelledby="document-title">
+<p id="document-status" role="status"></p>
+<textarea id="document-editor" dir="auto" aria-label="Pasted text" aria-describedby="document-status" rows="10" hidden></textarea>
+<div id="document-pdf" hidden></div>
+<p id="document-text" dir="auto"></p>
+<button id="document-more" type="button" hidden>Show more</button>
+</section>
+</dialog>
 <dialog id="preview-details" class="message-dialog" aria-labelledby="preview-title" aria-describedby="preview-description">
 <form method="dialog" class="row"><h2 id="preview-title">Preview access</h2><button class="icon" aria-label="Close preview details">×</button></form>
 <p id="preview-description"></p>

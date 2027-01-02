@@ -156,6 +156,10 @@ Repeat the last emoji check at heights of 180, 190 and 240 pixels. Let the membe
 
 At 320 × 205 with Profile open, type a caption and use + to choose a damaged image. Confirm the file failure is visible without scrolling. Neither Enter nor tapping Send should post the caption. Remove the failed file, choose a good photo and check its thumbnail, Remove and the original caption. Send once and verify one post with that photo. Repeat at 180 px high with doubled text, in both a channel and a direct message. Try a good photo together with a damaged one. Removing the failed file should leave the good one in place.
 
+Paste a long note into a draft with a caption at 320px and 1180px. Check the filename, file size and type before tapping it. The small × should have a separate 44px target. Edit using the filename, shorten the text and save. Reopen the attachment and check the exact text. Keep the caption in the message field. Try Escape, cancel the discard and then confirm it. Repeat in a thread and in a participant channel. Delay the thread request, fail it, then reload before attaching.
+
+Preview a sent text file and a PDF. Check an unreadable file, a withdrawn source, and a failed load followed by a successful retry. Test Download with touch, hover and keyboard. Dismiss the permanent removal prompt and verify that the file still opens. Confirm removal on another file and check its siblings and replies.
+
 Try an empty file, an unsupported type, a file larger than 24 MiB and a fifth attachment. At 320 × 180 with Profile open, double the text size, type a caption and paste five photos. Wait for the previews to finish loading. The file limit, caption and Send should all stay in view. The four accepted photos should remain available. Only a deliberate Send should deliver them.
 
 Keep a good photo and a damaged file in the same draft. Open the emoji picker and check that the failed file’s × is still reachable. Close the picker, paste an unsupported file, then enlarge the text or rotate the screen. Both the failure and the new rejection should be readable. Removing the damaged file should leave the good photo, caption and separate rejection in place.

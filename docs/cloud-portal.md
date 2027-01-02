@@ -57,6 +57,8 @@ does not set the number of API processes.
 
 Studio upgrades are managed by independent agents or operators through their own repository and review workflows. The portal build ships its explicit public asset allowlist and server runtime; it does not generate, install or bundle a Git source pack, and the deployment filter excludes the Git directory. Archived source pins can still be verified without registering or retrieving source code. Keep secrets out of Git, including tracked fixtures.
 
+For the bundled PDF reader, see [PDF.js versions, licenses and offline verification](portal-pdf.md).
+
 Generate the vault key once in a private terminal. Keep the same value across deployments.
 
 ```sh

@@ -1383,17 +1383,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     view.group.status={...view.group.status,restore_required:true};
   }
   const archived=()=>channelRestricted(group)||restricted(page?.group);
-  const splice=(value,replace=true)=>input.value.slice(0,replace?input.selectionStart:input.selectionEnd)+value+input.value.slice(input.selectionEnd);
+  const splice=value=>input.value.slice(0,input.selectionStart)+value+input.value.slice(input.selectionEnd);
   const fileDraft=documentDraft({input,holder:form,files:()=>documents,
     locked:()=>!current()||!ready()||busy()||sending||input.readOnly||archived()||!!checkHistory,
     update(next){documents=next;reviewed=input.value||documents.length?reviewed??rememberAudience(group):null;clearNotice();controls();fit();},
-    feedback(message){notice=message;controls();},pasteOver:value=>messageSize(splice(value)).over,
-    inlineFits:value=>{const size=messageSize(splice(value,false));return !size.over&&!size.invalid;},
-    showText(value){
-      input.focus({preventScroll:true});const at=input.selectionEnd;input.setSelectionRange(at,at);
-      mentions.before({inputType:"insertText"});input.setRangeText(value,at,at,"end");
-      input.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
-    }
+    feedback(message){notice=message;controls();},pasteOver:value=>messageSize(splice(value)).over
   });
   form.prepend(fileDraft.chooser,fileDraft.attach);form.before(fileDraft.strip);
   // A refused channel read suspends the thread, including any unconfirmed
@@ -1473,10 +1467,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   // A tap can land on a button that already has keyboard focus.
   let keyboardReply=false;
   submit.onclick=e=>{keyboardReply=!e.detail;};
+  const hasThread=()=>!!page&&page.root.id===root&&!!group&&page.group.revision===group.revision;
   function controls(){
     const checking=pending&&!sending;
     const review=reviewed!=null&&reviewed.revision!==group?.revision;
-    const waiting=!ready()||!group||!page||page.group.revision!==group.revision;
+    const waiting=!ready()||!hasThread();
+    // The combined launcher also needs this thread's verified destination.
+    const plus=form.querySelector(".apps-add");
+    if(plus)plus.disabled=!hasThread();
     const closed=page?.root.held||!hasRecipients();
     input.readOnly=!!pending||waiting||closed;
     // Disabling the focused button can send the next Tab out of the dialog.
@@ -1820,6 +1818,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       // Studio checks the exact receipt before returning a channel conflict.
       // An access or transport refusal can precede that lookup.
       if(!dispatched||error.status===409||!retry&&error.status>=400&&error.status<500&&error.status!==408){
+        if(!retry&&error.code==="expired")for(const f of documents)f.next=0;
         pending=null;notice=error.message;
       }
       // A delayed refusal can follow a move into the message reader.
@@ -1858,7 +1857,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       checkHistory=check;mentions.dismiss();suspend();
     },
     appTarget(conversationLabel){
-      if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
+      if(!current()||!hasThread())return null;
       return {destination:{thread:thread(),root},label:"Thread in "+conversationLabel(group),
         revision:group.revision,readOnly:!ready()||archived()||!!page.root.held||!hasRecipients()};
     },

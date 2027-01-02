@@ -1,7 +1,7 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
 import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments,attachmentCaption} from "./media.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -1195,6 +1195,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(ideal===bounded&&actual>0&&actual<max&&Math.abs(remaining)<=1)
       taskAnchorFractions.set(pane,{active:target,scroll:actual,aperture:after,residual:remaining});
   }
+  // Only the surrounding channel identities changed. Splice the generated
+  // marker without retiring unchanged selected text in either channel heading.
+  function updateChannelHeadingCaption(caption,label){
+    const text=caption.firstChild;
+    if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){caption.textContent=label;return;}
+    if(text.data===label)return;
+    spliceSelectedText(text,label,document.getSelection());
+  }
   function renderInfo(){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
@@ -1224,7 +1232,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(caption.textContent!==label){
           const pane=el.querySelector(".ph-content"),active=document.activeElement;
           const reveal=pane.contains(active)&&fullyVisible(active,pane);
-          caption.textContent=label;
+          updateChannelHeadingCaption(caption,label);
           if(reveal)restoreRowFocus(active,true,pane);
         }
       }
@@ -1455,7 +1463,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const label=[identity,members].filter(Boolean).join(" · ");
         if(!label)caption?.remove();
         else if(!caption)title.after(node("small","",label));
-        else if(caption.textContent!==label)caption.textContent=label;
+        else if(caption.textContent!==label)updateChannelHeadingCaption(caption,label);
       }
       const headingIdentity=line(identity,thread&&entry.root?"Message #"+entry.root:"");
       if(headingIdentity)title.ariaLabel=line(authoredDisplayName(title.textContent),headingIdentity);
@@ -1888,7 +1896,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const interrupted=position,reveal=followPendingFeed(feed);
       const active=document.activeElement;
       const owned=unavailable&&active!==feed&&(feed.contains(active)||write.el.contains(active))&&el.getClientRects().length;
-      if(unavailable)reset();
+      if(unavailable){
+        const people=entry===main&&detail?.type==="people"?detail:null;
+        if(people){
+          const selection=document.getSelection();
+          if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.getRangeAt(0).intersectsNode(people.el))
+            selection.removeAllRanges();
+        }
+        reset();
+        // The terminal read can arrive after layout already updated People
+        // against the previous room. Retire its projection now, without a new read.
+        people?.update();
+      }
       note.replaceChildren(...content);
       interrupted?.reveal(note);
       // A terminal read retires current message actions and the composer.

@@ -262,10 +262,9 @@ def _draft_recipients(db, goal, key, row):
     return actors
 
 
-def _board(db, keys, placed):
-    # Reuse the board's seat/ancestry stamps, but do not project (or read)
-    # the entire task history for each member just to resolve an audience.
-    scope = None
+def _board(db, keys):
+    """Exact current recipients, or None for a Studio-wide publication."""
+    targets, teams, actors = set(), [], set()
     goal = org_expenses.current(db)
     for key in keys:
         row = db.execute("""SELECT e.audience,e.circle,e.actor,e.seat,e.state,
@@ -278,28 +277,29 @@ def _board(db, keys, placed):
             WHERE e.id=%s AND e.goal=%s""", (key,goal)).fetchone()
         if row and row["audience"]=="studio":
             private = _draft_recipients(db, goal, key, row)
-            if private is not None:
-                yield from private & placed.keys()
-                continue
-            yield from placed
-            return
-        if row and row["audience"]=="team":
-            if not scope:
-                scope = org_peer_access.Scope(db, 0, None, owner=True)
-            for actor, seat in json.loads(row["circle"]).items():
-                if actor in placed and scope.current(actor, seat):
-                    yield actor
+            if private is None:
+                return None
+            targets.update(private)
+        elif row and row["audience"]=="team":
+            circle = json.loads(row["circle"])
             # The Board also projects current descendant opportunities to
             # strict supervisors outside the circle. Only those task branches
             # expose contributions and evidence counts, not ordinary records.
             root = db.execute("""SELECT actor,seat FROM org_peer_entries
                 WHERE id=%s AND goal=%s AND kind='opportunity' AND audience='team'""",
                 (row["root"],goal)).fetchone() if row["root"] else None
+            teams.append((circle,root))
+            actors.update(circle)
+            if root:
+                actors.add(root["actor"])
+    if actors:
+        lineage = org_roster.active_lineages(db,actors)
+        scope = org_peer_access.Scope(db,0,None,owner=True,_lineage=lineage.values())
+        for circle,root in teams:
+            targets.update(actor for actor,seat in circle.items() if scope.current(actor,seat))
             if root and scope.current(root["actor"],root["seat"]):
-                for actor in scope.supervisors(root["actor"]):
-                    if actor in placed:
-                        yield actor
-
+                targets.update(scope.supervisors(root["actor"]))
+    return targets
 
 def _lineage(graph,actor):
     path=set()
@@ -493,9 +493,10 @@ def collect(db, watched):
     # Capture the original meaningful journal classes before the existing
     # defaultdict reads insert empty categories or group markers are filtered.
     chat_only = changes.keys() <= {"chat_log","people_channels","coord_audience"}
-    # Work rows refresh the owner; service receipts can wake their exact current
-    # requester. Other producers may require a whole-roster authority projection.
-    scoped = changes.keys() <= {"chat_log","people_channels","coord_audience","work","service_requests"}
+    # These producers can resolve exact current recipients before seeking
+    # placements. Other producers may require a whole-roster projection.
+    scoped = changes.keys() <= {"chat_log","people_channels","coord_audience","work","service_requests",
+                                "peer_entries","peer_task_events","peer_claims"}
     # Administrative channel state is visible to current members. Private
     # supervisor check markers are not a group refresh (nor a new message).
     if keys := changes.get("group_actions"):
@@ -551,9 +552,12 @@ def collect(db, watched):
     chat = _chat_targets(db,now,changes["chat_log"],sharing) if scoped else None
     audience = _coord_targets(db) if changes["coord_audience"] else ()
     service_rows = _service_results(db,changes["service_requests"]) if sharing["enabled"] else ()
-    # Callback candidates only bound the placement seek. The original
-    # receiver's current source/pin check below still decides each hint.
-    candidates = tuple(dict.fromkeys((*chat,*audience,*(row["actor"] for row in service_rows)))) if chat is not None and audience is not None else None
+    entries = changes["peer_entries"] | changes["peer_task_events"] | changes["peer_claims"]
+    board = _board(db,entries) if scoped and entries and sharing["enabled"] else ()
+    # Callback candidates only bound the placement seek. Broadcasts and
+    # unrelated producers retain the original full-placement projection.
+    candidates = (tuple(dict.fromkeys((*chat,*audience,*board,*(row["actor"] for row in service_rows))))
+                  if chat is not None and audience is not None and board is not None else None)
     placed = _placed(db,actors=candidates) if candidates is not None else _placed(db)
     if not placed:
         return owner, members
@@ -646,8 +650,9 @@ def collect(db, watched):
                 if (actor in current and placed[actor]==current[actor]["id"]
                         and org_peer_services.binding(scope,row["deployment"],actor=actor)):
                     add(actor)
-    entries = changes["peer_entries"] | changes["peer_task_events"] | changes["peer_claims"]
     if entries:
-        for actor in _board(db, entries, placed):
+        if not scoped:
+            board = _board(db,entries)
+        for actor in placed if board is None else board:
             add(actor)
     return owner, members

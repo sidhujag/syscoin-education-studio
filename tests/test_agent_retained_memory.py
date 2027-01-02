@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions,reflection_fields
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -78,7 +78,8 @@ class RetainedMemory(TestCase):
     def answer(self, route, prompt, **kw):
         self.assertEqual(route,ROUTE)
         self.prompt=prompt
-        if not kw.get("functions") and "reflection" not in (kw.get("schema") or {}).get("properties",{}):
+        if ("remember_reflection" not in actual_functions(kw) and
+                "reflection" not in (kw.get("schema") or {}).get("properties",{})):
             return "I considered earlier context.",(30,10)
         props=reflection_fields(kw)
         draft=dict(topic="",insight="",summary="",importance="normal",

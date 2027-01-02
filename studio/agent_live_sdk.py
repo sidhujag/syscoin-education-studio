@@ -356,6 +356,7 @@ class _Relay:
         self._probes = Condition()
         self._probing = 0
         self._authority = None
+        self._visit_observer = None
         self.worker=worker
         self.native=native
         self._native_task=None
@@ -835,36 +836,58 @@ class _Relay:
             return self._current_turn(origin)
         return current(call,turn=origin) if origin is not None else current(call)
 
-    async def _send_tool(self,send,event,call,*,check_voice=False):
+    async def _observe_visit(self):
+        # A signed visit observer can overlap an admitted tool. Settle any
+        # already-started observer before publishing the result, without
+        # another read or replaying the command. It can retire this visit.
+        observed=True
+        while (observer:=self._visit_observer) is not None:
+            try:
+                observed=bool(await asyncio.shield(observer))
+            except (ValueError,OSError,KeyError,TypeError):
+                observed=False
+            if not observed or self._visit_observer is observer:
+                break
+        return observed
+
+    async def _send_tool(self,send,event,call,*,check_voice=False,admit=None):
+        observed=await self._observe_visit()
         # _while_open schedules delivery on another turn of the event loop.
         consumed=event["type"]=="response.create"
-        if (not self._can_deliver(call,consumed=consumed)
+        if (not observed or not self._can_deliver(call,consumed=consumed)
                 or check_voice and (not self._current() or not self._can_deliver(call,consumed=consumed))):
             if not consumed:
                 self._discard_tool(call)
             return False
+        if admit is not None:
+            selected=admit()
+            if selected is None:
+                self._discard_tool(call)
+                return False
+            send,event=selected
         return await send(event)
 
     async def _send_recall(self,send,event,call,value,result):
         """Return True for original delivery, False for unavailable, None for discard."""
-        if not self._keep_tool(call):
-            return None
-        # The signed proof may have returned while this result waited for
-        # the event loop. Recheck the exact allowed page locally at admission.
-        current=self.grant.recall_current(value,result["pins"],result["shared"])
-        if not self._keep_tool(call,current is not None):
-            return None
-        admitted=current==value
-        if not admitted:
+        admitted=False
+        def admit():
+            nonlocal admitted
+            # All awaited visit checks precede this final exact local
+            # admission. No extra signed read or DB lock over provider send.
+            current=self.grant.recall_current(value,result["pins"],result["shared"])
+            if current is None or not self._can_deliver(call):
+                return None
+            admitted=current==value
+            if admitted:
+                return send,event
             # Only the local page changed. Complete this still-current tool
             # with the existing safe error, not a private result or raw pin.
-            send=self.live.send
             response=dict(type="function_call_output",call_id=call,
                           output=agent_store.encode(dict(error=agent_call_memory.RECALL_UNAVAILABLE)))
-            event=dict(type="response.item.create",item=response)
-            _bounded(event,_keys(self.grant),32768)
-        # No new signed read, and no DB lock over the provider send.
-        return None if await self._send_tool(send,event,call) is False else admitted
+            unavailable=dict(type="response.item.create",item=response)
+            _bounded(unavailable,_keys(self.grant),32768)
+            return self.live.send,unavailable
+        return None if await self._send_tool(send,event,call,admit=admit) is False else admitted
 
     def _discard_tool(self,call):
         # Cancellation and executor admission race. Only the winner can
@@ -2081,6 +2104,7 @@ class _Relay:
                 await (update or self.refresh_context)()
 
     async def _remote_authority(self,deadline,refresh):
+        from .agent_studio_turn import read_current
         next_check=0
         failures=0
         from . import agent_stream
@@ -2094,8 +2118,21 @@ class _Relay:
             if now>=next_check or hinted:
                 next_check=now+_CONTEXT_INTERVAL
                 try:
-                    if not await asyncio.to_thread(self._probe,self._current,self._check_visit,self.grant.observer_current):
-                        return
+                    # Retry only the exact signed read before publishing a
+                    # temporary sequence conflict as an interrupted visit.
+                    current=lambda:not self.draining and not self._terminal_received and self._current()
+                    read=lambda:read_current(self.grant.observer_current,current,follow_sequence=True)
+                    observer=asyncio.create_task(asyncio.to_thread(self._probe,self._current,self._check_visit,read))
+                    self._visit_observer=observer
+                    try:
+                        if not await asyncio.shield(observer):
+                            return
+                    finally:
+                        if self._visit_observer is observer:
+                            self._visit_observer=None
+                        # The probe worker remains owned by _join_probes.
+                        # Cancellation can race completion of the shielded task.
+                        observer.add_done_callback(lambda task:None if task.cancelled() else task.exception())
                 except Exception:
                     failures+=1
                     if failures>=3:

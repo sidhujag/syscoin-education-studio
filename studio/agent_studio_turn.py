@@ -800,22 +800,30 @@ def native_meet(apps,plan,operation,*,attempted=False,dispatch=lambda value:None
     return result
 
 
-def read_current(read,current):
+def read_current(read,current,*,follow_sequence=False):
     """Bound exact readback on a concurrent signed sequence, never a new effect."""
     from time import monotonic,sleep
     from . import agent_arrival
-    for attempt in range(3):
+    attempt=0
+    while True:
         started=monotonic()
         try:
             return read()
         except (ValueError,OSError) as exc:
-            concurrent=(isinstance(exc,(agent_arrival.Superseded,agent_arrival.StaleSequence,
-                                         agent_arrival.SequenceRejected))
-                        or isinstance(exc,OSError) and not isinstance(exc,agent_arrival.ResponseRejected)
+            sequence=isinstance(exc,(agent_arrival.Superseded,agent_arrival.StaleSequence,
+                                     agent_arrival.SequenceRejected))
+            if sequence and follow_sequence:
+                # A real newer local request may retire any number of older
+                # read responses. Never extend a same-sequence rejection.
+                if getattr(exc,"sequence_advanced",False) and current():
+                    continue
+                raise
+            concurrent=(sequence or isinstance(exc,OSError) and not isinstance(exc,agent_arrival.ResponseRejected)
                         and monotonic()-started<1)
             if not concurrent or attempt==2 or not current():
                 raise
-            sleep(.02*(attempt+1))
+            attempt+=1
+            sleep(.02*attempt)
 
 
 class NativeReader:

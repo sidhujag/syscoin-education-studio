@@ -562,6 +562,52 @@ class Conversations(TestCase):
     def test_queued_local_reply_exact_full_prequote(self):self.queued_local_reply(3300)
     def test_queued_local_reply_regrant_between_quote_and_claim(self):self.queued_local_reply(100000,race=True)
 
+    def retired_plain_local_response(self,*,pause):
+        from studio import agent_inference as ai, cloud_usage
+        f=self.fresh("handoff",memory=False)
+        route="openai:guide-recovery"
+        self.enterContext(patch.dict("os.environ",TEST_GUIDE_MODEL="synthetic-local-fixture-only"))
+        with f.agent.store(write=True) as db:
+            ai.grant(db,f.agent.actor,route=route,payer="demo",key_env="TEST_GUIDE_MODEL",
+                private=True,calls=10,input_rate=1000,output_rate=1,budget_micros=100000)
+        f.agent.prefer(route)
+        usage=cloud_usage.Usage((11,3),{},cost_micros=25)
+        def response(*args,**kwargs):
+            # The actual provider request is already reserved. The user
+            # pauses or explicitly recovers its old local execution lease
+            # before the confirmed native response is returned.
+            with f.agent.store() as db:
+                row,=db.execute("SELECT state,ended FROM agent_model_runs").fetchall()
+                self.assertEqual(tuple(row),("unknown",None))
+            if pause:
+                f.agent.pause()
+            else:
+                f.agent.resume(recover=True)
+            call=dict(id="retired-file",name="local_file",arguments=dict(action="create",name="Retired.txt",
+                id="",sha256="",offset=0,text="A late unauthorized local effect."))
+            return agent_models.NativeTurn("",call),usage
+        with patch.object(agent_models,"complete",side_effect=response) as provider:
+            result=agent_arrival_mail.run_one(Agent(f.agent.path),f.send,automatic=True)
+            provider.assert_called_once()
+        self.assertNotIn(result["state"],("unknown","delivered","completed"))
+        self.assertFalse(f.delivered)
+        cold=Agent(f.agent.path)
+        with cold.store() as db:
+            row,=db.execute("SELECT request_id,state,ended,cost,inputs,outputs FROM agent_model_runs").fetchall()
+            self.assertEqual((row["state"],row["cost"],row["inputs"],row["outputs"]),("completed",25,11,3))
+            self.assertIsNotNone(row["ended"])
+            saved=ai.receipt(db,cold.actor,row["request_id"])
+            self.assertEqual(saved["local_results"]["local_file"],{"ok":False})
+            self.assertFalse(agent_store.has_table(db,"actor_files"))
+        if pause:cold.resume()
+        with Agent(cold.path).store() as db:
+            self.assertEqual(ai.receipt(db,cold.actor,row["request_id"]),saved)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
+        self.assertFalse(f.delivered)
+
+    def test_plain_pause_after_paid_response_settles_no_local_effect(self):self.retired_plain_local_response(pause=True)
+    def test_plain_lease_recovery_after_paid_response_settles_no_local_effect(self):self.retired_plain_local_response(pause=False)
+
     def test_file_capability_does_not_force_structured_extractive_reply(self):
         from studio import agent_inference as ai
         f=self.fresh("handoff",memory=False)

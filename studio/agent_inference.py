@@ -2149,8 +2149,16 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
         # An ordinary mail turn can actually choose a local action. Its
         # existing source/grant selection must still be current in this writer
         # before the effect and its next checkpoint are allowed to settle.
-        if updated.rowcount and dialogue and requested and not input_retired and not authorized(db):
-            input_retired=True
+        if updated.rowcount and dialogue and requested and not input_retired:
+            from . import agent_local
+            try:
+                current=authorized(db)
+            except agent_local._Wait:
+                # A paused or superseded local lease cannot apply the
+                # effect, but the confirmed paid receipt still settles.
+                current=False
+            if not current:
+                input_retired=True
         if updated.rowcount and reminder_ready and not input_retired:
             # Settle the private one-shot intent atomically with the exact
             # terminal provider receipt. An invalid optional timer cannot

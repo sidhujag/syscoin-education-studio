@@ -22,7 +22,7 @@ test(`Profile standing detached own-review zero-edge passage ${width} ${backward
   const modal=document.getElementById('detail'),targets={profile:document.getElementById('person-more')},standing=document.getElementById('profile-standing');
   // No conversationTools init, read, callback or action. Exactly its passive
   // display helper and dependencies, with a rejecting review callback.
-  const make=new Function('u','modal','targets','standing',`const {node,button:control,taskLabel:label,countLabel:count,memberDisplayName,elementPlacement}=u;\n${helpers}\n${report}\n${show}\nreturn {standingReport,showStanding};`);
+  const make=new Function('u','modal','targets','standing',`const {node,button:control,taskLabel:label,countLabel:count,memberDisplayName,elementPlacement,spliceSelectedText}=u;\n${helpers}\n${report}\n${show}\nreturn {standingReport,showStanding};`);
   const {standingReport,showStanding}=make(u,modal,targets,standing),now=1799999900;
   const initial={member:'eng',as_of:now,work:{approved:1,contributions:2,checked:1,used:1}};
   initial.work.latest={key:'peer:31',title:'Fictional reviewed work',outcome:'approved',reviewer:'coordinator',at:now-245};

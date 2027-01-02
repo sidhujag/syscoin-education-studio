@@ -24,8 +24,12 @@ def install(db):
         PRIMARY KEY(event,member))""")
     db.execute("""CREATE INDEX org_chat_open_routes ON org_chat_routes(member,event)
         WHERE answer IS NULL OR (question IS NOT NULL AND report IS NULL)""")
+    # Room status reads seek the same active subset without scanning the
+    # settled history reached by the ordinary room index.
+    db.execute("""CREATE INDEX org_chat_open_room ON org_chat_routes(room,event,member)
+        WHERE room IS NOT NULL AND (answer IS NULL OR (question IS NOT NULL AND report IS NULL))""")
     db.execute("""CREATE INDEX org_chat_children ON org_chat_routes(question)
-                  WHERE report IS NULL""")
+        WHERE question IS NOT NULL AND (answer IS NULL OR report IS NULL)""")
     db.execute("""CREATE INDEX org_chat_route_room ON org_chat_routes(room,event,member)
                   WHERE room IS NOT NULL""")
     # Task links can still be followed after the open queue settles.
@@ -395,14 +399,13 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         # checks below still decide which open routes are admissible.
         room_scope="""scoped_routes AS (
             SELECT r.* FROM org_chat_routes r
-            WHERE r.room=ANY(%(room_ids)s::bigint[])
+            WHERE r.room IS NOT NULL AND r.room=ANY(%(room_ids)s::bigint[])
               AND (r.answer IS NULL OR (r.question IS NOT NULL AND r.report IS NULL))
             UNION
-            SELECT r.* FROM org_chat_routes p
-            CROSS JOIN LATERAL (SELECT * FROM org_chat_routes WHERE question=p.event
-                AND (answer IS NULL OR report IS NULL) OFFSET 0) r
+            SELECT r.* FROM org_chat_routes r
+            JOIN org_chat_routes p ON p.event=r.question AND p.room=ANY(%(room_ids)s::bigint[])
             CROSS JOIN LATERAL (SELECT id FROM org_events WHERE id=r.event AND member_id=p.member LIMIT 1) e
-            WHERE p.room=ANY(%(room_ids)s::bigint[])),
+            WHERE r.question IS NOT NULL AND (r.answer IS NULL OR r.report IS NULL)),
         """
         route_source="scoped_routes"
     priority=_PRIORITY
@@ -433,7 +436,8 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                 CASE WHEN r.answer IS NOT NULL THEN (
                     SELECT max(h.created_at)+1800 FROM org_chat_routes child JOIN org_events h ON h.id=child.event
                     JOIN org_members delegate ON delegate.id=child.member
-                    WHERE child.question=r.event AND h.member_id=r.member AND child.report IS NULL
+                    WHERE child.question IS NOT NULL AND child.question=r.event
+                    AND h.member_id=r.member AND child.report IS NULL
                     AND delegate.active=1 AND h.created_at>%(since)s) END AS waiting_until,
                 {priority} AS priority,
                 m.id IN (SELECT member_id FROM org_reading) AS reader,e.body,

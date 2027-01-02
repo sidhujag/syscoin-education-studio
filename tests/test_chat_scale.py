@@ -42,14 +42,23 @@ class ChatScale(TestCase):
         previous=self.path
         self.path=reopen_workspace(self,previous)
         previous.pool.close()
-        with store.database(self.path) as db:
-            # Count actual native executor rows independent of CPU contention.
-            work=[]
-            with measured(db,work=work):
-                self.assertEqual(chat.inbox(db, self.now)["unread"], 1)
-                item, = chat.index(db, self.now)["items"]
-                self.assertEqual((item["last"], item["unread"]), (newest, 1))
-            self.assertLess(sum(work), 200)
+        for maintenance in (None, "ANALYZE org_chat_log", "ANALYZE org_events,org_chat_seen"):
+            with self.subTest(maintenance=maintenance):
+                if maintenance:
+                    with store.database(self.path, write=True) as db:
+                        db.execute(maintenance)
+                with store.database(self.path) as db:
+                    # Fresh planner statistics must not turn an unrelated parent lookup
+                    # into a scan of the already-read DM history.
+                    work=[]
+                    with measured(db,work=work):
+                        self.assertEqual(chat.inbox(db, self.now), dict(unread=1, latest=[
+                            dict(thread="dm:coordinator", id=newest, sender="coordinator", count=1, kind="dm")]))
+                        item, = chat.index(db, self.now)["items"]
+                        self.assertEqual((item["last"], item["unread"], item["preview"]), (newest, 1, "Ready"))
+                    self.assertLess(sum(work), 200)
+                    self.assertEqual(db.execute("SELECT through FROM org_chat_seen WHERE thread=%s",
+                                                ("dm:coordinator",)).fetchone()[0], through)
 
     def test_owner_attention_skips_unrelated_pair_and_trash_keys(self):
         with store.database(self.path,write=True) as db:

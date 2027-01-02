@@ -21,6 +21,10 @@ with agent.store(write=True) as db:
     prior=db.execute("SELECT count(*) FROM agent_model_runs WHERE actor=? AND route=? AND state='completed'",(agent.actor,route)).fetchone()[0]
     agent_inference.grant(db,agent.actor,route=route,private=True,calls=4,payer='own')
 agent.prefer(route)
+# Real actor-local files remain usable without the optional signed SDK, even
+# when this is a reopened worker retaining its prior placement and receipts.
+local=agent.file('create',name='Base notes.txt',text='Private base-only notes.')
+assert agent.file('read',id=local['id'],sha256=local['sha256'])['text']=='Private base-only notes.'
 sibling=agent.goal('Healthy independent active task.')
 with agent.store(write=True) as db:
     db.execute('UPDATE goals SET lease=?,deadline=? WHERE id=?',
@@ -30,7 +34,10 @@ seen=[]
 def answer(model,prompt,**kwargs):
     status=json.JSONDecoder().raw_decode(kwargs['instructions'].split('Current own local activity: ',1)[1])[0]
     seen.append(status)
-    assert any(f['name']=='local_file' for f in kwargs['functions'])
+    tool,=tuple(f for f in kwargs['functions'] if f['name']=='local_file')
+    assert 'import' not in tool['parameters']['properties']['action']['enum'],tool
+    assert 'source' not in tool['parameters']['properties'],tool
+    assert not any(f['name']=='reply_file' for f in kwargs['functions'])
     return agent_models.NativeTurn('Independent actual result.'),(30,8)
 with patch('socket.socket.connect',side_effect=AssertionError('Offline only.')), \\
      patch('socket.getaddrinfo',side_effect=AssertionError('Offline only.')), \\
@@ -41,6 +48,7 @@ assert len(seen)==1 and seen[0]['status']=='working',seen
 assert seen[0]['active_objectives']==[dict(text='Healthy independent active task.')],seen
 assert seen[0]['allowance']=={route:dict(remaining_calls=4-prior,remaining_micros=None,state='ready')},seen
 assert 'local_live_session' not in seen[0] and 'studio.agent_live' not in sys.modules,seen
+assert 'studio.agent_arrival' not in sys.modules and 'studio.agent_shared_files' not in sys.modules
 with agent.store(write=True) as db:
     db.execute("UPDATE goals SET state='completed',lease='',deadline=0 WHERE id=?",(sibling,))
 print('BASE_ONLY_STATUS',json.dumps(seen[0]),flush=True)

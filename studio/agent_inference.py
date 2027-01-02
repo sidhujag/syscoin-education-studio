@@ -1605,7 +1605,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             plan_digest=plan_digest,kind=kind,task=task,allow_external=allow_external,release=release,
             payer_windows=payer_windows,peer_reply=peer_reply,semantic_offer=semantic_offer)
 
-        if dialogue and memory_route and agent_store.has_table(db,"actor_files"):
+        shared_scope=agent_files.shared_scope(db)
+        if dialogue and memory_route and shared_scope and agent_store.has_table(db,"actor_files"):
             from . import agent_shared_files
             base_functions=(*base_functions,agent_shared_files.reply_function())
             base_native=True
@@ -1616,8 +1617,6 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 peer_reply=peer_reply,payer_windows=payer_windows,preview=refresh,guidance=not route_pricing,
                 byte_limit=byte_limit)
 
-        from . import agent_shared_files
-        shared_scope=agent_shared_files.scope(db)
         prepared=compose()
         selection = options
         forecast=None
@@ -2295,10 +2294,10 @@ def _finish_file(db,actor,result,options,*,current=None):
             or options.get("context")!="private" or getattr(options.get("personal"),"public_release",False)
             or result.get("local_results",{}).get("local_file",{}).get("result",{}).get("state")!="requested"):
         return result
-    from . import agent_semantic,agent_shared_files,agent_store
+    from . import agent_semantic,agent_files,agent_store
     request=options["request_id"]
     with _write(db) as tx:
-        shared=agent_shared_files.pending(tx,actor,request)
+        shared=agent_files.pending_shared(tx,actor,request)
         selected=shared or agent_semantic._pending(tx,actor,request)
         if not selected:
             return result
@@ -2314,10 +2313,22 @@ def _finish_file(db,actor,result,options,*,current=None):
             return True
         return (guard(tx,route) if options.get("personal") is not None else guard(tx)) is not False
     if shared:
-        from .client_json import contains_key
-        def validate(tx,value):
-            return not contains_key(value,_disclosure_keys(tx,None,(),actor=actor))
-        agent_shared_files.fulfill(agent,request,current=authorized,verify_source=options.get("verify_source"),validate=validate)
+        try:
+            from . import agent_shared_files
+        except ModuleNotFoundError as error:
+            if error.name!="cryptography":
+                raise
+            # A resumed base-only worker has no signed transport. Keep the
+            # original selected receipt, without attempting another operation.
+            from . import agent_local
+            with _write(db) as tx:
+                agent_local_effects.finish_file(tx,actor,request,"_shared",shared[2]["key"],shared[3],
+                    dict(state="held",reason="Check the current shared file and access."),agent_local.now())
+        else:
+            from .client_json import contains_key
+            def validate(tx,value):
+                return not contains_key(value,_disclosure_keys(tx,None,(),actor=actor))
+            agent_shared_files.fulfill(agent,request,current=authorized,verify_source=options.get("verify_source"),validate=validate)
     else:
         agent_semantic.fulfill(agent,request,current=authorized,goal=options.get("goal",""),
             peer_reply=bool(options.get("peer_reply")),verify_source=options.get("verify_source"))
@@ -2419,13 +2430,13 @@ def infer(db,actor,prompt,_semantic_current=None,**options):
             and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):
         # A crash after the original local selection is recovered only by an
         # already eligible continuation, never a synthetic wake or new choice.
-        from . import agent_semantic,agent_shared_files
+        from . import agent_semantic,agent_files
         with _write(db) as tx:
             parent=None
             if not receipt(tx,actor,options["request_id"]):
                 for prior in reversed(previous):
                     if saved:=receipt(tx,actor,prior):
-                        if agent_shared_files.pending(tx,actor,prior) or agent_semantic._pending(tx,actor,prior):
+                        if agent_files.pending_shared(tx,actor,prior) or agent_semantic._pending(tx,actor,prior):
                             parent=prior,saved
                         break
         if parent:

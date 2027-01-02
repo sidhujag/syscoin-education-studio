@@ -1486,8 +1486,9 @@ class _Relay:
         personal=select(query,prior) if query and select else None
         if not pending_visit and not context and not fresh and not ids and not personal and not events and not updates:
             def admit_empty():
+                status=agent_context.activity_change(own()) if own else ""
                 require_visit(self._current())
-                return agent_context.activity_change(own()) if own else "",set()
+                return status,set()
             return "",set(),admit_empty
         # The provider's tool IDs are strings. Visit inputs use event numbers.
         ids=ids-events
@@ -1708,9 +1709,9 @@ class _Relay:
                     notice=agent_call_memory.unavailable(sorted(withdrawn))
                     if not _contains_key(notice,keys):
                         accepted="\n"+agent_store.encode(notice)+accepted
-                require_visit(self._current(self.grant.current,db))
                 if own:
                     accepted=agent_context.activity_change(own(db))+accepted
+                require_visit(self._current(self.grant.current,db))
                 return accepted,allowed,(allowed,view,tuple(selected),projection)
 
         accepted,allowed,initial=local()

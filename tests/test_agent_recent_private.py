@@ -388,6 +388,29 @@ class SpokenTurn(PrivateTurn):
                     asyncio.run(relay.refresh_context())
                     self.assertIn(ANSWER,relay.renderer_context[0])
 
+    def test_pause_during_status_formatting_stops_prepared_response(self):
+        f=setup_fixture(self,meet.Recall())
+        f.agent.memory(enabled=True,profile="",core=[])
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+        relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+        format_status=agent_context.activity_change
+        def pause(status):
+            current.return_value=False
+            return format_status(status)
+        for populated in (False,True):
+            if populated:
+                self.seed(Agent(f.agent.path))
+            for relay in relays:
+                with self.subTest(kind=relay.grant.context,populated=populated):
+                    view,_,admit=relay.current_renderer_context("Anything new?" if populated else "",set())
+                    self.assertEqual(ANSWER in view,populated)
+                    with (patch.object(type(f.grant),"current",return_value=True) as current,
+                          patch.object(agent_context,"activity_change",side_effect=pause),
+                          self.assertRaisesRegex(ValueError,"current call authority")):
+                        admit()
+                    self.assertFalse(current.return_value)
+
     def test_pending_empty_turn_needs_current_visit_proof_after_timeout(self):
         f=setup_fixture(self,meet.Recall())
         f.agent.memory(enabled=True,profile="",core=[])

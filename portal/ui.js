@@ -449,10 +449,36 @@ export function followFocus(prior,wheel=false){
   return Object.assign(finish,{owns:()=>!moved});
 }
 
+// A native thumb drag can move a focused scrollport without moving focus.
+// Count only measured travel on the same geometry, not a passive clamp.
+function watchReaderThumb(port,guard,moved){
+  let press=null;
+  const options={passive:true,signal:guard.signal};
+  port.addEventListener("pointerdown",e=>{
+    if(!e.isTrusted||!e.isPrimary||e.button!==0||e.target!==port)return;
+    press=null;
+    const rect=port.getBoundingClientRect(),style=getComputedStyle(port);
+    const left=rect.left+readerClientLeft(port,style),top=rect.top+port.clientTop;
+    if(e.clientY<top||e.clientY>=top+port.clientHeight||
+       e.clientX<rect.left+parseFloat(style.borderLeftWidth)||e.clientX>=rect.right-parseFloat(style.borderRightWidth)||
+       e.clientX>=left&&e.clientX<left+port.clientWidth)return;
+    press={id:e.pointerId,y:port.scrollTop,height:port.scrollHeight,width:port.clientWidth,client:port.clientHeight};
+  },options);
+  const end=e=>{if(e.isTrusted&&e.pointerId===press?.id)press=null;};
+  document.addEventListener("pointerup",end,{...options,capture:true});
+  document.addEventListener("pointercancel",end,{...options,capture:true});
+  return sample=>{
+    if(!press||!sample)return;
+    const height=port.scrollHeight,width=port.clientWidth,client=port.clientHeight;
+    if(height===press.height&&width===press.width&&client===press.client&&sample.to!==press.y)moved();
+    press.y=sample.to;press.height=height;press.width=width;press.client=client;
+  };
+}
+
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
-export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,horizontal=false}){
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,thumbPort=null,horizontal=false}){
   let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null,parking=null,parkedRestore=null;
   function stopParkRestore(){
     if(!parkedRestore)return;
@@ -494,6 +520,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     // before its input event from a raw position changed before that input.
     if(y!==viewport){
       lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
+      sampleThumb?.(lastScroll);
       sampled?.(lastScroll,motion);
     }
     viewport=y;
@@ -539,6 +566,9 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   const moved=e=>{if(e.target!==active())intent=motion=touch=null;if(e.target===parking)motion=e.target;viewport=position();lastScroll=null;};
   const left=e=>{if(e.target===active())intent=motion=touch=null;if(e.target===parkedRestore?.target)stopParkRestore();};
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
+  const sampleThumb=thumbPort?watchReaderThumb(thumbPort,guard,()=>{
+    if(focused()===thumbPort)motion=thumbPort;
+  }):null;
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
     events.addEventListener(type,fn,options);
@@ -591,39 +621,15 @@ export function selectedChildRange(parent,accepts){
 // read. Keep its initial ownership and actual reader motion until rendering.
 export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false,anchored=()=>false}={}){
   const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
-  let owned=true,press=null;
-  // A focused scrollport can keep focus through a native thumb drag, even
-  // when the reader returns exactly to the initial offset before a reply.
-  if(!page&&focused===port){
-    const options={passive:true,signal:guard.signal};
-    port.addEventListener("pointerdown",e=>{
-      if(!e.isTrusted||!e.isPrimary||e.button!==0||e.target!==port)return;
-      press=null;
-      const rect=port.getBoundingClientRect(),style=getComputedStyle(port);
-      const left=rect.left+readerClientLeft(port,style),top=rect.top+port.clientTop;
-      if(e.clientY<top||e.clientY>=top+port.clientHeight||
-         e.clientX<rect.left+parseFloat(style.borderLeftWidth)||e.clientX>=rect.right-parseFloat(style.borderRightWidth)||
-         e.clientX>=left&&e.clientX<left+port.clientWidth)return;
-      press={id:e.pointerId,y:port.scrollTop,height:port.scrollHeight};
-    },options);
-    const end=e=>{if(e.isTrusted&&e.pointerId===press?.id)press=null;};
-    document.addEventListener("pointerup",end,{...options,capture:true});
-    document.addEventListener("pointercancel",end,{...options,capture:true});
-  }
+  let owned=true;
+  const sampleThumb=!page&&focused===port?watchReaderThumb(port,guard,()=>{owned=false;}):undefined;
   // A dock can synchronously reparent and refocus the same control.
   // Its next real blur must still release this reader.
   focused.addEventListener("blur",()=>{if(!relocating(focused))owned=false;},{signal:guard.signal});
   const reader=watchReaderScroll({events:page?document:port,scrollEvents:page?window:port,
     focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
     position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight),
-    sampled:sample=>{
-      if(!press||!sample)return;
-      const height=port.scrollHeight;
-      // A paused thumb can fire scrollend before release. A script can
-      // produce the same events, so keep the reader's position in both cases.
-      if(height===press.height&&sample.to!==press.y)owned=false;
-      press.y=sample.to;press.height=height;
-    }});
+    sampled:sampleThumb});
   return {reveal:()=>owned&&current()&&document.activeElement===focused&&
       (port.scrollTop===start||anchored())&&!reader.focused(),
     close(){guard.abort();reader.close();}};

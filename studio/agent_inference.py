@@ -2315,7 +2315,7 @@ def _finish_file(db,actor,result,options,*,current=None):
     if (not isinstance(result,dict) or result.get("state")!="completed" or options.get("kind","ordinary")!="ordinary"
             or options.get("context")!="private" or getattr(options.get("personal"),"public_release",False)
             or (result.get("local_results",{}).get("local_file",{}).get("result",{}).get("state")!="requested"
-                and result.get("local_results",{}).get("studio_message",{}).get("result",{}).get("state") not in ("requested","unconfirmed")))::
+                and result.get("local_results",{}).get("studio_message",{}).get("result",{}).get("state") not in ("requested","unconfirmed"))):
         return result
     from . import agent_semantic,agent_shared_files,agent_store,agent_communication
     request=options["request_id"]

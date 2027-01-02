@@ -1,10 +1,11 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
-import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
+import {draftReader,mentionDraft,guardChatActions,messageSize,messageAction,responseActions,quoteText} from "./chat.js";
 import {documentSummary,fileIcon,downloadIcon,canPreviewDocument,openDocumentReader,closeDocumentReader} from "./document-reader.js";
 import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments,attachmentCaption} from "./media.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText,answerWithSources,copyChatLink,clearChatCopy} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText,answerWithSources,copyChatLink,copyChatResponse,clearChatCopy} from "./ui.js";
 
 const paths={
+  copy:"M9 9h11v12H9zM15 6V3H4v12h2",
   link:"M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.8M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.8-1.8",
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -877,17 +878,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   // The invitation and exact message must still be readable before leaving
   // the current channel. A newer action owns navigation, even during a retry.
-  async function openChatLink({thread,id}={}){
+  async function openChatLink({thread,id,slot}={}){
     clearLink();
     if(!overview||!(session()?.expires_at*1000>Date.now())||document.hidden||!space.isConnected)return false;
     const room=typeof thread==="string"&&Number(thread.slice(6)),grant=channel(room),revision=grant?.revision;
     function failure(retry=false){
-      linkNotice.replaceChildren(retry?"Couldn’t open this link. ":"This link isn’t available here. ",
-        retry?button("ph-inline","Try again",()=>openChatLink({thread,id})):button("ph-inline","Dismiss",clearLink));
+      const unavailable=slot===undefined?"This link isn’t available here. ":"This file isn’t available here. ";
+      linkNotice.replaceChildren(retry?"Couldn’t open this link. ":unavailable,
+        retry?button("ph-inline","Try again",()=>openChatLink({thread,id,slot})):button("ph-inline","Dismiss",clearLink));
       space.before(linkNotice);return false;
     }
     if(!Number.isSafeInteger(room)||room<1||thread!=="group:"+room||!revision||
-       !Number.isSafeInteger(id)||id<0||id>=Number.MAX_SAFE_INTEGER)return failure();
+       !Number.isSafeInteger(id)||id<0||id>=Number.MAX_SAFE_INTEGER||
+       slot!==undefined&&(!id||!Number.isInteger(slot)||slot<0||slot>=4))return failure();
     const visit=epoch,controller=openingLink=new AbortController(),{signal}=controller;
     const current=()=>!signal.aborted&&isCurrent(visit)&&session().expires_at*1000>Date.now()&&
       !document.hidden&&channel(room)?.revision===revision&&channel(room)?.app_revision===grant.app_revision;
@@ -917,6 +920,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(id){
         const post=page.root.id===id?page.root:page.items.find(post=>post.id===id);
         if(!post||post.held||post.simulated||post.discussion&&post.discussion.root!==page.root.id)return failure();
+        if(slot!==undefined&&!documents(post).some(file=>file.slot===slot))return failure();
       }
       if(readyCards&&session()?.apps&&!apps())await readyCards(page);
       if(!current())return false;
@@ -929,9 +933,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!keep)main=id?chat(room):panel;
     detail=id?panel:null;menu=false;stack=[];directoryVersion=null;
     layout();
-    const target=panel.el.querySelector(id?'article[data-message="'+id+'"]':".ph-heading h2");
+    const row=panel.el.querySelector(id?'article[data-message="'+id+'"]':".ph-heading h2");
+    const target=slot===undefined?row:row?.querySelector('.ph-file-main[data-file-slot="'+slot+'"]');
     if(!target?.getClientRects().length)return failure();
-    if(id)target.tabIndex=-1;
+    if(id&&slot===undefined)target.tabIndex=-1;
     focusNavigation(target);
     return true;
   }
@@ -968,6 +973,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!same||menu){menu=false;layout();}
     focusNavigation(side.querySelector(".ph-head button"));
   }
+  // A closed command menu cannot take focus on Back or after a redraw.
+  // Return to its own launcher, or to the same now-visible thread link.
+  function postActionTarget(row,key){
+    if(!row||!key)return;
+    const controls=[...row.querySelectorAll("[data-post-action]")];
+    const match=action=>controls.filter(control=>control.dataset.postAction===action);
+    let hits=match(key);
+    if(!hits.length&&key.startsWith("inline:"))hits=match(key.slice(7));
+    if(hits.length!==1)return;
+    const [target]=hits;
+    return !target.getClientRects().length&&target.closest(".message-actions,.response-actions")?
+      row.querySelector(".message-more"):target;
+  }
   function back(event){
     clearLink();
     if(apps()?.leave(side)===false)return;
@@ -990,11 +1008,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(event?.detail===0&&visit?.pane===pane){
       const feed=pane.el.querySelector(".ph-feed");
       const rows=[...feed.querySelectorAll("article[data-message]")].filter(row=>row.dataset.message===visit.message);
-      const controls=rows.length===1?[...rows[0].querySelectorAll("[data-post-action]")]
-        .filter(control=>control.dataset.postAction===visit.action):[];
+      const control=rows.length===1&&postActionTarget(rows[0],visit.action);
       // Never follow a namesake message or a different action on the same
       // post. A retired source returns to the current authorized feed.
-      focusNavigation(controls.length===1&&controls[0].getClientRects().length?controls[0]:feed);
+      focusNavigation(control&&control.getClientRects().length?control:feed);
+      if(control&&control===document.activeElement&&control.matches(".message-more"))
+        control.dataset.returnAction=visit.action;
       return;
     }
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
@@ -1625,18 +1644,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const active=document.activeElement;
       const row=feed.contains(active)&&active.closest("article[data-message]");
       if(!row)return;
-      const key=active.dataset.postAction,parked=previewReaders.get(active)?.moved();
-      const reveal=(key||active===row)&&!parked&&elementPlacement(active)?.full;
+      const key=active.dataset.returnAction||active.dataset.postAction,parked=previewReaders.get(active)?.moved();
+      const anchor=active.closest(".message-actions")?row.querySelector(".message-more"):active;
+      const reveal=(key||active===row)&&!parked&&elementPlacement(anchor)?.full;
       return ()=>{
         if(document.activeElement!==document.body)return;
         const post=(key||active===row)&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
-        const next=active===row?post:post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
+        const next=active===row?post:postActionTarget(post,key);
         if(next){
           // Moving a retained preview can blur it even though it is connected
           // again. Continue only the same exact action's keyboard visit.
           if(active===row)next.tabIndex=-1;
           if(parked)parkedPreviewFocus.add(next);
           restoreRowFocus(next,reveal,feed);
+          if(next.matches(".message-more")&&next.dataset.postAction!==key)next.dataset.returnAction=key;
           parkedPreviewFocus.delete(next);
         }else if(!active.isConnected)feed.focus({preventScroll:true});
       };
@@ -1655,6 +1676,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       details.append(node("bdi","ph-file-name",file.filename),node("small","ph-file-size",documentSummary(file.size,file.mime,file.filename)),progress);
       const primary=canPreviewDocument(file.mime,file.filename)?preview:download;
       primary.classList.add("ph-file-main");
+      primary.dataset.fileSlot=file.slot;
       primary.append(fileIcon(file.filename),details);
       if(primary===preview){
         preview.type="button";preview.ariaLabel=preview.title=previewLabel;
@@ -1744,14 +1766,17 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       return box;
     }
-    function copyControl(message=0){
-      const action=control(message?"Copy message link":"Copy chat link",()=>{
-        if(action.isConnected&&entry.room&&session()?.expires_at*1000>Date.now()&&entry.room.revision===channel(id)?.revision)
-          copyChatLink("group:"+id,message,action);
-      },"link");
+    function copyControl(message=0,answer){
+      const action=control(answer?"Copy "+answer.kind.toLowerCase():message?"Copy message link":"Copy chat link",event=>{
+        const source=event.currentTarget;
+        if(!source.isConnected||!entry.room||!(session()?.expires_at*1000>Date.now())||entry.room.revision!==channel(id)?.revision)return;
+        if(answer)copyChatResponse("group:"+id,message,answer.body,answer.files,source,answer.kind);
+        else copyChatLink("group:"+id,message,source);
+      },message?null:"link");
       if(message){
-        action.classList.add("ph-copy-message");
-        action.dataset.postAction="copy:"+message;
+        action.className=answer?"ph-copy-response":"ph-copy-message";
+        action.textContent=answer?"Copy":"Copy link";
+        action.dataset.postAction=(answer?"response:":"copy:")+message;
         action.setAttribute("aria-description","Message #"+message);
       }else action.classList.add("ph-copy-chat");
       return action;
@@ -1773,7 +1798,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const target=item.discussion?.root||item.id;
       const open=event=>inspect(chat(id,target),event);
       if(item.reply&&!original&&item.reply.id!==entry.root){
-        const author=name(item.reply.member_id),quote=author+" · "+item.reply.body;
+        const author=name(item.reply.member_id),quote=author+" · "+quoteText(item.reply.body);
         const quoted=thread?node("span","ph-quote",quote):postButton("ph-quote",quote,open,target);
         if(!thread)quoted.ariaLabel="View thread · Message #"+target+" · "+quote;
         quoted.dataset.quoteAuthor=author;
@@ -1796,18 +1821,25 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         for(const file of docs)list.append(fileControls(item,file));
         text.append(list);
       }
+      row.append(face(label,who),text);
       if(!thread){
         const n=item.discussion?.count||0;
         const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
-        const action=postButton("ph-reply",caption,open,target,"reply");
+        const action=postButton("ph-reply",caption||"Reply",open,target,caption?"reply":null);
         // The exact thread root distinguishes otherwise identical
         // controls, without exposing additional message content.
         action.title=(n?target===item.id?"View thread · "+caption:"View thread":"Reply to "+label)+" · Message #"+target;
         action.setAttribute("aria-label",action.title);
-        (caption?text:meta).append(action);
+        if(caption)text.append(action);
+        else messageAction(row,action,paths.reply);
       }
-      if(!item.held&&!item.simulated)meta.append(copyControl(item.id));
-      row.append(face(label,who),text);
+      if(!item.held&&!item.simulated){
+        messageAction(row,copyControl(item.id),paths.link);
+        if(!item.inferred&&!item.app_card&&(item.body||docs.length)){
+          messageAction(row,copyControl(item.id,{body:item.body||"",files:docs,kind:human?"Message":"Response"}),paths.copy,true);
+          responseActions(row);
+        }
+      }
       return row;
     }
     function refreshHeading(){

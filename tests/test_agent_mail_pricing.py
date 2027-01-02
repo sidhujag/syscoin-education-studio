@@ -355,6 +355,31 @@ class MailPricing(TestCase):
         self.model.assert_called_once()
         self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"] == "deliver"], [first])
 
+    def test_policy_can_fund_a_group_reply_behind_an_unaffordable_direct_message(self):
+        self.f.owner(body="Review report?\n" + "word " * 210)
+        _, group = self.f.group_question()
+        self.unspent()
+        cap = min((sum(q) * 20 + 999) // 1000 for q in self.bounds()) + 3
+        self.grant(FAST, cap, input_rate=1000)
+        self.grant(CHEAP, cap, input_rate=20, output_rate=20, efforts=["high"])
+        self.unspent()
+        policy = Mock(return_value=None)
+        self.unspent(mail_policy=policy)
+        policy.assert_called_once()
+        brief, choices, default = policy.call_args.args
+        other = (CHEAP, "high")
+        self.assertEqual((brief["kind"], choices, default), ("group", (other,), (FAST, "low")))
+
+        policy.reset_mock()
+        policy.return_value = other
+        result = self.step(mail_policy=policy)
+        self.assertEqual((result["state"], result.get("event")), ("delivered", group))
+        policy.assert_called_once_with(brief, choices, default)
+        self.model.assert_called_once()
+        run, = self.f.runs()
+        self.assertEqual((run["route"], run["effort"], run["dispatches"]), (*other, 1))
+        self.assertLessEqual(run["reserve"], cap)
+
     def test_group_refresh_keeps_newly_affordable_owner_request_first(self):
         direct = self.f.owner(body="Check shipment?")["event_id"]
         _, group = self.f.group_question()

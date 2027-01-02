@@ -76,6 +76,22 @@ class Documents(TestCase):
         with self.assertRaises(ValueError):
             self.bob.files.read(event,descriptor,0)
 
+    def test_owner_document_slots_survive_removal_of_an_earlier_file(self):
+        keys=[self.ada.files.upload("Plan.txt","text/plain",b"same content") for _ in range(2)]
+        event=self.ada.post(self.ids["Bob"],"Two copies.",operation="file-slots",files=keys)["result"]["event"]
+        pool=self.team.path.pool
+        def owner_files():
+            item=dict(id=event)
+            cloud_media.describe(pool,[item])
+            return item["media"]
+        first,second=self.bob.files.list(event)
+        self.assertEqual((first["slot"],second["slot"]),(0,1))
+        self.assertEqual(owner_files(),[dict(first,id=keys[0]),dict(second,id=keys[1])])
+        with pool.connection() as pg:
+            cloud_media.remove(pg,dict(id=keys[0],event_id=event,confirm=True))
+        self.assertEqual(owner_files(),[dict(second,id=keys[1])])
+        self.assertEqual(self.bob.files.list(event),[second])
+
     def test_group_file_current_stay_and_reply(self):
         room=self.create()
         self.join(room,self.ada,self.bob,"bob")

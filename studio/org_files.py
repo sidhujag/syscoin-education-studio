@@ -66,7 +66,7 @@ def exchange(db,now,applicant,data,*,media):
     if action=="upload":
         _current(db,now,applicant)
         return cloud_media.upload_document(db,{k:v for k,v in data.items() if k!="action"},"agent:"+str(applicant["id"]))
-    if action=="list" and set(data)=={"action","event"}:
+    if action=="list" and set(data) in ({"action","event"},{"action","event","thread"}):
         event=store.integer(data["event"],1,2**63-1,"message")
         slot=part=None
     elif action=="read" and set(data)=={"action","event","slot","part","sha256"}:
@@ -79,6 +79,16 @@ def exchange(db,now,applicant,data,*,media):
     # signed request has current placement and membership authority.
     pg_org.fence(db,"media",event,shared=True)
     item=_visible(db,now,applicant,event,media)
+    if "thread" in data:
+        thread=item.get("thread")
+        if thread is None and "sender" in item:
+            # Pending inbox delivery omits the thread it already checked.
+            from . import org_chat
+            actor=applicant["member"]
+            thread=("group:"+str(item["group_id"]) if item["kind"]=="group" else
+                    "dm:"+actor if item["sender"]=="owner" else org_chat.pair(actor,item["sender"]))
+        if not thread or data["thread"]!=thread:
+            raise store.Conflict("Check the current shared file source.")
     files=item.get("files",[])
     if slot is None:
         return dict(event=event,files=files)

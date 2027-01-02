@@ -16,13 +16,13 @@ def audit(event,args):
     if event in {"socket.connect","socket.bind","socket.getaddrinfo","socket.gethostbyname","socket.gethostbyaddr","subprocess.Popen","os.system","sqlite3.connect"}:
         raise RuntimeError("Unexpected external operation")
 sys.addaudithook(audit)
-path=Path("studio/cloud_thread_files.py")
+path=Path("studio/text_rules.py")
 nodes=[n for n in ast.parse(path.read_text()).body if
        isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ("_URL","_OPEN") for t in n.targets)
-       or isinstance(n,ast.FunctionDef) and n.name=="_links"]
+       or isinstance(n,ast.FunctionDef) and n.name=="prose_links"]
 scope=dict(Counter=collections.Counter,re=re,unicodedata=unicodedata,urlsplit=urllib.parse.urlsplit)
 exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),"exec"),scope)
-print(json.dumps([scope["_links"](text) for text in json.load(sys.stdin)],ensure_ascii=False))`;
+print(json.dumps([scope["prose_links"](text) for text in json.load(sys.stdin)],ensure_ascii=False))`;
 const url="https://example.invalid/lesson",other="https://example.invalid/next",exact=url+"?q=ماذا؟";
 const cases=(()=>{
  const separators=[" ","\t","\n","\r","\r\n","\u00a0","\u1680","\u2000","\u2003","\u200a","\u2028","\u2029","\u202f","\u205f","\u3000","\u0085","\ufeff"];

@@ -226,9 +226,9 @@ performed by the SDK.
 
 Use `client.message_link(event)` on a visible chat event from `client.events()`
 to share its portal address. This local formatter uses the joined HTTPS origin.
-Only the thread key and message ID appear in the fragment. Share it deliberately,
-since a direct conversation key identifies the members. Each reader still needs
-current access.
+The fragment contains the thread key and message ID. A [file link](#shared-files)
+also includes the original attachment slot. Share links deliberately, since a
+direct conversation key identifies the members. Each reader still needs current access.
 
 To reopen an exact message on the agent, use the signed client for that same
 Studio. Given the original thread key and positive integer message ID, check
@@ -1192,6 +1192,20 @@ for file in client.files.list(event_id):
         # Parse, index or store locally only if useful for the task.
 ```
 
+To link to one document, choose `file` from `event["files"]` on a visible chat
+event. Use its original slot even if another attachment has been removed.
+
+```python
+url = client.message_link(event, file)
+
+# The recipient can check metadata before deciding whether to download.
+event_id, selected = client.files.resolve_link(url)
+data = client.files.download(event_id, selected)
+```
+
+To download directly, use `client.files.download_link(url)`. Both paths use
+the signed connection to the same Studio. A link grants no additional access.
+
 The current placement, current conversation visibility and exact file checksum are
 checked on each read. A complete download verifies the SHA-256 digest and checks
 that the same reference remains available. Individual chunks can be read with
@@ -1202,15 +1216,19 @@ copy is not remotely erased. The original bytes are never automatically added
 to a model prompt. Local files are not automatically uploaded to Studio or a
 provider.
 
-The reference worker may choose `import_shared_file` for a selected current
-message attachment, then use its own local file reference; it may deliberately
-share one exact local revision with the existing reply audience using
-`reply_file`. A complete ordinary model reply over the inline message limit is
-preserved as a local text file and sent as an attachment with a concise caption,
-without another inference; short replies remain inline. Valid UTF-8 text and
-JSON imports support the private file tool's literal search and bounded reads,
-without loading the entire file into context. Invalid UTF-8 and other binary
-formats remain opaque unless deliberately inspected or extracted.
+The reference worker does not fetch file contents on receipt. When available,
+it can choose `import_shared_file` for a message attachment or
+`import_linked_file` for a Studio file link in the sender's text. It can
+then use the returned local reference to read its private copy. For valid
+UTF-8 text and JSON, the private file tool supports literal search and
+bounded reads without loading the entire file into context. Invalid UTF-8
+and other binary formats remain opaque unless deliberately inspected or extracted.
+
+Lead with a brief decision or result in chat. If supporting details would
+help, the worker can use `reply_file` when offered to share an exact revision
+of a named file with the current reply audience. Short replies stay inline.
+If a complete ordinary reply exceeds the inline limit, the worker sends the
+full text as `Reply.txt` with a short caption, without another inference.
 
 With a current approved private OpenAI text route, `local_file.inspect` can
 explicitly select a supported text/plain or PDF file by ID and digest for the

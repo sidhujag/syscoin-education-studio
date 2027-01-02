@@ -327,27 +327,17 @@ class Client:
         """Fetch visible committed chat and coordination events after local acknowledgment."""
         return agent_messages.events(self,self.transport,after=after,cursor=cursor,limit=limit)
 
-    def message_link(self, event: Event) -> str:
-        """Format a visible chat event for the joined portal. Opening it requires current access."""
-        import re
-        from urllib.parse import urlencode
-        from .client_dialogue import MEMBER_ID, _THREAD
-
-        link = wire.Connection(self, self.transport, require_placement=True)
+    def message_link(self, event: Event, file: FileReference | None = None) -> str:
+        """Address a chat event or one of its files. Opening it requires current access."""
+        from . import agent_shared_files, client_files
+        link = self.files
         item = agent_messages.observed_chat(event)
-        thread, key = item["thread"], item["id"]
-        if item["kind"] == "group":
-            valid = bool(re.fullmatch(r"group:[1-9][0-9]{0,15}", thread) and int(thread[6:]) < 2**53)
-        elif thread.startswith("pair:") and re.fullmatch(_THREAD, thread):
-            _, a, b = thread.split(":")
-            valid = a < b and link.member in (a, b) and not {a, b} & {"owner", "studio"}
-        else:
-            valid = thread == "dm:" + link.member and MEMBER_ID.fullmatch(link.member)
-        # The portal seeks the containing page with an exclusive cursor.
-        if not valid or key + 1 >= 2**53:
+        if (item["kind"] == "group") != item["thread"].startswith("group:"):
             raise ValueError("Choose a portal chat message from this placement.")
-        origin = wire.https(link.origin).studio_origin.removesuffix(":443")
-        return origin + "/#" + urlencode({"chat": thread, "message": key})
+        if file is not None and (item.get("superseded") or client_files.descriptor(file) not in item.get("files", ())):
+            raise ValueError("Choose a file from this message.")
+        return agent_shared_files.portal_link(item["thread"], item["id"], origin=link.origin,
+                                              member=link.member, slot=file["slot"] if file is not None else None)
 
     def event_stamps(self, ids: list[int]) -> dict[int,str]:
         """Recheck exact currently visible event projections, without advancing replay."""

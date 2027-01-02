@@ -72,6 +72,224 @@ class Conversations(TestCase):
         values=dict(topic=topic,insight=insight,summary='',importance='high',feeling='',performance=None,used=[],replaces=0)
         return ('remember_reflection',{k:values[k] for k in props})
 
+    def test_linked_file_keeps_the_recipients_mail_policy(self):
+        for kind in ("handoff","group"):
+            for mode in ("choose","decline","explicit","revoke"):
+                with self.subTest(kind=kind,mode=mode):
+                    self.linked_file_policy(kind,mode)
+            for automatic in (True,False):
+                for target in ("anthropic:claude-sonnet-4-6","local:extractive"):
+                    for mode in ("choose","different_payer","explicit","revoke"):
+                        with self.subTest(kind=kind,target=target,automatic=automatic,mode=mode):
+                            self.linked_file_policy(kind,mode,target,automatic=automatic)
+
+    def test_policy_may_select_the_only_funded_option_or_leave_the_reply_held(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for linked in (False,True):
+                    for mode in ("choose","decline","revoke","absent"):
+                        with self.subTest(kind=kind,automatic=automatic,linked=linked,mode=mode):
+                            self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",
+                                                    automatic=automatic,limited=True,linked=linked)
+
+    def test_cheaper_automatic_route_does_not_replace_the_recipients_preference(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for linked in (False,True):
+                    with self.subTest(kind=kind,automatic=automatic,linked=linked):
+                        self.linked_file_policy(kind,"choose","anthropic:claude-sonnet-4-6",automatic=automatic,
+                                                limited=True,linked=linked,fallback="llama:local")
+
+    def test_unclaimed_plain_reply_reopens_the_choice_after_a_cold_restart(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for fallback in (None,"llama:local"):
+                    for change in ("unclaimed","new_preference"):
+                        with self.subTest(kind=kind,automatic=automatic,fallback=fallback,change=change):
+                            self.linked_file_policy(kind,change,"anthropic:claude-sonnet-4-6",linked=False,
+                                                    automatic=automatic,limited=bool(fallback),fallback=fallback)
+
+    def test_explicit_choice_survives_pause_on_first_claim_of_reopened_reply(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for mode in ("explicit_pause","implicit_pause"):
+                    for fallback in (None,"llama:local"):
+                        with self.subTest(kind=kind,automatic=automatic,mode=mode,fallback=fallback):
+                            self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",linked=False,
+                                                    automatic=automatic,limited=bool(fallback),fallback=fallback)
+
+    def test_interruption_before_dispatch_leaves_the_first_choice_open_on_restart(self):
+        for kind in ("handoff","group"):
+            for linked in (False,True):
+                for limited in (False,True):
+                    for change in ("restore","replace_preference","pause"):
+                        with self.subTest(kind=kind,linked=linked,limited=limited,change=change):
+                            self.linked_file_policy(kind,change,"anthropic:claude-sonnet-4-6",linked=linked,
+                                                    limited=limited,fallback="llama:local" if limited else None)
+
+    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False,linked=True,
+                           fallback=None):
+        from unittest.mock import Mock
+        from studio import agent_inference as ai, cloud_usage
+        f=self.fresh(kind,memory=False)
+        f.send.studio_origin="https://example.invalid:443"
+        link="https://example.invalid/#chat=group%3A4&message=42&file=0"
+        body="Please check this report.\nBuild 42 was verified."
+        f.msg["body"]=f.rows[-1]["text"]=body+(" "+link if linked else "")
+        usual=("openai:usual","low")
+        other=(target,"high")
+        self.enterContext(patch.dict("os.environ",MAIL_TEST_KEY="synthetic-model-for-offline-mail",
+                                     MAIL_OTHER_KEY="synthetic-alternate-for-offline-mail"))
+        def grant(db,pair):
+            route,level=pair
+            key="MAIL_OTHER_KEY" if route==target else "MAIL_TEST_KEY"
+            rates={} if route in agent_models.LOCAL else dict(key_env=key,input_rate=2,output_rate=4)
+            payer="other" if mode=="different_payer" and route==target else "demo"
+            if limited and route==usual[0]:
+                rates.update(input_rate=10000,output_rate=10000)
+            ai.grant(db,f.agent.actor,route=route,payer=payer,private=True,calls=20,
+                     efforts=[level] if limited else ["low","high"],budget_micros=5000,**rates)
+        with f.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET origin=?",(f.send.studio_origin,))
+            for pair in (usual,other):
+                grant(db,pair)
+            if fallback:
+                ai.grant(db,f.agent.actor,route=fallback,payer="demo",private=True,calls=20,
+                         efforts=["low"],budget_micros=5000)
+        f.agent.prefer(usual[0],effort=usual[1])
+        policy=Mock(return_value=None if mode=="decline" else other)
+        if mode=="revoke":
+            def withdraw(*_):
+                with f.agent.store(write=True) as db:
+                    ai.revoke(db,f.agent.actor,route=other[0])
+                return other
+            policy.side_effect=withdraw
+        f.model.side_effect=None
+        use_local=target in agent_models.LOCAL and mode in ("choose","explicit")
+        if use_local:
+            f.model.return_value="Confirmed.", (12,4)
+        else:
+            f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
+        restart=mode in ("restore","replace_preference","pause")
+        unclaimed=mode in ("unclaimed","new_preference","explicit_pause")
+        if unclaimed:
+            create=f.agent.goal
+            def stop_after_create(*args,**options):
+                key=create(*args,**options)
+                if mode=="unclaimed":
+                    raise InterruptedError("Stopped before the first claim.")
+                f.agent.prefer(other[0],effort=other[1])
+                return key
+            with patch.object(f.agent,"goal",side_effect=stop_after_create):
+                def attempt():
+                    return agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
+                                                      mail_policy=policy)
+                if mode=="unclaimed":
+                    self.assertRaises(InterruptedError,attempt)
+                else:
+                    self.assertEqual(attempt()["state"],"held")
+                    self.assertTrue(f.agent.undo_preference())
+            policy.assert_called_once()
+            policy.reset_mock()
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            f.agent=Agent(f.agent.path)
+            with f.agent.store() as db:
+                goal,=db.execute("SELECT id,step,state,lease FROM goals")
+                self.assertEqual(tuple(goal)[1:],(0,"route_check",""))
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
+                self.assertIsNone(agent_arrival_mail._saved(db,goal["id"]))
+        if mode in ("explicit_pause","implicit_pause"):
+            from studio import agent_local
+            # Stop after the first lease commits but before making a model request.
+            run=agent_local.Turn.run
+            def pause(turn,*args,**kwargs):
+                f.agent.pause()
+                return run(turn,*args,**kwargs)
+            def interrupt(**choice):
+                with patch.object(agent_local.Turn,"run",pause):
+                    result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,**choice)
+                self.assertEqual(result["state"],"interrupted")
+                policy.assert_not_called()
+                f.model.assert_not_called()
+                self.assertFalse(f.delivered)
+                f.agent=Agent(f.agent.path)
+                f.agent.resume()
+            if mode=="implicit_pause":
+                interrupt()
+            interrupt(mail_policy=policy,route=other[0],effort=other[1])
+            result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,mail_policy=policy)
+            self.assertEqual(result["state"],"delivered")
+            policy.assert_not_called()
+            f.model.assert_called_once()
+            args,options=f.model.call_args
+            self.assertEqual((args[0],options["effort"]),other)
+            self.assertEqual([m["text"] for m in f.delivered],["Confirmed."])
+            return
+        if restart:
+            selected=other if mode=="restore" else usual
+            def withdraw_before_first_lease(*_):
+                if mode=="pause":
+                    f.agent.pause()
+                else:
+                    with f.agent.store(write=True) as db:
+                        ai.revoke(db,f.agent.actor,route=selected[0])
+                return other
+            interrupted=Mock(side_effect=withdraw_before_first_lease)
+            first=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
+                                              mail_policy=interrupted)
+            interrupted.assert_called_once()
+            self.assertEqual(first["state"],"held")
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            with f.agent.store(write=True) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
+                if mode!="pause":
+                    grant(db,selected)
+            f.agent=Agent(f.agent.path)
+            if mode=="pause":
+                f.agent.resume()
+        result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
+                                          mail_policy=None if mode=="absent" else policy,
+                                          route=other[0] if mode=="explicit" else "")
+        if limited and mode!="absent":
+            policy.assert_called_once()
+            _,choices,default=policy.call_args.args
+            if fallback:
+                self.assertEqual(default,usual)
+                self.assertCountEqual(choices,(other,(fallback,"low")))
+            else:
+                self.assertEqual((choices,default),((other,),usual))
+        if mode in ("revoke","absent") or (limited and mode=="decline"):
+            self.assertEqual(policy.call_count,int(mode!="absent"))
+            self.assertEqual(result["state"],"held")
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            return
+        self.assertEqual(result["state"],"delivered")
+        f.model.assert_called_once()
+        args,options=f.model.call_args
+        self.assertEqual(link in args[1],linked)
+        if use_local:
+            self.assertFalse(options.get("functions"))
+        names={t["name"] for t in options.get("functions",())}
+        self.assertEqual("import_linked_file" in names,linked and not use_local)
+        self.assertFalse(any(r["action"]=="files" for r in f.requests))
+        self.assertEqual([m["text"] for m in f.delivered],["Confirmed."])
+        if mode=="explicit":
+            policy.assert_not_called()
+            self.assertEqual((args[0],options["effort"]),(other[0],usual[1]))
+        else:
+            self.assertEqual((args[0],options["effort"]),other if restart or unclaimed or mode=="choose" else usual)
+            policy.assert_called_once()
+            brief,choices,default=policy.call_args.args
+            self.assertEqual(brief,{k:f.msg[k] for k in ("kind","subject","body")})
+            self.assertEqual(default,usual)
+            if mode=="different_payer":
+                self.assertNotIn(target,{route for route,_ in choices})
+            else:
+                self.assertIn(other,choices)
+
     def test_short_owner_mail_keeps_full_menu_and_prices_the_entire_request(self):
         self.short_owner_mail(automatic=False)
 

@@ -235,6 +235,25 @@ class GroupSender(TestCase):
                     result=a.run(goal=goal);self.assertEqual(result['state'],'completed',result)
                     model.assert_called_once()
 
+    def test_chat_guidance_reaches_plain_and_structured_replies_without_requiring_a_file(self):
+        for structured in (False,True):
+            with self.subTest(structured=structured):
+                (prompt,options),=self.run_mail(structured,senders=['owner'])
+                guide=' '.join(options['instructions'].split())
+                self.assertIn('lead with a brief decision or result',guide)
+                self.assertIn('If file sharing is offered, use a named file for details when helpful',guide)
+                self.assertNotIn('reply_file',{f['name'] for f in options.get('functions',())})
+
+    def test_first_link_can_offer_a_file_without_memory_or_an_existing_file(self):
+        for kind in ('group','handoff'):
+            for host in ('studio.invalid','other.invalid'):
+                with self.subTest(kind=kind,host=host):
+                    body=f'Review [Notes.md](https://{host}/#chat=group%3A5&message=42&file=0).'
+                    (_,options),=self.run_mail(False,kind=kind,senders=[PEERS[0]['id']],body=body,
+                                              reply_options={'mail_tools':True})
+                    tools={f['name'] for f in options['functions']}
+                    self.assertEqual('import_linked_file' in tools,host=='studio.invalid')
+
     def test_group_plain_and_structured_distinct_current_sender(self):
         peers=[dict(p,manager='private@example.invalid',seat='secret-seat') for p in PEERS]
         for structured in (False,True):

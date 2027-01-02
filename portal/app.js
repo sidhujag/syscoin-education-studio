@@ -306,8 +306,13 @@ const tools=conversationTools({api,name:memberName,
   renderPost:chat.renderPost,edits,seen:()=>inbox.seen(),validate:chat.validTags,
   // Center inside the thread log only. On a short screen the surrounding
   // panel scrolls independently to reach the composer and its warnings.
-  focusMessage:(post,follow)=>follow?focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),
-    document.activeElement===tools.reading()):markMessage(post),
+  focusMessage(post,follow,destination){
+    const takeFocus=document.activeElement===tools.reading();
+    if(destination.slot!==undefined)return focusFile(post,destination,follow,takeFocus);
+    if(follow)focusMessage(post,Math.max(0,(post.parentNode.clientHeight-post.offsetHeight)/2),takeFocus);
+    else markMessage(post);
+    return true;
+  },
   assignment:id=>roster.get(id)?.assignment,
   workContact:memberContact,
   openContextTask:(key,back)=>openTeamTask(key,null,{back}),
@@ -316,7 +321,7 @@ const tools=conversationTools({api,name:memberName,
 function openTaskChat(row,fromLink=false){
   if(!owner()||retired)return;
   const cursor=row.id?row.id+1:null;
-  const request=row.id?{thread:row.thread,id:row.id,fromLink}:null;
+  const request=row.id?{thread:row.thread,id:row.id,slot:fromLink?row.slot:undefined,fromLink}:null;
   if(conversation()!==row.thread){
     const reason=switchReason();
     if(reason||!canLeaveChat())return reason;
@@ -480,6 +485,20 @@ function focusMessage(post,offset,takeFocus=true){
   if(offset===undefined)post.scrollIntoView({block:"center"});
   else post.parentNode.scrollTop+=post.getBoundingClientRect().top-post.parentNode.getBoundingClientRect().top-offset;
   markMessage(post);
+}
+function focusFile(post,{id,slot},follow,takeFocus){
+  // A revision can share a bubble, and removing a file can shift every
+  // later row. Only the exact event and original slot identify its tile.
+  if(post.dataset.message!==String(id))return false;
+  const tile=post.querySelector('.document-file[data-file-slot="'+slot+'"]');
+  const action=tile?.querySelector(".document-primary");
+  if(!action?.getClientRects().length)return false;
+  if(follow){
+    if(takeFocus)action.focus({preventScroll:true});
+    action.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  }
+  markMessage(tile);
+  return true;
 }
 function markMessage(post){
   // Shared and quoted sources can resolve in place without a new fragment.
@@ -4465,7 +4484,7 @@ function drawMessages(list,auth=session,readAt){
     }
   }
   if(inboxTarget?.thread===conversation()&&!waitingRoster){
-    const id=inboxTarget.id;
+    const {id,slot}=inboxTarget;
     // A busy chat can push even the row above the reply off the latest
     // page. Restore the original page edge to keep room on both sides.
     if(!messageCursor&&list.before&&(inboxTarget.pageStart||id)<list.before){
@@ -4474,13 +4493,15 @@ function drawMessages(list,auth=session,readAt){
     }
     chat.draw(list,tools.decoratePosts);
     const post=messageAt($("messages"),id);
-    const missing="This message is no longer available.";
+    const missing=slot===undefined?"This message is no longer available.":"This file is no longer available.";
     const unavailable=()=>inboxTarget.fromLink?chatLinkWarning(missing):text("receipt",missing);
     if((inboxTarget.quote||inboxTarget.fromLink)&&!list.items.some(i=>i.id===id&&!i.held))unavailable();
-    else if(post)focusMessage(post,inboxTarget.offset,!inboxTarget.keepFocus);
+    else if(post&&slot!==undefined){
+      if(!focusFile(post,inboxTarget,true,!inboxTarget.keepFocus))unavailable();
+    }else if(post)focusMessage(post,inboxTarget.offset,!inboxTarget.keepFocus);
     else if(inboxTarget.keepFocus&&list.group&&list.items.some(i=>i.id===id&&i.discussion))
       chatLinkWarning("Open the thread to see this reply.");
-    else if(!tools.focusReply(list,id))unavailable();
+    else if(!tools.focusReply(list,id,slot))unavailable();
     inboxTarget=null;
   }else{
     chat.draw(list,tools.decoratePosts,visible,restore);

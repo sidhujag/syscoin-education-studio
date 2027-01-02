@@ -4,13 +4,15 @@ export const text = (id,value) => { $(id).textContent=value; };
 export function parseChatLink(hash){
   if(typeof hash!=="string"||!hash.startsWith("#chat=")||hash.length>248)return null;
   const params=new URLSearchParams(hash.slice(1)),thread=params.get("chat"),message=params.get("message");
-  if("#"+params!==hash||params.size!==(message===null?1:2))return null;
+  const file=params.get("file");
+  if(file!==null&&(message===null||!/^[0-3]$/.test(file)||!hash.endsWith("&file="+file)))return null;
+  if("#"+params!==hash||params.size!==(file!==null?3:message===null?1:2))return null;
   const pair=/^pair:([a-z0-9_-]{1,100}):([a-z0-9_-]{1,100})$/.exec(thread);
   const peer=pair&&pair[1]<pair[2]&&![pair[1],pair[2]].some(id=>id==="owner"||id==="studio");
   if(!peer&&!/^dm:[a-z0-9_-]{1,100}$/.test(thread)&&
      !(/^group:[1-9][0-9]{0,15}$/.test(thread)&&Number.isSafeInteger(Number(thread.slice(6)))))return null;
   if(message!==null&&(!/^[1-9][0-9]{0,15}$/.test(message)||!Number.isSafeInteger(Number(message)+1)))return null;
-  return {thread,id:Number(message)};
+  return {thread,id:Number(message),...(file===null?{}:{slot:Number(file)})};
 }
 // Copy only the destination. Session, invite and current page parameters stay out of the address.
 let copyInProgress;
@@ -22,12 +24,29 @@ export function clearChatCopy(){
   prior?.feedback?.close?.();
   prior?.feedback?.remove();
 }
-export async function copyChatLink(thread,id,source){
+function chatAddress(thread,id,slot){
   const params=new URLSearchParams({chat:thread});
   if(id)params.set("message",String(id));
-  if(!parseChatLink("#"+params)||!source?.isConnected)return;
+  if(slot!==undefined)params.set("file",String(slot));
+  if(!parseChatLink("#"+params))return "";
   const url=new URL("/",location.origin);
   url.hash=params;
+  return url.href;
+}
+export function copyChatLink(thread,id,source){
+  return copyChatText(source,chatAddress(thread,id),id?"Message link":"Chat link");
+}
+export function copyChatResponse(thread,id,body,files,source,kind){
+  const links=[];
+  for(const file of files){
+    if(!Number.isInteger(file.slot))continue;
+    const url=chatAddress(thread,id,file.slot);
+    if(url)links.push("["+file.filename.replace(/[\\[\]*_\x60<>@]/g,"\\$&")+"]("+url+")");
+  }
+  return copyChatText(source,[body,links.join("\n")].filter(Boolean).join("\n\n"),kind,true);
+}
+async function copyChatText(source,value,label,multiline=false){
+  if(!source?.isConnected||!value)return;
   const root=source.closest("dialog[open],#participant-home")||document.body;
   clearChatCopy();
   const waiting=new AbortController(),current=copyInProgress={waiting};
@@ -48,18 +67,19 @@ export async function copyChatLink(thread,id,source){
     document.addEventListener(type,clearChatCopy,{capture:true,passive:true,signal:waiting.signal});
   let copied=false;
   try{
-    await navigator.clipboard.writeText(url.href);
+    await navigator.clipboard.writeText(value);
     copied=true;
   }catch{}finally{waiting.abort();}
   if(!active())return;
   if(!copied){
-    // Clipboard permission is optional. Leave a selectable address in the same chat.
+    // Clipboard permission is optional. Leave a selectable copy in the same chat.
     const dialog=node("dialog","message-dialog copy-link-dialog"),bar=node("form","row");
-    bar.method="dialog";dialog.ariaLabel="Copy link";
-    const input=node("input"),close=node("button","icon","×");
-    input.type="text";input.readOnly=true;input.ariaLabel=id?"Message link":"Chat link";
-    input.value=url.href;input.onclick=()=>input.select();close.ariaLabel="Close";
-    bar.append(node("h2","","Copy link"),close);dialog.append(bar,input);
+    const title=multiline?source.ariaLabel:"Copy link";
+    bar.method="dialog";dialog.ariaLabel=title;
+    const input=node(multiline?"textarea":"input"),close=node("button","icon","×");
+    input.readOnly=true;input.ariaLabel=label;
+    input.value=value;input.onclick=()=>input.select();close.ariaLabel="Close";
+    bar.append(node("h2","",title),close);dialog.append(bar,input);
     dialog.onclose=()=>{if(current===copyInProgress)clearChatCopy();};
     show(dialog);dialog.showModal();input.focus();input.select();
     return;
@@ -67,7 +87,7 @@ export async function copyChatLink(thread,id,source){
   const status=node("div","chat-copy-status");
   status.setAttribute("role","status");status.popover="manual";
   show(status);status.showPopover?.();
-  status.textContent=id?"Message link copied":"Chat link copied";
+  status.textContent=label+" copied";
   setTimeout(()=>{if(current===copyInProgress)clearChatCopy();},1800);
 }
 // Invitation addresses have a raw ASCII length limit on the server; do not
@@ -1870,7 +1890,7 @@ function linkEnd(text,start,wrapper){
 }
 
 export function answerWithSources(answer){
-  const value=node("p","answer");
+  const value=node("p","answer"),documents=[];
   let offset=0;
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
@@ -1885,10 +1905,32 @@ export function answerWithSources(answer){
     const authority=raw.match(/^https?:\/\/([^/?#]+)/i)?.[1];
     const a=authority&&!/[\\\p{Cc}\p{Cf}\p{Cs}]/u.test(raw)&&!/[%@]/.test(authority)&&!/:0+$/.test(authority)?citation(raw):null;
     if(a){
-      value.append(answer.slice(offset,start),a);
+      let prefix=answer.slice(offset,start);
       offset=start+raw.length;
+      // Render a copied document line by filename. Other URLs keep their
+      // literal destinations visible, including lookalikes and external links.
+      if(match[1]==="("&&answer[offset]===")"&&raw.startsWith(globalThis.location?.origin+"/#chat=")&&
+          parseChatLink(a.hash)?.slot!==undefined){
+        const label=prefix.match(/(?:^|\n)\[((?:[^\[\]\\\r\n]|\\[\\[\]*_\x60<>@])+)\]\($/u);
+        if(label&&(!answer[offset+1]||/[\r\n]/.test(answer[offset+1]))){
+          prefix=prefix.slice(0,-label[1].length-3);
+          a.textContent=label[1].replace(/\\(.)/gu,"$1");
+          a.classList.add("document-link");
+          a.title=raw;
+          documents.push({id:raw,link:a});
+          offset++;
+        }
+      }
+      value.append(prefix,a);
     }
   }
   value.append(answer.slice(offset));
+  // As in Shared Links, distinguish destinations, including files copied
+  // from different messages that happen to share the same attachment slot.
+  if(documents.length>1){
+    let ordinal=0;
+    const marks=identitySuffixes(documents,d=>d.link.textContent,()=>"Link "+(++ordinal));
+    for(const {id,link} of documents)if(marks.has(id))link.append(" · ",node("bdi","",marks.get(id)));
+  }
   return value;
 }

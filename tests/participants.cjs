@@ -164,6 +164,12 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
   return page;
 }
 const button=(p,name)=>p.getByRole("button",{name,exact:true});
+async function participantMenu(row){
+  await row.locator(".message-more").press("Enter");
+  const menu=row.locator(".message-actions:popover-open");
+  await menu.waitFor();
+  return menu;
+}
 const mentionOption=(p,name)=>p.getByRole("option",{name,exact:true});
 async function reviewRecipients(scope){
   const review=button(scope,"Review"),confirm=button(scope,"Confirm recipients");
@@ -1962,7 +1968,11 @@ test("Rejoin retires only a definitively unavailable thread draft, including a l
 });
 
 test("Hidden drafts throttle transient checks and recheck on recovery at the same revision",async t=>{
-  const p=await mount(t,1280),open=id=>p.locator(".ph-main [data-message='"+id+"'] .ph-reply").click();
+  const p=await mount(t,1280),open=async id=>{
+    const row=p.locator(".ph-main [data-message='"+id+"']");
+    if(id===39)await participantMenu(row);
+    await row.locator(".ph-reply").click();
+  };
   const draft=typed(p,"Reply in thread");
   await p.clock.install();
   for(const id of [39,40]){
@@ -2042,7 +2052,9 @@ for(const height of [180,540])test("Participant history · touch the edges of me
     ['[data-message="41"] button.ph-quote',40],
     ['[data-message="41"] .ph-message>.ph-reply',40],[".ph-older",null]
   ]){
+    if(selector.includes(".ph-meta"))await feed.locator('[data-message="42"] .message-more').tap();
     const target=feed.locator(selector);
+    await target.waitFor();
     const hit=await target.evaluate(async el=>{
       el.scrollIntoView({block:"center",behavior:"instant"});
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -3959,7 +3971,7 @@ for(const width of [320,568])test("Participant navigation · incoming posts keep
   const p=await mount(t,width,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
   const copy="I can check the inbound schedule.";
   await editor.click();await p.keyboard.type(copy);
-  const chosen=main.locator('[data-message="42"] '+(width===320?".ph-reply":".ph-author"));
+  const chosen=main.locator('[data-message="42"] '+(width===320?".message-more":".ph-author"));
   for(let i=0;i<5&&!await chosen.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
   const check=()=>chosen.evaluate(async el=>{
     const {elementPlacement}=await import("/ui.js");
@@ -3979,6 +3991,7 @@ for(const width of [320,568])test("Participant navigation · incoming posts keep
   }
   await p.keyboard.press("Enter");
   if(width===320){
+    await main.locator('[data-message="42"] .message-actions .ph-reply').press("Enter");
     await p.locator(".ph-side textarea").waitFor();
     assert.match(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").at(-1).query),/&root=42\b/);
   }else await p.locator(".ph-side").getByText("Kai Lee",{exact:true}).first().waitFor();
@@ -3988,7 +4001,7 @@ for(const width of [320,568])test("Participant navigation · incoming posts keep
 
 for(const away of [false,true])test("Participant navigation · a new post "+(away?"respects Home":"follows the latest message while drafting"),async t=>{
   const p=await mount(t,568,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
-  const feed=main.locator(".ph-feed"),reply=feed.locator('[data-message="42"] .ph-reply');
+  const feed=main.locator(".ph-feed"),reply=feed.locator('[data-message="42"] .message-more');
   await editor.fill("Check the names");
   if(away){
     for(let i=0;i<5&&!await reply.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
@@ -4014,9 +4027,11 @@ for(const away of [false,true])test("Participant navigation · a new post "+(awa
 
 test("Participant navigation · the first reply keeps its thread and a retired message parks on the feed",async t=>{
   const p=await mount(t,320,"UTC",{height:180}),main=p.locator(".ph-main"),editor=main.locator("textarea");
-  const action=main.locator('[data-message="42"] .ph-reply');
+  const more=main.locator('[data-message="42"] .message-more'),action=main.locator('[data-message="42"] .ph-reply');
   await editor.fill("Check this on Monday");
-  for(let i=0;i<5&&!await action.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+  for(let i=0;i<5&&!await more.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+  assert.ok(await more.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Enter");await action.focus();
   assert.ok(await action.evaluate(e=>e===document.activeElement));
   await p.evaluate(async()=>{
     fixture.add(1,43,"ana","I can help.",42);
@@ -4152,7 +4167,7 @@ for(const width of [320,390,1280]){
     await button(row,"Image 1 of 4 · Message #39").click();
     await row.getByRole("img",{name:"Image preview 1 of 4"}).waitFor();
     assert.equal(await urls(p),1);
-    await row.locator(".ph-reply").click();
+    await (await participantMenu(row)).locator(".ph-reply").click();
     const root=p.locator(".ph-side [data-message='39']");
     await button(root,"Image 3 of 4 · Message #39").click();
     await root.locator("img").waitFor();
@@ -4314,7 +4329,7 @@ for(const width of [320,390,1320])test("Guest identity, audience and message con
   assert.equal(await profile.locator(".post-face").getAttribute("data-hue"),await face.getAttribute("data-hue"));
   assert.equal(await profile.locator("small").textContent(),"Agent · Coordinator");
   await button(p,"Back").click();
-  const reply=button(post,"Reply to Kai Lee · Message #42");
+  const reply=(await participantMenu(post)).getByRole("menuitem",{name:"Reply to Kai Lee · Message #42",exact:true});
   await reply.focus();
   assert.equal(await reply.evaluate(el=>getComputedStyle(el).opacity),"1");
   await reply.press("Enter");
@@ -6176,7 +6191,7 @@ test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,
  const initial=await draft.elementHandle();
  let target=draft;
  if(mode==="message action"){
-  target=main.locator('[data-message="42"] .ph-reply');await target.focus();await target.scrollIntoViewIfNeeded();
+  target=main.locator('[data-message="42"] .message-more');await target.focus();await target.scrollIntoViewIfNeeded();
  }else if(mode==="thread composer"){
   await main.locator('[data-message="40"] .ph-reply').press("Enter");
   target=side.locator("textarea");await target.waitFor();await target.fill("Fictional thread draft");
@@ -6424,7 +6439,7 @@ for(const width of [1030,900,320])for(const mode of ["main composer","main actio
 test("Participant detail breakpoint transfers only retiring main focus · "+width+" "+mode,async t=>{
  const p=await mount(t,1180,"UTC",{height:640,mouse:true});p.setDefaultTimeout(10000);
  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),search=p.getByRole("searchbox");
- const draft=main.locator("textarea"),feed=main.locator(".ph-feed"),action=main.locator('[data-message="42"] .ph-reply');
+ const draft=main.locator("textarea"),feed=main.locator(".ph-feed"),action=main.locator('[data-message="42"] .message-more');
  await main.locator('[data-message="40"] .ph-reply').press("Enter");
  const back=side.getByRole("button",{name:"Back",exact:true}),sideDraft=side.locator("textarea");
  await sideDraft.waitFor();
@@ -7254,20 +7269,24 @@ for(const width of [320,1180])test("Participant reply and thread launchers ident
  const action=id=>main.locator('[data-message="'+id+'"] .ph-reply');
  const descriptors=[];
  for(const id of [43,44,40,45,46]){
+   if(id===43||id===44)await participantMenu(main.locator('[data-message="'+id+'"]'));
    const el=action(id);await el.waitFor();
    descriptors.push({id,label:await el.getAttribute("aria-label"),title:await el.getAttribute("title"),visible:await el.innerText(),
      marker:await el.getAttribute("data-post-action"),ax:await el.ariaSnapshot()});
+   if(id===43||id===44)await p.keyboard.press("Escape");
  }
  console.log("PARTICIPANT_THREAD_ACTION_LABELS",JSON.stringify({width,descriptors}));
  assert.deepEqual(descriptors.map(d=>d.label),["Reply to Kai Lee · Message #43","Reply to Kai Lee · Message #44",
    "View thread · 1 reply · Message #40","View thread · 1 reply · Message #45","View thread · Message #45"]);
- assert.deepEqual(descriptors.map(d=>d.visible),["","","1 reply","1 reply","View thread"]);
+ assert.deepEqual(descriptors.map(d=>d.visible),["Reply","Reply","1 reply","1 reply","View thread"]);
  assert.ok(descriptors.every(d=>d.title===d.label&&d.ax.includes(d.label)));
  for(const [id,target] of [[44,44],[45,45],[46,45]]){
+   if(id===44)await participantMenu(main.locator('[data-message="44"]'));
    await action(id).focus();assert.ok(await action(id).evaluate(e=>e===document.activeElement));
    await p.keyboard.press("Enter");await side.locator('.ph-original[data-message="'+target+'"]').waitFor();
    assert.equal(await side.locator(".ph-original").count(),1);
-   await button(p,"Back").click();await action(id).waitFor();
+   await button(p,"Back").click();
+   await (id===44?main.locator('[data-message="44"] .message-more'):action(id)).waitFor();
  }
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).has("root")).map(c=>new URLSearchParams(c.query).get("root"))),["44","45","45"]);
  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
@@ -7690,9 +7709,15 @@ for(const width of [320,1180])for(const mode of ["404 author","409 reply","newer
 test("Participant latest read · terminal post focus "+width+" "+mode,async t=>{
  const p=await mount(t,width,"UTC",{height:600,mouse:true}),main=p.locator(".ph-main"),feed=main.locator(".ph-feed");
  const notice=main.locator(".ph-chat > .ph-notice"),row=feed.locator('[data-message="42"]');
- const control=row.locator(mode==="409 reply"?".ph-reply":".ph-author");
- await control.waitFor();const original=await control.elementHandle();
- await control.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const launcher=row.locator(mode==="409 reply"?".message-more":".ph-author");
+ await launcher.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+ const control=mode==="409 reply"?row.locator(".message-actions .ph-reply"):launcher;
+ if(mode==="409 reply"){
+   await p.keyboard.press("Enter");await control.waitFor();
+   for(let i=0;i<3&&!await control.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("ArrowDown");
+ }
+ const original=await control.elementHandle();
  const placement=locator=>locator.evaluate(async el=>{
    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),g=elementPlacement(el);
    return {focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:g?.full,visible:g?.visible,
@@ -8327,6 +8352,53 @@ test("Participant portrait-only overview · re-exposed phone conversation repain
   assert.ok(await original.evaluate(e=>e.isConnected));
   assert.equal(await draft.inputValue(),"Saved only in this browser");
   assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
+});
+
+for(const width of [320,1180])for(const moved of [false,true])
+test("Participant thread · first reply on Back "+(moved?"respects newer typing":"returns to the same thread")+" at "+width,async t=>{
+  const p=await mount(t,width),main=p.locator(".ph-main"),side=p.locator(".ph-side"),draft=main.locator("textarea");
+  await p.evaluate(async()=>{
+    fixture.add(1,44,"kai","Can we publish the notes?");
+    await home.refresh();
+  });
+  const row=main.locator('[data-message="44"]'),reply=side.locator('[data-message="45"]');
+  await draft.fill("Keep my draft");
+  const actions=await participantMenu(row);
+  await p.keyboard.press("ArrowDown");
+  await actions.locator(".ph-reply:focus").waitFor();
+  await p.keyboard.press("Enter");
+  await side.locator('.ph-original[data-message="44"]').waitFor();
+  // Desktop reads both panes together. The phone starts its channel read on Back.
+  await p.evaluate(async({width,moved})=>{
+    fixture.add(1,45,"ana","Yes, the notes are ready.",44);
+    fixture.wait=width===1180&&moved;
+    fixture.arrival=home.refresh();
+    if(width===320||!moved)await fixture.arrival;
+    if(width===320)fixture.wait=true;
+  },{width,moved});
+  await reply.waitFor();
+  await button(side,"Back").press("Enter");
+  await draft.waitFor();
+  if(width===320||moved){
+    await p.waitForFunction(()=>!!fixture.release);
+    if(moved){
+      await draft.press(lineEndKey);
+      await p.keyboard.type("!");
+    }
+    await p.evaluate(()=>{fixture.release();return fixture.arrival;});
+  }
+  const summary=row.locator(".ph-reply");
+  await summary.waitFor();
+  assert.equal(await summary.textContent(),"1 reply");
+  if(moved)assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  else{
+    await row.locator(".ph-reply:focus").waitFor();
+    await p.keyboard.press("Enter");
+    await side.locator('.ph-original[data-message="44"]').waitFor();
+    await reply.waitFor();
+  }
+  assert.equal(await draft.inputValue(),moved?"Keep my draft!":"Keep my draft");
+  await noParticipantWrites(p);
 });
 
 for(const [width,mode] of [[320,"quote"],[1180,"quote"],[320,"reply"],[1180,"reply"],[1180,"retired"],[1180,"rotate"]])
@@ -9119,6 +9191,22 @@ test("Participant enlarged Retry returns to the filtered namesakes after two fai
   for(const s of [first,pending,second])assert.ok(s.focused&&s.outline==="solid"&&s.lines.length&&s.overflow===0&&
     [s.button,...s.lines].every(r=>r.inside&&r.hit),JSON.stringify(s));
 });
+for(const width of [320,1180])test("Participant document quote · show filename and open the original thread at "+width,async t=>{
+ const p=await mount(t,width),url=origin+"/#chat=group%3A1&message=40&file=0";
+ await p.evaluate(async body=>{
+   fixture.add(1,43,"ana",body);fixture.add(1,44,"kai","Checked.",43);
+   await home.refresh();
+ },"[QA\\_1.md]("+url+")");
+ const quote=p.locator('.ph-main [data-message="44"] button.ph-quote');
+ await quote.waitFor();
+ assert.equal(await quote.innerText(),"Ana Cruz · QA_1.md");
+ assert.equal(await quote.getAttribute("aria-label"),"View thread · Message #43 · Ana Cruz · QA_1.md");
+ assert.equal(await quote.locator("a").count(),0);
+ await quote.press("Enter");
+ assert.equal(await p.locator('.ph-side .ph-original[data-message="43"] .ph-body a').getAttribute("href"),url);
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1280])test("Participant passive quote same-context exact thread source "+width,async t=>{
  const p=await mount(t,width);
  await p.evaluate(async()=>{
@@ -10225,7 +10313,7 @@ for(const width of [900,320])for(const pane of ["main","side"])
 test("Participant files · responsive reader owns only its visible pane "+width+" "+pane,async t=>{
  const {p,file,requests}=await participantFile(t,1180);
  const main=p.locator(".ph-main"),side=p.locator(".ph-side");
- await main.locator('[data-message="43"] .ph-reply').press("Enter");
+ await (await participantMenu(main.locator('[data-message="43"]'))).locator(".ph-reply").press("Enter");
  await side.locator("textarea").waitFor();
  const source=(pane==="main"?main:side).locator('[data-message="43"] .document-open');
  const dialog=p.getByRole("dialog",{name:file.filename,exact:true});
@@ -10336,6 +10424,111 @@ for(const mode of ["terminal","temporary"])test("Participant People · same-revi
 });
 
 for(const width of [320,1180]){
+ for(const [author,id] of [["human owner",39],["self",41],["human participant",43]])
+ test("Participant chat links · "+author+" copy via shortcuts and keyboard "+width,async t=>{
+   const p=await mount(t,width),main=p.locator(".ph-main"),draft=main.locator("textarea");
+   const body=await p.evaluate(async id=>{
+     fixture.copied=[];
+     Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>fixture.copied.push(value)}});
+     fixture.people.push(fixture.joined);
+     fixture.add(1,43,fixture.joined.id,"The notes are ready.\nSee https://example.org/notes.");
+     await home.refresh("chat");
+     return fixture.messages[1].find(item=>item.id===id).body;
+   },id);
+   const row=main.locator('[data-message="'+id+'"]'),more=button(row,"More actions for message "+id);
+   const bar=row.locator(".response-actions"),copy=row.getByRole("menuitem",{name:"Copy message",exact:true});
+   await draft.fill("Unsent draft");await row.scrollIntoViewIfNeeded();
+   assert.equal(await row.locator('[aria-label="Copy response"]').count(),0);
+   assert.equal(await more.count(),1);
+   if(width===320){
+     assert.ok(await bar.isHidden());
+     await more.tap();await copy.waitFor();
+     assert.ok(await copy.evaluate(el=>{
+       const r=el.getBoundingClientRect();
+       return r.width>=44&&r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+     }));
+     await copy.tap();
+   }else{
+     await draft.hover();assert.ok(await bar.isHidden());
+     await row.hover();await bar.waitFor();
+     const labels=buttons=>buttons.evaluateAll(list=>list.map(el=>el.ariaLabel));
+     assert.deepEqual(await labels(bar.locator("button")),await labels(row.locator(".message-actions button")));
+     assert.ok(await bar.evaluate(el=>{
+       const icons=[...el.children],rect=el.getBoundingClientRect();
+       return rect.top>=el.parentElement.querySelector(".ph-body").getBoundingClientRect().bottom-1&&
+         icons.every(b=>b.tabIndex===-1&&b.title===b.ariaLabel&&b.querySelector("svg")&&b.getBoundingClientRect().top===icons[0].getBoundingClientRect().top);
+     }));
+     await button(bar,"Copy message").click();
+   }
+   assert.deepEqual(await p.evaluate(()=>fixture.copied),[body]);
+   await more.press("Enter");await copy.waitFor();
+   assert.ok(await bar.isHidden());
+   assert.equal(await row.getByRole("menuitem",{name:"Copy message link",exact:true}).count(),1);
+   await p.keyboard.press("Home");assert.ok(await copy.evaluate(el=>el===document.activeElement));
+   await p.keyboard.press("Enter");assert.ok(await more.evaluate(el=>el===document.activeElement));
+   assert.deepEqual(await p.evaluate(()=>fixture.copied),[body,body]);
+   assert.equal(await draft.inputValue(),"Unsent draft");await noParticipantWrites(p);
+ });
+ test("Participant chat links · copy the completed answer and focus an older file "+width,async t=>{
+   const p=await mount(t,width),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+   const body="Compare these files.\nSee https://example.org/a?b=c for context.";
+   await p.evaluate(async body=>{
+     fixture.copied=[];
+     Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>fixture.copied.push(value)}});
+     fixture.add(1,43,"ana",body,40);
+     fixture.messages[1].at(-1).files=[
+       {slot:0,filename:"notes",mime:"text/plain",size:12,sha256:"a".repeat(64)},
+       {slot:3,filename:"data",mime:"application/octet-stream",size:28,sha256:"b".repeat(64)}
+     ];
+     await home.refresh("chat");
+   },body);
+   const draft=main.locator("textarea"),reply=main.locator('[data-message="43"]');
+   await draft.fill("Draft for later");
+   for(const id of [39,41])assert.equal(await main.locator('[data-message="'+id+'"] [aria-label="Copy response"]').count(),0);
+   const more=reply.locator(".message-more"),bar=reply.locator(".response-actions");
+   assert.equal(await more.count(),1);
+   if(width===320){
+     assert.ok(await bar.isHidden());
+     await more.tap();
+     await reply.getByRole("menuitem",{name:"Copy response",exact:true}).tap();
+   }else{
+     await reply.hover();await button(bar,"Copy response").click();
+   }
+   const url=origin+"/#chat=group%3A1&message=43&file=";
+   assert.deepEqual(await p.evaluate(()=>fixture.copied),[body+"\n\n[notes]("+url+"0)\n[data]("+url+"3)"]);
+   await p.evaluate(async()=>{
+     for(let id=44;id<=90;id++)fixture.add(1,id,"kai","Follow-up "+id,40);
+     await home.refresh("chat");
+   });
+   for(const [slot,kind] of [[3,"ph-document"],[0,"document-open"]]){
+     assert.equal(await p.evaluate(async hash=>home.openChatLink((await import("/ui.js")).parseChatLink(hash)),new URL(url+slot).hash),true);
+     const selected=side.locator('[data-message="43"] .ph-file-main:focus');
+     assert.equal(await selected.getAttribute("data-file-slot"),String(slot));
+     assert.ok(await selected.evaluate((el,kind)=>el.classList.contains(kind)&&el.tabIndex===0,kind));
+     assert.equal(await p.locator("#document-reader[open]").count(),0);
+     await button(side,"Back").press("Enter");
+     assert.equal(await draft.inputValue(),"Draft for later");
+   }
+   await noParticipantWrites(p);
+ });
+ test("Participant chat links · unavailable file and retry retain the exact slot "+width,async t=>{
+   const {p}=await participantFile(t,width),draft=p.locator(".ph-main textarea"),side=p.locator(".ph-side");
+   const open=slot=>p.evaluate(slot=>home.openChatLink({thread:"group:1",id:43,slot}),slot);
+   await draft.fill("Retain my draft");
+   await p.evaluate(()=>fixture.calls.length=0);
+   for(const invalid of [-1,4,0.5,"0"])assert.equal(await open(invalid),false);
+   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+   assert.equal(await open(2),false);
+   await p.getByText("This file isn’t available here.",{exact:false}).waitFor();
+   assert.ok(await side.isHidden());assert.ok(await draft.evaluate(el=>el===document.activeElement));
+   await p.evaluate(()=>fixture.disconnected=true);
+   assert.equal(await open(0),false);
+   await p.evaluate(()=>fixture.disconnected=false);
+   await button(p,"Try again").press("Enter");
+   await side.locator('[data-message="43"] .ph-file-main[data-file-slot="0"]:focus').waitFor();
+   await button(side,"Back").press("Enter");
+   assert.equal(await draft.inputValue(),"Retain my draft");await noParticipantWrites(p);
+ });
  for(const role of ["participant","viewer"])test("Participant chat links · exact older reply and copy "+role+" "+width,async t=>{
    const p=await mount(t,width),main=p.locator(".ph-main"),side=p.locator(".ph-side");
    const body="See (https://example.org/page?a=b). Keep http://user@example.org/ and <b>literal</b>.";
@@ -10364,8 +10557,8 @@ for(const width of [320,1180]){
    assert.match(await url.getAttribute("rel"),/noopener/);assert.match(await url.getAttribute("rel"),/noreferrer/);
    await p.evaluate(async()=>{fixture.add(1,91,"kai","Unrelated new post");await home.refresh();});
    assert.ok(await selected(reply));
-   await button(reply,"Copy message link").press("Enter");
-   await button(original,"Copy message link").press("Enter");
+   for(const row of [reply,original])
+     await (await participantMenu(row)).getByRole("menuitem",{name:"Copy message link",exact:true}).press("Enter");
    await p.waitForFunction(()=>fixture.copied.length===2);
    assert.deepEqual(await p.evaluate(()=>fixture.copied),[origin+"/#chat=group%3A1&message=41",origin+"/#chat=group%3A1&message=40"]);
    await button(side,"Latest replies").press("Enter");
@@ -10438,8 +10631,10 @@ test("Participant chat links · short screen copy feedback "+dir+" "+width,async
     Object.defineProperty(navigator,"clipboard",{configurable:true,value:{async writeText(){}}});
   },dir);
   for(const kind of ["Chat","Message"]){
-    const source=button(kind==="Chat"?main:main.locator('[data-message="42"]'),"Copy "+kind.toLowerCase()+" link");
-    await source.press("Enter");
+    const row=main.locator('[data-message="42"]');
+    const source=kind==="Chat"?button(main,"Copy chat link"):row.locator(".message-more");
+    if(kind==="Chat")await source.press("Enter");
+    else await (await participantMenu(row)).getByRole("menuitem",{name:"Copy message link",exact:true}).press("Enter");
     const status=p.locator(".chat-copy-status[role=status]");
     assert.equal(await status.textContent(),kind+" link copied");
     const layouts=await status.evaluate(el=>{

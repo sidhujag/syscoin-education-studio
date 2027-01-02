@@ -43,13 +43,13 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   content:"";display:block;block-size:calc(var(--ph-top,0px) + var(--ph-min));
 }
 #participant-home :is(button,small,strong,span,time){overflow-wrap:anywhere}
-#participant-home button:where(:not(.document-thumb *)){
+#participant-home button:where(:not(.document-thumb *,.message-more,.message-actions *,.response-actions *)){
   display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:6px 10px;
   text-align:left;border:1px solid transparent;background:transparent;font-weight:500;border-radius:10px;
 }
 #participant-home button:where(:not(.document-thumb *)):enabled:hover{color:var(--mint);background:#21392f}
 #participant-home :focus-visible{outline-offset:-2px}
-#participant-home svg:where(:not(.document-thumb *)){width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+#participant-home svg:where(:not(.document-thumb *,.message-more *,.message-actions *,.response-actions *)){width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
 #participant-home .ph-space{
   flex:1;display:flex;min-height:0;overflow:hidden;
 }
@@ -220,18 +220,12 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   color:var(--muted);font-size:12px;font-weight:500;
 }
 #participant-home .ph-day::before,#participant-home .ph-day::after{content:"";height:1px;flex:1;background:var(--hair)}
-#participant-home .ph-reply{gap:7px;font-size:13px;color:var(--mint)}
-#participant-home .ph-message>.ph-reply{background:#152a23;border-color:#315647;padding:7px 10px;margin-top:7px}
-#participant-home .ph-meta:has(.ph-reply,.ph-copy-message){--ph-action:40px;position:relative;padding-right:var(--ph-action)}
-#participant-home .ph-meta:has(.ph-reply):has(.ph-copy-message){padding-right:calc(2 * var(--ph-action))}
-#participant-home .ph-meta :is(.ph-reply,.ph-copy-message){
-  position:absolute;top:-10px;right:0;min-width:40px;min-height:36px;padding:0;color:var(--muted);
+#participant-home .ph-message>.ph-reply{
+  gap:7px;font-size:13px;color:var(--mint);background:#152a23;border-color:#315647;padding:7px 10px;margin-top:7px
 }
-#participant-home .ph-meta:has(.ph-reply) .ph-copy-message{right:var(--ph-action)}
-#participant-home :is(.ph-reply,.ph-copy-message) svg{width:17px;height:17px}
-@media (hover:hover) and (pointer:fine){
-  #participant-home .ph-post:not(:hover,:focus-within) .ph-meta :is(.ph-reply,.ph-copy-message){opacity:0}
-}
+#participant-home .ph-message>.ph-reply svg{width:17px;height:17px}
+#participant-home .ph-meta:has(>.message-more){position:relative;padding-inline-end:40px}
+#participant-home .ph-meta>.message-more{position:absolute;top:-4px;inset-inline-end:0}
 #participant-home .ph-quote{
   display:block;max-width:100%;padding:2px 9px;margin:7px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   border:0;border-inline-start:2px solid #537c66;border-radius:0;font-size:13px;color:var(--muted);
@@ -387,9 +381,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
     display:flex;align-items:center;gap:8px;padding-block:4px;flex:none;max-height:none;line-height:1.2;
   }
   #participant-home>.ph-notice>button{flex:none;max-width:50%}
-  #participant-home .ph-feed :is(.ph-older,.ph-reply,.ph-copy-message,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
-  #participant-home .ph-meta:has(.ph-reply,.ph-copy-message){--ph-action:48px;min-height:44px}
-  #participant-home .ph-meta :is(.ph-reply,.ph-copy-message){top:0}
+  #participant-home .ph-feed :is(.ph-older,.ph-reply,.message-more,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
+  #participant-home .ph-meta:has(>.message-more){padding-inline-end:48px;min-height:44px}
+  #participant-home .ph-meta>.message-more{top:0}
   #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile,.ph-list>.ph-nav){min-height:44px;min-width:44px}
   /* Oversized channel details can scroll before they push the composer out. */
   #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
@@ -460,6 +454,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   min-width:0;min-height:44px;padding:0;background:transparent;border:none;outline-offset:-3px
 }
 #participant-home .ph-documents .ph-file>button:enabled:hover{background:#233f34}
+#participant-home .ph-file-main:focus:not(:focus-visible){outline:2px solid var(--mint)}
 #participant-home .ph-documents .ph-file>.ph-file-main{
   display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;padding:4px 8px;text-align:start
 }

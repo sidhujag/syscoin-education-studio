@@ -2114,7 +2114,8 @@ class _Relay:
                 try:
                     # Retry only the exact signed read before publishing a
                     # temporary sequence conflict as an interrupted visit.
-                    read=lambda:read_current(self.grant.observer_current,self._current)
+                    current=lambda:not self.draining and not self._terminal_received and self._current()
+                    read=lambda:read_current(self.grant.observer_current,current,follow_sequence=True)
                     observer=asyncio.create_task(asyncio.to_thread(self._probe,self._current,self._check_visit,read))
                     self._visit_observer=observer
                     try:

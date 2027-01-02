@@ -306,12 +306,24 @@ def _exchange(message, transport):
     return reply
 
 
+def _newer_probe(row,message):
+    return bool(row and row["state"]=="placed" and row["workspace"]==message["workspace"]
+                and row["reference"]==message["reference"] and row["serial"]>message["serial"])
+
+
 def _send(agent, action, data, transport, invitation="", *, observe=False, introduction=None, received=None):
     origin = getattr(transport, "studio_origin", "")
     message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "",
                        observe=observe, introduction=introduction)
     workspace, reference, serial = message["workspace"], message["reference"], message["serial"]
-    reply = _exchange(message, transport)
+    probe = host_probe(action, message["data"])
+    try:
+        reply = _exchange(message, transport)
+    except (Superseded,StaleSequence,SequenceRejected) as error:
+        if probe:
+            with agent.store() as db:
+                error.sequence_advanced=_newer_probe(_link(db),message)
+        raise
     floor = serial
     if action == "status" and reply.get("state") == "placed" and reply.get("member"):
         floor = reply.pop("serial_floor", serial)
@@ -321,13 +333,19 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
             or reply["state"] not in ("submitted", "placed", "declined", "left")
             or not isinstance(reply["member"], str)):
         raise ValueError(_BAD)
-    probe = host_probe(action, message["data"])
     with agent.store(write=not probe) as db:
         row = _link(db)
         if (not row or row["serial"]!=serial or row["workspace"]!=workspace
                 or row["reference"]!=reference or row["id"] not in (None,reply["id"])
                 or floor > serial and row["member"] and row["member"] != reply["member"]):
-            raise Superseded("A newer application check is in progress. Check status again.")
+            error=Superseded("A newer application check is in progress. Check status again.")
+            result=reply["result"]
+            if (probe and _newer_probe(row,message) and reply["state"]=="placed"
+                    and row["id"] in (None,reply["id"]) and row["member"]==reply["member"]
+                    and (action!="voice" or isinstance(result,dict) and result.get("authorized") is True
+                         and result.get("state")=="open")):
+                error.sequence_advanced=True
+            raise error
         if probe:
             if row["state"] != "placed" or row["member"] != reply["member"] or row["id"] != reply["id"]:
                 raise Superseded("Check the current server placement.")

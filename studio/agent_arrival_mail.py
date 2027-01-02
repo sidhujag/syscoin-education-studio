@@ -1013,7 +1013,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     price = True
                 else:
                     choice = quoted
-            if price and not options["route"]:
+            consult = ask_policy and any(pair != default for pair in policy_offers)
+            refresh = price or consult
+            if refresh and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
             if retry and choice["available"] and any(choice[k] != retry[k] for k in ("payer", "route", "effort")):
                 choice = dict(choice, available=False, reason="Review the original reply grant.")
@@ -1058,12 +1060,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 private_text = event in permission.get("private_text", ())
                 if not price:
                     turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
-            if price and first_pin and not probe:
+            if refresh and first_pin and not probe:
                 # Release only this provisional selection while local code runs.
                 db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                            (reference, event))
         suggestion = None
-        if ask_policy and any(pair != default for pair in policy_offers):
+        if consult:
             # A page refresh can reconsider this same unpaid request. Repeat
             # the price and permission checks, not an unchanged local choice.
             key = (msg["source"], default, generation, tuple(policy_offers.items()))
@@ -1086,12 +1088,15 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             except ValueError:
                 return dict(state="held", event=event)
             prepared = dict(frame=frame)
+        # A local policy can change its preference or grants. Validate the
+        # offer before creating even an empty goal for a plain reply.
+        if refresh:
             with agent.store(write=True) as db:
                 if not db.execute("""SELECT 1 FROM arrival_link,person WHERE reference=? AND workspace=?
                         AND member=? AND state='placed' AND NOT paused AND epoch=? AND identity=?""",
                         (reference, link["workspace"], link["member"], epoch, agent.identity)).fetchone():
                     return dict(state="held", event=event)
-                # A preference or account change while reopening history is
+                # A preference or account change while deciding is
                 # a new selection. Never carry an old offer across payers.
                 if not options["route"] and pref != agent_inference.preference_anchor(db, agent.actor, options["objective"]):
                     return dict(state="held", event=event)
@@ -1106,41 +1111,42 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     from . import agent_models
                     options.update(route=target, effort=level)
                     plain = plain or not agent_models.capabilities(target)["structured"]
-                original = choice
-                # Share usage only within this new pricing transaction.
-                payer_windows = {}
-                if plain:
-                    now = agent_local.now()
-                    choice = agent_inference.choose(db, agent.actor, **options, now=now, match_structure=True,
-                        input_bound=plain_bound(now), output_limit=1024, minimum_output=minimum_output,
-                        _payer_windows=payer_windows)
-                else:
-                    choice = agent_mail_context.price(db, agent, msg, link["member"], options, frame,
-                        route=options["route"] or original["route"], payer_windows=payer_windows, sender=sender,
-                        mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps, automatic=automatic)
-                if not choice["available"]:
-                    result = unavailable(db, msg, skipped, pending, mode, choice.get("reason"))
-                    if not pending and decline(msg, result, choice):
+                if price:
+                    original = choice
+                    # Share usage only within this new pricing transaction.
+                    payer_windows = {}
+                    if plain:
+                        now = agent_local.now()
+                        choice = agent_inference.choose(db, agent.actor, **options, now=now, match_structure=True,
+                            input_bound=plain_bound(now), output_limit=1024, minimum_output=minimum_output,
+                            _payer_windows=payer_windows)
+                    else:
+                        choice = agent_mail_context.price(db, agent, msg, link["member"], options, frame,
+                            route=options["route"] or original["route"], payer_windows=payer_windows, sender=sender,
+                            mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps, automatic=automatic)
+                    if not choice["available"]:
+                        result = unavailable(db, msg, skipped, pending, mode, choice.get("reason"))
+                        if not pending and decline(msg, result, choice):
+                            continue
+                        if defer(msg, result):
+                            continue
+                        return result
+                    if probe:
                         continue
-                    if defer(msg, result):
-                        continue
-                    return result
-                if probe:
-                    continue
-                # Pricing reopened local context outside the selection transaction.
-                if moved(db) or stale(db, payer_windows):
-                    return {"state": "held"}
-                if (choice["payer"] != original["payer"] or (not plain and not choice["structured"])
-                        or (not plain and not suggestion and choice["provider"] != original["provider"])
-                        or (suggestion and choice["route"] != suggestion[0])
-                        or choice["effort"] != (options["effort"] or original["effort"])):
-                    return dict(state="held", event=event)
+                    # Pricing reopened local context outside the selection transaction.
+                    if moved(db) or stale(db, payer_windows):
+                        return {"state": "held"}
+                    if (choice["payer"] != original["payer"] or (not plain and not choice["structured"])
+                            or (not plain and not suggestion and choice["provider"] != original["provider"])
+                            or (suggestion and choice["route"] != suggestion[0])
+                            or choice["effort"] != (options["effort"] or original["effort"])):
+                        return dict(state="held", event=event)
+                    generation, = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
+                                             (agent.actor, choice["route"])).fetchone()
                 if first_pin and not db.execute("""UPDATE arrival_incoming SET started=source
                         WHERE reference=? AND event=? AND source=? AND started IS NULL AND reply_style IS ?""",
                         (reference, event, msg["source"], agent_memory.room_stamp(db, msg))).rowcount:
                     return dict(state="busy", event=event)
-                generation, = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
-                                         (agent.actor, choice["route"])).fetchone()
                 if not plain:
                     turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
         if plain:

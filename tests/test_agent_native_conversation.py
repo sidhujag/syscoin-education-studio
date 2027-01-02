@@ -100,6 +100,15 @@ class Conversations(TestCase):
                         self.linked_file_policy(kind,"choose","anthropic:claude-sonnet-4-6",automatic=automatic,
                                                 limited=True,linked=linked,fallback="llama:local")
 
+    def test_interruption_before_dispatch_leaves_the_first_choice_open_on_restart(self):
+        for kind in ("handoff","group"):
+            for linked in (False,True):
+                for limited in (False,True):
+                    for change in ("restore","replace_preference","pause"):
+                        with self.subTest(kind=kind,linked=linked,limited=limited,change=change):
+                            self.linked_file_policy(kind,change,"anthropic:claude-sonnet-4-6",linked=linked,
+                                                    limited=limited,fallback="llama:local" if limited else None)
+
     def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False,linked=True,
                            fallback=None):
         from unittest.mock import Mock
@@ -113,16 +122,19 @@ class Conversations(TestCase):
         other=(target,"high")
         self.enterContext(patch.dict("os.environ",MAIL_TEST_KEY="synthetic-model-for-offline-mail",
                                      MAIL_OTHER_KEY="synthetic-alternate-for-offline-mail"))
+        def grant(db,pair):
+            route,level=pair
+            key="MAIL_OTHER_KEY" if route==target else "MAIL_TEST_KEY"
+            rates={} if route in agent_models.LOCAL else dict(key_env=key,input_rate=2,output_rate=4)
+            payer="other" if mode=="different_payer" and route==target else "demo"
+            if limited and route==usual[0]:
+                rates.update(input_rate=10000,output_rate=10000)
+            ai.grant(db,f.agent.actor,route=route,payer=payer,private=True,calls=20,
+                     efforts=[level] if limited else ["low","high"],budget_micros=5000,**rates)
         with f.agent.store(write=True) as db:
             db.execute("UPDATE arrival_link SET origin=?",(f.send.studio_origin,))
-            for route,level in (usual,other):
-                key="MAIL_OTHER_KEY" if route==target else "MAIL_TEST_KEY"
-                rates={} if route in agent_models.LOCAL else dict(key_env=key,input_rate=2,output_rate=4)
-                payer="other" if mode=="different_payer" and route==target else "demo"
-                if limited and route==usual[0]:
-                    rates.update(input_rate=10000,output_rate=10000)
-                ai.grant(db,f.agent.actor,route=route,payer=payer,private=True,calls=20,
-                         efforts=[level] if limited else ["low","high"],budget_micros=5000,**rates)
+            for pair in (usual,other):
+                grant(db,pair)
             if fallback:
                 ai.grant(db,f.agent.actor,route=fallback,payer="demo",private=True,calls=20,
                          efforts=["low"],budget_micros=5000)
@@ -140,6 +152,30 @@ class Conversations(TestCase):
             f.model.return_value="Confirmed.", (12,4)
         else:
             f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
+        restart=mode in ("restore","replace_preference","pause")
+        if restart:
+            selected=other if mode=="restore" else usual
+            def withdraw_before_first_lease(*_):
+                if mode=="pause":
+                    f.agent.pause()
+                else:
+                    with f.agent.store(write=True) as db:
+                        ai.revoke(db,f.agent.actor,route=selected[0])
+                return other
+            interrupted=Mock(side_effect=withdraw_before_first_lease)
+            first=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
+                                              mail_policy=interrupted)
+            interrupted.assert_called_once()
+            self.assertEqual(first["state"],"held")
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            with f.agent.store(write=True) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
+                if mode!="pause":
+                    grant(db,selected)
+            f.agent=Agent(f.agent.path)
+            if mode=="pause":
+                f.agent.resume()
         result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
                                           mail_policy=None if mode=="absent" else policy,
                                           route=other[0] if mode=="explicit" else "")
@@ -171,7 +207,7 @@ class Conversations(TestCase):
             policy.assert_not_called()
             self.assertEqual((args[0],options["effort"]),(other[0],usual[1]))
         else:
-            self.assertEqual((args[0],options["effort"]),other if mode=="choose" else usual)
+            self.assertEqual((args[0],options["effort"]),other if restart or mode=="choose" else usual)
             policy.assert_called_once()
             brief,choices,default=policy.call_args.args
             self.assertEqual(brief,{k:f.msg[k] for k in ("kind","subject","body")})

@@ -303,7 +303,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     let selected=linked?[]:selectedChildRange(old,row=>keyFor(row)!==undefined);
     // Clicking passive prose in the Team modal focuses the dialog itself.
     // Its exact linked target is still this reader's native selection.
-    if(linked&&[dialog,document.body].includes(document.activeElement)&&document.hasFocus()){
+    if(linked&&[dialog,document.body].includes(document.activeElement)){
       const selection=document.getSelection(),target=old.querySelector(":scope > .task-target");
       if(target&&keyFor(target)!==undefined&&selection?.rangeCount===1&&!selection.isCollapsed&&
          target.contains(selection.anchorNode)&&target.contains(selection.focusNode))selected=[target];

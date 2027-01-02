@@ -67,6 +67,38 @@ class Semantic(TestCase):
         self.assertEqual(events, ["read", "closed", TOPIC, "write", "closed"])
         self.fallback.assert_not_called()
 
+    def test_signed_topic_preflight_scopes_current_actor(self):
+        from studio import cloud_assembly, org_peer_access, org_roster
+        before=self.page()
+        self.check_notes(before["library"])
+        with self.p.db() as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            actors=[f"semantic-worker-{i:05d}" for i in range(100)]
+            db.executemany(org_roster._INSERT,((key,"coordinator" if i==0 else actors[(i-1)//16],
+                "studio","manager" if i*16+1<len(actors) else "staff",
+                f"Unrelated worker {i}","Reviewer","Global","","",self.p.now)
+                for i,key in enumerate(actors)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((self.p.batch,key,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+                  self.p.now+3600,self.p.now) for i,key in enumerate(actors)))
+        preflight=cloud_assembly._shared_topic
+        def scoped(*args,**kwargs):
+            with patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as full, \
+                    patch.object(org_peer_access,"_roster_projection",wraps=org_peer_access._roster_projection) as projection:
+                topic=preflight(*args,**kwargs)
+            full.assert_not_called()
+            self.assertTrue(projection.call_args_list)
+            for call in projection.call_args_list:
+                self.assertFalse(set(actors)&set(call.args[1]))
+            return topic
+        with patch.object(cloud_assembly,"_shared_topic",side_effect=scoped) as checked:
+            self.assertEqual(self.page(),before)
+            self.check_notes(self.search())
+            self.check_notes(self.page(f"knowledge:{self.shared}")["library"])
+        self.assertEqual(checked.call_count,2)
+        self.assertEqual(self.index.query.call_args_list,[call(TOPIC)]*3)
+
     def test_history_and_mail_recheck_only_the_topic_and_retry_keeps_receipt(self):
         self.check_notes(self.page()["library"])
         source = self.f.ask(self.bob, "Which release passed the review?")

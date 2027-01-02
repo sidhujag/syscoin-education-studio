@@ -46,11 +46,12 @@ class GoalMoney(TestCase):
                 self.assertIn("semantic",actions)
                 return agent_models.native_turn("",self.call(item),kw["functions"]),(30,8)
             result=body["previous_local_results"][agent_files.NAME]["result"]
-            if result["state"]=="held":
+            if result.get("state")=="held":
                 self.assertFalse(self.posts)
                 action=self.call(item,"literal-after-held")
                 action["arguments"].update(action="search",name="",text="ocean vessel")
                 return agent_models.native_turn("",action,kw["functions"]),(30,8)
+            self.assertEqual(result["sha256"],item["sha256"])
             self.assertIn("ocean vessel",result["matches"][0]["text"])
             return assigned.task_update("Checked the exact file span."),(30,8)
         case.model.side_effect=choose

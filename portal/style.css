@@ -666,7 +666,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 /* Keep touch actions side by side when all their labels fit. */
 .message-actions[aria-orientation=horizontal]:popover-open{display:flex;gap:2px}
 .message-actions[aria-orientation=horizontal] button{flex:none;flex-direction:column;justify-content:center;gap:4px;
- width:max-content;min-width:44px;min-height:44px;padding:4px;font-size:.875rem;line-height:1.2;white-space:nowrap}
+ width:max-content;min-width:44px;min-height:44px;padding:4px 2px;font-size:.875rem;line-height:1.2;white-space:nowrap}
 /* Leave room for touch rounding at the boundary between commands. */
 @media (any-pointer:coarse),(max-width:700px){
  .message-actions button{min-height:44px}

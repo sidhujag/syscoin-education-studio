@@ -2,7 +2,7 @@
 from unittest import TestCase
 
 from tests import historical_work_receipts
-from studio import org_experiments as experiments, org_learning as studies
+from studio import org_learning as studies
 from studio import org_projects, org_store as store, org_work, org_study_evidence as pins
 from tests import test_org_learning as fixtures
 from tests.native_pg_fixture import reopen_workspace, restart_community
@@ -210,7 +210,7 @@ class Succession(TestCase):
         with store.database(f.path,write=True) as db:
             current=studies.get(db,f.now,earlier["id"],self.successor)
             self.assertEqual(current["receipt"],earlier["receipt"])
-            self.assertFalse(experiments._retired(db,f.now,current))
+            self.assertFalse(studies._retired(db,f.now,current))
             self.assertNotIn("Private name",str(studies.lessons(db,f.now,actor=self.successor,limit=20)))
             design=repeat_design(current,project)
             with self.assertRaises(store.Conflict):
@@ -315,7 +315,7 @@ class Succession(TestCase):
             lessons=studies.lessons(db,f.now,actor=self.successor,limit=20)
             self.assertEqual(lessons[0]["decision"],"reject")
             self.assertNotIn(self.original["id"],[m["id"] for m in lessons])
-            self.assertTrue(experiments._retired(db,f.now,studies.get(db,f.now,self.original["id"])))
+            self.assertTrue(studies._retired(db,f.now,studies.get(db,f.now,self.original["id"])))
 
     def test_repeat_against_the_winner_also_retires_it_for_its_original_control(self):
         f=self.f
@@ -353,7 +353,7 @@ class Succession(TestCase):
         with store.database(f.path,write=True) as db:
             earlier=studies.get(db,f.now,self.original["id"],actor)
             self.assertIn(self.original["id"],[m["id"] for m in studies.lessons(db,f.now,actor=actor,limit=20)])
-            self.assertFalse(experiments._retired(db,f.now,earlier))
+            self.assertFalse(studies._retired(db,f.now,earlier))
             decision=dict(decision="reject",reason="Private review of setup failures.",
                           lesson="Private follow-up on the label.",share=False)
             failed=self.keep(db,row["id"],decision)
@@ -361,7 +361,7 @@ class Succession(TestCase):
             self.assertFalse(failed["shared"] or failed["meets_threshold"])
         restart_community(self,f)
         with store.database(f.path,write=True) as db:
-            self.assertTrue(experiments._retired(db,f.now,earlier))
+            self.assertTrue(studies._retired(db,f.now,earlier))
             with self.assertRaises(store.Conflict):
                 studies.act(db,f.now,actor,repeat_design(earlier,project))
             lessons=studies.lessons(db,f.now,actor=actor,limit=20)
@@ -375,4 +375,4 @@ class Succession(TestCase):
                         revision=failed["revision"],reason="Withdraw the repeat."))
             restored=studies.lessons(db,f.now,actor=actor,limit=20)
             self.assertIn(self.original["id"],[m["id"] for m in restored])
-            self.assertFalse(experiments._retired(db,f.now,studies.get(db,f.now,self.original["id"])))
+            self.assertFalse(studies._retired(db,f.now,studies.get(db,f.now,self.original["id"])))

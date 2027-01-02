@@ -1015,7 +1015,7 @@ def _response_contract(schema, functions, frame, *, ordinary, native=False):
     return None, functions
 
 
-def _add_previous_context(db, actor, body, requests, instructions):
+def _add_previous_context(db, actor, body, requests, instructions, *, ordinary=False):
     """Attach the same local result and authored words for pricing and dispatch."""
     from . import agent_context, agent_recall
     # A continuation may list unused page slots. Stop at the latest
@@ -1025,6 +1025,16 @@ def _add_previous_context(db, actor, body, requests, instructions):
             if run.get("local_results"):
                 body["previous_local_results"] = run["local_results"]
             break
+    if ordinary and len(requests)>1 and "previous_local_results" in body:
+        # Only the immediate result can drive recovery or a file selection.
+        # The preceding steps are observations from this same private goal.
+        earlier=((key, receipt(db, actor, key)["local_results"]) for key in reversed(requests[:-1]))
+        available=min(agent_recall._BUDGET-len(_json(body["previous_local_results"]).encode()),
+                      PROMPT_BYTES-len(_json(dict(body,earlier_local_results=[])).encode()))
+        packed, clipped=agent_context.pack(earlier, budget=available)
+        if packed:
+            body["earlier_local_results"]=[result for _,result in reversed(packed)]
+        instructions=agent_context.with_history_hint(instructions,clipped)
     view, omitted = agent_recall.previous_words(db, agent_recall._actor(db), *requests, packet=body)
     instructions = agent_context.with_history_hint(instructions, omitted and not view)
     prior = None
@@ -1564,9 +1574,11 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             # selected by this continuation, not from a caller's quoted packet.
             supplied=body.pop("previous_action_text",None)
             supplied_results=body.pop("previous_local_results",None)
+            earlier=body.pop("earlier_local_results",None)
             if previous_requests:
-                instructions, prior = _add_previous_context(db, actor, body, previous_requests, instructions)
-            if (supplied is not None or "previous_action_text" in body
+                instructions, prior = _add_previous_context(db, actor, body, previous_requests, instructions,
+                                                             ordinary=personal is None)
+            if (earlier is not None or supplied is not None or "previous_action_text" in body
                     or supplied_results is not None or "previous_local_results" in body):
                 prompt=_json(body)
         instructions = _conversation(personal, instructions)

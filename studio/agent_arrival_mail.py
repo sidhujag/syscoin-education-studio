@@ -384,7 +384,7 @@ def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_
     instructions, prior = "", None
     if previous:
         body = dict(message=prompt)
-        instructions, prior = agent_inference._add_previous_context(db, actor, body, previous, instructions)
+        instructions, prior = agent_inference._add_previous_context(db, actor, body, previous, instructions, ordinary=True)
         prompt = agent_store.encode(body)
     instructions += agent_memory.reply_instructions(db, now)
     from . import agent_shared_files

@@ -65,19 +65,22 @@ def local_result(db,actor,identity,row):
 
 
 def local_parent(db, actor, identity, row):
-    """An ordinary reply continuation owns only its exact preceding receipt."""
+    """Return only the contiguous, confirmed local actions ending at the prior step."""
+    from . import agent_memory
     if row["phase"]!="answer" or not row["step"]:
         return ()
-    number=row["step"]-1
-    saved=db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=? AND phase='answer'",
-        (row["id"],number)).fetchone()
-    if not saved:
-        return ()
-    request=_step(identity,dict(row,step=number)).key
-    result=local_result(db,actor,identity,dict(row,step=number))
-    if result and json.loads(saved[0]).get("usage_ref")==result["usage_ref"]:
-        return (request,)
-    return ()
+    keys=[]
+    for number,saved in db.execute("""SELECT step,receipt FROM checkpoints
+            WHERE goal=? AND step<? AND phase='answer' ORDER BY step DESC LIMIT ?""",
+            (row["id"],row["step"],agent_memory.RECENT_OBSERVATIONS)):
+        if number!=row["step"]-1-len(keys):
+            break
+        step=dict(row,step=number)
+        result=local_result(db,actor,identity,step)
+        if not result or json.loads(saved).get("usage_ref")!=result["usage_ref"]:
+            break
+        keys.append(_step(identity,step).key)
+    return tuple(reversed(keys))
 
 
 def decision_origin_notice(db, row, receipt):

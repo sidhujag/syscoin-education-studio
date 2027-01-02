@@ -437,6 +437,90 @@ class Conversations(TestCase):
         self.assertEqual(f.model.call_count,2 if continuation else 1)
         self.assertEqual([post["reply_to"] for post in f.delivered],[26])
 
+    def test_plain_mail_compares_two_files_across_restarts(self):
+        self.plain_file_comparison(memory=False)
+
+    def test_plain_mail_compares_two_files_with_memory_across_restarts(self):
+        self.plain_file_comparison(memory=True)
+
+    def plain_file_comparison(self, *, memory):
+        f=self.fresh(memory=memory)
+        f.hide_anchor=True
+        facts=("Elm express: 14:23","Birch line: 16:13")
+        refs=[f.agent.file("create",name=name,text=fact+"\ntomorrow ✓\n")
+              for name,fact in zip(("Spring.txt","Summer.txt"),facts)]
+        question="Compare the two service schedules.\nReport the next pickup times for both routes."
+        f.msg["body"]=f.rows[-1]["text"]=question+"\n"+json.dumps(
+            [{k:r[k] for k in ("name","id","sha256")} for r in refs])
+        later=dict(f.msg,id=31,body="Can you confirm ticket 31?",source="9"*64,
+                   observation=dict(f.msg["observation"],at=1800000031))
+        pending={25:f.msg}
+        answer="Elm at 14:23, Birch at 16:13."
+        comparisons=[]
+        reads=[]
+        separate=[]
+
+        def choose(payload,functions):
+            prompt=payload["messages"][-1]["content"]
+            if later["body"] in prompt:
+                separate.append(json.dumps(payload["messages"],ensure_ascii=False))
+                return "Confirmed.",[]
+            comparisons.append(prompt)
+            # Request only the missing evidence. A worker which drops the
+            # earlier result will alternate reads instead of reaching an answer.
+            for i,fact in enumerate(facts):
+                if fact not in prompt:
+                    self.assertIn("local_file",functions)
+                    ref=refs[i]
+                    reads.append(ref["id"])
+                    return "",[("local_file",dict(action="read",name="",id=ref["id"],
+                                                  sha256=ref["sha256"],offset=0,text=""))]
+            return answer,[]
+
+        def send(packet):
+            request=wire._verify(packet["public_key"],b"request",packet)
+            data=request["data"]
+            if request["action"]=="deliver":
+                with patch.object(f,"msg",pending.pop(data["event"])):
+                    return f.send(packet)
+            if request["action"]!="poll" or "checksum" in data:
+                return f.send(packet)
+            items=[] if "groups_after" in data else [
+                msg for event,msg in pending.items() if data.get("event",event)==event]
+            result=dict(enabled=True,messages=items,contacts=[],private_text=[m["id"] for m in items])
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=result))
+
+        packets=self.complete(f,choose)
+        turns=[]
+        for wake in range(5):
+            if wake==1:
+                pending[31]=later
+            before=len(packets)
+            result=agent_arrival_mail.run_one(Agent(f.agent.path),send,automatic=True)
+            self.assertLessEqual(len(packets)-before,1)
+            if result.get("event")==25:
+                turns.append(result)
+        self.assertGreaterEqual(len(comparisons),3)
+        for index,ref in enumerate(refs):
+            immediate=json.loads(comparisons[index+1])["previous_local_results"]["local_file"]
+            self.assertTrue(immediate["ok"])
+            row=immediate["result"]
+            self.assertEqual((row["id"],row["sha256"],row["text"]),
+                             (ref["id"],ref["sha256"],facts[index]+"\ntomorrow ✓\n"))
+        self.assertEqual([fact in comparisons[2] for fact in facts],[True,True],
+                         "Both file results must reach the same comparison turn after restart.")
+        self.assertEqual(len(comparisons),3)
+        self.assertEqual(reads,[r["id"] for r in refs])
+        self.assertEqual([t["state"] for t in turns],["ready","ready","delivered"])
+        self.assertEqual(len({t["goal"] for t in turns}),1)
+        self.assertEqual(len(separate),1)
+        self.assertNotIn("previous_local_results",separate[0])
+        for fact in facts:
+            self.assertNotIn(fact,separate[0])
+        self.assertCountEqual([(r["reply_to"],r["text"]) for r in f.delivered],[(25,answer),(31,"Confirmed.")])
+        self.assertEqual(len(packets),4)
+
     def plain_named_file_chain(self, *, repeat=False, lost=False, stale=False):
         from base64 import b64decode
         from studio import agent_inference as ai

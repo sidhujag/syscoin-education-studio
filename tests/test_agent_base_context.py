@@ -30,7 +30,8 @@ seen=[]
 def answer(model,prompt,**kwargs):
     status=json.JSONDecoder().raw_decode(kwargs['instructions'].split('Current own local activity: ',1)[1])[0]
     seen.append(status)
-    return 'Independent actual result.',(30,8)
+    assert any(f['name']=='local_file' for f in kwargs['functions'])
+    return agent_models.NativeTurn('Independent actual result.'),(30,8)
 with patch('socket.socket.connect',side_effect=AssertionError('Offline only.')), \\
      patch('socket.getaddrinfo',side_effect=AssertionError('Offline only.')), \\
      patch.object(agent_models,'complete',side_effect=answer) as model:

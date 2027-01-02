@@ -1474,3 +1474,49 @@ class Reminders(TestCase):
         self.assertEqual(self.a.run(goal=goal)["text"],"Two timers saved.")
         self.assertEqual([(t["reason"],t["at"]) for t in self.pending()],
                          [("Relative",now+600),("Absolute",now+900)])
+
+    def _timer_writer_check(self,mode,hold):
+        from threading import Event,Thread
+        import time
+        self.approve()
+        goal=self.a.goal("Use a short follow up timer.")
+        acquired=Event();times={}
+        def other_task():
+            with self.a.store(write=True) as db:
+                db.execute("UPDATE person SET paused=paused")
+                acquired.set()
+                time.sleep(hold)
+                times['released']=agent_local.now()
+        waiter=Thread(target=other_task)
+        def model(route,prompt,**kw):
+            if 'previous_local_results' in json.loads(prompt):
+                return self.response('answer','Scheduled.')
+            times['request']=agent_local.now()
+            args={'reason':'Check the pending job.'}
+            if mode=='absolute':args.update(at=times['request']+12)
+            else:args.update(after_seconds=2)
+            turn=agent_models.native_turn('',dict(id='followup',name='schedule_reminder',arguments=args),kw['functions'])
+            waiter.start();assert acquired.wait(3)
+            return turn,(30,8)
+        self.provider.side_effect=model
+        try:
+            result=self.a.run(goal=goal)
+        finally:
+            if waiter.ident is not None:
+                waiter.join()
+        self.assertEqual(result['state'],'completed')
+        item,=self.pending()
+        times['due']=item['at']
+        times['now']=agent_local.now()
+        print(mode,hold,times,flush=True)
+        cold=Agent(self.path)
+        self.assertEqual(cold.run(goal=goal),result)
+        self.assertEqual(self.provider.call_count,2)
+        self.assertEqual(self.pending(),[item])
+        if mode=='absolute':self.assertEqual(item['at'],times['request']+12)
+        else:
+            self.assertGreaterEqual(item['at'],times['released']+2)
+            self.assertLessEqual(item['at'],times['now']+2)
+    def test_absolute_delayed_writer(self):self._timer_writer_check('absolute',3.1)
+    def test_relative_delayed_writer(self):self._timer_writer_check('relative',3.1)
+    def test_relative_no_delay(self):self._timer_writer_check('relative',0)

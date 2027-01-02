@@ -295,6 +295,18 @@ def _answer_room(db,actor,anchor,now,needed,peer_reply):
     return left is None or left>=needed
 
 
+def answer_reserve(db,actor,parent,now,extra,peer_reply):
+    """Keep one earlier quoted ordinary turn on this same payer, not a new reservation."""
+    from . import agent_inference as ai
+    original=db.execute("SELECT kind,route,reserve FROM agent_model_runs WHERE actor=? AND request_id=?",(actor,parent)).fetchone()
+    if not original or original["kind"]!="ordinary":
+        return True
+    terms=ai.own_allowance(db,actor,now,route=original["route"],peer_reply=peer_reply)
+    money=terms.get(original["route"],{}).get("remaining_micros")
+    # The next exact result prompt cannot be priced until it exists.
+    return money is None or money>=extra+(original["reserve"] or 0)
+
+
 def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=False,live=False):
     """Only currently compatible explicit embedding grants, never a model preference."""
     from . import agent_inference as ai, agent_iterative, agent_assignment, agent_local, agent_public_scope
@@ -411,10 +423,11 @@ def fulfill(agent,parent,*,current,goal="",peer_reply=False,verify_source=None,v
                               (agent.actor,operation)).fetchone()
             # Admission counts our reservation once; a completed exact
             # receipt still returns its paid result if later work uses room.
-            if ((helper is None or helper["state"]=="unknown" and helper["ended"] is None)
-                    and not _answer_room(tx,agent.actor,anchor,agent_local.now(),
-                                         1 if helper else 2,peer_reply)):
-                return False
+            if helper is None or helper["state"]=="unknown" and helper["ended"] is None:
+                now=agent_local.now()
+                if (not _answer_room(tx,agent.actor,anchor,now,1 if helper else 2,peer_reply)
+                        or helper and not answer_reserve(tx,agent.actor,parent,now,0,peer_reply)):
+                    return False
         return bool(original and original[2]["key"]==key and original[3]==value
                     and current(tx) and generation(tx,agent.actor,value["name"])==approved
                     and _pair(tx,agent.actor,value["name"],anchor,peer_reply))

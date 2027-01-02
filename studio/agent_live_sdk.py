@@ -15,6 +15,7 @@ import time
 from threading import Condition, Lock
 from types import SimpleNamespace
 from typing import NamedTuple
+from weakref import WeakSet
 
 from . import agent_arrival, agent_context, agent_model_pool, agent_store, client_dialogue, client_live, client_media, agent_call_memory
 from .client_json import contains_key as _contains_key
@@ -327,6 +328,13 @@ class _Reservation(NamedTuple):
         return self.state != "queued"
 
 
+class _PendingSources:
+    """Only exact shared pins that can still enter this one response."""
+    def __init__(self,pages):
+        self.pins={pair for page in pages for pair in page.items()}
+        self.retired=frozenset()
+
+
 class _Relay:
     """One Live socket. Only return function outputs for outstanding calls on this socket."""
 
@@ -363,6 +371,8 @@ class _Relay:
         self.renderer_context=None
         self._visit=True  # Current, refused (False), or awaiting proof (None).
         self._visit_epoch=object()  # A refusal retires all earlier checks and prepared turns.
+        self._visit_check=self._visit_epoch
+        self._pending_sources=WeakSet()
         self._last_chat_inputs={}
         self.recall_sources=set()
         self.recalled=False
@@ -1417,19 +1427,64 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
+    def _check_visit(self,read,*args,turn=False):
+        """Publish the signed result on its worker, before the event loop resumes."""
+        from .agent_studio_turn import read_current
+        check=self._visit_check
+        try:
+            reply=read_current(lambda:read(*args),self._current) if turn else read(*args)
+        except (OSError,ValueError,KeyError,TypeError) as error:
+            if turn and isinstance(error,agent_arrival.RequestTooLarge):
+                raise  # Local packing never reached the workspace.
+            self._checked_visit(check,None if agent_arrival.temporary_read_failure(error) else False,turn)
+            raise
+        self._checked_visit(check,reply,turn,args[0] if args else None)
+        return reply
+
+    def _checked_visit(self,check,reply,turn,requested=None):
+        with self._probes:
+            if not reply:
+                self._visit_check=object()
+                if reply is False:
+                    self._visit_epoch=self._visit_check
+                    if not turn:
+                        self._visit=False
+                # An unsuccessful turn may be retried with its own fresh
+                # proof. Only a new background approval can lift a refusal.
+                if self._visit is not False:
+                    self._visit=None
+                return
+            if not turn and check is self._visit_check:
+                self._visit=True
+            if not requested:
+                return
+            visible=reply[0]
+            # Signed matches distinguish denied IDs from unrequested rows.
+            # Plain projections cover exactly the pages submitted.
+            if hasattr(visible,"denied"):
+                requested=visible.keys()|visible.denied
+            elif not isinstance(requested,dict):
+                requested={key for page in requested for key in page}
+            for pending in self._pending_sources:
+                pending.retired=pending.retired.union((key,pin) for key,pin in pending.pins
+                    if key in requested and visible.get(key)!=pin)
+
     def _renderer_context(self,query,ids,presented=(),outputs=None,history=()):
         import json
         from dataclasses import replace
         from . import agent_memory
-        from .agent_studio_turn import read_current
-        epoch=self._visit_epoch
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
-        pending_visit=getattr(ambient,"needs_snapshot",False)
+        with self._probes:
+            epoch=self._visit_epoch
+            pending_visit=self._visit_check if self._visit is None else None
 
         def require_visit(current):
-            # Another sweep can refuse the visit between preparation and dispatch.
-            if not current or epoch is not self._visit_epoch or self._visit is False or not self._can_deliver():
-                raise ValueError("Check the current call authority.")
+            # An interrupted check needs a proof for this interruption or a
+            # later approval. A refusal permanently retires the prepared turn.
+            with self._probes:
+                unverified=self._visit is None and pending_visit is not self._visit_check
+                if not current or epoch is not self._visit_epoch or self._visit is False or unverified or not self._can_deliver():
+                    raise ValueError("Check the current call authority.")
 
         # Check only inputs in this exact request. A complete direct input
         # can also deduplicate a quote. An excerpt cannot.
@@ -1467,8 +1522,9 @@ class _Relay:
         personal=select(query,prior) if query and select else None
         if not pending_visit and not context and not fresh and not ids and not personal and not events and not updates:
             def admit_empty():
+                status=agent_context.activity_change(own()) if own else ""
                 require_visit(self._current())
-                return agent_context.activity_change(own()) if own else "",set()
+                return status,set()
             return "",set(),admit_empty
         # The provider's tool IDs are strings. Visit inputs use event numbers.
         ids=ids-events
@@ -1517,6 +1573,12 @@ class _Relay:
             for key,pin in links.items():
                 if proofs:=agent_context.shared({key:pin}):
                     required.append(proofs)
+        # Start tracking before signed I/O. A delayed reply cannot reinstate
+        # a pin retired by another check. Holds expire with the admission.
+        pending_sources=_PendingSources(required)
+        if pending_sources.pins:
+            with self._probes:
+                self._pending_sources.add(pending_sources)
         records=self.native.selected_results(native) if self.native and native else {}
         limited=False
         visible,valid=({},set())
@@ -1526,7 +1588,7 @@ class _Relay:
             while True:
                 batch=required[0] if not fixed and len(required)==1 else required or {}
                 try:
-                    visible,valid=read_current(lambda:self.grant.source_snapshot(batch,checks),self._current)
+                    visible,valid=self._check_visit(self.grant.source_snapshot,batch,checks,turn=True)
                     break
                 except agent_arrival.RequestTooLarge:
                     # Only a local refusal can shrink this single signed read.
@@ -1535,6 +1597,10 @@ class _Relay:
                         raise
                     required.pop()
                     limited=True
+        if pending_sources.pins:
+            proof=agent_call_memory.ContextPins(visible)
+            proof.denied=set(getattr(visible,"denied",()))
+            visible=proof
         if fresh:
             context,sources,ambient,shared=fresh[1](visible)
         def current_pin(key,pin,db):
@@ -1564,6 +1630,10 @@ class _Relay:
             # Every admitted group, ambient source and native approval must
             # coexist in one actor-local snapshot. The signed proof is already
             # complete; no provider or workspace I/O occurs in this read.
+            for key,pin in pending_sources.retired:
+                if visible.get(key)==pin:
+                    del visible[key]
+                    visible.denied.add(key)
             with self.grant._agent.store() as db:
                 keys=self.grant.private_keys(db) if (context or personal or outputs or history or updates) and hasattr(self.grant,"private_keys") else ()
                 allowed=set()
@@ -1675,16 +1745,22 @@ class _Relay:
                     notice=agent_call_memory.unavailable(sorted(withdrawn))
                     if not _contains_key(notice,keys):
                         accepted="\n"+agent_store.encode(notice)+accepted
-                require_visit(self._current(self.grant.current,db))
                 if own:
                     accepted=agent_context.activity_change(own(db))+accepted
+                require_visit(self._current(self.grant.current,db))
                 return accepted,allowed,(allowed,view,tuple(selected),projection)
 
         accepted,allowed,initial=local()
         def admit():
             # Recheck only the exact already qualified input. One withdrawal
             # cannot erase an independent sibling or expose a new record.
-            fresh,remaining,(_,view,_,_)=local(initial)
+            # Repeat only the local projection if a conflicting receipt
+            # arrived during admission. Each retry retires at least one pin.
+            while True:
+                retired=pending_sources.retired
+                fresh,remaining,(_,view,_,_)=local(initial)
+                if retired==pending_sources.retired:
+                    break
             # Direct history and ambient context are two presentations of
             # the same source. A direct input may still await its first stamp.
             supplied={key:(None,pin) for key,pin in view[2].items() if key in self._chat_inputs}
@@ -1985,9 +2061,8 @@ class _Relay:
                 self._opening_until=0
             if now>=next_check or hinted:
                 next_check=now+_CONTEXT_INTERVAL
-                epoch=self._visit_epoch
                 try:
-                    if not await asyncio.to_thread(self._probe,self._current,self.grant.observer_current):
+                    if not await asyncio.to_thread(self._probe,self._current,self._check_visit,self.grant.observer_current):
                         return
                 except Exception:
                     failures+=1
@@ -1995,10 +2070,6 @@ class _Relay:
                         return
                 else:
                     failures=0
-                    # A delayed approval can wake a new read but cannot undo
-                    # a refusal received while that approval was in flight.
-                    if epoch is self._visit_epoch:
-                        self._visit=True
                     refresh.set()
             if wake is None:
                 await asyncio.sleep(1)
@@ -2060,7 +2131,9 @@ class _Relay:
         if not reused:
             seen=agent_call_memory.ContextPins(self.context_seen)
             seen.presented=frozenset(self._chat_inputs)
-            if not renderer and tail is not None:
+            if renderer:
+                seen.check_visit=self._check_visit
+            elif tail is not None:
                 seen.resuming=tail[1]
             self._context_read=(asyncio.create_task(self._signed(
                 self.grant.live_context,"",seen)),seen)
@@ -2072,10 +2145,6 @@ class _Relay:
         except Exception:
             self._context_read=None
             raise
-        if renderer and seen.visit is False:
-            # Refusal takes effect before the next local check can yield.
-            self._visit=False
-            self._visit_epoch=object()
         if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
             self._context_read=None
             return
@@ -2086,12 +2155,6 @@ class _Relay:
         # this read produced no new text. A direct frame has no body stamp.
         # A prepared renderer window itself is never a presented input.
         if renderer:
-            # Skipping recall and losing a read cannot reverse a signed refusal.
-            # A temporary interruption of an approved visit needs a fresh proof.
-            if seen.visit is True:
-                self._visit=True
-            if self._visit and seen.needs_snapshot and seen.visit is not False:
-                self._visit=None
             seen.needs_snapshot=not self._visit
             self.context_seen={key:seen[key] for key in seen if key in seen.presented}
             # A notice alone has no observations to reuse on the first poll.

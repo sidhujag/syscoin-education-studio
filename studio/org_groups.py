@@ -11,7 +11,6 @@ from . import org_chat, org_chat_cleanup, org_replies, org_store as store
 
 STALE_AFTER = 3600
 OWNER_ACTIONS = ("archive_group", "restore_group", "conclude_group", "archive_quiet")
-AGENT_ACTIONS = ("conclude_group", "archive_group", "check_group")
 
 
 def install(db):
@@ -288,98 +287,3 @@ def owner(db, now, data):
     if data.get("checkpoint") != group["status"]["checkpoint"]:
         raise store.Conflict("The discussion changed. Check its latest messages first.")
     return _change(db, now, group, "owner", data["action"])
-
-
-def _review(db, who, now, rooms):
-    """A manager sees a missed obligation, never another group's title or text."""
-    checks, finished = [], []
-    coordinator = who["rank"] == "coordinator"
-    if not coordinator and who["rank"] != "manager":
-        return []
-    for g in rooms.values():
-        s = g["status"]
-        if coordinator and s["concluded"] and not g["archived"] and not g["restored"]:
-            finished.append(dict(group_id=g["id"], action="archive_group", checkpoint=s["checkpoint"]))
-        if not s["stale"]:
-            continue
-        for target, p in g["pending"].items():
-            if (not coordinator and g["members"][target] != who["id"] or target == who["id"]
-                    or (target, p["event"]) in g["checks"] or now - p["at"] < STALE_AFTER):
-                continue
-            checks.append(dict(group_id=g["id"], action="check_group", member_id=target,
-                               checkpoint=s["checkpoint"], since=p["at"], reason=s["reason"]))
-    checks.sort(key=lambda c: (c["since"], c["group_id"], c["member_id"]))
-    return (checks[:6] + finished[:2])[:6]
-
-
-def _reviewing(context):
-    return bool(context.get("review_due") or context.get("team_check"))
-
-
-def attach(db, now, who, context):
-    chats = context.get("group_chats", [])
-    review = _reviewing(context)
-    if not chats and not review:
-        return
-    rooms = groups(db, now, None if review else [c["id"] for c in chats])
-    if review and (options := _review(db, who, now, rooms)):
-        context["group_review"] = options
-    for chat in chats:
-        g = rooms.get(chat["id"])
-        if g and "title" in chat:
-            chat["title"]=g["title"]
-            if g.get("has_people"):
-                chat["human_participants"] = True
-        if not g:
-            continue
-        s = g["status"]
-        actor = who["id"]
-        status = {}
-        if s["stale"]:
-            status["stale"] = True
-        if g["archived"]:
-            status["archived"] = True
-        if actor in g["pending"]:
-            request = g["pending"][actor]["event"]
-            if checker := g["checks"].get((actor, request)):
-                status["update_requested_by"] = checker
-        if s["concluded"]:
-            status["concluded"] = True
-            if not g["archived"] and not g["restored"]:
-                status["can_archive"] = s["checkpoint"]
-        elif not g.get("has_people") and g["last"] and not g["pending"]:
-            if s["agreed"]:
-                status.update(agreed=s["agreed"], total=s["total"])
-            if (actor not in g["votes"] and not chat.get("out_of_order")
-                    and any(x["id"] == g["last"] and x.get("body") for x in chat["posts"]+chat["earlier"])):
-                status["can_agree"] = True
-        if status:
-            chat["status"] = status
-
-
-def dispatch(db, now, who, mail, context):
-    actor = who["id"]
-    current = store.member(db, actor)
-    action = mail["action"]
-    key = org_chat._group(db, mail.get("group_id"))["id"]
-    g = groups(db, now, [key])[key]
-    chat = next((c for c in context.get("group_chats", ()) if c["id"] == key), None)
-    if chat and chat["revision"] == g["revision"] and actor in g["members"]:
-        status = chat.get("status", {})
-        if (action == "conclude_group" and status.get("can_agree")
-                and any(x["id"] == g["last"] and x.get("body") for x in chat["posts"]+chat["earlier"])):
-            return _change(db, now, g, actor, action)
-        if action == "archive_group" and status.get("can_archive") == g["status"]["checkpoint"]:
-            return _change(db, now, g, actor, action)
-    # Membership, delegation, and the original unanswered post can change
-    # independently during inference. Recheck all three at commit.
-    if _reviewing(context):
-        for option in _review(db, current, now, {key:g}):
-            if (option["action"] == action and option.get("member_id") == mail.get("member_id")
-                    and option in context.get("group_review", ())):
-                if action == "archive_group":
-                    return _change(db, now, g, actor, action)
-                target = option["member_id"]
-                _record(db, now, g, actor, "checked", target, g["pending"][target]["event"])
-                return
-    raise store.Conflict("Check the latest group, replies and reporting line before acting.")

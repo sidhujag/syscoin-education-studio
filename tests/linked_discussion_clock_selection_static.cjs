@@ -10,15 +10,15 @@ for(const [width,height,scale,dir,locale] of [[320,640,2,'rtl','ar-EG'],[1180,64
  const cdp=await p.context().newCDPSession(p);await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'UTC'});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style>'+html+'</html>');
  await p.evaluate(async({ui,clockDefs,branch,discussion,heading,scale})=>{
-  const {node,channelTitle}=await import(ui),root=document.getElementById('team-task-work'),d=document.getElementById('team-task'),box=node('div','task-page');
+  const {node,channelTitle,spliceSelectedText}=await import(ui),root=document.getElementById('team-task-work'),d=document.getElementById('team-task'),box=node('div','task-page');
   const at=Date.UTC(2026,11,3,1,15)/1000,previous=at-3600,m={thread:'group:7',id:44,title:'Fictional review group'},data={thread:'group:7',group:{id:7,title:'Fictional review group'},names:{eng:'Sam',owner:'Owner'},items:[{id:43,member_id:'owner',created_at:previous,body:'Earlier fictional context'},{id:44,member_id:'eng',created_at:at,body:'Test on Android'}]};
-  window.actions=[];const make=Function('node','channelTitle','root','box','m','data',clockDefs+'\n'+heading+'\n'+discussion+`
+  window.actions=[];const make=Function('node','channelTitle','spliceSelectedText','root','box','m','data',clockDefs+'\n'+heading+'\n'+discussion+`
    const team=true,page={message:m,earlier:true},previous=page,mark="same",signature=mark,observed=undefined;
    let clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());
    const action=(caption,run,key,cls="task-action")=>{const b=node("button",cls,caption);b.type="button";b.dataset.workControl=key;b.onclick=()=>{actions.push(key);throw Error("Unexpected operation")};return b;};
    const display=(names,id)=>names[id]||id;
    discussion(box,data,taskClockFormatter());root.append(box);
-   return ()=>{${branch}};`)(node,channelTitle,root,box,m,data);
+   return ()=>{${branch}};`)(node,channelTitle,spliceSelectedText,root,box,m,data);
   d.showModal();const els=[d,...d.querySelectorAll('*')],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+'px');
   window.refresh=make;window.root=root;window.selectionQueries=0;const originalSelection=document.getSelection.bind(document);document.getSelection=()=>{selectionQueries++;return originalSelection()};window.copies=[];window.clicks=[];document.addEventListener('copy',e=>{copies.push({trusted:e.isTrusted,text:getSelection().toString()});e.preventDefault()},true);document.addEventListener('click',e=>{clicks.push({tag:e.target.tagName,control:!!e.target.closest('button,a,summary'),trusted:e.isTrusted});e.preventDefault()},true);
  },{ui,clockDefs,branch,discussion,heading,scale});

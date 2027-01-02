@@ -9,18 +9,18 @@ for(const [width,height,scale,dir,locale] of [[390,760,1,'rtl','ar-EG'],[1180,76
  const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:'block',reducedMotion:'reduce',locale});t.after(()=>p.close());const req=[],errors=[];p.on('pageerror',e=>errors.push(e.message));await p.route('**/*',r=>{req.push(r.request().url());return r.abort()});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{display:block;overflow:auto}</style>'+ (layout==='team'?teamMarkup:'<main class="shell"><section class="panel" id="work-tools"><div class="row"><h2 id="work-tools-heading">Tasks &amp; updates</h2></div>'+directoryMarkup+'</section></main>')+'</html>');
  const cdp=await p.context().newCDPSession(p);await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'UTC'});await p.evaluate(async({ui,clockDefs,branch,title,types,visible,scale,clockMode,layout,backward,mode})=>{
-  const {node,authoredDisplayName}=await import(ui),root=document.getElementById(layout==='team'?'team-task-work':'directory-work'),box=document.getElementById(layout==='team'?'team-task':'task-directory');
+  const {node,authoredDisplayName,spliceSelectedText}=await import(ui),root=document.getElementById(layout==='team'?'team-task-work':'directory-work'),box=document.getElementById(layout==='team'?'team-task':'task-directory');
   const page=node('div','task-page'),nav=node('div','task-nav'),heading=node('strong','','All tasks'),refresh=node('button','task-action task-refresh','Refresh'),grid=node('div','task-cards');refresh.type='button';nav.append(heading,refresh);page.append(nav,grid);root.append(page);
   const detail=layout==="directory"&&backward&&mode==="trusted-cross";
   const outside=layout==='team'?box.querySelector('#team-task-close'):box.querySelector(':scope > summary');
   const updated=1800000000,observed=updated+(clockMode==='insertion'?120:59);
   const card={key:"peer:31",title:"Read synthetic public reference notes",updated,state:"working",closed:false,creator:"dev-1",supervisor:"coordinator",assignees:["eng"],stamp:"stable",audience:"studio"};
-  const make=Function('node','authoredDisplayName','root','updated','observed',types+'\n'+visible+'\n'+clockDefs+'\n'+title+`
+  const make=Function('node','authoredDisplayName','spliceSelectedText','root','updated','observed',types+'\n'+visible+'\n'+clockDefs+'\n'+title+`
    const m=null,page={},previous=page,mark="same",signature=mark;let clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());
    const clock=taskClockFormatter(),stamp=taskTimeFormatter(observed,clock);
    return {detail(row){const h=node("h4","task-title",visibleTaskTitle(row));h.tabIndex=-1;h.dataset.workControl="detail:title:"+row.key;return {meta:title(row,stamp,true),h};},card(row){const item=node("button","task-card");item.type="button";item.dataset.key=row.key;
      item.append(title(row,stamp,false),node("strong","",visibleTaskTitle(row)));
-     const sub=node("div","task-byline");sub.append(node("span","task-state","Working"),node("span","task-team","Sam"));item.append(sub);return item;},refresh(observed){${branch}}};`)(node,authoredDisplayName,root,updated,observed);
+     const sub=node("div","task-byline");sub.append(node("span","task-state","Working"),node("span","task-team","Sam"));item.append(sub);return item;},refresh(observed){${branch}}};`)(node,authoredDisplayName,spliceSelectedText,root,updated,observed);
   let item,other=null,titleElement;
   if(detail){const {meta,h}=make.detail(card),back=node("button","task-action task-back","‹ Tasks");back.type="button";nav.replaceChildren(back,refresh);grid.remove();page.append(meta,h,node("span","task-state","Working"));item=page;titleElement=h;}
   else{item=make.card(card);other=make.card({...card,key:'peer:32',title:'Check independent public notes'});grid.append(item,other);titleElement=item.querySelector('strong');}

@@ -9,7 +9,11 @@ const start=source.indexOf("if(mark===signature&&previous===page){");
 const end=source.indexOf("let box=node(",start);
 assert.ok(start>=0&&end>start&&relative.includes("toLocaleDateString"));
 const loop=source.slice(start,end);
-const build=Intl=>{let selectionQueries=0;const result=Function("Intl","document","Node",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl,{hasFocus:()=>true,getSelection(){selectionQueries++;return null;}},{TEXT_NODE:3});return {...result,selectionQueries:()=>selectionQueries};};
+// The same formatting oracle also exercises the shared passive Text splice
+// when present. Extract only that exact helper; no UI startup is evaluated.
+const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
+const shared=ui.match(/^export function spliceSelectedText\([\s\S]*?^}/m)?.[0].replace(/^export /,"")||"";
+const build=Intl=>{let selectionQueries=0;const result=Function("Intl","document","Node",shared+"\n"+options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl,{hasFocus:()=>true,getSelection(){selectionQueries++;return null;}},{TEXT_NODE:3});return {...result,selectionQueries:()=>selectionQueries};};
 const expected=(at,now)=>{
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":

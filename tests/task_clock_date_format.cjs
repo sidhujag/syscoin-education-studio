@@ -9,7 +9,7 @@ const start=source.indexOf("if(mark===signature&&previous===page){");
 const end=source.indexOf("let box=node(",start);
 assert.ok(start>=0&&end>start&&relative.includes("toLocaleDateString"));
 const loop=source.slice(start,end);
-const build=Intl=>Function("Intl",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl);
+const build=Intl=>{let selectionQueries=0;const result=Function("Intl","document","Node",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl,{hasFocus:()=>true,getSelection(){selectionQueries++;return null;}},{TEXT_NODE:3});return {...result,selectionQueries:()=>selectionQueries};};
 const expected=(at,now)=>{
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -19,7 +19,7 @@ function fixture(values,now){
   let writes=0,queries=0,titleWrites=0;
   const rows=values.map(at=>{
     let label=expected(Number(at),now),title=new Date(Number(at)*1000).toLocaleString();
-    return {dataset:{taskTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;},
+    return {dataset:{taskTime:String(at)},firstChild:{nodeType:3,get data(){return label;},replaceData(start,count,value){writes++;label=label.slice(0,start)+value+label.slice(start+count);}},get textContent(){return label;},set textContent(value){writes++;label=value;},
       get title(){return title;},set title(value){titleWrites++;title=value;}};
   });
   return {rows,get writes(){return writes;},get queries(){return queries;},get titleWrites(){return titleWrites;},
@@ -41,6 +41,7 @@ test("Quiet task clock batches old date formatting, without rewriting current la
     helpers.refresh(stamps.root,NaN);assert.equal(constructions,5);assert.equal(stamps.queries,2);
     assert.equal(recent.writes,0);assert.equal(stamps.writes,0);
     assert.equal(recent.titleWrites,0);assert.equal(stamps.titleWrites,0);
+    assert.equal(helpers.selectionQueries(),0);
   }finally{Date.prototype.toLocaleDateString=nativeDate;}
   assert.deepEqual(stamps.rows.map(row=>row.textContent),old.map(at=>expected(at,now)));
 });
@@ -83,11 +84,17 @@ test("A Work clock-only refresh keeps visible dates and precise tooltip times in
     assert.notDeepEqual(stamps.rows.map(row=>row.title),original);
     assert.equal(stamps.writes,1,"Only the historical calendar date changes");
     assert.equal(stamps.titleWrites,2,"Both exact timestamps change");
+    assert.equal(helpers.selectionQueries(),1);
     helpers.refresh(stamps.root,now);
-    assert.equal(stamps.writes,1);assert.equal(stamps.titleWrites,2);
+    assert.equal(stamps.writes,1);assert.equal(stamps.titleWrites,2);assert.equal(helpers.selectionQueries(),1);
     process.env.TZ="UTC";helpers.refresh(stamps.root,now);
     assert.deepEqual(stamps.rows.map(row=>row.title),original);
-    assert.equal(stamps.writes,2);assert.equal(stamps.titleWrites,4);
+    assert.equal(stamps.writes,2);assert.equal(stamps.titleWrites,4);assert.equal(helpers.selectionQueries(),2);
+    // Absolute tooltip-only formatting does not sample native selection.
+    const recent=fixture([now-120],now);
+    process.env.TZ="Asia/Kathmandu";helpers.refresh(recent.root,now);
+    assert.equal(recent.writes,0);assert.equal(recent.titleWrites,1);assert.equal(helpers.selectionQueries(),2);
+    helpers.refresh(recent.root,now);assert.equal(recent.writes,0);assert.equal(recent.titleWrites,1);assert.equal(helpers.selectionQueries(),2);
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });
 

@@ -362,6 +362,7 @@ class _Relay:
         self._opening_until=0
         self.renderer_context=None
         self._visit=True  # Current, refused (False), or awaiting proof (None).
+        self._visit_epoch=object()  # A refusal retires all earlier checks and prepared turns.
         self._last_chat_inputs={}
         self.recall_sources=set()
         self.recalled=False
@@ -1421,12 +1422,13 @@ class _Relay:
         from dataclasses import replace
         from . import agent_memory
         from .agent_studio_turn import read_current
+        epoch=self._visit_epoch
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
         pending_visit=getattr(ambient,"needs_snapshot",False)
 
         def require_visit(current):
             # Another sweep can refuse the visit between preparation and dispatch.
-            if not current or self._visit is False or not self._can_deliver():
+            if not current or epoch is not self._visit_epoch or self._visit is False or not self._can_deliver():
                 raise ValueError("Check the current call authority.")
 
         # Check only inputs in this exact request. A complete direct input
@@ -1983,6 +1985,7 @@ class _Relay:
                 self._opening_until=0
             if now>=next_check or hinted:
                 next_check=now+_CONTEXT_INTERVAL
+                epoch=self._visit_epoch
                 try:
                     if not await asyncio.to_thread(self._probe,self._current,self.grant.observer_current):
                         return
@@ -1992,7 +1995,10 @@ class _Relay:
                         return
                 else:
                     failures=0
-                    self._visit=True
+                    # A delayed approval can wake a new read but cannot undo
+                    # a refusal received while that approval was in flight.
+                    if epoch is self._visit_epoch:
+                        self._visit=True
                     refresh.set()
             if wake is None:
                 await asyncio.sleep(1)
@@ -2066,6 +2072,10 @@ class _Relay:
         except Exception:
             self._context_read=None
             raise
+        if renderer and seen.visit is False:
+            # Refusal takes effect before the next local check can yield.
+            self._visit=False
+            self._visit_epoch=object()
         if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
             self._context_read=None
             return
@@ -2078,9 +2088,9 @@ class _Relay:
         if renderer:
             # Skipping recall and losing a read cannot reverse a signed refusal.
             # A temporary interruption of an approved visit needs a fresh proof.
-            if seen.visit is not None:
-                self._visit=seen.visit
-            if self._visit and seen.needs_snapshot:
+            if seen.visit is True:
+                self._visit=True
+            if self._visit and seen.needs_snapshot and seen.visit is not False:
                 self._visit=None
             seen.needs_snapshot=not self._visit
             self.context_seen={key:seen[key] for key in seen if key in seen.presented}

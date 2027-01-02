@@ -396,6 +396,60 @@ class SpokenTurn(PrivateTurn):
                     self.assertEqual(admit()[1],set())
                     proof.assert_not_called()
 
+    def test_refusal_retires_inflight_approval_and_prepared_turn(self):
+        from threading import Event
+        from studio import agent_stream
+        f=setup_fixture(self,meet.Recall())
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+
+        async def overlap(relay):
+            loop=asyncio.get_running_loop()
+            ready,wake,hint=asyncio.Event(),asyncio.Event(),asyncio.Event()
+            release=Event()
+            _,_,old=relay.current_renderer_context("",set())
+            def approved():
+                loop.call_soon_threadsafe(ready.set)
+                self.assertTrue(release.wait(3))
+                return True
+            with (patch.object(agent_stream,"context_changed",return_value=hint),
+                  patch.object(type(f.grant),"observer_current",side_effect=approved) as watchdog):
+                task=asyncio.create_task(relay._remote_authority(loop.time()+5,wake))
+                try:
+                    await asyncio.wait_for(ready.wait(),2)
+                    current=relay._current
+                    def recheck():
+                        # The refusal already applies while the local check runs.
+                        self.assertIs(relay._visit,False)
+                        return current()
+                    with (patch.object(type(f.grant),"observer_current",return_value=False),
+                          patch.object(relay,"_current",new=recheck)):
+                        await relay.refresh_context()
+                    f.agent.memory(enabled=False)
+                    release.set()
+                    await asyncio.wait_for(wake.wait(),2)
+                    wake.clear()
+                    await relay.refresh_context()
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        relay.current_renderer_context("Again?",set())
+                    # Only a check begun after refusal can admit a new turn.
+                    hint.set()
+                    await asyncio.wait_for(wake.wait(),2)
+                    await relay.refresh_context()
+                    self.assertEqual(watchdog.call_count,2)
+                    _,_,new=relay.current_renderer_context("Again?",set())
+                    self.assertEqual(new()[1],set())
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        old()
+                finally:
+                    release.set()
+                    task.cancel()
+                    await asyncio.gather(task,return_exceptions=True)
+        for kind in ("private","meet"):
+            with self.subTest(kind=kind):
+                f.agent.memory(enabled=True,core=[])
+                asyncio.run(overlap(self.opening(f.grant,kind)))
+
 
 class MixedSources(PrivateTurn):
     def test_private_sources_share_the_bounded_window_with_each_observation_source(self):

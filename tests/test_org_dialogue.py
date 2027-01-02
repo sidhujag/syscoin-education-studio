@@ -26,7 +26,9 @@ class Dialogue(TestCase):
         return chat.post(self.db,self.now,dict(group_id=key,revision=revision,body=body),actor=actor)["event_id"]
 
     def see(self, actor, key, event):
-        chat.mark_received(self.db,actor,dict(group_chats=[dict(id=key,posts=[dict(id=event)])]))
+        # Seed the historical receipt; the current signed inbox has its own exact ACK tests.
+        self.db.execute("UPDATE org_chat_members SET seen=greatest(seen,%s) WHERE member_id=%s AND group_id=%s",
+                        (event,actor,key))
 
     def rows(self, actor):
         with store.database(self.path) as db:

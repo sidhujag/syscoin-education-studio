@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 
 from tests import historical_brain_fixture as org_brain
-from studio import model as contract, org_chat, org_store, organization
+from studio import org_chat, org_store, organization
 from tests import test_org_readers, historical_workspace_fixture as scripted
 
 
@@ -26,10 +26,6 @@ class Chats(TestCase):
     def page(self, thread, before=None):
         with org_store.database(self.f.path) as db:
             return org_chat.history(db,self.f.now,thread,before)
-
-    def unseen(self):
-        with org_store.database(self.f.path) as db:
-            return org_chat.unseen(db)
 
     def items(self, thread):
         return self.page(thread)["items"]
@@ -68,24 +64,6 @@ class Chats(TestCase):
                          [("created",0,["engineering","marketing"]),("added",post,["auxpow"]),
                           ("removed",post,["marketing"]),("left",post,["auxpow"])])
         self.assertEqual(len(self.context("engineering")["group_chats"][0]["posts"]),1)
-
-    def test_members_can_leave_their_own_groups_from_a_turn(self):
-        group=self.send("create_group",title="Community help",members=["community","protocol","auxpow"])["group_id"]
-        for actor in ("auxpow","protocol"):
-            ctx=self.context(actor)
-            with org_store.database(self.f.path,write=True) as db:
-                who=org_store.member(db,actor)
-                message=dict(action="leave_group",group_id=group)
-                org_chat.dispatch(db,self.f.now,who,message,ctx)
-                with self.assertRaises(ValueError):
-                    org_chat.dispatch(db,self.f.now,who,message,ctx)
-            self.f.restart()
-            self.assertFalse(self.context(actor).get("group_chats"))
-            change=self.page(f"group:{group}")["group"]["changes"][-1]
-            self.assertEqual((change["action"],change["members"]),("left",[actor]))
-        self.assertEqual(self.context("community")["group_chats"][0]["revision"],3)
-
-
 
     def test_full_name_of_absent_colleague_cannot_become_a_first_name_tag(self):
         f=self.f

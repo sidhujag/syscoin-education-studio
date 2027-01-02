@@ -166,7 +166,7 @@ class Discussion(TestCase):
         self.assertEqual(pending(),[(short,"engineering"),(long,"protocol")])
         reply=self.post("protocol","Ready.",reply=long)
         with store.database(self.path,write=True) as db:
-            org_replies.settle_group(db,self.now,"protocol",{"group_request":{"posts":[long]}},reply)
+            org_replies._answered(db,self.now,long,"protocol",reply)
             keys=["engineering","protocol","community"]
         def roster_versions():
             with store.database(self.path) as db:
@@ -186,7 +186,7 @@ class Discussion(TestCase):
         first=self.owner_post("Can you check?",mentions=["engineering","protocol"])
         answer=self.post("engineering","Yes.",reply=first)
         with store.database(self.path,write=True) as db:
-            org_replies.settle_group(db,self.now,"engineering",{"group_request":{"posts":[first]}},answer)
+            org_replies._answered(db,self.now,first,"engineering",answer)
         current=self.owner_post("Can you check the @community report?",first)
         with store.database(self.path) as db:
             routes=org_replies.pending(db,self.now,rooms={self.room},include_waiting=True)

@@ -58,46 +58,107 @@ def schema(manager, reads):
     return spec
 
 
-def group_choices(context, spec):
-    """Expose only choices relevant to the current packet."""
-    chats = context.get("group_chats", ())
-    reviews = context.get("group_review", ())
-    votes = [c["id"] for c in chats if c.get("status", {}).get("can_agree")]
-    archives = [c["id"] for c in chats if c.get("status", {}).get("can_archive")]
-    archives.extend(r["group_id"] for r in reviews if r["action"] == "archive_group")
-    checks = [r for r in reviews if r["action"] == "check_group"]
-    options = []
-    if votes:
-        options.append(_object(action=_choice("conclude_group"), group_id={"type":"integer","enum":votes}))
-    if archives:
-        options.append(_object(action=_choice("archive_group"), group_id={"type":"integer","enum":sorted(set(archives))}))
-    if checks:
-        options.append(_object(action=_choice("check_group"),
-            group_id={"type":"integer","enum":sorted({r["group_id"] for r in checks})},
-            member_id=_choice(*sorted({r["member_id"] for r in checks}))))
-    if options:
-        messages = spec["properties"]["messages"]
-        items = messages["items"]
-        messages["items"] = {"anyOf":[*items.get("anyOf",[items]), *options]}
+def _posts(db, thread, after, through, limit, actor, reader, joined_after, media=None, *, title=None):
+    """Hide identities in private exercises, but distinguish one's own words from new questions."""
+    from studio import org_readers
+    if not limit:
+        return []
+    order = "DESC" if through is not None else "ASC"
+    rows = list(db.execute(f"""SELECT e.id,e.member_id AS sender,e.title,e.body,e.reply_to,
+                 (e.id IN (SELECT id FROM org_simulated_events))::integer AS simulated
+          FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+          LEFT JOIN org_members m ON m.id=e.member_id
+          WHERE l.thread=%s AND l.event_id>%s AND l.event_id<=%s
+          ORDER BY l.event_id {order} LIMIT %s""",
+          (thread,after,through if through is not None else 2**63-1,limit)))
+    if media and through is None:
+        rows = media(rows)
+    result = []
+    for row in rows:
+        post = {"id":row["id"]}
+        if reader:
+            if org_readers._neutral(row["body"]):
+                post.update(body=row["body"],own=row["sender"]==actor,sender=row["sender"])
+        else:
+            post.update(sender=row["sender"],body=row["body"])
+            if title and row["title"] != title:
+                post["subject"] = row["title"]
+            if row["simulated"]:
+                post["simulated"] = True
+        # A new member can see the new post without gaining the earlier conversation.
+        if (post.get("body") and row["reply_to"] and row["reply_to"]>joined_after):
+            ref = db.execute("""SELECT e.member_id,e.title,e.body,(e.id IN (SELECT id FROM org_simulated_events))::integer AS simulated
+                   FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
+                   LEFT JOIN org_members m ON m.id=e.member_id WHERE e.id=%s AND l.thread=%s""",
+                   (row["reply_to"],thread)).fetchone()
+            if ref and (not reader or org_readers._neutral(ref["body"])):
+                post["reply"]={"id":row["reply_to"],"body":ref["body"][:260]}
+                if not reader:
+                    post["reply"]["sender"]=ref["member_id"]
+                    if title and ref["title"] != title:
+                        post["reply"]["subject"]=ref["title"]
+                    if ref["simulated"]:
+                        post["reply"]["simulated"]=True
+        result.append(post)
+    return result
 
-
-def _group_replies(db, who, context, spec, *, now=None, reader=False, media=None, include_history=True):
-    """Extend the role's private message choices only for groups included in this turn."""
-    org_chat.prepare(db,who,context,now=now,reader=reader,media=media,include_history=include_history)
-    group_choices(context,spec)
-    if not context.get("group_chats"):
-        return
-    messages = spec["properties"]["messages"]
-    items = messages["items"]
-    reply = _object(action=_choice("group_message"),body={"type":"string"},
-                    group_id={"type":"integer","enum":[g["id"] for g in context["group_chats"]]})
-    choices = [*items.get("anyOf",[items]),reply,
-               _object(action=_choice("leave_group"),group_id=reply["properties"]["group_id"])]
-    targets = [p["id"] for g in context["group_chats"] for p in g.get("posts",[])+g.get("earlier",[]) if p.get("body")]
-    if targets:
-        choices.append(_object(**reply["properties"],reply_to={"type":"integer","enum":targets}))
-    messages["items"] = {"anyOf":choices}
-
+def _group_packet(db, who, context, *, now, reader=False, media=None, include_history=True):
+    """Only one's own threads follow a turn. Snapshot exactly which group posts were supplied."""
+    actor = who["id"]
+    peers = {m["id"] for m in context["contacts"]}
+    incoming = {m["id"] for m in context["messages"]}
+    relevant = [m["sender"] for m in context["messages"] if m.get("sender") in peers]
+    if who["parent_id"] in peers:
+        relevant.append(who["parent_id"])
+    if not reader and include_history:
+        history = []
+        if any(m.get("sender")=="owner" and m.get("kind") in ("message","decision")
+               for m in context["messages"]):
+            rows = db.execute(f"""SELECT e.id,e.member_id AS sender,'owner' AS recipient,e.created_at,e.body
+                   FROM org_chat_log l JOIN org_events e ON e.id=l.event_id WHERE l.thread=%s
+                   AND e.member_id=%s {org_chat.replay_filter()} ORDER BY l.event_id DESC LIMIT 3""",("dm:"+actor,actor))
+            history.extend(dict(r) for r in rows)
+        for peer in dict.fromkeys(relevant):
+            rows = db.execute("""SELECT e.id,e.member_id AS sender,e.peer_id AS recipient,e.created_at,
+                       e.body FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+                       WHERE l.thread=%s AND e.unread=0 ORDER BY l.event_id DESC LIMIT 4""",(org_chat.pair(actor,peer),))
+            history.extend(dict(r) for r in rows if r["id"] not in incoming)
+        if history:
+            context["direct_history"] = sorted(history,key=lambda m:m["id"])[-10:]
+    groups = db.execute("""SELECT g.id,g.title,g.revision,c.joined_after,c.seen,
+               (SELECT min(l.event_id) FROM org_chat_log l WHERE l.thread='group:'||g.id
+                       AND l.event_id>c.seen) AS pending
+          FROM org_chat_members c JOIN org_chat_groups g ON c.group_id=g.id WHERE c.member_id=%s
+          ORDER BY pending ASC NULLS LAST,g.id DESC LIMIT 6""",(actor,))
+    chats = []
+    remaining = 8
+    for g in groups:
+        if not remaining:
+            break
+        thread = "group:"+str(g["id"])
+        after=g["seen"]
+        posts = _posts(db,thread,after,None,min(6,remaining),actor,reader,g["joined_after"],media,title=g["title"])
+        remaining -= len(posts)
+        # Keep new posts and their explicit quotes. Earlier discussion would
+        # also grant reply and agreement targets the member has not seen.
+        earlier = _posts(db,thread,g["joined_after"],after,min(1,remaining),
+                         actor,reader,g["joined_after"],title=g["title"]) if include_history else []
+        remaining -= len(earlier)
+        group = {"id":g["id"],"revision":g["revision"],"earlier":earlier,"posts":posts}
+        if not reader:
+            group["title"] = g["title"]
+        present=list(db.execute("""SELECT c.member_id,m.name FROM org_chat_members c
+            JOIN org_members m ON m.id=c.member_id WHERE c.group_id=%s AND m.active=1
+            ORDER BY m.rank='staff',m.ordinal LIMIT 101""",(g["id"],)))
+        group["audience"]={row[0]:row[1] for row in present[:100]}
+        if not reader and who["rank"]!="staff":
+            group["members"]=list(group["audience"])
+        if len(present)>100:
+            group["additional_members"]=db.execute("""SELECT count(*)-100 FROM org_chat_members c
+                JOIN org_members m ON m.id=c.member_id WHERE c.group_id=%s AND m.active=1""",(g["id"],)).fetchone()[0]
+        chats.append(group)
+    if chats:
+        context["group_chats"] = chats
 
 def _fields(row, names):
     return {k:row[k] for k in names.split()}
@@ -179,7 +240,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         context["reading_project"]=key
         if key:
             return context,spec,""
-        _group_replies(db,who,context,spec,now=now,reader=True,media=media,
+        _group_packet(db,who,context,now=now,reader=True,media=media,
                                       include_history=include_history)
         return context,spec,""
     if staff_direction and not manager:
@@ -189,7 +250,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     from studio import org_role_briefs
     context["role_brief"]=org_role_briefs.current(db,who["id"])
     spec = schema(manager,reads)
-    _group_replies(db,who,context,spec,now=now,media=media,include_history=include_history)
+    _group_packet(db,who,context,now=now,media=media,include_history=include_history)
     context["projects"] = projects
     from studio import org_decisions
     org_decisions.attach(db,who,context,spec,now)

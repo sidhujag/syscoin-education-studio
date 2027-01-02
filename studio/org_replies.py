@@ -71,39 +71,6 @@ def questions(context):
             and m.get("kind") in ("message","decision") and m.get("body") and not m.get("held_event")]
 
 
-def origin(db, context, mail):
-    """A handoff returns to exactly one source. Never infer the most recent DM."""
-    if mail.get("answering") or mail.get("attendance_for"):
-        return None
-    ids=questions(context)
-    if len(ids)==1:
-        return {"event":ids[0]}
-    # A later, unrelated question cannot silently take ownership of this check.
-    if mail.get("for_owner") in ids:
-        return {"event":mail["for_owner"]}
-    if ids:
-        return None
-    if request:=context.get("group_request"):
-        if mail.get("needs_reply") is False:
-            return None
-        if mail.get("to") and db.execute("""SELECT 1 FROM org_events WHERE member_id=%s
-                AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
-                (mail["to"],store.compact(request["posts"]))).fetchone():
-            return None  # A DM to the original asker isn't a new dependency.
-        if mail.get("group_id")!=request["group_id"]:
-            return {"event":request["posts"][-1]}
-        return None
-    # A colleague can need a second opinion before answering. Link the
-    # nested check only when its incoming request is unambiguous.
-    possible=[m["id"] for m in context.get("messages",()) if m.get("kind")=="handoff"
-              and m.get("body") and not m.get("held_event") and m.get("sender")!=mail.get("to")]
-    parents=list(db.execute("""SELECT event FROM org_chat_routes WHERE member=%s
-        AND answer IS NULL AND event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) LIMIT 2""",
-        (context["you"]["id"],store.compact(possible))))
-    if len(parents)==1:
-        return {"event":parents[0][0]}
-
-
 def _mentions(db, body, people, *, room=None):
     found=set()
     directory=None
@@ -256,8 +223,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     for member in assigned:
         _save(db,event,member,group["id"],question)
     return assigned
-
-
 
 
 def acknowledge(db,event,member):
@@ -488,21 +453,3 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                                               if r["sender"].startswith("human-")})
     return [r for r in rows if (not r["sender"].startswith("human-") or (r["event"],r["sender"]) in current)
             and (not r["reader"] or org_readers._neutral(r["body"]))]
-
-
-def group_target(db,now,actor):
-    """Pin the relevant room and post even after the ordinary unread page has moved on."""
-    rows=pending(db,now,actor=actor)
-    for row in rows:
-        if row["return_room"] and row["answer"]:
-            return row["return_room"],row["question"]
-    return next(((r["room"],r["event"]) for r in rows if r["room"] and not r["answer"]),(0,0))
-
-
-def settle_group(db,now,actor,context,event):
-    # Register the answer after dispatch so its wake accounts for actual
-    # dependencies, including a partial delivery or a rejected handoff.
-    for source in context["group_request"]["posts"]:
-        if context.get("team_result"):
-            db.execute("UPDATE org_chat_routes SET answer=NULL WHERE event=%s AND member=%s",(source,actor))
-        _answered(db,now,source,actor,event)

@@ -408,7 +408,7 @@ def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,
         if prior["key"]==digest(call):
             if prior["name"]!=NAME or prior["source"]!=source or prior["result"].get("_request")!=checksum:
                 raise ValueError("This local file call was already handled.")
-            return {k:v for k,v in prior["result"].items() if not k.startswith("_")}
+            return agent_local_effects.visible_result(prior["result"])
     result=run(db,actor,value,operation=[request,call],validate=validate,inspect=inspect,semantic_routes=semantic_routes)
     if not validate(result):
         raise ValueError("The local file result contains protected information.")
@@ -416,7 +416,7 @@ def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,
         # Record only the private revision edge, never a second copy of the text.
         result=dict(result,_append_from=dict(sha256=value["sha256"],bytes=value["offset"]))
     agent_local_effects.record(db,actor,request,call,NAME,dict(result,_request=checksum),at=at,source=source,origins={})
-    return {k:v for k,v in result.items() if not k.startswith("_")}
+    return agent_local_effects.visible_result(result)
 
 
 

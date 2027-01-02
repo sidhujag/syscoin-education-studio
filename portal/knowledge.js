@@ -636,7 +636,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A selection can run from the body into the example. Leave its native
     // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
-    let rows=selectedChildRange(detail,row=>row.matches(".kb-intro,.kb-text,.kb-example"));
+    // A visible unfocused reader can still own one exact heading or prose
+    // passage. Keep the existing focused multi-block and example policy.
+    const visibleBlur=!document.hasFocus()&&!document.hidden;
+    let rows=selectedChildRange(detail,row=>row.matches(visibleBlur?".kb-intro,.kb-text":".kb-intro,.kb-text,.kb-example"),true);
+    if(visibleBlur&&rows.length!==1)rows=[];
     let heading;
     // The heading is also ordinary copyable text. Keep only its exact
     // static node for a same-version selection; the new intro and controls
@@ -708,7 +712,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       // never replace a newer/external selection or a newer focus choice.
       if(heading&&heading.text.isConnected&&intro.contains(heading.text)&&
          intro.contains(heading.anchor)&&intro.contains(heading.focus)&&
-         document.hasFocus()&&document.activeElement===heading.active){
+         (document.hasFocus()||!document.hidden)&&document.activeElement===heading.active){
         const {selection,anchor,focus,from,to,positive,copied}=heading;
         if(selection===document.getSelection()&&(!selection.rangeCount||
            selection.isCollapsed&&detail.contains(selection.anchorNode))){

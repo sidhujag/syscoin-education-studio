@@ -867,10 +867,10 @@ class _Relay:
         return None if await self._send_tool(send,event,call) is False else admitted
 
     def _discard_tool(self,call):
-        self.pending.pop(call,None)
         # Cancellation and executor admission race. Only the winner can
         # retire an unspent ID or start the action, never both.
         with self._admission:
+            self.pending.pop(call,None)
             binding=self.seen.get(call)
             if binding and binding.turn is not None and not binding.started:
                 del self.seen[call]
@@ -885,9 +885,15 @@ class _Relay:
         self._discard_tool(call)
         return False
 
+    def _pending_tool(self,call,reservation):
+        # A worker can outlive its cancelled waiter. A spent ID in seen
+        # prevents replay but does not authorize a new dispatch.
+        return (self.seen.get(call) is reservation and (reservation is None or call in self.pending)
+                and self._can_deliver(call))
+
     def _begin_tool(self,call,reservation):
         with self._admission:
-            if self.seen.get(call) is not reservation or not self._can_deliver(call):
+            if not self._pending_tool(call,reservation):
                 return False
             if reservation is not None:
                 if reservation.started:
@@ -1446,12 +1452,12 @@ class _Relay:
             binding=self.seen.get(call_id)
             check=binding.visit if binding else self._visit_check
             if (check is not self._visit_check or self.authority_lost
-                    or binding and not self._can_deliver(call_id)):
+                    or binding and not self._pending_tool(call_id,binding)):
                 return None
         def valid():
             with self._probes:
                 return (check is self._visit_check and self._visit is True and not self.authority_lost
-                        and (not binding or self._can_deliver(call_id)))
+                        and (not binding or self._pending_tool(call_id,binding)))
         if self._check_visit(verify) and valid():
             local=current or self.grant.current
             return lambda db=None:local(db) and valid()
@@ -1866,7 +1872,7 @@ class _Relay:
                 finish(call,False)
             if delivered:
                 self.pending.pop(call,None)
-            else:
+            elif call in self.pending:
                 self._discard_tool(call)
             if self._native_call==call:
                 self._native_call=None
@@ -1883,13 +1889,13 @@ class _Relay:
         # the old operation can still start. Terminal shutdown closes all.
         if self.native and not replacing:
             self.native.close()
+        if self._native_call:
+            self._discard_tool(self._native_call)
+            self._native_call=None
         if self._native_task:
             self._native_task.cancel()
             await asyncio.gather(self._native_task,return_exceptions=True)
             self._native_task=None
-        if self._native_call:
-            self._discard_tool(self._native_call)
-            self._native_call=None
 
     async def _discard_opening_context(self):
         self._direct_tail=None

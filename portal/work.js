@@ -270,14 +270,18 @@ export function expandedWork(){
 // A stable briefing can age without replacing its cards or open details.
 export function refreshWorkTimes(elapsed){
   let sampled=false,selection;
-  for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]")){
-    const label=elapsed(Number(clock.dataset.initiativeUpdated));
-    if(clock.textContent===label)continue;
-    const text=clock.firstChild;
-    if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){clock.textContent=label;continue;}
+  const sample=()=>{
     if(!sampled){sampled=true;selection=document.getSelection();}
-    spliceSelectedText(text,label,selection);
-  }
+    return selection;
+  };
+  for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]"))
+    updateInitiativeClock(clock,elapsed(Number(clock.dataset.initiativeUpdated)),sample);
+}
+function updateInitiativeClock(clock,label,sample){
+  if(clock.textContent===label)return;
+  const text=clock.firstChild;
+  if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){clock.textContent=label;return;}
+  spliceSelectedText(text,label,sample());
 }
 export function visibleWorkRead(control){
   const r=control.getBoundingClientRect();
@@ -352,7 +356,7 @@ export function drawWork(items,actions,previous=expandedWork()){
         const exactActions=[...prior.querySelectorAll(":scope > .buttons > button")],freshActions=[...card.querySelectorAll(":scope > .buttons > button")];
         if(before.length===after.length&&before.every((child,i)=>child.isEqualNode(after[i]))&&
            exactActions.length===freshActions.length&&exactActions.every((button,i)=>initiativeActions.get(button)===initiativeActions.get(freshActions[i]))){
-          if(oldClock.textContent!==label)oldClock.textContent=label;
+          updateInitiativeClock(oldClock,label,()=>selection);
           // Keep only an already-open current brief, as the normal redraw does.
           // Closed details receive a fresh reader and no previous controls.
           if(old)reconcileWorkContacts(actions.available,old);else attached.replaceWith(detail);

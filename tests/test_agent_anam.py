@@ -841,6 +841,111 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             reader.cancel()
             await asyncio.gather(reader,return_exceptions=True)
 
+    async def overlapping_native_catalog(self,kind,slots,queued):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio.agent import Agent
+        from studio.agent_studio_turn import NativeReader
+        await self.start()
+        agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Catalog worker")
+        entered,release=Event(),Event()
+        observations=[]
+        def observe():
+            observations.append(True)
+            if not queued and len(observations)==1:
+                entered.set()
+                self.assertTrue(release.wait(4))
+            return True
+        native=NativeReader(agent,None,dict(steps=2*slots+1),current=lambda db:True,
+                            observer=observe,ticket="fixture",snapshot=lambda shared,checks:({},set()))
+        self.assertEqual(native.limit,slots)
+        grant=NS(api_key="synthetic",context=kind,media=MEDIA,current=lambda:True,settle=Mock(),
+                 observer_current=lambda:True)
+        relay=agent_live_sdk._Relay(grant,self.live,None,{"studio_native"},
+                                    self.session.session_id,worker=object(),native=native)
+        for key in ("old","fresh"):
+            self.replies.append([dict(tool(key),name="studio_native",
+                arguments=json.dumps(dict(choice="catalog",arguments="")))])
+        self.replies.append(["Done."])
+        queued_lock=queued
+        if queued_lock:
+            await relay._serial.acquire()
+        stream=asyncio.create_task(relay.outgoing())
+        try:
+            with (patch.object(native,"_menu",side_effect=lambda **kwargs:
+                               {} if native.records else {"catalog":dict(studio="catalog")}),
+                  patch("studio.agent_apps.Client") as apps):
+                fetch=apps.return_value.catalog
+                fetch.return_value={"items":[],"next":None}
+                self.live.answer()
+                await until(lambda:relay._native_task is not None)
+                first=relay._native_task
+                old_turn=self.live.turn
+                if not queued:
+                    self.assertTrue(await asyncio.to_thread(entered.wait,2))
+                await self.hear("Change of plan. Check the apps again.")
+                await self.live.reply
+                self.assertNotEqual(old_turn,self.live.turn)
+                await until(lambda:first.done() and relay._native_call=="fresh")
+                self.assertFalse(native.stopped.is_set())
+                self.assertEqual(native.records,[])
+                fetch.assert_not_called()
+                release.set()
+                if queued_lock:
+                    relay._serial.release()
+                    queued_lock=False
+                await until(lambda:grant.settle.call_count==3)
+                self.assertFalse(native.stopped.is_set())
+                fetch.assert_called_once()
+                self.assertEqual([r["call_id"] for r in native.records],["fresh"])
+                self.assertEqual(len(observations),1 if queued else 2)
+                self.assertFalse(relay.pending or self.live.calls)
+                self.assertIn("fresh",self.live.private_tools)
+                self.assertNotIn("old",self.live.private_tools)
+                self.assertEqual(len(self.requests),3)
+        finally:
+            release.set()
+            if queued_lock:
+                relay._serial.release()
+            stream.cancel()
+            await asyncio.gather(stream,return_exceptions=True)
+
+    async def test_private_native_observing_replacement_1_slot(self):
+        await self.overlapping_native_catalog("private",1,False)
+
+    async def test_private_native_queued_replacement_1_slot(self):
+        await self.overlapping_native_catalog("private",1,True)
+
+    async def test_private_native_observing_replacement_2_slot(self):
+        await self.overlapping_native_catalog("private",2,False)
+
+    async def test_private_native_queued_replacement_2_slot(self):
+        await self.overlapping_native_catalog("private",2,True)
+
+    async def test_private_native_observing_replacement_3_slot(self):
+        await self.overlapping_native_catalog("private",3,False)
+
+    async def test_private_native_queued_replacement_3_slot(self):
+        await self.overlapping_native_catalog("private",3,True)
+
+    async def test_meet_native_observing_replacement_1_slot(self):
+        await self.overlapping_native_catalog("meet",1,False)
+
+    async def test_meet_native_queued_replacement_1_slot(self):
+        await self.overlapping_native_catalog("meet",1,True)
+
+    async def test_meet_native_observing_replacement_2_slot(self):
+        await self.overlapping_native_catalog("meet",2,False)
+
+    async def test_meet_native_queued_replacement_2_slot(self):
+        await self.overlapping_native_catalog("meet",2,True)
+
+    async def test_meet_native_observing_replacement_3_slot(self):
+        await self.overlapping_native_catalog("meet",3,False)
+
+    async def test_meet_native_queued_replacement_3_slot(self):
+        await self.overlapping_native_catalog("meet",3,True)
+
     async def test_interrupt_after_lookup_preserves_the_reader(self):
         await self.replace_finished_lookup(delivered=False)
 

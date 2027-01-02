@@ -1445,11 +1445,13 @@ class _Relay:
         with self._probes:
             binding=self.seen.get(call_id)
             check=binding.visit if binding else self._visit_check
-            if check is not self._visit_check or self.authority_lost:
+            if (check is not self._visit_check or self.authority_lost
+                    or binding and not self._can_deliver(call_id)):
                 return None
         def valid():
             with self._probes:
-                return check is self._visit_check and self._visit is True and not self.authority_lost
+                return (check is self._visit_check and self._visit is True and not self.authority_lost
+                        and (not binding or self._can_deliver(call_id)))
         if self._check_visit(verify) and valid():
             local=current or self.grant.current
             return lambda db=None:local(db) and valid()
@@ -1876,13 +1878,10 @@ class _Relay:
         await asyncio.gather(self._native_task,return_exceptions=True)
 
     async def _discard_native(self,*,replacing=False):
-        # Only interrupt the reader itself while a lookup can be active.
-        # Terminal shutdown always closes it.
-        with self._admission:
-            binding=self.seen.get(self._native_call)
-            active=(not binding or binding.state=="running"
-                    or (not binding.started and self._current_turn(binding.turn)))
-        if self.native and (not replacing or active):
+        # A superseding response retires its operation, not the shared
+        # reader. Its existing admission/dispatch fence decides whether
+        # the old operation can still start. Terminal shutdown closes all.
+        if self.native and not replacing:
             self.native.close()
         if self._native_task:
             self._native_task.cancel()

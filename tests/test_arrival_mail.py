@@ -10,6 +10,7 @@ from studio import org_arrivals, org_arrival_mail as server, org_chat, org_forma
 from studio import organization
 from studio.agent import Agent
 from tests.native_pg_fixture import native_workspace, reopen_workspace
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 QUESTION = "Which build failed?\nBuild 1 passed. Build 2 failed."
@@ -171,7 +172,7 @@ class Mail(TestCase):
         def amend(*args, **kwargs):
             self.owner("Use 0.125 SYS instead.", reply_to=original, supersedes=original)
             return "The budget is 0.250 SYS.", (4, 7)
-        with patch.object(agent_models, "complete", side_effect=amend):
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, side_effect=amend):
             self.assertEqual(mail.run_one(self.agent, self.exchange, route="llama:test")["state"], "held")
         self.assertNotIn("deliver", [r["action"] for r in self.requests])
         self.reopen()

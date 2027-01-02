@@ -15,8 +15,10 @@ const menuSource=[
   extract(ui,"export function node(tag, cls, value) {","// Presentation only"),
   extract(ui,"export function pathIcon(d){","export const line=")
 ].join("\n");
-const labels=["Reply in thread","Quote in chat","Edit message","Link to task…"];
-for(const label of labels.slice(0,3))assert.ok(chat.includes(JSON.stringify(label)),"actual static label");
+// An oversized unbroken word exercises the fallback even when standard captions fit.
+const labels=["Troubleshooting","Reply","Quote","Edit","Copy link","Link to task"];
+const actions=chat+read("worklog.js");
+for(const label of labels.slice(1))assert.ok(actions.includes(JSON.stringify(label)),"actual static label");
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await (useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
@@ -31,8 +33,8 @@ async function ink(page,element){
     return {box:[rect.x,rect.y,rect.width,rect.height],size:s.fontSize,family:s.fontFamily,weight:s.fontWeight,letterSpacing:s.letterSpacing,textAlign:s.textAlign,lines};
   });
   const shot=()=>element.locator("xpath=..").screenshot({scale:"css",animations:"disabled",caret:"hide"});
-  const shown=await shot();await element.evaluate(e=>e.style.color="transparent");let blank;
-  try{blank=await shot()}finally{await element.evaluate(e=>e.style.removeProperty("color"))}
+  const shown=await shot();await element.evaluate(e=>e.style.webkitTextFillColor="transparent");let blank;
+  try{blank=await shot()}finally{await element.evaluate(e=>e.style.removeProperty("-webkit-text-fill-color"))}
   const mask=await page.evaluate(async({urls,lines})=>{
     const decode=async url=>{const im=new Image();im.src=url;await im.decode();const c=document.createElement("canvas");c.width=im.width;c.height=im.height;const ctx=c.getContext("2d");ctx.drawImage(im,0,0);return {w:c.width,h:c.height,d:ctx.getImageData(0,0,c.width,c.height).data}};
     const [a,b]=await Promise.all(urls.map(decode));if(a.w!==b.w||a.h!==b.h)return null;
@@ -72,12 +74,13 @@ test("Compact message menu shows full native labels "+[c.width,c.height,c.scale,
       const r=b.getBoundingClientRect(),s=getComputedStyle(b),box=m.getBoundingClientRect();
       return {lines:lines.map(y=>y-r.top),scroll:m.scrollTop,box:r.toJSON(),menu:box.toJSON(),font:s.fontSize,family:s.fontFamily,weight:s.fontWeight,spacing:s.letterSpacing,align:s.textAlign};
     });
-    await ref.setContent('<html dir="'+dir+'"><style>'+css+'\nbody{margin:0;min-height:0}.message-actions{position:absolute;left:'+(info.menu.x%1)+'px;top:'+(info.box.y%1)+'px;max-height:none;width:'+info.menu.width+'px}</style><div class="message-actions message-actions-compact"><button type="button">'+await button.textContent()+'</button></div>');
+    // Keep the icon's occupied width in the tall reference. Only the label ink changes between shots.
+    await ref.setContent('<html dir="'+dir+'"><style>'+css+'\nbody{margin:0;min-height:0}.message-actions{position:absolute;left:'+(info.menu.x%1)+'px;top:'+(info.box.y%1)+'px;max-height:none;width:'+info.menu.width+'px}</style><div class="message-actions message-actions-compact"><button type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>'+await button.textContent()+'</button></div>');
     const rb=ref.locator("button");await rb.evaluate((e,g)=>{e.style.fontSize=g.font;e.style.fontFamily=g.family;e.style.fontWeight=g.weight;e.style.letterSpacing=g.spacing;e.style.textAlign=g.align},info);await rb.focus();const tall=await ink(ref,rb);
     const actual=[];
     for(let i=0;i<info.lines.length;i++){
       const geometry=await button.evaluate((b,{offset,lines})=>{const m=b.closest(".message-actions"),q=m.getBoundingClientRect();let r=b.getBoundingClientRect();m.scrollTop+=r.top+offset-(q.top+m.clientTop+m.clientHeight/2);r=b.getBoundingClientRect();return {centers:lines.map(y=>r.top+y-q.top),rect:r.toJSON(),scroll:m.scrollTop};},{offset:info.lines[i],lines:info.lines});
-      const shown=await menu.screenshot({scale:"css",animations:"disabled",caret:"hide"});await button.evaluate(e=>e.style.color="transparent");let blank;try{blank=await menu.screenshot({scale:"css",animations:"disabled",caret:"hide"})}finally{await button.evaluate(e=>e.style.removeProperty("color"))}
+      const shown=await menu.screenshot({scale:"css",animations:"disabled",caret:"hide"});await button.evaluate(e=>e.style.webkitTextFillColor="transparent");let blank;try{blank=await menu.screenshot({scale:"css",animations:"disabled",caret:"hide"})}finally{await button.evaluate(e=>e.style.removeProperty("-webkit-text-fill-color"))}
       const mask=await p.evaluate(async({urls,geometry,menu})=>{
         const decode=async url=>{const im=new Image();im.src=url;await im.decode();const c=document.createElement("canvas");c.width=im.width;c.height=im.height;const ctx=c.getContext("2d");ctx.drawImage(im,0,0);return {w:c.width,h:c.height,d:ctx.getImageData(0,0,c.width,c.height).data}};
         const [a,b]=await Promise.all(urls.map(decode)),points=[];
@@ -107,7 +110,9 @@ test("Compact message menu shows full native labels "+[c.width,c.height,c.scale,
     const button=menu.locator("button").nth(i);
     const g=await button.evaluate(b=>{
       const m=b.closest(".message-actions"),r=b.getBoundingClientRect(),q=m.getBoundingClientRect(),t=document.querySelector(".message-more"),tr=t.getBoundingClientRect();
-      return {row:r.toJSON(),menu:q.toJSON(),client:m.clientHeight,compact:m.classList.contains("message-actions-compact"),trigger:tr.toJSON(),focus:b===document.activeElement&&b.matches(":focus-visible"),centerHit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),triggerHit:t.contains(document.elementFromPoint(tr.x+tr.width/2,tr.y+tr.height/2)),top:r.top-q.top-m.clientTop,scroll:m.scrollTop};
+      const svg=b.querySelector("svg"),icon=svg.getBoundingClientRect();
+      return {row:r.toJSON(),menu:q.toJSON(),client:m.clientHeight,compact:m.classList.contains("message-actions-compact"),trigger:tr.toJSON(),focus:b===document.activeElement&&b.matches(":focus-visible"),centerHit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),triggerHit:t.contains(document.elementFromPoint(tr.x+tr.width/2,tr.y+tr.height/2)),top:r.top-q.top-m.clientTop,scroll:m.scrollTop,
+        icon:icon.width>=18&&icon.height>=18&&svg.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&icon.top>=q.top+m.clientTop-.5&&icon.bottom<=q.top+m.clientTop+m.clientHeight+.5};
     });
     const reach=await button.evaluate(b=>{
       const m=b.closest(".message-actions"),n=[...b.childNodes].find(x=>x.nodeType===3),saved=m.scrollTop,out=[];
@@ -120,7 +125,10 @@ test("Compact message menu shows full native labels "+[c.width,c.height,c.scale,
       m.scrollTop=saved;return out;
     });
     console.log("OVERSIZED_MENU",JSON.stringify({c,dir,label,g,reach}));
+    assert.equal(await button.textContent(),label);
+    if(i===0)assert.ok(g.row.height>g.client,"the unbroken caption must require scrolling");
     assert.ok(g.focus&&g.triggerHit&&g.compact&&g.client>=57&&g.centerHit&&reach.every(x=>x.hit),JSON.stringify({g,reach}));
+    assert.ok(g.icon,JSON.stringify(g));
     await reachableInk(button,menu);await p.keyboard.press("Enter");chosen.push(i);assert.deepEqual(await p.evaluate(()=>window.chosen),chosen);
     assert.ok(await trigger.evaluate(e=>e===document.activeElement));assert.ok(!await menu.evaluate(e=>e.matches(":popover-open")));
     await p.keyboard.press("ArrowDown");await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));

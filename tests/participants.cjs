@@ -10442,6 +10442,82 @@ test("Participant chat links · short screen copy feedback "+dir+" "+width,async
   await noParticipantWrites(p);
 });
 
+for(const width of [320,1180])for(const outcome of ["restored","blocked","newer draft"])
+test("Participant chat links · roster refresh of focused reply · "+outcome+" at "+width,async t=>{
+  const p=await mount(t,width),side=p.locator(".ph-side"),feed=side.locator(".ph-feed");
+  const reply=feed.locator('article[data-message="41"]'),draft=side.locator("textarea");
+  assert.ok(await p.evaluate(()=>home.openChatLink({thread:"group:1",id:41})));
+  assert.ok(await reply.evaluate(el=>el===document.activeElement));
+  await p.evaluate(outcome=>{
+    fixture.people.push(fixture.joined);fixture.info.channels[0].revision++;
+    if(outcome==="blocked")fixture.blockedRoots=[40,41];
+    fixture.holdDirectory=true;fixture.refreshing=home.refresh();
+  },outcome);
+  await p.waitForFunction(()=>!!fixture.releaseDirectory);
+  if(outcome==="newer draft"){
+    await draft.fill("Keep reply 1");await p.keyboard.press("Shift+ArrowLeft");
+  }
+  await p.evaluate(()=>{fixture.releaseDirectory();return fixture.refreshing;});
+  if(outcome==="blocked"){
+    await side.getByText("This conversation is no longer available.",{exact:true}).waitFor();
+    assert.equal(await feed.locator("[data-message]").count(),0);
+    assert.ok(await feed.evaluate(el=>el===document.activeElement));
+  }else{
+    await reply.waitFor();
+    if(outcome==="newer draft"){
+      assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===el.value.length-1&&el.selectionEnd===el.value.length));
+      await p.keyboard.type("2");assert.equal(await draft.inputValue(),"Keep reply 2");
+    }else assert.ok(await reply.evaluate(el=>el===document.activeElement));
+  }
+  await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const removed of [false,true])
+test("Participant chat links · roster during first reply read · former author "+(removed?"retired":"active")+" at "+width,async t=>{
+  const p=await mount(t,width),side=p.locator(".ph-side");
+  await p.evaluate(async()=>{
+    fixture.groupMembers=["kai"];fixture.info.channels[0].revision++;await home.refresh();
+    fixture.wait=fixture.waitForThread=true;
+    fixture.opening=home.openChatLink({thread:"group:1",id:41});
+  });
+  await p.waitForFunction(()=>!!fixture.release);
+  // The delayed read has already captured the old root and reply. Retiring a
+  // former author changes the directory without changing the channel revision.
+  await p.evaluate(async removed=>{
+    if(removed){
+      fixture.info.members=fixture.info.members.filter(m=>m.id!=="ana");
+      fixture.messages[1]=fixture.messages[1].filter(m=>m.id!==40&&m.id!==41);
+      fixture.blockedRoots=[40,41];
+    }
+    await home.refresh();
+    fixture.focused=[];fixture.mounted=[];
+    new MutationObserver(records=>{
+      for(const record of records)for(const node of record.addedNodes){
+        if(node.nodeType!==1)continue;
+        if(node.matches("article[data-message]"))fixture.mounted.push(node.dataset.message);
+        for(const row of node.querySelectorAll("article[data-message]"))fixture.mounted.push(row.dataset.message);
+      }
+    }).observe(document.querySelector(".ph-side"),{childList:true,subtree:true});
+    document.addEventListener("focusin",e=>{
+      const row=e.target.closest(".ph-side article[data-message]");
+      if(row)fixture.focused.push(row.dataset.message);
+    });
+  },removed);
+  const opened=await p.evaluate(()=>{fixture.release();return fixture.opening;});
+  assert.equal(await p.evaluate(()=>fixture.info.channels[0].revision),3);
+  const rows=side.locator("article[data-message]");
+  if(removed){
+    assert.deepEqual(await p.evaluate(()=>[fixture.mounted,fixture.focused]),[[],[]]);
+    assert.equal(await rows.count(),0);assert.equal(opened,false);
+    await p.getByRole("button",{name:"Try again",exact:true}).click();
+    await p.getByText("This link isn’t available here.",{exact:false}).waitFor();
+  }else{
+    assert.ok(opened);assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.message)),["40","41"]);
+    assert.equal(await side.locator("article:focus").getAttribute("data-message"),"41");
+  }
+  await noParticipantWrites(p);
+});
+
 for(const when of ["during","after"])for(const n of [39,40,41])
 test("Participant chat links · a full page arriving "+when+" open · "+n,async t=>{
   const p=await mount(t,when==="during"?1180:320),side=p.locator(".ph-side");

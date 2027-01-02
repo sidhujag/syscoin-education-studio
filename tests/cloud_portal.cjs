@@ -23407,6 +23407,52 @@ test("Chat links · delayed DM link keeps a newer draft and rejects a neighborin
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const scenario of ["current DM","older DM","channel review"])
+test("Chat links · Shared jump retires only the prior warning · "+scenario+" at "+width,async t=>{
+  const channel=scenario==="channel review",older=scenario==="older DM";
+  const {p,user,open,handlers,state,posts}=channel?await channelFixture(t,width):await chatDesk(t,width);
+  user.conversations=true;
+  const url="https://example.invalid/guide",cursors=[];
+  const source=channel?state.roots.at(-1):{id:older?38:78,member_id:"eng",created_at:now-10};
+  source.body=url;
+  if(!channel)handlers.messages=(member,before)=>{
+    cursors.push(before);
+    const item=older&&before!=="39"?{id:78,member_id:member,created_at:now,body:"Recent update"}:source;
+    return {member,items:[item]};
+  };
+  handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+    items:q.get("category")==="links"?[{...source,links:[url]}]:[]});
+  await pauseBeforeOpen(p,2);
+  const hash=channel?"chat=group%3A4":"chat=dm%3Aeng";
+  await open("/#"+hash);
+  await p.locator("#messages article[data-message]").first().waitFor();
+  await p.fill("#draft","Keep this draft.");
+  if(channel){state.group.revision++;state.group.members=["eng"];}
+  await p.evaluate(hash=>location.hash=hash+"&message=85",hash);
+  const warning=p.locator("#chat > .chat-link-warning");
+  await warning.waitFor({state:"attached"});
+  assert.equal(await warning.textContent(),"This message is no longer available.");
+  if(channel){
+    assert.match(await p.textContent("#receipt"),/Membership changed/);
+    if(await p.isVisible("#side-close"))await p.locator("#side-close").press("Enter");
+  }
+  if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+  await p.locator("#open-shared").press("Enter");
+  await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");
+  const jump=p.locator('.shelf-entry[data-event="'+source.id+'"] .shelf-jump');
+  await jump.waitFor();
+  assert.equal(await warning.count(),1);
+  await jump.press("Enter");
+  await p.locator('#messages [data-message="'+source.id+'"].target-message:focus').waitFor();
+  assert.equal(await warning.count(),0);
+  if(channel){
+    assert.match(await p.textContent("#receipt"),/Membership changed/);
+    assert.ok(await p.isVisible("#audience")&&await p.isDisabled("#post"));
+  }else assert.deepEqual(cursors,older?[null,"86","39"]:[null,"86"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const timing of ["during the thread read","after opening"])
 test("Chat links · owner keeps the newest linked reply through a full page of arrivals "+timing+" at "+width,async t=>{
   const {p,user,open,state,handlers,posts}=await channelFixture(t,width);
@@ -30693,7 +30739,7 @@ test("Message menu · retain the active command and Escape target in "+surface+"
     },longer?"30px":"25px");
   }else{
     if(mode==="scroll")await log.evaluate(el=>el.scrollTop=0);
-    await p.setViewportSize(mode==="rotate"?{width:551,height:216}:{width:320,height:180});
+    await resizeViewport(p,...(mode==="rotate"?[551,216]:[320,180]));
   }
   await p.clock.runFor(100);await p.waitForTimeout(120);
   assert.deepEqual(reads.slice(prior),[]);
@@ -30716,10 +30762,13 @@ test("Message menu · retain the active command and Escape target in "+surface+"
     assert.ok(await visible()&&await more.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
     await composerTarget(p,".message-more:focus");
     await p.keyboard.press("Tab");
-    assert.ok(await next.evaluate(async el=>{
-      const active=document.activeElement;
-      return el.contains(active)&&(await import("/ui.js")).elementPlacement(active)?.full;
-    }));
+    // Tab must land on the next message immediately. WebKit may commit
+    // its native scroll after keyup. Observe that same control throughout.
+    const target=await p.evaluateHandle(()=>document.activeElement);
+    assert.ok(await next.evaluate((el,focused)=>el.contains(focused),target));
+    await p.waitForFunction(async focused=>document.activeElement===focused&&
+      (await import("/ui.js")).elementPlacement(focused)?.full,target,{timeout:500});
+    await target.dispose();
   }
   assert.equal(await p.inputValue("#draft"),"Keep my message");
   if(thread)assert.equal(await p.inputValue("#discussion-draft"),"Keep my reply");

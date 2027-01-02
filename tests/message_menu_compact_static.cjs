@@ -15,13 +15,16 @@ const menuSource=[
   extract(ui,"export function node(tag, cls, value) {","// Presentation only"),
   extract(ui,"export function pathIcon(d){","export const line=")
 ].join("\n");
-const labels=["Reply in thread","Quote in chat","Edit message","Link to task…"];
-for(const label of labels.slice(0,3))assert.ok(chat.includes(JSON.stringify(label)),"actual static label");
+// The longer accessible names are not the painted captions.
+const labels=["Reply","Quote","Edit","Copy link","Link to task"];
+const actions=chat+read("worklog.js");
+for(const label of labels)assert.ok(actions.includes(JSON.stringify(label)),"actual static label");
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await (useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
 const cases=[
   ...["Alex Name","Fictional","Fictional A"].map(name=>({width:568,height:118,scale:3,name,near:.35,seam:true})),
+  {width:320,height:760,scale:1,name:"Example name",near:.35,horizontal:true},
   {width:320,height:180,scale:1,name:"Example name",near:.35},
   {width:320,height:180,scale:3,name:"Example name",near:.65},
   {width:390,height:240,scale:2,name:"Example name",near:.35},
@@ -38,8 +41,8 @@ async function ink(page,element){
     return {box:[rect.x,rect.y,rect.width,rect.height],size:s.fontSize,family:s.fontFamily,weight:s.fontWeight,letterSpacing:s.letterSpacing,textAlign:s.textAlign,lines};
   });
   const shot=()=>element.screenshot({scale:"css",animations:"disabled",caret:"hide"});
-  const shown=await shot();await element.evaluate(e=>e.style.color="transparent");let blank;
-  try{blank=await shot()}finally{await element.evaluate(e=>e.style.removeProperty("color"))}
+  const shown=await shot();await element.evaluate(e=>e.style.webkitTextFillColor="transparent");let blank;
+  try{blank=await shot()}finally{await element.evaluate(e=>e.style.removeProperty("-webkit-text-fill-color"))}
   const mask=await page.evaluate(async({urls,lines})=>{
     const decode=async url=>{const im=new Image();im.src=url;await im.decode();const c=document.createElement("canvas");c.width=im.width;c.height=im.height;const ctx=c.getContext("2d");ctx.drawImage(im,0,0);return {w:c.width,h:c.height,d:ctx.getImageData(0,0,c.width,c.height).data}};
     const [a,b]=await Promise.all(urls.map(decode));if(a.w!==b.w||a.h!==b.h)return null;
@@ -65,7 +68,7 @@ test("Compact message menu shows full native labels "+[c.width,c.height,c.scale,
   await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nbody{margin:0;min-height:0} #neutral-log{box-sizing:border-box;height:100dvh;width:100%;overflow:auto;padding-inline:12px} #neutral-log article{width:fit-content;max-width:90%} .spacer{height:'+Math.floor(c.height*c.near)+'px}</style><div id="neutral-log" role="log"><div class="spacer"></div><article data-message="fictional"><div class="message-head"><span class="message-byline"><strong>'+c.name+'</strong><time>12:34</time></span></div><p>Fictional example text.</p></article><div class="spacer"></div></div>');
   // Exact generic menu keyboard/placement helpers; buttons have no callbacks.
   await p.addScriptTag({content:menuSource+'\nwindow.menu=messageMenu(document.querySelector("article")); for(const text of '+JSON.stringify(labels)+'){const b=node("button","",text);b.type="button";b.tabIndex=-1;b.setAttribute("role","menuitem");b.prepend(pathIcon("M4 4h16v16H4z"));menu.append(b)}'});
-  await p.evaluate(scale=>{
+  if(c.scale!==1)await p.evaluate(scale=>{
     const es=[...document.querySelectorAll("#neutral-log,#neutral-log *")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
     es.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");
   },c.scale);
@@ -79,17 +82,22 @@ test("Compact message menu shows full native labels "+[c.width,c.height,c.scale,
     const g=await button.evaluate(b=>{
       const m=b.closest(".message-actions"),t=document.querySelector(".message-more"),r=b.getBoundingClientRect(),q=m.getBoundingClientRect(),tr=t.getBoundingClientRect();
       const hit=(e,x,y)=>e.contains(document.elementFromPoint(x,y));
+      const svg=b.querySelector("svg"),icon=svg.getBoundingClientRect();
       return {focus:b===document.activeElement&&b.matches(":focus-visible"),open:m.matches(":popover-open"),text:b.textContent,
+        horizontal:m.getAttribute("aria-orientation")==="horizontal",
+        icon:icon.width>=18&&icon.height>=18&&svg.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&hit(b,icon.x+icon.width/2,icon.y+icon.height/2),
         full:r.top>=q.top+m.clientTop-.5&&r.bottom<=q.top+m.clientTop+m.clientHeight+.5&&r.left>=q.left+m.clientLeft-.5&&r.right<=q.left+m.clientLeft+m.clientWidth+.5,
         hit:hit(b,r.x+r.width/2,r.y+r.height/2),triggerHit:hit(t,tr.x+tr.width/2,tr.y+tr.height/2),compact:m.classList.contains("message-actions-compact"),
         row:[r.x,r.y,r.width,r.height],menu:[q.x,q.y,q.width,q.height],trigger:[tr.x,tr.y,tr.width,tr.height]};
     });
     assert.equal(g.text,label);assert.ok(g.focus&&g.open&&g.full&&g.hit&&g.triggerHit,JSON.stringify(g));
+    assert.ok(g.icon,JSON.stringify(g));
+    if(c.horizontal)assert.ok(g.horizontal&&g.row[2]>=44&&g.row[3]>=44,JSON.stringify(g));
     if(c.seam)assert.ok(g.compact,"centered compact side menu");
     if(painted){
       const a=await ink(p,button),s=a.info;
-      // Same font and fractional raster phase in an unclipped inert tall reference.
-      await ref.setContent('<html dir="'+dir+'"><style>'+css+'\nbody{margin:0;min-height:0}.message-actions{position:absolute;left:'+(s.box[0]%1)+'px;top:'+(s.box[1]%1)+'px;max-height:none;width:'+g.menu[2]+'px}</style><div class="message-actions message-actions-compact"><button type="button">'+label+'</button></div>');
+      // Preserve the icon gutter, font and fractional raster phase in a tall, unclipped reference.
+      await ref.setContent('<html dir="'+dir+'"><style>'+css+'\nbody{margin:0;min-height:0}.message-actions{position:absolute;left:'+(s.box[0]%1)+'px;top:'+(s.box[1]%1)+'px;max-height:none;width:'+g.menu[2]+'px}</style><div class="message-actions message-actions-compact"><button type="button"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>'+label+'</button></div>');
       const rb=ref.locator("button");await rb.evaluate((e,s)=>{e.style.fontSize=s.size;e.style.fontFamily=s.family;e.style.fontWeight=s.weight;e.style.letterSpacing=s.letterSpacing;e.style.textAlign=s.textAlign},s);
       await rb.focus();const b=await ink(ref,rb);
       assert.ok(a.mask&&b.mask&&a.mask.lines.length&&a.mask.lines.every(line=>line.length>0));

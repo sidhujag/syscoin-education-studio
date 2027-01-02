@@ -787,6 +787,9 @@ function messageMenu(article){
     if(!rect)return;
     const left=visualViewport.offsetLeft+8,right=left+visualViewport.width-16;
     const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
+    // A trial layout can collapse a scrolled menu to one row. Keep the
+    // reader's offset until we have the final bounds for this placement.
+    const offset=menu.scrollTop;
     menu.style.maxWidth=Math.max(0,right-left)+"px";
     menu.style.width="";menu.classList.remove("message-actions-compact");
     const above=rect.top-top-4,below=bottom-rect.bottom-4,vertical=Math.max(above,below),height=bottom-top;
@@ -829,6 +832,7 @@ function messageMenu(article){
     menu.style.left=Math.max(left,Math.min(right-w,x))+"px";
     menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
       up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
+    if(menu.scrollTop!==offset)menu.scrollTop=offset;
     // A resize or arrow key can leave a command partly clipped. Move only the menu.
     if(menu.contains(document.activeElement)){
       const item=document.activeElement.getBoundingClientRect(),box=menu.getBoundingClientRect();

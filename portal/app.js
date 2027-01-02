@@ -482,6 +482,8 @@ function focusMessage(post,offset,takeFocus=true){
   markMessage(post);
 }
 function markMessage(post){
+  // Shared and quoted sources can resolve in place without a new fragment.
+  clearChatLinkWarning();
   post.classList.add("target-message");
   setTimeout(()=>post.classList.remove("target-message"),2600);
 }
@@ -2213,7 +2215,7 @@ function parkHistoryPage(preferred,origin,loading,current,mount,finish){
 }
 function resetThread(){
   clearChatCopy();
-  $("chat").querySelector(".chat-link-warning")?.remove();
+  clearChatLinkWarning();
   clearHistoryPager();
   stalePreview=null;
   delete $("reports").dataset.pairSource;
@@ -4868,10 +4870,13 @@ function workspaceSectionDraft(target){
 function confirmSectionDiscard(){
   return confirm("Discard unsaved edits and drafts to leave this section?");
 }
+function clearChatLinkWarning(){
+  $("chat").querySelector(":scope > .chat-link-warning")?.remove();
+}
 function chatLinkWarning(message){
   // A link warning must not replace a delivery receipt or audience review.
   if($("detail").open){
-    $("chat").querySelector(".chat-link-warning")?.remove();
+    clearChatLinkWarning();
     const status=node("small","chat-link-warning",message);
     status.setAttribute("role","status");
     $("messages").after(status);
@@ -4903,7 +4908,7 @@ function navigate(verified){
   if(!session||retired)return;
   clearChatCopy();
   participant?.clearLink();
-  $("chat").querySelector(".chat-link-warning")?.remove();
+  clearChatLinkWarning();
   if(linkWarning?.isConnected)notice();
   linkWarning=null;
   if(inboxTarget?.fromLink)inboxTarget=null;

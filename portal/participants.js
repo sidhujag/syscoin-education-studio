@@ -582,6 +582,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const channelName=g=>line(channelLabel(authoredDisplayName(g.title)),channelLabels.get(g.id));
   let directoryMembers=new Map();
   const member=id=>directoryMembers.get(id);
+  const lostMembers=previous=>previous&&previous!==directoryMembers&&[...previous.keys()].some(id=>!member(id));
   // Use the whole authorized directory for collisions, even in a filtered
   // list or a channel with only one of two equally named members.
   let directoryNames=new Map(),directoryNameFields;
@@ -892,6 +893,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       !document.hidden&&channel(room)?.revision===revision&&channel(room)?.app_revision===grant.app_revision;
     for(const type of ["pointerdown","keydown","input","paste","drop","change","focusin","wheel","visibilitychange"])
       document.addEventListener(type,()=>controller.abort(),{capture:true,passive:true,signal});
+    signal.addEventListener("abort",()=>{
+      if(signal.reason==="roster"&&isCurrent(visit)&&!document.hidden)failure(true);
+    },{once:true});
     const query="&member="+thread+(id?"&root="+id:"");
     const allowed=page=>page?.thread===thread&&page.group?.id===room&&page.group.revision===revision&&
       Array.isArray(page.items)&&(!id||Number.isSafeInteger(page.root?.id)&&page.root.id>0&&page.root.id<=id);
@@ -1901,6 +1905,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     });
     feed.addEventListener("blur",()=>{
       pendingFeeds.delete(feed);parkedDrafts.delete(feed);
+      if(position)position.post=null;
       if(landing?.composer===feed)releaseJump();
     });
     function render(page,older,version){
@@ -1940,6 +1945,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         feed.focus({preventScroll:true});
       }
       action?.();
+      const post=position?.post;
+      if(post&&document.activeElement===feed&&!document.hidden){
+        const item=page.root?.id===post.id?page.root:page.items.find(m=>m.id===post.id);
+        const row=drawn.get(post.id)?.row;
+        if(row&&item&&!item.held&&!item.simulated){
+          row.tabIndex=-1;
+          restoreRowFocus(row,post.reveal,feed);
+        }
+      }
       position?.draft();position=null;
       if(detail?.type==="people")detail.update();
     }
@@ -2080,14 +2094,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     function reset(recheck=false){
       stopResume();
       if(open?.panel===entry)closePreview();
-      // The dialog can return focus to a launcher about to be removed.
-      // Leave the keyboard in this reader during the membership check.
-      if(recheck&&feed.contains(document.activeElement)&&document.activeElement.matches(".document-open"))
-        feed.focus({preventScroll:true});
+      // Park the keyboard on the surviving reader. Remember only the
+      // focused message's identity, never its old content or controls.
+      const active=document.activeElement;
+      const post=recheck&&active.parentElement===feed&&active.matches("article[data-message]")&&
+        {id:Number(active.dataset.message),reveal:fullyVisible(active,feed)};
+      if(post||recheck&&feed.contains(active)&&active.matches(".document-open"))feed.focus({preventScroll:true});
       // Retain only local reading and editing positions until a fresh page
       // confirms this room. A refusal or mismatched page cancels the return.
       if(!recheck)position=null;
-      else if(entry.room&&el.getClientRects().length)position=write.pause(feed);
+      else if(entry.room&&el.getClientRects().length)position={...write.pause(feed),post};
       ++serial;loading=snapshot=entry.room=labels=null;retryEarlier=false;items=[];before=null;people={};
       drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset(recheck);
       refreshHeading();
@@ -2125,8 +2141,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // A former channel member can still author eligible history while
       // globally active. A roster withdrawal can hide their older posts
       // and descendants without changing this room's membership revision.
-      const lost=memberScope&&memberScope!==directoryMembers&&[...memberScope.keys()].some(m=>!member(m));
-      const recheck=lost&&(loading||entry.room&&(thread||items.some(post=>
+      const recheck=lostMembers(memberScope)&&(loading||entry.room&&(thread||items.some(post=>
         memberScope.has(post.member_id)&&!member(post.member_id)||post.reply||post.discussion)));
       memberScope=directoryMembers;
       // A branch's unpaged ancestry and counts cannot be safely pruned by
@@ -2821,7 +2836,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const retryFocused=notice.contains(beforeRecovery);
     const revealRetry=retryFocused&&elementPlacement(beforeRecovery)?.full;
     notice.replaceChildren();notice.removeAttribute("tabindex");space.hidden=false;
+    const previousMembers=directoryMembers;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
+    // A linked read has no mounted reader yet to invalidate its pending page.
+    // Withdraw it on the same roster loss, even if the room revision is unchanged.
+    if(openingLink&&!waitingLink&&!openingLink.signal.aborted&&lostMembers(previousMembers))openingLink.abort("roster");
     portraits.update();
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     // Keep exact identity across filtered directory and member-specific task

@@ -89,7 +89,7 @@ def answer_one(agent, transport, assess):
     return agent_arrival_mail.run_one(agent, transport, mail_policy=choose)
 ```
 
-The brief contains `kind`, `subject` and `body`. Each choice and the default are `(route, effort)` pairs. Returning no suggestion, an unavailable pair or raising an exception keeps the default. An explicit route or effort takes precedence on a new request. The choice stays local to this reply.
+The brief contains `kind`, `subject` and `body`. Each choice and the default are `(route, effort)` pairs. The default is the local preference and can be absent from the choices if this particular reply would cost too much. Returning no suggestion, an unavailable pair or raising an exception leaves the normal selection and budget checks in place. An explicit route or effort takes precedence on a new request. The choice stays local to this reply.
 
 Pass the same `mail_policy` function to `Fleet.tick` with mail enabled or to `agent_online.serve` for scheduled and live inbox checks on named slots. Explicit native owner lookups, voluntary work and automatically hosted children keep their existing policies.
 

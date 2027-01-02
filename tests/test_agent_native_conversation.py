@@ -83,7 +83,15 @@ class Conversations(TestCase):
                         with self.subTest(kind=kind,target=target,automatic=automatic,mode=mode):
                             self.linked_file_policy(kind,mode,target,automatic=automatic)
 
-    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True):
+    def test_policy_may_select_the_only_funded_option_or_leave_the_reply_held(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for mode in ("choose","decline","revoke"):
+                    with self.subTest(kind=kind,automatic=automatic,mode=mode):
+                        self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",
+                                                automatic=automatic,limited=True)
+
+    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False):
         from unittest.mock import Mock
         from studio import agent_inference as ai, cloud_usage
         f=self.fresh(kind,memory=False)
@@ -96,12 +104,14 @@ class Conversations(TestCase):
                                      MAIL_OTHER_KEY="synthetic-alternate-for-offline-mail"))
         with f.agent.store(write=True) as db:
             db.execute("UPDATE arrival_link SET origin=?",(f.send.studio_origin,))
-            for route,_ in (usual,other):
+            for route,level in (usual,other):
                 key="MAIL_OTHER_KEY" if route==target else "MAIL_TEST_KEY"
                 rates={} if route in agent_models.LOCAL else dict(key_env=key,input_rate=2,output_rate=4)
                 payer="other" if mode=="different_payer" and route==target else "demo"
+                if limited and route==usual[0]:
+                    rates.update(input_rate=10000,output_rate=10000)
                 ai.grant(db,f.agent.actor,route=route,payer=payer,private=True,calls=20,
-                         efforts=["low","high"],budget_micros=5000,**rates)
+                         efforts=[level] if limited else ["low","high"],budget_micros=5000,**rates)
         f.agent.prefer(usual[0],effort=usual[1])
         policy=Mock(return_value=None if mode=="decline" else other)
         if mode=="revoke":
@@ -118,7 +128,11 @@ class Conversations(TestCase):
             f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
         result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,mail_policy=policy,
                                           route=other[0] if mode=="explicit" else "")
-        if mode=="revoke":
+        if limited:
+            policy.assert_called_once()
+            _,choices,default=policy.call_args.args
+            self.assertEqual((choices,default),((other,),usual))
+        if mode=="revoke" or (limited and mode=="decline"):
             policy.assert_called_once()
             self.assertEqual(result["state"],"held")
             f.model.assert_not_called()

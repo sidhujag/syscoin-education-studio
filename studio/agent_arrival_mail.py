@@ -448,7 +448,9 @@ def _offers(db, actor, default, material, bound, now, windows, *, peer_reply=Fal
 
 def _suggest(policy, msg, options, default):
     """Call local code outside the store lock. Never give it the signed packet or the grant records."""
-    if default in options and len(options) > 1:
+    # A valid preference may be too expensive for this particular message.
+    # Only the local policy can nominate a different offered pair.
+    if any(pair != default for pair in options):
         try:
             brief = {k: msg[k] for k in ("kind", "subject", "body")}
             pair = policy(brief, tuple(options), default)
@@ -527,6 +529,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     # unaffordable quote only applies to the signed page it was made on.
     declined = {}
     checked = set()
+    suggestions = {}
     direct = None
     prefix = 0
     verifying = None
@@ -1057,8 +1060,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         suggestion = None
         if ask_policy:
             default = choice["route"], choice["effort"]
-            if policy_offers.get(default) == generation:
-                suggestion = _suggest(mail_policy, msg, policy_offers, default)
+            # A page refresh can reconsider this same unpaid request. Repeat
+            # the price and permission checks, not an unchanged local choice.
+            key = (msg["source"], default, generation, tuple(policy_offers.items()))
+            if key not in suggestions:
+                suggestions[key] = _suggest(mail_policy, msg, policy_offers, default)
+            suggestion = suggestions[key]
         prepared = None
         if price:
             from . import agent_memory_mail

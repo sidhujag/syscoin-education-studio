@@ -3254,7 +3254,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail #send #attachments:has(.document-thumb):has(#file-count:not(:empty)){
  flex-wrap:nowrap;
  & #preview-scope,& #preview-access span{display:none}
- & #preview-access{display:flex;gap:2px;padding:0;margin-block:0}
+ & #preview-access{display:flex;flex-basis:auto;container-type:normal;gap:4px;padding:0;margin-block:0}
  & #preview-access svg{margin:0}
  & #preview-access #file-count{display:inline;font-weight:500}
 }

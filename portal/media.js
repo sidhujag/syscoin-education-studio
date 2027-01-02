@@ -403,8 +403,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       hasVisual||!hasDocuments?previewNotice:null].filter(Boolean).join(" ");
     const scope=!available(visible)?"No access":hasDocuments?(hasVisual?"Files & previews":"Files"):"Previews only";
     access.querySelector("span").textContent=scope;
-    $("file-count").textContent=keep.size>1?String(keep.size):"";
     bar.dataset.kept=countLabel(keep.size,"file");
+    $("file-count").textContent=keep.size>1?(hasDocuments?bar.dataset.kept:String(keep.size)):"";
     access.title=$("preview-title").textContent=hasDocuments?"Attachment access":"Preview access";
     const close=details.querySelector("button");if(close)close.ariaLabel=hasDocuments?"Close attachment details":"Close preview details";
     access.ariaLabel=scope+" · "+access.title+(keep.size>1?" · "+keep.size+" attachments":"");

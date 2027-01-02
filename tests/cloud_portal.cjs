@@ -76599,7 +76599,8 @@ test((thread?"Thread":"Chat")+" files · reveal only newly added attachments at 
     assert.deepEqual(await selection(),[true,"Keep my draft",2,6]);
     if(!thread){
       assert.ok(await p.isVisible("#file-count"));
-      assert.equal(await p.innerText("#file-count"),String(count));
+      assert.equal(await p.innerText("#file-count"),count+" files");
+      assert.ok(await p.locator("#preview-access").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     }
   }
   await draft.fill("Keep my draft");await draft.evaluate(e=>e.setSelectionRange(2,6));

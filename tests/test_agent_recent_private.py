@@ -493,6 +493,28 @@ class SpokenTurn(PrivateTurn):
                 renew()
             return store(actor,write=write)
 
+        # A tool may already have left the queue when a context refresh runs.
+        # Starting its first local read must not adopt the replacement visit.
+        async def queued(relay,name,args):
+            relay.names.add(name)
+            relay.live.send=self.fail
+            async def stream():
+                yield meet.tool(name,"paused",args)
+            start=relay._begin_tool
+            def taken(*args):
+                accepted=start(*args)
+                self.assertTrue(accepted)
+                renew()
+                return accepted
+            with patch.object(relay,"_begin_tool",side_effect=taken) as started:
+                await relay._read(stream(),None)
+                started.assert_called_once()
+
+        for kind in ("private","meet"):
+            for name,args in tools.items():
+                with self.subTest(kind=kind,name=name,stage="queued"):
+                    relay=self.opening(grant,kind)
+                    asyncio.run(queued(relay,name,args))
         for kind in ("private","meet"):
             relay=self.opening(grant,kind)
             for name,args in tools.items():

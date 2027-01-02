@@ -373,8 +373,7 @@ class _Relay:
         self._visit=True  # Current, refused (False), or awaiting proof (None).
         self._visit_epoch=object()  # A refusal retires all earlier checks and prepared turns.
         self._visit_check=self._visit_epoch
-        if bind:=getattr(grant,"for_relay",None):
-            self.grant=bind(self._admit_tool)
+        self.grant=self._tool_grant()
         if native is not None:
             from functools import partial
             from .agent_studio_turn import NativeReader
@@ -1207,7 +1206,8 @@ class _Relay:
                                   dict(type="input_image",image_url="data:image/jpeg;base64,"+picture,detail="high")]
                                   if picture else "No current shared view."}
                         else:
-                            action=(self.grant.live_tool,item["name"],call,item["arguments"])
+                            grant=self._tool_grant(self.seen[call])
+                            action=(grant.live_tool,item["name"],call,item["arguments"])
                             if item["name"]=="local_recall":
                                 result=await self._while_open(
                                     asyncio.to_thread(self._run_current,call,self.seen[call],*action),replayable_read=True)
@@ -1242,7 +1242,7 @@ class _Relay:
                         if item["name"]=="local_recall" and isinstance(value,dict) and value.get("items"):
                             from . import agent_observation_turn as attention
                             value=await self._while_open(
-                                asyncio.to_thread(self.grant.current_recall,value,result["pins"],result["shared"]),replayable_read=True)
+                                asyncio.to_thread(grant.current_recall,value,result["pins"],result["shared"]),replayable_read=True)
                             if not self._keep_tool(call,value is not None):
                                 continue
                         private_items=local_recall and isinstance(value,dict) and bool(value.get("items"))
@@ -1439,10 +1439,18 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _admit_tool(self,verify):
+    def _tool_grant(self,reservation=None):
+        # Carry the request's original visit across the executor boundary.
+        if bind:=getattr(self.grant,"for_relay",None):
+            return bind(lambda verify:self._admit_tool(verify,reservation))
+        return self.grant
+
+    def _admit_tool(self,verify,reservation):
         # A newer approval can admit a new tool, never one still waiting
         # for its answer or for the local writer.
-        check=self._visit_check
+        check=reservation.visit if reservation else self._visit_check
+        if check is not self._visit_check:
+            return None
         def valid():
             with self._probes:
                 return check is self._visit_check and self._visit is True and not self.authority_lost

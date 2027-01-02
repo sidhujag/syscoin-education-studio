@@ -76776,7 +76776,10 @@ test("Attachment caption · file name is not authored mention "+surface+" at "+w
    handlers.snapshot().members.find(m=>m.id==="eng").name="Ana Cruz";
    handlers.snapshot().members.find(m=>m.id==="dev-1").name="Kai Lee";
    await f.enter();
-   if(discussion)await p.locator("#messages .thread-summary").press("Enter");
+   if(discussion){
+     await p.locator("#messages .thread-summary").press("Enter");
+     await p.waitForSelector("#side-discussion .document-add:enabled");
+   }
  }
  const draft=p.locator(discussion?"#discussion-draft":"#draft"),
    picker=p.locator(discussion?"#side-discussion .document-picker":"#files"),

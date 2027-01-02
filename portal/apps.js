@@ -830,10 +830,10 @@ export function createApps(host){
     // footer. A previously fully visible keyboard action that is clipped
     // by the new form layout can move into the same reader without
     // changing its action, draft, or focus.
-    const relocate=focused&&box&&pane===body&&bar.parentElement===frame&&
+    const relocate=focused&&(box||referenceClips)&&pane===body&&bar.parentElement===frame&&
       active.matches("button:focus-visible:not(:active)")&&footerFocus?.target===active&&footerFocus.full&&
       footerFocus.layout!==footerLayout()&&!footerMotion.focused()&&
-      (!elementPlacement(active)?.full||active.scrollHeight>active.clientHeight+1);
+      (referenceClips||!elementPlacement(active)?.full||active.scrollHeight>active.clientHeight+1);
     if(focused&&!relocate)return;
     if(bar.parentElement!==pane){
       if(relocate){

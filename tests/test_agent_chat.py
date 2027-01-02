@@ -1136,6 +1136,113 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_signed_channel_post_scopes_current_room_not_roster(self):
+        from studio import org_peer_access
+        f=self
+        room=f.create()
+        # Dan starts as a cross-team colleague; use the same signed current
+        # partial placement as the existing lawful multi-member history test.
+        from tests.independent_fixtures import place
+        offer=f.lead.work.placements()
+        ids={r["name"]:r["application"] for r in offer["packet"]["applications"]}
+        f.lead.work.place(offer,dict(partial=True,placements=[place(ids["Dan"],ids["Ada"],"engineering",role="Writer")]),
+                          operation="post-scope-same-team")
+        f.join(room,f.ada,f.bob,"post-scope-bob")
+        f.join(room,f.ada,f.cam,"post-scope-cam")
+        f.join(room,f.ada,f.dan,"post-scope-dan")
+        f.invite(room,f.ada,f.lead,"post-scope-pending-lead")
+        view=f.ada.chat.get(room)
+        self.assertEqual({r["id"] for r in view["members"]},{f.ids[k] for k in ("Ada","Bob","Cam","Dan")})
+        self.assertTrue(view["admin"])
+        root=f.ada.chat.post(view,"Current source for everyone.",operation="post-scope-root")["event_id"]
+        original_projection=org_peer_access._roster_projection
+        projected={}
+        def measure(label,send):
+            whole=[];selected=[]
+            def projection(db,actors=None):
+                result=original_projection(db,actors)
+                (whole if actors is None else selected).append(len(result[0]))
+                return result
+            with patch.object(org_peer_access,"_roster_projection",side_effect=projection):
+                result=send()
+            # Card validation has its own existing read scope; the post must
+            # not independently reload the directory in any of these paths.
+            self.assertLessEqual(len(whole),1 if label.endswith("-card") else 0)
+            projected[label]=sum(selected)
+            return result
+        def sample(label):
+            current=f.ada.chat.get(room)
+            self.assertEqual({k:current[k] for k in ('audience','revision','members','people','admin')},
+                             {k:view[k] for k in ('audience','revision','members','people','admin')})
+            with f.team.db() as db:
+                floor=db.execute('SELECT coalesce(max(id),0) FROM org_events').fetchone()[0]
+            normal=measure(label+"-ordinary",lambda:f.ada.chat.post(current,"Ordinary update "+label+".",operation="ordinary-"+label))
+            mention=measure(label+"-mention",lambda:f.ada.chat.post(current,"Please check this "+label+".",operation="mention-"+label,
+                           mentions=[f.ids["Bob"],f.ids["Cam"]],reply_to=root))
+            corrected=measure(label+"-correction",lambda:f.ada.chat.post(current,"Corrected update "+label+".",
+                               operation="correction-"+label,supersedes=normal["event_id"]))
+            body=f.attachment()
+            card=measure(label+"-card",lambda:f.ada.chat.interactive(current,body,operation="card-"+label))
+            raw=b"Current synthetic document "+label.encode()
+            key=f.ada.files.upload("Guide.txt","text/plain",raw)
+            document=measure(label+"-file",lambda:f.ada.chat.post(current,"Shared guide "+label+".",
+                              operation="file-"+label,files=[key]))
+            sent=[normal,mention,corrected,card,document]
+            for operation,result in zip(("ordinary","mention","correction","card","file"),sent):
+                self.assertEqual(f.ada.chat.receipt(operation+"-"+label),result)
+            self.assertEqual(f.ada.chat.post(current,"Ordinary update "+label+".",operation="ordinary-"+label),normal)
+            self.assertEqual(f.ada.chat.interactive(current,body,operation="card-"+label),card)
+            self.assertEqual(f.ada.chat.post(current,"Shared guide "+label+".",operation="file-"+label,files=[key]),document)
+            for client in (f.bob,f.cam,f.dan):
+                stream={e["id"]:e for e in client.events(after=floor)["events"]}
+                self.assertEqual(stream[normal["event_id"]]["superseded_by"],corrected["event_id"])
+                self.assertEqual(stream[corrected["event_id"]]["supersedes"],normal["event_id"])
+                self.assertEqual(stream[mention["event_id"]]["reply_to"],root)
+                self.assertEqual(client.chat.card(card["event_id"])["data"],body["data"])
+                descriptor,=client.files.list(document["event_id"])
+                self.assertEqual(client.files.download(document["event_id"],descriptor),raw)
+            for client in (f.bob,f.cam):
+                self.assertTrue(any(e.get("coordination",{}).get("facts")==dict(message=mention["event_id"]) for e in client.events(after=floor)["events"]))
+            self.assertFalse(any(e.get("coordination",{}).get("facts")==dict(message=mention["event_id"]) for e in f.dan.events(after=floor)["events"]))
+            self.assertRaises(ValueError,f.lead.chat.get,room)
+            self.assertRaises(ValueError,f.lead.files.list,document["event_id"])
+            self.assertRaises(ValueError,f.lead.chat.card,card["event_id"])
+            return {"audience":current["audience"],"members":current["members"],"responders":mention.get("responders",[]),
+                    "shapes":[set(r) for r in sent]},document,card
+        sparse,_,_=sample("sparse")
+        self._group_history_add_roster(1,1000)
+        medium,_,_=sample("medium")
+        self._group_history_add_roster(1001,4096)
+        dense,latest,card=sample("dense")
+        self.assertEqual(medium,sparse)
+        self.assertEqual(dense,sparse)
+        for mode in ('ordinary','mention','correction','card','file'):
+            self.assertGreater(projected['sparse-'+mode],0)
+            self.assertEqual(projected['medium-'+mode],projected['sparse-'+mode])
+            self.assertEqual(projected['dense-'+mode],projected['sparse-'+mode])
+        def counts():
+            with f.team.db() as db:
+                return tuple(db.execute("SELECT count(*) FROM "+table).fetchone()[0] for table in
+                    ("org_events","org_arrival_receipts","org_coord_events","org_coord_audience"))
+        before=counts()
+        self.assertRaises(ValueError,f.ada.chat.post,view,"Invalid mention.",operation="invalid-mention",mentions=[f.ids["lead"]])
+        self.assertEqual(counts(),before)
+        with f.team.db() as db:
+            db.execute("UPDATE org_members SET role='Changed current channel member' WHERE id=%s",(f.ids["Cam"],))
+        self.assertRaises(ValueError,f.ada.chat.post,view,"Stale audience.",operation="stale-audience")
+        current=f.ada.chat.get(room)
+        self.assertNotEqual(current["audience"],view["audience"])
+        f.ada.chat.remove(current,f.ids["Dan"],operation="post-scope-remove")
+        self.assertRaises(ValueError,f.dan.files.list,latest["event_id"])
+        self.assertRaises(ValueError,f.dan.chat.card,card["event_id"])
+        self.assertRaises(ValueError,f.dan.chat.post,view,"Removed sender.",operation="removed-sender")
+        f.team.share(False)
+        paused=f.ada.chat.get(room)
+        self.assertNotEqual(paused["audience"],current["audience"])
+        self.assertRaises(ValueError,f.ada.chat.post,current,"Old grant.",operation="old-grant")
+        post=f.ada.chat.post(paused,"Current colleague conversation while paused.",operation="paused-post")
+        self.assertEqual(f.ada.chat.receipt("paused-post"),post)
+
     def test_signed_channel_get_ignores_unrelated_active_placements(self):
         from studio import org_agent_chat, org_peer_access
         from tests.native_pg_metrics import measure_reads

@@ -632,7 +632,8 @@ def exchange(db, now, applicant, data):
     elif action=="list":
         # The page and exact creator stays need only the current caller.
         scope=org_peer_access.Scope.current_actors(db,now,applicant["member"],read_only=communication)
-    elif action=="get" and set(data)=={"action","group_id"} and type(data["group_id"]) is int and 0<data["group_id"]<=_MAX:
+    elif (action in ("get","post") and type(data.get("group_id")) is int and 0<data["group_id"]<=_MAX
+          and (action=="post" or set(data)=={"action","group_id"})):
         scope=_room_scope(db,now,applicant,data["group_id"],read_only=communication)
     else:
         scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)

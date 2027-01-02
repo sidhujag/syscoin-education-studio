@@ -140,15 +140,15 @@ def next_action(db, card, work):
         submit = not last or last<=held
     if (row["member_id"]!=lead or manager==lead or not row["latest"] or work["ok"]==0
             or work.get("media",{}).get("review")=="held"):
-        return dict(stage="blocked",notice="Ask the lead for a fresh, current submission and an independent review.")
+        return dict(stage="blocked",notice="The recorded evidence cannot be confirmed. Discuss current work with the lead.")
     target = f"Work #{work['id']} (v{work['version']})"
     project = f"Project #{key}"
     if submit or card["status"]=="done":
         return dict(stage="submit",actor=lead,
-            notice="Credit needs an explicit submission and a separate manager review.",
-            draft=f"Check whether {target} belongs to {project}. If it does and is still current, "
-                  "explicitly attach that exact revision in a new project update. Otherwise explain what changed.")
+            notice="The recorded link needs clarification. New work uses a current signed task.",
+            draft=f"Could you clarify whether {target} belongs to the recorded {project}, and explain any changes? "
+                  "If further work is needed, use a current signed task.")
     return dict(stage="review",actor=manager,
-        notice="The new submission needs a manager review.",
-        draft=f"Independently review {target} as submitted for {project}. "
-              "Mark the project done only if that exact submission meets the brief.")
+        notice="The recorded submission needs clarification. New reviews use a current signed task.",
+        draft=f"Could you discuss your assessment of {target} as recorded for {project}? "
+              "If further work or review is needed, use a current signed task.")

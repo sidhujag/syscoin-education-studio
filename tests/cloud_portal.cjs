@@ -9089,10 +9089,10 @@ for(const width of [320,1180])test("Unconfirmed credit requests stay editable an
   user.briefing=true;
   const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
   const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,
-    reconfirmation:{stage:"submit",actor:"dev-1",notice:"Credit needs an explicit submission.",
-      draft:"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate."}};
+    reconfirmation:{stage:"submit",actor:"dev-1",notice:"The recorded link needs clarification.",
+      draft:"Discuss recorded Work #11 (v2) for Project #7. If needed, use a current signed task."}};
   handlers.briefing=(_a,_b,_c,q)=>q.has("item")?{...card,...item}:{items:[card],threads:[],retired:[]};
-  for(const action of ["Draft resubmission request","Draft review request"]){
+  for(const action of ["Draft message to author","Draft message to manager"]){
     await open("/#activity");
     await p.locator("#initiatives summary").click();
     if(item.unconfirmed_work)await p.getByText(/Earlier link · unconfirmed/).waitFor();
@@ -9104,7 +9104,7 @@ for(const width of [320,1180])test("Unconfirmed credit requests stay editable an
     await p.fill("#draft","");
     card.status="active";card.revision++;
     item.unconfirmed_work=false;
-    item.reconfirmation={stage:"review",actor:"eng",notice:"The new submission needs a manager review.",
+    item.reconfirmation={stage:"review",actor:"eng",notice:"The recorded submission needs clarification.",
       draft:"Independently review Work #11 (v2) as submitted for Project #7."};
     await p.reload();
   }
@@ -27680,8 +27680,8 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["same exac
   const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
   const other={id:8,category:"Case",lead_id:"eng",title:"Other support",status:"active",updated_at:now,revision:1};
   const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,
-    reconfirmation:{stage:"submit",actor:"dev-1",notice:"Credit needs an explicit submission.",
-      draft:"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate."}};
+    reconfirmation:{stage:"submit",actor:"dev-1",notice:"The recorded link needs clarification.",
+      draft:"Discuss recorded Work #11 (v2) for Project #7. If needed, use a current signed task."}};
   const items=[card,other];let detailReads=0;
   const motion=mode==="wheel across reports"||mode==="clipped";
   if(motion)for(let i=0;i<4;i++)items.push({...other,id:40+i,title:"Additional context "+("ordinary notes ".repeat(8))+i});
@@ -27689,7 +27689,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["same exac
   await p.setViewportSize({width,height});await open("/#activity");
   const project=p.locator('#initiatives [data-key="Project-7"]'),summary=project.locator("details > summary");
   await summary.waitFor();await summary.focus();await p.keyboard.press("Enter");
-  const action=project.getByRole("button",{name:"Draft resubmission request"});await action.waitFor();
+  const action=project.getByRole("button",{name:"Draft message to author"});await action.waitFor();
   await p.keyboard.press("Tab");await action.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
   const before=await initiativeActionGeometry(action);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
   const old=await action.elementHandle(),privateReads=reads.filter(op=>["messages","conversation"].includes(op));assert.equal(detailReads,1);
@@ -27715,12 +27715,12 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["same exac
     console.log("PROJECT_DETAIL_MOTION",JSON.stringify({width,mode,before,chosen,after}));
     return;
   }
-  if(mode==="changed revision"){card.revision++;item.reconfirmation={stage:"review",actor:"eng",notice:"Current submission requires a manager review.",draft:"Review this new submission only."};}
+  if(mode==="changed revision"){card.revision++;item.reconfirmation={stage:"review",actor:"eng",notice:"The recorded submission needs clarification.",draft:"Discuss the recorded submission only."};}
   else if(mode==="removed project")items.shift();
   else other.title="Current support read";
   if(mode==="deliberately moved focus")await p.locator("#work-back").focus();
   await passiveBriefingTick(p);
-  if(mode==="changed revision")await project.getByRole("button",{name:"Draft review request"}).waitFor();
+  if(mode==="changed revision")await project.getByRole("button",{name:"Draft message to manager"}).waitFor();
   else if(mode==="removed project")await project.waitFor({state:"detached"});
   else await p.getByText("Current support read",{exact:true}).waitFor();
   const target=mode==="changed revision"?summary:mode==="removed project"?p.locator("#initiatives-title"):mode==="deliberately moved focus"?p.locator("#work-back"):action;
@@ -27733,7 +27733,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["same exac
   if(mode==="same exact detail")assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));
   if(mode==="same exact detail"||mode==="changed revision"){
     if(mode==="changed revision")await p.keyboard.press("Tab");
-    assert.ok(await project.getByRole("button",{name:mode==="same exact detail"?"Draft resubmission request":"Draft review request"}).evaluate(el=>el===document.activeElement));
+    assert.ok(await project.getByRole("button",{name:mode==="same exact detail"?"Draft message to author":"Draft message to manager"}).evaluate(el=>el===document.activeElement));
     await p.keyboard.press("Enter");await p.getByText("Private note for "+item.reconfirmation.actor).waitFor();
     assert.equal(await p.inputValue("#draft"),item.reconfirmation.draft);assert.deepEqual(posts,[]);
   }
@@ -39740,14 +39740,14 @@ for(const width of [320,1180])for(const mode of ["unrelated thread","roster rena
 for(const width of [320,1180])for(const mode of ["lead","manager","manager wheel","manager newer","role change","rejoin"])test("Independent Project draft target retirement "+mode+" at "+width,async t=>{
  const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.briefing=true;
  const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
- const actor=mode==="lead"?"dev-1":"eng",note={stage:"submit",actor,notice:"Credit needs an explicit submission.",
-   draft:"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate."};
+ const actor=mode==="lead"?"dev-1":"eng",note={stage:"submit",actor,notice:"The recorded link needs clarification.",
+   draft:"Discuss recorded Work #11 (v2) for Project #7. If needed, use a current signed task."};
  const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,reconfirmation:note};
  let detailReads=0;const snap=handlers.snapshot(),retired=[];
  handlers.snapshot=()=>snap;
  handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,...item};}return {items:[card],threads:[],retired};};
  await open("/#activity");const project=p.locator('#initiatives [data-key="Project-7"]'),summary=project.locator("details > summary");
- await summary.press("Enter");const action=project.getByRole("button",{name:"Draft resubmission request"});await action.waitFor();await action.focus();
+ await summary.press("Enter");const action=project.getByRole("button",{name:"Draft message to author"});await action.waitFor();await action.focus();
  const old=await action.elementHandle(),priorReads=reads.filter(op=>op==="briefing").length;
  const former=snap.members.find(m=>m.id===actor);
  if(mode==="manager wheel"){
@@ -39799,12 +39799,12 @@ for(const width of [320,1180])for(const change of ["retired","renamed"])test("In
  {
    const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
    const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,
-     reconfirmation:{stage:"submit",actor:"eng",notice:"Credit needs an explicit submission.",draft:"Check Work #11 (v2)."}};
+     reconfirmation:{stage:"submit",actor:"eng",notice:"The recorded link needs clarification.",draft:"Check Work #11 (v2)."}};
    handlers.briefing=(_a,_b,_c,q)=>{if(q.has("item")){detailReads++;return {...card,...item};}return {items:[card],threads:[],retired:[]};};
  }
  await open("/#activity");const project=p.locator('#initiatives [data-key="Project-7"]'),summary=project.locator("details > summary");
  await summary.press("Enter");
- const action=project.getByRole("button",{name:"Draft resubmission request",exact:true});
+ const action=project.getByRole("button",{name:"Draft message to author",exact:true});
  await action.waitFor();
  const originalDetail=await project.locator("details").elementHandle(),originalAction=await action.elementHandle();
  await p.locator("#work-back").press("Enter");await p.waitForSelector("#team:visible");
@@ -40231,11 +40231,11 @@ for(const width of [320,1180])for(const kind of ["ask","resubmit","review"])for(
  const {p,start,open,user,handlers,posts,reads}=fixture;user.conversations=user.briefing=true;
  const actor="eng";
  const card={id:7,category:"Project",lead_id:actor,title:"Checkout",status:"done",updated_at:now,revision:3};
- const question=kind==="resubmit"?"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate.":
+ const question=kind==="resubmit"?"Discuss recorded Work #11 (v2) for Project #7. If needed, use a current signed task.":
    "Independently review Work #11 (v2) as submitted for Project #7.";
  {
    const item={manager_id:actor,work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:kind==="resubmit",
-     reconfirmation:{stage:kind==="resubmit"?"submit":"review",actor,notice:"Credit needs an explicit confirmation.",draft:question}};
+     reconfirmation:{stage:kind==="resubmit"?"submit":"review",actor,notice:"The recorded evidence needs clarification.",draft:question}};
    handlers.briefing=(_a,_b,_c,q)=>q.has("item")?{...card,...item}:{items:[card],threads:[],retired:[]};
  }
  if(mode==="parked"){
@@ -40250,7 +40250,7 @@ for(const width of [320,1180])for(const kind of ["ask","resubmit","review"])for(
  if(kind==="ask")action=p.locator("#initiatives").getByRole("button",{name:"Ask lead",exact:true});
  else if(kind==="resubmit"||kind==="review"){
    await p.locator("#initiatives summary").press("Enter");
-   action=p.locator("#initiatives").getByRole("button",{name:kind==="resubmit"?"Draft resubmission request":"Draft review request",exact:true});
+   action=p.locator("#initiatives").getByRole("button",{name:kind==="resubmit"?"Draft message to author":"Draft message to manager",exact:true});
  }
  await action.waitFor();await action.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
  if(mode==="parked"){
@@ -53119,7 +53119,7 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     if(q.has("item")){
       assert.equal(q.get("item"),"project:7");detailLoads++;
       return {...project,body:source,latest:"An independent update.",blocker:"Still waiting on layout.",manager_id:"coordinator",
-        ...(mode==="roster changed"?{reconfirmation:{stage:"submit",actor:"dev-1",notice:"Credit needs an explicit submission.",
+        ...(mode==="roster changed"?{reconfirmation:{stage:"submit",actor:"dev-1",notice:"The recorded link needs clarification.",
           draft:"Check the original work receipt."}}:{})};
     }
     boardLoads++;
@@ -53130,7 +53130,7 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     summary=detail.locator("summary");await summary.press("Enter");
   const passage=detail.getByText(source,{exact:true});await passage.waitFor();
   assert.equal(detailLoads,1);
-  if(mode==="roster changed")await card.getByRole("button",{name:"Draft resubmission request"}).waitFor();
+  if(mode==="roster changed")await card.getByRole("button",{name:"Draft message to author"}).waitFor();
   const initialBoard=boardLoads;
   const started=Promise.withResolvers(),held=Promise.withResolvers();
   heldGate=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve({items:[project,adjacent],threads:[],retired:[],owner_wait}));
@@ -53183,7 +53183,7 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     if(mode==="reordered")assert.deepEqual(await p.locator("#initiatives > article").evaluateAll(rows=>rows.map(row=>row.dataset.key)),["Project-8","Project-7"]);
     if(mode==="roster changed"){
       assert.match(await card.textContent(),/Sam North/);
-      assert.equal(await card.getByRole("button",{name:"Draft resubmission request"}).count(),0);
+      assert.equal(await card.getByRole("button",{name:"Draft message to author"}).count(),0);
       assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),1);
     }
   }

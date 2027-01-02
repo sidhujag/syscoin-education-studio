@@ -133,3 +133,43 @@ class Signoffs(TestCase):
         self.assertEqual({r["work"] for r in supported},{current})
         self.assertEqual({r["replaces"] for r in supported},set(originals))
         self.assertEqual({key:org_signoffs.receipt(self.db,key) for key in originals},originals)
+
+    def assert_historical_discussion(self,stage,actor,work):
+        from types import SimpleNamespace
+        from studio import cloud_briefing,org_store
+        def snapshot(db):
+            return tuple(tuple(tuple(row) for row in db.execute(sql)) for sql in (
+                "SELECT * FROM org_projects ORDER BY id",
+                "SELECT * FROM org_project_updates ORDER BY id",
+                "SELECT * FROM org_milestones ORDER BY id",
+                "SELECT * FROM org_project_signoffs ORDER BY milestone",
+                "SELECT * FROM org_attachment_pins ORDER BY kind,ref,work_id"))
+        before=snapshot(self.db)
+        self.case.checkpoint(write=False)
+        detail=cloud_briefing.details(SimpleNamespace(db_path=self.case.path),f"project:{self.key}",now=self.case.now)
+        request=detail["reconfirmation"]
+        self.assertEqual((request["stage"],request["actor"]),(stage,actor))
+        self.assertEqual(detail["work"]["id"],work)
+        self.assertIn(f"Work #{work} (v{detail['work']['version']})",request["draft"])
+        self.assertIn(f"Project #{self.key}",request["draft"])
+        self.assertIn("current signed task",request["notice"])
+        self.assertIn("current signed task",request["draft"])
+        self.assertNotIn("project update",request["draft"])
+        self.assertNotIn("Mark the project done",request["draft"])
+        with org_store.database(self.case.path) as db:
+            self.assertEqual(snapshot(db),before)
+
+    def test_historical_owner_unconfirmed_detail_discusses_current_work_without_writing(self):
+        self.sign()
+        self.db.execute("DELETE FROM org_attachment_pins WHERE kind='update' AND ref=%s",(self.submission,))
+        self.assert_held()
+        self.assert_historical_discussion("submit",self.author,self.work)
+
+    def test_historical_owner_later_submission_discusses_review_without_writing(self):
+        self.sign()
+        self.db.execute("DELETE FROM org_attachment_pins WHERE kind='update' AND ref=%s",(self.submission,))
+        self.case.decide(self.manager,self.key,status="active",body="Request a historical revision.")
+        current=self.case.work(self.author,previous=self.work,ok=True)
+        self.case.decide(self.author,self.key,work=current,body="Corrected evidence.")
+        self.assert_held()
+        self.assert_historical_discussion("review",self.manager,current)

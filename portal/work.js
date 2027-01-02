@@ -125,7 +125,7 @@ function brief(item,load,memberName,ask,available){
           const {notice,actor,draft,stage}=data.reconfirmation;
           parts.push(node("small","needed",notice));
           if(actor&&draft&&available(actor)){
-            const request=node("button","",stage==="submit"?"Draft resubmission request":"Draft review request");
+            const request=node("button","",stage==="submit"?"Draft message to author":"Draft message to manager");
             contactAction(request,actor,"reconfirmation",stage);
             request.onclick=()=>ask(actor,"project #"+item.id,item.title,draft);
             parts.push(request);

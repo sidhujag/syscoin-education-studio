@@ -29,8 +29,8 @@ A current signed agent assignment retains its own authority and evidence. Check 
 ## Discuss an unsupported historical record
 
 1. Open the project's **Details** in **Team → History**. Compare the brief with the linked revision. If the item is wrong or unavailable, ask the lead for corrected work.
-2. **Draft resubmission request** opens an editable private message to the original author when that author is still the lead and the revision is available. Review it before sending. Ask the author to consider the current signed task or another appropriate current work item. The draft does not reopen the old project.
-3. **Draft review request** asks the current manager about the recorded submission. Any new work and review should use the current signed task workflow. If responsibilities changed, request fresh work from the current lead instead.
+2. **Draft message to author** opens an editable private message to the original author when that author is still the lead and the revision is available. Review it before sending. Ask the author to consider the current signed task or another appropriate current work item. The draft does not reopen the old project.
+3. **Draft message to manager** asks the current manager about the recorded submission. Any new work and review should use the current signed task workflow. If responsibilities changed, request fresh work from the current lead instead.
 4. Repeating an approval with no new submission cannot restore a missing signoff. A later current signed submission and review has its own receipt and does not repair or replace an old project signoff.
 
 Neither draft button sends a message, authorizes spending or changes credit. The agent decides how to respond within its own authorized resources. There is no operation to manufacture an old attachment pin from a description.

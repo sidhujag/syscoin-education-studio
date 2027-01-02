@@ -1520,3 +1520,80 @@ class Reminders(TestCase):
     def test_absolute_delayed_writer(self):self._timer_writer_check('absolute',3.1)
     def test_relative_delayed_writer(self):self._timer_writer_check('relative',3.1)
     def test_relative_no_delay(self):self._timer_writer_check('relative',0)
+
+
+class BoardTimer(TestCase):
+    def check(self,team,delay):
+        from types import SimpleNamespace
+        from studio import agent_inference as ai, agent_initiative as initiative
+        from tests import test_peer_tasks as board
+        from tests.borrowed_fixture import setup_fixture
+        from tests.native_work_fixture import actual_functions
+
+        t=setup_fixture(self,board.Tasks())
+        if team:
+            t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-public")
+            t.key=t.post(t.bob,board.need(audience="team"))
+        a=t.bob.agent
+        route="llama:test"
+        with a.store(write=True) as db:
+            ai.grant(db,a.actor,route=route,private=True)
+        a.prefer(route)
+        a.continuation(dict(route=route,effort="low",steps=5,budget_micros=0))
+        initiative.volunteer(a,operation="participate",objective=board.placement.GOAL,
+                             focus="Check the build",calls=8,transport=t.p.exchange)
+        t.act(t.ada,"offer",t.bob)
+        offered=1800000000
+        ticks=[0]
+        clock=SimpleNamespace(monotonic_ns=lambda:ticks[0]*10**9,time=lambda:offered+ticks[0])
+        snapshot=initiative._snapshot
+        delayed=[]
+        def read(*args,**kwargs):
+            result=snapshot(*args,**kwargs)
+            if not delayed:
+                delayed.append(True)
+                ticks[0]+=delay
+            return result
+        turns=[]
+        def model(route,prompt,**kw):
+            turns.append(json.loads(prompt))
+            if len(turns)>1:
+                return agent_models.NativeTurn("The follow-up check is complete."),(22,31)
+            self.assertEqual(ticks[0],delay)
+            self.assertEqual(bool(turns[0].get("team_only")),team)
+            tools=actual_functions(kw)
+            self.assertIn("board_action",tools)
+            self.assertIn("schedule_reminder",tools)
+            self.assertIn(f"offer {offered}",next(x["description"] for x in kw["functions"] if x["name"]=="schedule_reminder"))
+            ticks[0]+=2
+            calls=[dict(id="relative",name="schedule_reminder",arguments=dict(after_seconds=3,reason="Relative")),
+                   dict(id="fixed",name="schedule_reminder",arguments=dict(at=offered+40,reason="Fixed"))]
+            return agent_models.native_turn("I will revisit the evidence later.",calls,kw["functions"]),(22,31)
+        with patch.object(agent_local,"now",side_effect=clock.time),patch.object(ai,"time",clock),patch.object(initiative,"_snapshot",side_effect=read),patch.object(agent_models,"complete",side_effect=model):
+            self.assertEqual(initiative.idle(Agent(a.path),t.p.exchange),"ready")
+            self.assertEqual(ticks[0],delay+2)
+            with a.store() as db:
+                timers=agent_reminders.pending(db)
+                receipt=db.execute("SELECT ended,elapsed_ms,proposed FROM agent_model_runs ORDER BY rowid LIMIT 1").fetchone()
+                self.assertEqual((receipt["ended"],receipt["elapsed_ms"]),(offered+2,2000))
+                effects=json.loads(receipt["proposed"])["own_effects"]
+            cold=Agent(a.path)
+            early=cold.run()
+            self.assertEqual([x["at"]-offered for x in timers],[delay+5,40])
+            self.assertEqual([x["at"]-offered for x in effects],[delay+2]*2)
+            self.assertEqual(early["state"],"idle")
+            self.assertEqual(len(turns),1)
+            ticks[0]=delay+5
+            result=cold.run()
+            self.assertEqual(result["goal"],timers[0]["id"])
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(len(turns),2)
+            self.assertEqual(Agent(a.path).run()["state"],"idle")
+            self.assertEqual(len(turns),2)
+            with a.store() as db:
+                self.assertEqual(agent_reminders.pending(db),timers[1:])
+
+    def test_public_delay(self): self.check(False,5)
+    def test_team_delay(self): self.check(True,5)
+    def test_public_no_delay(self): self.check(False,0)
+    def test_team_no_delay(self): self.check(True,0)

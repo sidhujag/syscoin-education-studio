@@ -1642,8 +1642,14 @@ class Iterative(agent_local.Personal):
                 # subsequent checks its exact reserve is already counted.
                 spent=_spent(db,self.agent.actor,self.goal)
                 pending=ai.receipt(db,self.agent.actor,step.key)
-                return (current and current[0]==plan and current[1]==prompt and
-                    spent+(0 if pending else plan["capability"]["reserve_micros"])<=current[2]["budget_micros"])
+                number=db.execute("SELECT step FROM goals WHERE id=?",(self.goal,)).fetchone()[0]-1
+                parent=db.execute("""SELECT kind,route,reserve FROM agent_model_runs
+                    WHERE actor=? AND request_id=? AND state='completed'""",
+                    (self.agent.actor,agent_local.decision_key(self.agent.identity,self.goal,number))).fetchone()
+                return (current and current[0]==plan and current[1]==prompt and parent and parent["kind"]=="ordinary"
+                    and ai.continuation_room(db,self.agent.actor,parent,agent_local.now(),
+                        0 if pending else plan["capability"]["reserve_micros"],
+                        route=policy(db,self.goal)["route"],goal_room=current[2]["budget_micros"]-spent))
             except (_Wait,ValueError,KeyError,TypeError):
                 return False
         def reserve(db,ref):

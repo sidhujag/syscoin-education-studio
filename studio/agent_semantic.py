@@ -301,10 +301,7 @@ def answer_reserve(db,actor,parent,now,extra,peer_reply):
     original=db.execute("SELECT kind,route,reserve FROM agent_model_runs WHERE actor=? AND request_id=?",(actor,parent)).fetchone()
     if not original or original["kind"]!="ordinary":
         return True
-    terms=ai.own_allowance(db,actor,now,route=original["route"],peer_reply=peer_reply)
-    money=terms.get(original["route"],{}).get("remaining_micros")
-    # The next exact result prompt cannot be priced until it exists.
-    return money is None or money>=extra+(original["reserve"] or 0)
+    return ai.continuation_room(db,actor,original,now,extra,peer_reply=peer_reply)
 
 
 def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=False,live=False):
@@ -376,9 +373,9 @@ def parent_for_goal(db,actor,goal):
             return row[0]
 
 
-def goal_allowed(db,actor,goal,parent,route,reserve,operation):
+def goal_allowed(db,actor,goal,parent,route,reserve,operation,*,peer_reply=False):
     """Use the existing cumulative task and assignment-attempt ledger."""
-    from . import agent_iterative as loop, agent_public_scope
+    from . import agent_iterative as loop, agent_public_scope, agent_inference as ai, agent_local
     pending=_pending(db,actor,parent)
     saved=loop.policy(db,goal)
     if (not pending or not saved or agent_store.local_only(db,goal) or agent_public_scope.scope(db,goal)
@@ -396,7 +393,8 @@ def goal_allowed(db,actor,goal,parent,route,reserve,operation):
         return False
     # The pending helper itself is already charged to the goal after reservation.
     spent=loop._spent(db,actor,goal)
-    if spent+(0 if prior else reserve)+(pending[0]["reserve"] or 0)>config["budget_micros"]:
+    if not ai.continuation_room(db,actor,pending[0],agent_local.now(),0 if prior else reserve,
+                                peer_reply=peer_reply,goal_room=config["budget_micros"]-spent):
         return False
     used,unknown=db.execute("""SELECT count(*),coalesce(max(r.state='unknown'),0)
         FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
@@ -426,7 +424,7 @@ def fulfill(agent,parent,*,current,goal="",peer_reply=False,verify_source=None,v
             if helper is None or helper["state"]=="unknown" and helper["ended"] is None:
                 now=agent_local.now()
                 if (not _answer_room(tx,agent.actor,anchor,now,1 if helper else 2,peer_reply)
-                        or helper and not answer_reserve(tx,agent.actor,parent,now,0,peer_reply)):
+                        or helper and not goal and not answer_reserve(tx,agent.actor,parent,now,0,peer_reply)):
                     return False
         return bool(original and original[2]["key"]==key and original[3]==value
                     and current(tx) and generation(tx,agent.actor,value["name"])==approved

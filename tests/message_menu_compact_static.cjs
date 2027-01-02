@@ -16,7 +16,7 @@ const menuSource=[
   extract(ui,"export function pathIcon(d){","export const line=")
 ].join("\n");
 // The longer accessible names are not the painted captions.
-const labels=["Reply","Quote","Edit","Copy link","Link to task"];
+const labels=["Copy","Reply","Quote","Edit","Copy link","Link to task"];
 const actions=chat+read("worklog.js");
 for(const label of labels)assert.ok(actions.includes(JSON.stringify(label)),"actual static label");
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;

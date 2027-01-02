@@ -55,6 +55,9 @@ class Reply(TestCase):
     def test_chosen_group_link_imports_only_its_slot_and_resumes_the_dm(self):
         self._linked("import")
 
+    def test_explicit_read_after_withdrawal_answers_from_the_imported_report(self):
+        self._linked("read")
+
     def test_withdrawn_link_reports_unavailable_on_the_same_reply(self):
         self._linked("withdraw")
 
@@ -71,8 +74,9 @@ class Reply(TestCase):
         self.team=f.p
         Documents._owner(self)
         room=f.owner("create_group",title="Shared reports",members=["coordinator",f.member])["group_id"]
+        report=b"SELECTED_PRIVATE_BYTES\nBuild passed." if mode=="read" else b"SELECTED_PRIVATE_BYTES"
         reports=[Documents._body(self,raw,name) for raw,name in
-                 [(b"UNSELECTED_BYTES","Other.txt"),(b"SELECTED_PRIVATE_BYTES","Report.txt")]]
+                 [(b"UNSELECTED_BYTES","Other.txt"),(report,"Report.txt")]]
         for report in reports:
             Documents._send_owner(self,"upload",report)
         with f.p.db() as db:
@@ -80,7 +84,8 @@ class Reply(TestCase):
         source=Documents._send_owner(self,"group-message",dict(group_id=room,revision=1,version=version,
             body="Reports.",request_id="link-source",media=[r["id"] for r in reports]))["event_id"]
         link=ORIGIN+f"/#chat=group%3A{room}&message={source}&file=1"
-        event=f.owner(body="Please check this report: "+link)["event_id"]
+        body="Check the build.\n\n[Report.txt]("+link+")" if mode=="read" else "Please check this report: "+link
+        event=f.owner(body=body)["event_id"]
         def remove():
             with f.p.db() as db:
                 cloud_media.remove(db,dict(id=reports[1]["id"],event_id=source,confirm=True))
@@ -90,9 +95,15 @@ class Reply(TestCase):
             return [r["data"] for r in f.p.sent if r["action"]=="files"]
         def answer(route,prompt,**options):
             self.assertNotIn("UNSELECTED_BYTES",prompt)
-            self.assertNotIn("SELECTED_PRIVATE_BYTES",prompt)
             packet=json.loads(prompt)
             self.assertIn(link,packet["message"])
+            if mode=="read" and "previous_local_results" in packet:
+                result=packet["previous_local_results"]["local_file"]["result"]
+                self.assertEqual(result["text"],report.decode())
+                return agent_models.NativeTurn(result["text"].splitlines()[-1]),(30,8)
+            self.assertNotIn("SELECTED_PRIVATE_BYTES",prompt)
+            if mode=="read":
+                self.assertNotIn("Build passed.",prompt)
             if "local_history" not in packet:
                 self.assertIn("import_linked_file",actual_functions(options))
                 self.assertEqual(requests(),[])
@@ -104,6 +115,10 @@ class Reply(TestCase):
                 return agent_models.NativeTurn("The file is unavailable."),(30,8)
             local=packet["local_history"]["imported_file"]
             self.assertEqual(local["sha256"],reports[1]["sha256"])
+            if mode=="read":
+                self.assertIn("local_file",actual_functions(options))
+                args=dict(action="read",id=local["id"],sha256=local["sha256"],offset=0,name="",text="")
+                return agent_models.NativeTurn("",dict(id="read",name="local_file",arguments=args)),(30,8)
             return agent_models.NativeTurn("I copied the selected report."),(30,8)
         with patch.object(agent_models,"complete",side_effect=answer) as provider:
             state=mail.idle(f.a,send,mail_tools=True)
@@ -113,15 +128,22 @@ class Reply(TestCase):
             else:
                 self.assertEqual(state,"ready")
                 expected=[dict(action="list",event=source,thread=f"group:{room}")]
-                if mode=="import":
+                if mode in ("import","read"):
                     expected.extend([dict(action="read",event=source,slot=1,part=0,sha256=reports[1]["sha256"]),
                                      dict(action="list",event=source)])
                 self.assertEqual(requests(),expected)
-                if mode=="import":
+                if mode in ("import","read"):
                     remove()  # The continuation needs only its existing private copy.
                 before=requests()
                 state=mail.idle(Agent(f.a.path),send,mail_tools=True)
                 self.assertEqual(requests(),before)
                 self.assertEqual(provider.call_count,2)
+                if mode=="read":
+                    self.assertEqual(state,"ready")
+                    self.assertFalse(any(r["action"]=="deliver" for r in f.p.sent))
+                    state=mail.idle(Agent(f.a.path),send,mail_tools=True)
+                    self.assertEqual(requests(),before)
+                    self.assertEqual(provider.call_count,3)
+                    self.assertEqual([r["data"]["body"] for r in f.p.sent if r["action"]=="deliver"],["Build passed."])
             self.assertEqual(state,"completed")
         self.assertEqual([r["data"]["event"] for r in f.p.sent if r["action"]=="deliver"],[event])

@@ -352,3 +352,67 @@ class GuideMethods(TestCase):
         self.t.call(control,"stop_study","owner",reason="Control invalid.")
         self.assertFalse(self.lookup())
         self.assertEqual(self.t.read(result)["status"],"withdrawn")
+
+    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
+    def test_exact_author_profile_does_not_need_other_retained_bases(self):
+        first=self.adopt(1)
+        self.card("trial_revision",1,summary="Current target candidate.")
+        self.card("share_studio",0,actor="marketing",title="Independent guide")
+        self.adopt(1,artifact="guide:2/v:1")
+        item=dict(guides.CARD,action="trial_revision",id=2,revision=1,source_note=0,
+                  title="Independent candidate",summary="Unrelated trial revision.")
+        self.assertFalse(isinstance(org_guides.apply(self.db,store.member(self.db,"marketing"),{},
+            dict(guide=item),self.t.now),store.Held))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_guide_bases").fetchone()[0],2)
+        self.t.finish_write()
+        previous=self.t.path
+        self.t.path=reopen_workspace(self,previous)
+        previous.pool.close()
+        expected_adopters={"auxpow":{"rpc"},"marketing":{"rpc"}}
+        def profile(db):
+            return org_standing.view(db,"auxpow",self.t.now)
+        with store.database(self.t.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            expected=profile(db)
+            self.assertEqual(expected["reputation"],1)
+            self.assertEqual(org_guides.adopters(db,self.t.now),expected_adopters)
+            self.assertEqual(org_guides._bases(db,1)[1]["revision"],1)
+            self.assertEqual(org_guides.discover(db,store.member(db,"rpc"),"@guides:1",
+                org_lineage.Inputs(),self.t.now)["guides"][0]["verified_study"]["id"],first["id"])
+        # Native read of one selected author must not decode every unrelated
+        # retained trial fallback. Broad organization evidence stays identical.
+        from psycopg import sql
+        from tests.native_pg_metrics import advance_fixture_identity
+        count=1000
+        with store.database(self.t.path,write=True) as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            head=dict(db.execute("SELECT * FROM org_guides WHERE id=2").fetchone())
+            card=json.loads(db.execute("SELECT card FROM org_guide_bases WHERE guide=2").fetchone()[0])
+            columns=list(head)
+            insert=sql.SQL("INSERT INTO org_guides({}) VALUES({})").format(
+                sql.SQL(",").join(map(sql.Identifier,columns)),sql.SQL(",").join(sql.Placeholder() for _ in columns))
+            rows=[dict(head,id=10000+i,title="Unrelated trial "+str(i)) for i in range(count)]
+            db.executemany(insert,(tuple(row[k] for k in columns) for row in rows))
+            db.executemany("INSERT INTO org_guide_bases(guide,card) VALUES(%s,%s)",
+                ((row["id"],store.compact(dict(card,id=row["id"],title="Unrelated base "+str(row["id"])))) for row in rows))
+            advance_fixture_identity(db,"org_guides")
+            db.execute("ANALYZE org_guides,org_guide_bases")
+        with store.database(self.t.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            records=[]
+            original=org_guides._bases
+            def counted(*a,**kw):
+                result=original(*a,**kw)
+                if (len(a)==1 or a[1] is None) and kw.get("key") is None:
+                    records.append((kw.get("author"),set(result)))
+                return result
+            with patch.object(org_guides,"_bases",side_effect=counted):
+                self.assertEqual(profile(db),expected)
+            self.assertEqual(records,[("auxpow",{1})])
+            self.assertEqual(len(org_guides._bases(db)),count+2)
+            self.assertEqual(org_guides.adopters(db,self.t.now),expected_adopters)
+            self.assertEqual(org_guides._bases(db,1)[1]["revision"],1)
+            selected=org_guides.discover(db,store.member(db,"rpc"),"@guides:1",org_lineage.Inputs(),self.t.now)["guides"][0]
+            self.assertEqual(selected["verified_study"]["id"],first["id"])

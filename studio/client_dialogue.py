@@ -245,7 +245,7 @@ _REFERENCE_CODE = re.compile(
     r"|\bcodigo (?:de )?(?:verificacion|autenticacion)\b")
 _REFERENCE_VALUE = re.compile(
     r"\b(?:authentication|verification|verificaci[oó]n|autenticaci[oó]n)\b"
-    r"[\s\"\']*(?:[:=]|\bis\b|\bes\b)[\s\"\']*(?=[\w-]*\d)[\w-]+\b", re.I)
+    r"[\s\"\'()\[\]{}]*(?:[:=]|\bis\b|\bes\b)[\s\"\'()\[\]{}]*(?=[\w-]*\d)[\w-]+\b", re.I)
 
 
 def _assigned_reference_value(text):

@@ -36,7 +36,7 @@ class Lessons(TestCase):
                               purpose=PURPOSE,operation=operation,before=before)
 
     def test_explicit_public_report_accepts_ordinary_technical_discourse_not_codes(self):
-        text = "Current dense verification notes. Authentication architecture comparison. Verification: a comparison of methods. Autenticación：«métodos revisados»."
+        text = "Current dense verification notes. Authentication architecture comparison. Verification: a comparison of methods. Autenticación：«métodos revisados». Verification: a comparison (methods). Authentication architecture [comparison]."
         item = self.append("public-technical", text)
         self.assertEqual(item["state"], "active")
         self.assertEqual(self.append("public-technical", text), item)
@@ -49,6 +49,9 @@ class Lessons(TestCase):
             ("localized-code", "Autenticación：«CD34EF»."),
             ("quoted-authentication", "Authentication = ‘EF56GH’."),
             ("wrapped-wide-code", "“Verification” : 「AB１２CD」."),
+            ("parentheses-code", "Verification: (AB12CD)."),
+            ("square-code", "Authentication: [CD34EF]."),
+            ("braces-code", "Verification: {EF56GH}."),
             ("opaque-value", "Proof verification abcdefghijklmnopqrstuvwxy."),
         ):
             self.assertEqual(self.append(operation, body), {"state": "held"})

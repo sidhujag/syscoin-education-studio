@@ -124,6 +124,8 @@ class Library(TestCase):
                 f.note(db,"Notas de autenticación y verificación técnica.",title="Compiler ordinary D"),
                 f.note(db,"Verification: a comparison of methods.",title="Compiler ordinary E"),
                 f.note(db,"Autenticación：«métodos revisados».",title="Compiler ordinary F"),
+                f.note(db,"Verification: a comparison (methods).",title="Compiler ordinary G"),
+                f.note(db,"Authentication architecture [comparison].",title="Compiler ordinary H"),
             ]
             hidden=[
                 f.note(db,"Keep the result confidential.",title="Compiler hidden A"),
@@ -136,6 +138,9 @@ class Library(TestCase):
                 f.note(db,"Autenticación：«CD34EF».",title="Compiler hidden N"),
                 f.note(db,"Authentication = ‘EF56GH’.",title="Compiler hidden O"),
                 f.note(db,"“Verification” : 「AB１２CD」.",title="Compiler hidden P"),
+                f.note(db,"Verification: (AB12CD).",title="Compiler hidden Q"),
+                f.note(db,"Authentication: [CD34EF].",title="Compiler hidden R"),
+                f.note(db,"Verification: {EF56GH}.",title="Compiler hidden S"),
                 f.note(db,"Proof verification abcdefghijklmnopqrstuvwxy.",title="Compiler hidden K"),
                 f.note(db,"Asset verification 456123.",title="Compiler hidden G"),
                 f.note(db,"Asset verification and token.",title="Compiler hidden H"),

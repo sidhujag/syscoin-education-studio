@@ -199,6 +199,15 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     refs = kinds & (_BOARD if author else _REFERENCES)
     access = library._access(ctx.db, ctx.now, ctx.actor) if ctx.agent and (refs or find_people) else None
     rows = [] if key or author else list(_directory(ctx, listings, kinds, scope=access[0] if access else None))
+    empty_standing = dict(publications=0, checked=0, used=0, contested=0, adopters=0)
+    if ctx.agent and find_people and query == ctx.actor and access and access[0]:
+        # An exact own-ID read uses the same current public evidence as any
+        # person result, without making the caller their own contact.
+        scope = access[0]
+        if scope.eligible_seat(ctx.actor):
+            member = scope._members[ctx.actor]
+            rows.append(dict(kind="person", id=ctx.actor, title=member["name"], description=member["role"],
+                             standing=empty_standing.copy()))
     receipts, fallback = {}, []
     counts = {"guides": 0, "lessons": 0, "notes": 0}
     people = {r["id"]:r for r in rows if r["kind"] == "person"}
@@ -230,7 +239,7 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
                     # same signed source projection, never owner-only review or
                     # spending records. These are evidence counts, not a score.
                     person=people[card["author"]]
-                    standing=person.setdefault("standing",dict(publications=0,checked=0,used=0,contested=0,adopters=0))
+                    standing=person.setdefault("standing",empty_standing.copy())
                     standing["publications"]+=1
                     standing["checked"]+=bool(card.get("checks"))
                     standing["used"]+=bool(card.get("uses"))
@@ -407,7 +416,8 @@ def prepare(ctx, data, listings, intent=None, *, owner_dm=None):
     if ctx.agent and binding[-1] is None:
         kinds &= {"app", "operation"}
     metadata = None
-    if query and not 0 < cursor < _HYBRID and not library.citation(query):
+    own = ctx.agent and query == ctx.actor and "person" in kinds and not author
+    if query and not own and not 0 < cursor < _HYBRID and not library.citation(query):
         metadata, operations = [], []
         title = library.title_key(query)
         with closing(_metadata(ctx, listings, kinds, query, author)) as rows:

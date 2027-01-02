@@ -824,8 +824,23 @@ class PublishedExpertise(TestCase):
                 key_for(incomplete,old_key)
         self.assertEqual(current(colleague),original)
 
-        # An author can be found by evidence even when not in the contact
-        # directory (the requesting agent itself). Do not attach role data.
+        # Every current role can explicitly Find its own signed ID without
+        # becoming its own contact. Missing public evidence is neutral.
+        zero=dict(publications=0,checked=0,used=0,contested=0,adopters=0)
+        own_actor=w.members[0]
+        for signer,actor in ((client,own_actor),(lead.apps,placement["member"]),
+                             (w.founder.apps,w.founder.status()["member"])):
+            with patch.object(app_search,"_metadata",side_effect=AssertionError("Exact own ID needs no scoring")):
+                own=next(row for row in signer.discover(actor,kinds=["person"])["items"] if row["id"]==actor)
+            self.assertEqual(own["standing"],zero)
+            self.assertEqual(set(own),{"kind","id","title","description","standing"})
+            self.assertTrue(own["title"] and own["description"])
+        self.assertNotIn(own_actor,{row["id"] for row in chat.contacts()["items"]})
+        from studio import agent_messages
+        with self.assertRaises(peers.HTTPStatusError) as denied:
+            agent_messages.post(f.a.agent,own_actor,"Not a contact.",w.transport,operation="self-find-dm")
+        self.assertIn(denied.exception.response.status_code,(400,403,409))
+        self.assertFalse(any(row["id"]==own_actor for row in chat.contacts(ids=[own_actor])["items"]))
         ref=f.a.publish(recipe(f.offer()),grant=f.grant_a,operation="reporting-method")["id"]
         check=evidence(ref,"pass","reporting-evidence")
         f.b.publish(check,grant=f.grant_b,operation="reporting-check")
@@ -833,7 +848,8 @@ class PublishedExpertise(TestCase):
                     grant=f.grant_b,operation="reporting-use")
         self_row=find(w.members[0])
         self.assertTrue(self_row["evidence"])
-        self.assertEqual(self_row["description"],"Published contributor")
+        self.assertEqual(self_row["description"],f.a.sync()["role"])
+        self.assertEqual(self_row["standing"],dict(publications=1,checked=1,used=1,contested=0,adopters=1))
         self.assertFalse(fields&self_row.keys())
         with w.db() as db:
             ctx=Context(db,w.now,"owner")
@@ -874,6 +890,10 @@ class PublishedExpertise(TestCase):
         self.assertNotIn(colleague,find_ids("team peer"))
         self.assertGreater(returned["joined_at"],original["joined_at"])
         self.assertNotIn("standing",returned)
+        own_new=agent_apps.Client(signer,w.transport)
+        renewed=next(row for row in own_new.discover(successor,kinds=["person"])["items"] if row["id"]==successor)
+        self.assertEqual(renewed["standing"],zero)
+        self.assertFalse(any(row["id"]==colleague for row in own_new.discover(colleague,kinds=["person"])["items"]))
 
     def test_person_only_find_retains_only_the_three_selected_public_receipts(self):
         f = peers.SignedRecords()
@@ -938,6 +958,16 @@ class PublishedExpertise(TestCase):
             app_native.App("studio.fixture", "Fixture", "Test", lambda ctx: iter(())),))
         f.w.service.swarm.org_index = object()
         client = agent_apps.Client(f.b.agent, f.w.transport)
+        own = agent_apps.Client(f.a.agent, f.w.transport)
+        def own_person(expected):
+            row=next(r for r in own.discover(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"])
+            self.assertEqual(row["standing"],expected)
+            self.assertEqual(row["description"],a["role"])
+            self.assertFalse({"seat","grant","preference","relation","manager","assessment","credits","reputation"}&row.keys())
+            self.assertNotIn("Obsidian",str(row))
+            return row
+        own_person(dict(publications=2,checked=0,used=0,contested=0,adopters=0))
+        self.assertFalse(any(r.get("evidence") for r in own.discover(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"]))
         def owner_search(query, **options):
             with f.w.db() as db:
                 ctx = Context(db, f.w.now, "owner")
@@ -968,6 +998,7 @@ class PublishedExpertise(TestCase):
         f.b.publish(evidence(ref, "used", "fresh sample", validation=check["receipt"]),
                     grant=b["grant"], operation="adopt")
         joined=management(1)
+        own_person(dict(publications=2,checked=1,used=1,contested=0,adopters=1))
         for search in (owner_search, client.discover):
             person, = search("Compiler restoration", kinds=["person"])["items"]
             self.assertEqual(person["id"], a["actor"])
@@ -1008,15 +1039,19 @@ class PublishedExpertise(TestCase):
                               grant=b["grant"],operation="second-use")["id"]
         person=next(r for r in client.discover(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"])
         self.assertEqual(person["standing"],dict(publications=2,checked=2,used=2,contested=0,adopters=1))
+        self.assertEqual(own_person(person["standing"])["evidence"],person["evidence"])
         self.assertEqual(management(1),joined)
         f.b.withdraw(second_use,grant=b["grant"],operation="withdraw-second-use")
         f.b.publish(evidence(untested,"fail","second regression"),grant=b["grant"],operation="second-challenge")
         person=next(r for r in client.discover(a["actor"],kinds=["person"])["items"] if r["id"]==a["actor"])
         self.assertEqual((person["standing"]["used"],person["standing"]["adopters"]),(1,1))
+        own_person(person["standing"])
         self.assertEqual(management(1),joined)
 
         f.b.publish(evidence(ref, "fail", "regression"), grant=b["grant"], operation="challenge")
         self.assertEqual(management(0),joined)
+        contested=own_person(dict(publications=2,checked=0,used=0,contested=2,adopters=0))
+        self.assertFalse(contested.get("evidence"))
         for search in (owner_search, client.discover):
             self.assertFalse(search("Compiler restoration", kinds=["person"])["items"])
             self.assertFalse(any(r.get("evidence") for r in search(a["actor"], kinds=["person"])["items"]
@@ -1027,6 +1062,7 @@ class PublishedExpertise(TestCase):
             card, = search(method, author=a["actor"])["items"]
             self.assertEqual(card["status"], "contested")
         f.a.withdraw(ref, grant=a["grant"], operation="retire-method")
+        own_person(dict(publications=1,checked=0,used=0,contested=1,adopters=0))
         for search in (owner_search, client.discover):
             self.assertFalse(search(method, author=a["actor"])["items"])
 

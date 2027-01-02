@@ -483,14 +483,14 @@ def _discussion_mark(row):
 
 def _ordinary_reply(row, parents, actor):
     # A reply to an authored request can concern a different assignment.
-    # Mere interest or a declined commitment is not current accepted work.
+    # An invitation, interest or a decline is not an accepted assignment.
     # Keep other own commitment comments on their existing lifecycle.
     parent = parents.get(row.get("target"))
     if (row["kind"]!="record" or row.get("actor")==actor or row.get("reply_to_help")
             or not parent or parent.get("actor")!=actor):
         return False
     return (parent["kind"]!="opportunity" or
-            not any(i["member"]==actor and i["state"] not in ("interested","declined")
+            not any(i["member"]==actor and i["state"] not in ("interested","offered","declined")
                     for i in parent.get("task",{}).get("commitments",())))
 
 

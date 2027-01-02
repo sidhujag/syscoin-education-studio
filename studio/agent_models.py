@@ -96,8 +96,7 @@ def capabilities(route):
     provider, _, name = route.partition(":")
     if not model._MODEL_NAME.fullmatch(name):
         raise ValueError("Specify provider:model.")
-    from .agent_semantic import ROUTES as embedding_routes
-    if route in embedding_routes:
+    if route in model.EMBEDDING_ROUTES:
         return dict(route=route,provider=provider,model=name,efforts=["low"],
                     modalities=["embedding"],external=True,structured=False,tools=[],delegate=False)
     if route in LOCAL:
@@ -533,10 +532,10 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
     if _file_input is not None and (not route.startswith("openai:") or previews or public_visuals
                                     or not callable(before_post) or type(_file_count) is not _FileCount):
         raise model.StepError("Use a currently admitted OpenAI file request.", unspent=True)
-    from . import agent_semantic
-    if route in agent_semantic.ROUTES:
+    if route in model.EMBEDDING_ROUTES:
         if (functions or schema or previews or public_visuals or instructions or effort!="low" or _file_input is not None):
             raise model.StepError("Choose the explicit embedding helper.",unspent=True)
+        from . import agent_semantic
         return agent_semantic.openai(route,prompt,key,accounts=accounts,on_throttle=on_throttle,
                                      before_post=before_post,cache=_embedding_cache)
     if _embedding_cache is not None:

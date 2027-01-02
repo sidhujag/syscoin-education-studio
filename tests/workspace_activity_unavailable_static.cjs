@@ -56,8 +56,9 @@ test("Workspace activity recover from offline to newly observed working",()=>{
 });
 
 test("Offline workspace with no current activity signals still updates its visible header",()=>{
-  const block=extract("    if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){",
-    '    if(view==="activity"&&workReadPending()){');
+  // Stop at the activity branch itself, before unrelated strip geometry.
+  const end="    }else renderWorkingCount();";
+  const block=extract("    if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){",end)+end;
   let header=0,full=0;
   Function("state","operatingRoster","owner","hasActivitySignal","render","renderWorkingCount",block)(
     {members:[unknown()]},()=>false,()=>true,()=>false,()=>full++,()=>header++);

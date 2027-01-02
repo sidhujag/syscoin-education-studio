@@ -1306,19 +1306,80 @@ class SignedServiceUpdates(TestCase):
     def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
         self._result()
 
-    def _result(self):
+    def _result(self, *, scale=None, analyze=False):
+        from contextlib import nullcontext
+        from tests.native_signed_checks import measured, assert_read_only
         service = self._service()
-        with patch.object(cloud_updates,"publish") as publish:
+        w, actor = service.w, service.actor
+        observations = {}
+        if scale is not None:
+            with w.db(write=True) as db:
+                db.execute("SELECT set_config('studio.watch','off',true)")
+                parent, sector = db.execute("SELECT parent_id,sector FROM org_members WHERE id=%s",(actor,)).fetchone()
+                ids = [f"service-callback-{i:05d}" for i in range(scale)]
+                # Unrelated current row shapes, bounded reporting fanout.
+                db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at) VALUES(%s,%s,%s,%s,%s,
+                    'Fixture worker','Global','','',1,%s)""",
+                    ((key,parent if i==0 else ids[(i-1)//16],sector,
+                      'manager' if i*16+1<scale else 'staff',
+                      f"Unrelated service worker {i}",w.now) for i,key in enumerate(ids)))
+                db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                    invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                    ((w.batch,key,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+                      w.now+3600,w.now) for i,key in enumerate(ids)))
+                if analyze:
+                    db.execute("ANALYZE org_members,org_arrivals,org_reading")
+        collect, placed = org_updates.collect, org_updates._placed
+
+        def observe(db, watched):
+            changed = org_updates._changed(db,watched)
+            if not changed.get("service_requests"):
+                return collect(db,watched)
+            state, = db.execute("SELECT state FROM org_service_requests WHERE id=ANY(%s)",
+                                (sorted(changed["service_requests"]),)).fetchone()
+            projections, sql, scans, relations = [], [], [], {}
+            def placement(db, *, actors=None):
+                rows = placed(db,actors=actors)
+                projections.append((None if actors is None else tuple(sorted(actors)),len(rows)))
+                return rows
+            with patch.object(org_updates,"_placed",side_effect=placement), measured(
+                    db,work=scans,sql=sql,relation_work=relations):
+                result = collect(db,watched)
+            assert_read_only(sql)
+            self.assertNotIn(state,observations)
+            expected = ({actor:"work"},[((actor,),1)]) if state=="succeeded" else ({},[((),0)])
+            self.assertEqual((result,projections),(("work",expected[0]),expected[1]))
+            observations[state] = {name:relations.get(name,0) for name in ("org_members","org_arrivals")}
+            return result
+
+        with patch.object(cloud_updates,"publish") as publish, (
+                patch.object(org_updates,"collect",side_effect=observe) if scale is not None else nullcontext()):
             service.call(service.request)
             self.assertTrue(service.tick())
             complete = service.call(service.lookup)
             self.assertEqual(complete["state"], "succeeded")
             self.assertEqual([c.args[3] for c in publish.call_args_list if c.args[3]],
                              [{service.actor:"work"}])
+            service.transport.assert_called_once()
             publish.reset_mock()
             self.assertEqual(service.call(service.lookup),complete)
             self.assertFalse(service.tick())
             publish.assert_not_called()
+        return observations
+
+    def test_service_callback_projection_skips_unrelated_current_roster(self):
+        small = self._result(scale=0)
+        self.assertEqual(set(small),{"queued","dispatch","succeeded"})
+        for analyze in (False,True):
+            with self.subTest(analyze=analyze):
+                large = self._result(scale=1000,analyze=analyze)
+                self.assertEqual(large.keys(),small.keys())
+                for state, relations in large.items():
+                    for name, scanned in relations.items():
+                        self.assertLessEqual(scanned,small[state][name]+100,
+                                             (state,name,small[state][name],scanned))
+
 
     def _restricted(self, *, mixed_chat=False):
         from contextlib import nullcontext

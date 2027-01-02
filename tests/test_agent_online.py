@@ -573,7 +573,7 @@ class SweepRecovery(TestCase):
                 raise OSError("Synthetic lost connection during close.")
             if len(attempts)==3: stop.set()
         with patch.object(agent_cloud,"deployment",deployment), \
-                patch.object(agent_models,"complete",return_value=("Checked.",(3,2))) as model:
+                patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("Checked.",(3,2))) as model:
             self.assertEqual(online.serve(["worker"],0,stop),0)
         self.assertEqual(attempts,[1,2,3])
         self.assertEqual(model.call_count,2)
@@ -693,7 +693,7 @@ class PaidWake(TestCase):
         inbox.links = Mock()
         inbox.links.take_mail.return_value = None
         inbox.sync(t.f.fleet, args, slots, host)
-        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", hiring.pool.USAGE)) as model:
             states = inbox.respond(argv, {name: "chat" for name in t.slots})
             self.assertEqual(model.call_count, 1)
         self.assertEqual(states, ["check slot", "completed"])
@@ -717,7 +717,7 @@ class PaidWake(TestCase):
 
         inbox.links = Mock()
         inbox.links.take_mail.side_effect = waiting
-        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", hiring.pool.USAGE)) as model:
             self.assertEqual(inbox.respond(argv, {name: "all" for name in t.slots}), ["check slot", "completed"])
             self.assertEqual(t.sweep(), ["check slot", "idle"])
             model.assert_called_once()
@@ -737,7 +737,7 @@ class PaidWake(TestCase):
         inbox.links = Mock()
         inbox.links.take_mail.side_effect = replace
         changes = {t.slots[0]: "chat"}
-        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", hiring.pool.USAGE)) as model:
             inbox.respond(argv, changes)
             model.assert_not_called()
             self.assertEqual(online.Inbox().respond(argv, changes), ["completed"])
@@ -755,7 +755,7 @@ class PaidWake(TestCase):
             t.f.sent.clear()
             return idle(*args, **kwargs)
 
-        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", hiring.pool.USAGE)) as model:
             with patch.object(online.agent_arrival_mail, "idle", side_effect=moved):
                 self.assertEqual(inbox.respond(argv, {slot: "work"}), ["check slot"])
             self.assertFalse(t.f.sent)

@@ -468,6 +468,100 @@ class Conversations(TestCase):
         with f.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
 
+    def queued_local_reply(self,cap,*,race=False):
+        # Independent signed replay from #2048: a large actual preceding
+        # local result must not monopolize a later affordable message.
+        import time
+        from studio import agent_inference as ai, agent_local, cloud_usage
+        f=self.fresh("message",memory=False)
+        route="openai:guide-recovery"
+        self.enterContext(patch.dict("os.environ",TEST_GUIDE_MODEL="synthetic-local-fixture-only"))
+        def grant():
+            with f.agent.store(write=True) as db:
+                ai.grant(db,f.agent.actor,route=route,payer="demo",key_env="TEST_GUIDE_MODEL",
+                    private=True,calls=10,input_rate=1000,output_rate=1,budget_micros=cap)
+        grant()
+        f.agent.prefer(route)
+        ref=f.agent.file("create",name="Example.txt",text="Neutral details "*72)
+        read=dict(action="read",name="",id=ref["id"],sha256=ref["sha256"],offset=0,text="")
+        usage=cloud_usage.Usage((11,3),{},cost_micros=25)
+        provider=self.enterContext(patch.object(agent_models,"complete",side_effect=[
+            (agent_models.NativeTurn("",dict(id="call",name="local_file",arguments=read)),usage),
+            (agent_models.NativeTurn("A considered result."),usage)]))
+        quotes=[]
+        original=ai._allowance
+        def trace(option,window,inputs,outputs):
+            result=original(option,window,inputs,outputs)
+            if option["route"]==route and inputs>100:
+                quotes.append((result["reserve_micros"],result["affordable"]))
+            return result
+        self.enterContext(patch.object(ai,"_allowance",side_effect=trace))
+        first=f.msg
+        second=dict(first,id=26,body="Can you confirm?",source="c"*64,
+                    observation=dict(first["observation"],at=1800000026))
+        active=[first]
+        def signed(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            data=req["data"]
+            if req["action"]=="poll":
+                items=[m for m in active if not data.get("event") or m["id"]==data["event"]]
+                if "groups_after" in data:items=[]
+                result=dict(enabled=True,messages=items,private_text=[m["id"] for m in items],contacts=[])
+            elif req["action"]=="deliver":
+                self.assertEqual((data["event"],data["source"]),(second["id"],second["source"]))
+                item=f.event(27,"progress","dm:worker","worker","Rae","Rae",data["body"],reply_to=data["event"])
+                f.delivered.append(item)
+                active.remove(second)
+                result=dict(state="delivered",event=item["id"],observation=item)
+            else:
+                return f.send(packet)
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=result))
+        def wake():
+            quotes.clear()
+            result=agent_arrival_mail.run_one(Agent(f.agent.path),signed,automatic=True)
+            status=(result.get("event"),result["state"],provider.call_count)
+            print("QUEUED_LOCAL_REPLY",cap,race,status,list(dict.fromkeys(quotes)),flush=True)
+            return status,result
+        status,initial=wake()
+        self.assertEqual(status,(25,"ready",1))
+        goal=initial["goal"]
+        with f.agent.store() as db:
+            previous,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            saved=ai.receipt(db,f.agent.actor,previous)
+            self.assertEqual(len(saved["local_results"]["local_file"]["result"]["text"].encode()),1152)
+        active.append(second)
+        if race:
+            original_run=agent_local.run
+            changed=[]
+            def before_claim(worker,**options):
+                if options.get("goal")==goal and not changed:
+                    changed.append(True)
+                    grant()  # Same terms, new grant generation after actual quote.
+                return original_run(worker,**options)
+            self.enterContext(patch.object(agent_local,"run",side_effect=before_claim))
+        pending=[wake()[0],wake()[0]]
+        with patch("time.time",return_value=time.time()+86410):
+            pending.append(wake()[0])
+            active.remove(first)
+            after=wake()[0]
+        self.assertIn((26,"delivered",2),pending)
+        self.assertEqual(after,(None,"idle",2))
+        self.assertEqual(len(f.delivered),1)
+        self.assertEqual(provider.call_count,2)
+        if race:self.assertEqual(changed,[True])
+        with f.agent.store() as db:
+            self.assertEqual(ai.receipt(db,f.agent.actor,previous),saved)
+            row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+            self.assertEqual(row["step"],1)
+            self.assertIsNone(ai.receipt(db,f.agent.actor,agent_local._step(f.agent.identity,row).key))
+            costs=[r[0] for r in db.execute("SELECT cost FROM agent_model_runs ORDER BY rowid")]
+            self.assertEqual(costs,[25,25])
+
+    def test_queued_local_reply_tight_prequote(self):self.queued_local_reply(2990)
+    def test_queued_local_reply_exact_full_prequote(self):self.queued_local_reply(3300)
+    def test_queued_local_reply_regrant_between_quote_and_claim(self):self.queued_local_reply(100000,race=True)
+
     def test_file_capability_does_not_force_structured_extractive_reply(self):
         from studio import agent_inference as ai
         f=self.fresh("handoff",memory=False)

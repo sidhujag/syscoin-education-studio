@@ -1539,28 +1539,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
         direct=(input_origins or {}).get("direct_observations")
         prior=None
         if input_origins is not None or previous_requests:
-            body=json.loads(prompt)
-            # A previous own-text view only comes from the exact local receipts
-            # selected by this continuation, not from a caller's quoted packet.
-            supplied=body.pop("previous_action_text",None)
-            supplied_results=body.pop("previous_local_results",None)
-            if previous_requests:
-                # A continuation may list unused page slots. Stop at the latest
-                # actual turn even when it requested no local actions.
-                for request_key in reversed(previous_requests):
-                    if prior_run:=receipt(db,actor,request_key):
-                        if prior_run.get("local_results"):
-                            body["previous_local_results"]=prior_run["local_results"]
-                        break
-                view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
-                instructions=agent_context.with_history_hint(instructions,omitted and not view)
-                if previous:=view.get("previous_action_text"):
-                    body.update(view)
-                    ident=previous["source_id"]
-                    prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
-            if (supplied is not None or "previous_action_text" in body
-                    or supplied_results is not None or "previous_local_results" in body):
-                prompt=_json(body)
+            prompt,instructions,prior=_previous_context(db,actor,prompt,instructions,previous_requests)
         instructions = _conversation(personal, instructions)
         if dialogue:
             instructions += agent_memory.reply_instructions(db, now)
@@ -2272,6 +2251,35 @@ def _finish_semantic(db,actor,result,options,*,current=None):
         peer_reply=bool(options.get("peer_reply")),verify_source=options.get("verify_source"))
     with _write(db) as tx:
         return receipt(tx,actor,request) or result
+
+
+def _previous_context(db,actor,prompt,instructions,previous_requests):
+    """Project only the exact previous private receipt into a new packet."""
+    from . import agent_context,agent_recall
+    prior=None
+    body=json.loads(prompt)
+    # A previous own-text view only comes from the exact local receipts
+    # selected by this continuation, not from a caller's quoted packet.
+    supplied=body.pop("previous_action_text",None)
+    supplied_results=body.pop("previous_local_results",None)
+    if previous_requests:
+        # A continuation may list unused page slots. Stop at the latest
+        # actual turn even when it requested no local actions.
+        for request_key in reversed(previous_requests):
+            if prior_run:=receipt(db,actor,request_key):
+                if prior_run.get("local_results"):
+                    body["previous_local_results"]=prior_run["local_results"]
+                break
+        view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
+        instructions=agent_context.with_history_hint(instructions,omitted and not view)
+        if previous:=view.get("previous_action_text"):
+            body.update(view)
+            ident=previous["source_id"]
+            prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
+    if (supplied is not None or "previous_action_text" in body
+            or supplied_results is not None or "previous_local_results" in body):
+        prompt=_json(body)
+    return prompt,instructions,prior
 
 
 def _ordinary_previous(db,actor,goal,previous):

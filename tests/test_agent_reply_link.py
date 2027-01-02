@@ -77,8 +77,8 @@ class Reply(TestCase):
         report=b"SELECTED_PRIVATE_BYTES\nBuild passed." if mode=="read" else b"SELECTED_PRIVATE_BYTES"
         reports=[Documents._body(self,raw,name) for raw,name in
                  [(b"UNSELECTED_BYTES","Other.txt"),(report,"Report.txt")]]
-        for report in reports:
-            Documents._send_owner(self,"upload",report)
+        for upload in reports:
+            Documents._send_owner(self,"upload",upload)
         with f.p.db() as db:
             version=org_store.settings(db)["version"]
         source=Documents._send_owner(self,"group-message",dict(group_id=room,revision=1,version=version,

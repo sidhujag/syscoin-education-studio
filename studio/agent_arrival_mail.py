@@ -554,7 +554,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             result["reason"] = reason
         # A confirmed cutoff has no delivery in flight. Keep its goal visible
         # while it waits for the same eligible route and enough allowance.
-        if retry or pending and agent_local.local_parent(db,agent.actor,agent.identity,pending):
+        if retry or pending and (agent_local.local_parent(db,agent.actor,agent.identity,pending)
+                or agent_local.local_result(db,agent.actor,agent.identity,pending)):
             result["goal"] = pending["id"]
         if (automatic and mode != "resume" and not lost and _plain_may_yield(db, pending)
                 and (skipped["state"] == "idle" or skipped.get("inactive") or skipped.get("confirmed_wait"))
@@ -1032,8 +1033,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         # check after recording an actual choice and before applying it.
         # Pin an implicit route only here; normal prose/holds remain unchanged.
         if not saved and not suggestion and row is not None:
-            request=agent_local._step(agent.identity,row).key
-            if (actual:=agent_inference.receipt(db,agent.actor,request)) and actual["state"]=="completed" and actual.get("local_results"):
+            if agent_local.local_result(db,agent.actor,agent.identity,row):
                 suggestion=choice["route"],choice["effort"],generation
         if suggestion:
             # First lease wins. Keep the selected grant across a restart even

@@ -56,6 +56,14 @@ def _step(identity, row):
     return Step(key)
 
 
+def local_result(db,actor,identity,row):
+    if row["phase"]=="answer":
+        result=agent_inference.receipt(db,actor,_step(identity,row).key)
+        if result and result["state"]=="completed" and result.get("local_results"):
+            return result
+    return None
+
+
 def local_parent(db, actor, identity, row):
     """An ordinary reply continuation owns only its exact preceding receipt."""
     if row["phase"]!="answer" or not row["step"]:
@@ -66,9 +74,8 @@ def local_parent(db, actor, identity, row):
     if not saved:
         return ()
     request=_step(identity,dict(row,step=number)).key
-    result=agent_inference.receipt(db,actor,request)
-    if (result and result["state"]=="completed" and result.get("local_results")
-            and json.loads(saved[0]).get("usage_ref")==result["usage_ref"]):
+    result=local_result(db,actor,identity,dict(row,step=number))
+    if result and json.loads(saved[0]).get("usage_ref")==result["usage_ref"]:
         return (request,)
     return ()
 

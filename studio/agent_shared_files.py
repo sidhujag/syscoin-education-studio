@@ -111,7 +111,7 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
 def reply_function():
     from .agent_decisions import native_function
     string=dict(type="string")
-    return native_function("reply_file","Share the selected exact local file with this message's current reply audience. Answer briefly in text. Keep details in the named file.",id=string,sha256=string,text=string)
+    return native_function("reply_file","Share the selected exact local file with this message's current reply audience. Answer briefly in text. Keep details in the named file.",dict(id=string,sha256=string,text=string))
 
 
 def reply_selection(args):

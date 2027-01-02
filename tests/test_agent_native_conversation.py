@@ -370,6 +370,77 @@ class Conversations(TestCase):
     def test_plain_rejected_local_action_continues(self):self.plain_file_receipts(rejected=True)
     def test_plain_local_action_unknown_next_receipt_not_repeated(self):self.plain_file_receipts(unknown=True)
 
+    def plain_named_file_chain(self, *, repeat=False, lost=False, stale=False):
+        from base64 import b64decode
+        from studio import agent_inference as ai
+        f=self.fresh("handoff",memory=False)
+        uploads=[]
+        turns=[]
+        def choose(payload,functions):
+            turns.append(payload)
+            if len(turns)==1:
+                return "",[("local_file",dict(action="create",name="One.txt",id="",sha256="",offset=0,text="Exact first detail."))]
+            current=json.loads(payload["messages"][-1]["content"])
+            ref=current["previous_local_results"]["local_file"]["result"]
+            if repeat and len(turns)==2:
+                return "",[("local_file",dict(action="create",name="Two.txt",id="",sha256="",offset=0,text="Exact second detail."))]
+            self.assertIn("reply_file",functions)
+            if stale:
+                f.agent.file("append",id=ref["id"],sha256=ref["sha256"],text=" Changed.")
+            return "",[("reply_file",dict(id=ref["id"],sha256=ref["sha256"],text="Named report."))]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]!="files":
+                return f.send(packet)
+            uploads.append(req["data"])
+            if lost and len(uploads)==1:
+                raise OSError("Unconfirmed exact staged file.")
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=dict(ok=True)))
+        packets=self.complete(f,choose)
+        def wake():
+            return agent_arrival_mail.run_one(Agent(f.agent.path),send,automatic=True)
+        first=wake()
+        self.assertEqual(first["state"],"ready")
+        goal=first["goal"]
+        if repeat:
+            again=wake()
+            self.assertEqual((again["state"],again["goal"]),("ready",goal))
+            self.assertEqual(len(packets),2)
+        final=wake()
+        self.assertEqual(final["goal"],goal)
+        if lost or stale:
+            self.assertEqual(final["state"],"held")
+            self.assertFalse(f.delivered)
+            retry=wake()
+            self.assertEqual(retry["goal"],goal)
+            self.assertEqual(retry["state"],"held" if stale else "delivered")
+        else:
+            self.assertEqual(final["state"],"delivered")
+        self.assertEqual(len(packets),3 if repeat else 2)
+        if stale:
+            self.assertFalse(uploads)
+            self.assertFalse(f.delivered)
+        else:
+            self.assertEqual(len(uploads),2 if lost else 1)
+            if lost:
+                self.assertEqual(uploads[0],uploads[1])
+            upload=uploads[-1]
+            self.assertEqual(b64decode(upload["data"]).decode(),"Exact second detail." if repeat else "Exact first detail.")
+            sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
+            self.assertEqual((sent["source"],sent["body"],sent["files"]),(f.msg["source"],"Named report.",[upload["id"]]))
+        with f.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM goals").fetchone()[0],1)
+            receipts=db.execute("SELECT request_id,state,proposed FROM agent_model_runs ORDER BY rowid").fetchall()
+            self.assertEqual(len(receipts),len(packets))
+            self.assertEqual(len(set(r["request_id"] for r in receipts)),len(receipts))
+            self.assertTrue(all(r["state"]=="completed" for r in receipts))
+            self.assertEqual(sum(len(json.loads(r["proposed"] or "{}").get("own_effects",[])) for r in receipts),2 if repeat else 1)
+
+    def test_plain_multiple_local_checkpoints_one_goal(self):self.plain_named_file_chain(repeat=True)
+    def test_plain_selected_file_lost_upload_ack_retries_same_bytes(self):self.plain_named_file_chain(lost=True)
+    def test_plain_selected_file_stale_hash_never_uploads(self):self.plain_named_file_chain(stale=True)
+
     def test_file_capability_does_not_force_structured_extractive_reply(self):
         from studio import agent_inference as ai
         f=self.fresh("handoff",memory=False)

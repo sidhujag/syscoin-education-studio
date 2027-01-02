@@ -31,6 +31,25 @@ def _owner(db, actor):
     return row["identity"], Path(path)
 
 
+def shared_scope(db):
+    from . import agent_studio_turn
+    placement=agent_studio_turn.scope(db)
+    if placement:
+        # A reopened signed actor can run the base package without its SDK.
+        # A local placement is not an installed optional dependency.
+        from importlib.util import find_spec
+        if find_spec("cryptography") is None:
+            return None
+        actor=db.execute("SELECT identity,epoch FROM person WHERE NOT paused").fetchone()
+        if actor:
+            return [placement,actor["identity"],actor["epoch"]]
+
+
+def pending_shared(db,actor,request,key=None):
+    from . import agent_local_effects
+    return agent_local_effects.pending_file(db,actor,request,"_shared",key)
+
+
 def contract(db, actor, *, inspect=False,semantic_routes=()):
     try:
         _owner(db, actor)
@@ -48,8 +67,7 @@ def contract(db, actor, *, inspect=False,semantic_routes=()):
                 "selected-file page. Approved routes (USD micros/1k input tokens): "+", ".join(
                     f"{route}={db.execute('SELECT input_rate FROM agent_model_grants WHERE actor=? AND route=?',(actor,route)).fetchone()[0]}"
                     for route in semantic_routes)+". Reuses exact local chunk vectors; query and missing chunks use approved embedding route. Follow next_offset for remaining bytes.")
-    from . import agent_shared_files
-    shared=agent_shared_files.scope(db)
+    shared=shared_scope(db)
     if shared:
         source=dict(type="object",properties=dict(event=dict(type="integer"),slot=dict(type="integer"),sha256=dict(type="string")),
                     required=["event","slot","sha256"],additionalProperties=False)

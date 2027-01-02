@@ -100,6 +100,15 @@ class Conversations(TestCase):
                         self.linked_file_policy(kind,"choose","anthropic:claude-sonnet-4-6",automatic=automatic,
                                                 limited=True,linked=linked,fallback="llama:local")
 
+    def test_unclaimed_plain_reply_reopens_the_choice_after_a_cold_restart(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for fallback in (None,"llama:local"):
+                    for change in ("unclaimed","new_preference"):
+                        with self.subTest(kind=kind,automatic=automatic,fallback=fallback,change=change):
+                            self.linked_file_policy(kind,change,"anthropic:claude-sonnet-4-6",linked=False,
+                                                    automatic=automatic,limited=bool(fallback),fallback=fallback)
+
     def test_interruption_before_dispatch_leaves_the_first_choice_open_on_restart(self):
         for kind in ("handoff","group"):
             for linked in (False,True):
@@ -153,6 +162,34 @@ class Conversations(TestCase):
         else:
             f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
         restart=mode in ("restore","replace_preference","pause")
+        unclaimed=mode in ("unclaimed","new_preference")
+        if unclaimed:
+            create=f.agent.goal
+            def stop_after_create(*args,**options):
+                key=create(*args,**options)
+                if mode=="unclaimed":
+                    raise InterruptedError("Stopped before the first claim.")
+                f.agent.prefer(other[0],effort=other[1])
+                return key
+            with patch.object(f.agent,"goal",side_effect=stop_after_create):
+                def attempt():
+                    return agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
+                                                      mail_policy=policy)
+                if mode=="unclaimed":
+                    self.assertRaises(InterruptedError,attempt)
+                else:
+                    self.assertEqual(attempt()["state"],"held")
+                    self.assertTrue(f.agent.undo_preference())
+            policy.assert_called_once()
+            policy.reset_mock()
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            f.agent=Agent(f.agent.path)
+            with f.agent.store() as db:
+                goal,=db.execute("SELECT id,step,state,lease FROM goals")
+                self.assertEqual(tuple(goal)[1:],(0,"route_check",""))
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
+                self.assertIsNone(agent_arrival_mail._saved(db,goal["id"]))
         if restart:
             selected=other if mode=="restore" else usual
             def withdraw_before_first_lease(*_):
@@ -207,7 +244,7 @@ class Conversations(TestCase):
             policy.assert_not_called()
             self.assertEqual((args[0],options["effort"]),(other[0],usual[1]))
         else:
-            self.assertEqual((args[0],options["effort"]),other if restart or mode=="choose" else usual)
+            self.assertEqual((args[0],options["effort"]),other if restart or unclaimed or mode=="choose" else usual)
             policy.assert_called_once()
             brief,choices,default=policy.call_args.args
             self.assertEqual(brief,{k:f.msg[k] for k in ("kind","subject","body")})

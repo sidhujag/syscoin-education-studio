@@ -260,6 +260,11 @@ def _may_yield(db, turn, *, unspent=False, blocked_message=None):
     return True
 
 
+def _awaiting_first_claim(goal, now):
+    return (goal["phase"] == "answer" and goal["state"] == "route_check" and not goal["step"]
+            and not goal["lease"] and goal["deadline"] <= now)
+
+
 def _plain_may_yield(db, goal):
     """A reply that cannot proceed only needs its slot while a request is outstanding."""
     if not goal:
@@ -347,7 +352,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
                 WHERE reference=? AND event=? AND started IS NULL""", (reference,msg["id"])).fetchone() is not None
         if eligible and first_pin:
             mode = "new"  # Keep previously selected ordinary requests ordinary on recovery.
-        goal = db.execute("""SELECT g.id,g.state,g.result,g.objective,g.brief,g.phase,g.step,g.deadline
+        goal = db.execute("""SELECT g.id,g.state,g.result,g.objective,g.brief,g.phase,g.step,g.deadline,g.lease
             FROM goal_operations o JOIN goals g ON g.id=o.goal
             WHERE o.operation=?""", (_operation(reference, msg["id"]),)).fetchone() if known else None
         if goal and goal["state"] == "failed" and goal["phase"] == "answer":
@@ -660,6 +665,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if row is not None and row["step"] != expected_step:
                 return False
             if pushed and not pushed.current(db) or not current(db, row):
+                return False
+            # Creating a goal and claiming it are separate transactions. Pin
+            # the offer only if its original preference still applies here.
+            if (consult and row is not None and _awaiting_first_claim(row, agent_local.now())
+                    and pref != agent_inference.preference_anchor(db, agent.actor, options["objective"])):
                 return False
             # The existing local settlement writer calls this same authority
             # check after recording an actual choice and before applying it.
@@ -977,7 +987,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # A text reply stays the recipient's choice when memory or files
             # are available. Native owner lookups and previews keep their policy.
             ordinary = not mode or ((peer_reply or msg["kind"] == "group") and "media" not in msg)
-            ask_policy = fresh and ordinary and callable(mail_policy) and not (pending or route or effort)
+            # A durable goal can exist before the first lease. Until a choice
+            # or receipt exists, interruption here leaves the decision open.
+            first_choice = not pending or (unspent and not saved and _awaiting_first_claim(pending, now))
+            ask_policy = fresh and first_choice and ordinary and callable(mail_policy) and not (route or effort)
             price = fresh and structured and (limited or "media" in msg or ask_policy)
             if probe and not price and not verifying:
                 continue

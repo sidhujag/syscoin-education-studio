@@ -230,6 +230,65 @@ class SpokenTurn(PrivateTurn):
             self.assertEqual(set(proof.call_args.args[0]),{first,second})
             poll.assert_not_called()
 
+    def test_next_question_reselects_after_temporary_shared_snapshot_loss(self):
+        from studio import agent_arrival, agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        from tests.received_speech_fixture import received, SPEECH
+
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up") as poll,
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+            proof.side_effect=OSError("Temporary source snapshot loss.")
+            for relay in relays:
+                self.assertIn(first,relay.renderer_context[0])
+                asyncio.run(relay.refresh_context())
+                self.assertFalse(relay.renderer_context[0])
+            received(Agent(f.agent.path))
+            poll.reset_mock()
+            for relay in relays:
+                proof.reset_mock()
+                proof.side_effect=lambda pins,checks:({second:pins[second]},set())
+                view,_,admit=relay.current_renderer_context("Anything new?",set())
+                self.assertEqual(admit(),(view,set()))
+                self.assertEqual(view.count(SPEECH),1)
+                self.assertIn(second,view)
+                self.assertNotIn(first,view)
+                proof.assert_called_once()
+            # Losing both shared rows must not skip the visit check on recovery.
+            f.agent.consume_observations([first,second],retain=False)
+            for relay in relays:
+                proof.reset_mock()
+                proof.side_effect=ValueError("Visit ended.")
+                with self.assertRaises(ValueError):
+                    relay.current_renderer_context("Anything new?",set())
+                proof.assert_called_once_with({},[])
+            poll.assert_not_called()
+
+    def test_rejected_background_proof_does_not_authorize_reselection(self):
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        from tests.received_speech_fixture import received,SPEECH
+
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up"),
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relay=self.opening(f.grant,"private")
+            self.assertIn(first,relay.renderer_context[0])
+            proof.side_effect=agent_arrival.ResponseRejected("Visit rejected.")
+            asyncio.run(relay.refresh_context())
+            received(Agent(f.agent.path))
+            proof.reset_mock()
+            view,_,admit=relay.current_renderer_context("Anything new?",set())
+            self.assertEqual(admit(),(view,set()))
+            for record in (first,second,SPEECH):
+                self.assertNotIn(record,view)
+            proof.assert_not_called()
+
 
 class MixedSources(PrivateTurn):
     def test_private_sources_share_the_bounded_window_with_each_observation_source(self):

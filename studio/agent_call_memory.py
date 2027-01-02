@@ -404,6 +404,7 @@ class ContextPins(dict):
     omitted=False
     bodies=()
     authority=None
+    needs_snapshot=False
 
     def spoken_selection(self,grant,exclude):
         """Reselect local commits for this utterance, without a second event sweep."""
@@ -477,6 +478,7 @@ class ContextPins(dict):
                          if key in keys and value not in (None,"withdrawn") and key not in exclude)
         pins.header,pins.omitted=self.header,self.omitted
         pins.authority=self.authority
+        pins.needs_snapshot=self.needs_snapshot
         pins.bodies=bodies
         if len(bodies)!=len(self.bodies):
             # A withdrawn excerpt cannot mark its remaining neighbors as
@@ -597,7 +599,15 @@ def live_context(grant,query="",seen=None):
         shared=agent_context.shared({key:item["body_stamp"] for key,item in rows.items()
                                      if not item.get("body",{}).get("withheld")
                                      and not attention.stale(item.get("body",{}))})
-        visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
+        try:
+            visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
+        except (OSError,ValueError) as error:
+            # Keep only the grant revision for a fresh spoken selection.
+            # Even if all shared rows disappear, recheck this visit.
+            if renderer and wire.temporary_read_failure(error):
+                seen.authority=allowed
+                seen.needs_snapshot=True
+            return ""
         eligible=[]
         for item in rows.values():
             body=item.get("body",{})

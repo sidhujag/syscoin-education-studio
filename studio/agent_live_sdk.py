@@ -1511,7 +1511,8 @@ class _Relay:
         records=self.native.selected_results(native) if self.native and native else {}
         limited=False
         visible,valid=({},set())
-        if (self.native and native) or any(required) or groups or (self.grant.context=="meet" and (context or fresh or personal)):
+        if ((self.native and native) or any(required) or groups or (fresh and ambient.needs_snapshot)
+                or (self.grant.context=="meet" and (context or fresh or personal))):
             checks=self.native.source_checks(records) if self.native else []
             while True:
                 batch=required[0] if not fixed and len(required)==1 else required or {}

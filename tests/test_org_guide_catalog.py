@@ -103,6 +103,37 @@ class Catalog(TestCase):
             self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
 
 
+class DeploymentCatalog(TestCase):
+    def test_actual_startup_guide_revision_restores_published_semantic_positions(self):
+        current=guide_sources.OFFICIAL
+        previous=tuple(dict(card,example=(
+            "Compare a guide with your installed version. Report a failure and how to reproduce it in a "
+            "public note. A tool could extract a build tag. A skill could explain how to use that tag in "
+            "a handoff. Keep private inputs and receipts local."))
+            if card["title"]=="Startup 4. Learn and contribute" else card for card in current)
+        self.assertNotEqual(previous,current)
+        with patch.object(catalog,"REVISION",8),patch.object(guide_sources,"OFFICIAL",previous):
+            path=self.enterContext(native_workspace("demo",now=NOW))
+            with store.database(path) as db:
+                self.assertEqual(catalog._head(db)[0],8)
+                self.assertEqual([r["position"] for r in catalog.sources(db)],list(range(len(previous))))
+        # Current package can expose its new text before a workspace bootstrap,
+        # but its unpersisted positions cannot refer to existing vectors.
+        with store.database(path) as db:
+            self.assertTrue(all("position" not in row for row in catalog.sources(db)))
+        path=reopen_workspace(self,path)
+        with store.database(path) as db:
+            self.assertEqual(catalog._head(db)[0],catalog.REVISION)
+            self.assertGreater(catalog.REVISION,8)
+            rows=list(catalog.sources(db))
+            self.assertEqual([r["position"] for r in rows],list(range(len(current))))
+            self.assertEqual([{k:v for k,v in row.items() if k!="position"} for row in rows],
+                             [{k:card.get(k,"") for k in catalog._FIELDS} for card in current])
+            card=next(row for row in rows if row["title"]=="Startup 4. Learn and contribute")
+            self.assertIn("own signed member ID",card["example"])
+            self.assertIn("newcomers or after setbacks",card["example"])
+
+
 class References(TestCase):
     def setUp(self):
         self.f = f = test_peer_placement.Placement()

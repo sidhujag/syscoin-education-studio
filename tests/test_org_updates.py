@@ -1295,6 +1295,38 @@ class HostTerminalUpdates(TestCase):
 
 
 
+def _callback_roster(db, w, parent, sector, count, prefix, analyze):
+    """Unrelated current row shapes with bounded reporting fanout."""
+    db.execute("SELECT set_config('studio.watch','off',true)")
+    ids = [f"{prefix}-{i:05d}" for i in range(count)]
+    db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+        personality,interests,active,created_at) VALUES(%s,%s,%s,%s,%s,
+        'Fixture worker','Global','','',1,%s)""",
+        ((key,parent if i==0 else ids[(i-1)//16],sector,
+          'manager' if i*16+1<count else 'staff',
+          f"Unrelated callback worker {i}",w.now) for i,key in enumerate(ids)))
+    db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+        invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+        ((w.batch,key,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+          w.now+3600,w.now) for i,key in enumerate(ids)))
+    if analyze:
+        db.execute("ANALYZE org_members,org_arrivals,org_reading")
+
+
+def _callback_projection(db, watched, collect, placed):
+    from tests.native_signed_checks import measured, assert_read_only
+    projections, sql, scans, relations = [], [], [], {}
+    def placement(db, *, actors=None):
+        rows = placed(db,actors=actors)
+        projections.append((None if actors is None else tuple(sorted(actors)),len(rows)))
+        return rows
+    with patch.object(org_updates,"_placed",side_effect=placement), measured(
+            db,work=scans,sql=sql,relation_work=relations):
+        result = collect(db,watched)
+    assert_read_only(sql)
+    return result,projections,{name:relations.get(name,0) for name in ("org_members","org_arrivals")}
+
+
 class SignedServiceUpdates(TestCase):
     def _service(self):
         service = test_peer_services.SignedServices()
@@ -1308,28 +1340,13 @@ class SignedServiceUpdates(TestCase):
 
     def _result(self, *, scale=None, analyze=False):
         from contextlib import nullcontext
-        from tests.native_signed_checks import measured, assert_read_only
         service = self._service()
         w, actor = service.w, service.actor
         observations = {}
         if scale is not None:
             with w.db(write=True) as db:
-                db.execute("SELECT set_config('studio.watch','off',true)")
                 parent, sector = db.execute("SELECT parent_id,sector FROM org_members WHERE id=%s",(actor,)).fetchone()
-                ids = [f"service-callback-{i:05d}" for i in range(scale)]
-                # Unrelated current row shapes, bounded reporting fanout.
-                db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
-                    personality,interests,active,created_at) VALUES(%s,%s,%s,%s,%s,
-                    'Fixture worker','Global','','',1,%s)""",
-                    ((key,parent if i==0 else ids[(i-1)//16],sector,
-                      'manager' if i*16+1<scale else 'staff',
-                      f"Unrelated service worker {i}",w.now) for i,key in enumerate(ids)))
-                db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
-                    invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
-                    ((w.batch,key,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
-                      w.now+3600,w.now) for i,key in enumerate(ids)))
-                if analyze:
-                    db.execute("ANALYZE org_members,org_arrivals,org_reading")
+                _callback_roster(db,w,parent,sector,scale,"service-callback",analyze)
         collect, placed = org_updates.collect, org_updates._placed
 
         def observe(db, watched):
@@ -1338,19 +1355,11 @@ class SignedServiceUpdates(TestCase):
                 return collect(db,watched)
             state, = db.execute("SELECT state FROM org_service_requests WHERE id=ANY(%s)",
                                 (sorted(changed["service_requests"]),)).fetchone()
-            projections, sql, scans, relations = [], [], [], {}
-            def placement(db, *, actors=None):
-                rows = placed(db,actors=actors)
-                projections.append((None if actors is None else tuple(sorted(actors)),len(rows)))
-                return rows
-            with patch.object(org_updates,"_placed",side_effect=placement), measured(
-                    db,work=scans,sql=sql,relation_work=relations):
-                result = collect(db,watched)
-            assert_read_only(sql)
+            result,projections,relations = _callback_projection(db,watched,collect,placed)
             self.assertNotIn(state,observations)
             expected = ({actor:"work"},[((actor,),1)]) if state=="succeeded" else ({},[((),0)])
             self.assertEqual((result,projections),(("work",expected[0]),expected[1]))
-            observations[state] = {name:relations.get(name,0) for name in ("org_members","org_arrivals")}
+            observations[state] = relations
             return result
 
         with patch.object(cloud_updates,"publish") as publish, (
@@ -1669,7 +1678,17 @@ class OversightUpdates(TestCase):
     def test_team_work_refreshes_current_supervisors(self):
         self._check()
 
-    def _check(self):
+    def test_team_callback_projection_skips_unrelated_current_roster(self):
+        small = self._check(scale=0)
+        for analyze in (False,True):
+            with self.subTest(analyze=analyze):
+                large = self._check(scale=1000,analyze=analyze)
+                for before,after in zip(small,large,strict=True):
+                    for name, scanned in after.items():
+                        self.assertLessEqual(scanned,before[name]+100,(name,before[name],scanned))
+
+    def _check(self, *, scale=None, analyze=False):
+        from contextlib import nullcontext
         from tests.peer_workspace import peer_workspace
         from tests.test_peer_records import recipe, evidence
         with peer_workspace() as w:
@@ -1679,7 +1698,22 @@ class OversightUpdates(TestCase):
             other=w.leads["marketing"].work
             circle={x.sync()["actor"]:"work" for x in (a,b,lead)}
             oversight={**circle,root.sync()["actor"]:"work"}
-            with patch.object(cloud_updates,"publish") as publish:
+            observations=[]
+            outsider=other.sync()["actor"] if scale is not None else None
+            if scale is not None:
+                with w.db(write=True) as db:
+                    sector=db.execute("SELECT sector FROM org_members WHERE id=%s",(outsider,)).fetchone()[0]
+                    _callback_roster(db,w,outsider,sector,scale,"team-callback",analyze)
+            collect,placed=org_updates.collect,org_updates._placed
+            def observe(db,watched):
+                changed=org_updates._changed(db,watched)
+                if not (set(changed)&{"peer_entries","peer_task_events","peer_claims"}):
+                    return collect(db,watched)
+                result,projections,relations=_callback_projection(db,watched,collect,placed)
+                observations.append((result,projections,relations))
+                return result
+            with patch.object(cloud_updates,"publish") as publish, (
+                    patch.object(org_updates,"collect",side_effect=observe) if scale is not None else nullcontext()):
                 def check(expected=None):
                     self.assertEqual([c.args[2:] for c in publish.call_args_list],
                                      [] if expected is None else [("work",expected)])
@@ -1700,6 +1734,25 @@ class OversightUpdates(TestCase):
                     self.assertEqual(b.task(**request),receipt)
                     check()
                 self.assertIn("approve",records(root.sync())[key]["task"]["offers"])
+                if scale is not None:
+                    self.assertEqual(len(observations),3)
+                    for result,projection,_ in observations:
+                        self.assertEqual((result,projection),(("work",oversight),
+                            [(tuple(sorted(oversight)),len(oversight))]))
+                    with w.db() as db:
+                        every=dict.fromkeys(placed(db),"work")
+                    public=post(a,need(),"public-task")
+                    check(every)
+                    self.assertIn(public,records(other.sync()))
+                    self.assertEqual(observations[-1][1],[(None,len(every))])
+                    with w.db(write=True) as db:
+                        db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=%s",(key,))
+                        store.event(db,w.now,"owner","message","Fixture question","Check the result.",
+                                    peer=outsider,notify=True)
+                    mixed={**oversight,outsider:"chat"}
+                    self.assertEqual([c.args[2:] for c in publish.call_args_list],[("all",mixed)])
+                    self.assertEqual(observations[-1][1],[(tuple(sorted(mixed)),len(mixed))])
+                    return [row[2] for row in observations[:3]]
                 ref=post(b,recipe(key),"deliver")
                 check(oversight)
                 fail=post(a,evidence(ref,"fail","Independent check"),"contrary")

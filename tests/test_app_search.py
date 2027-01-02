@@ -579,6 +579,39 @@ class Search(TestCase):
 
 
 class PublishedExpertise(TestCase):
+    def test_cold_sdk_self_find_waits_for_current_signed_placement(self):
+        from studio import app_native,org_apps,sdk
+        from tests.independent_fixtures import place
+        from tests.test_agent_arrival import PROFILE
+        f=peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start()
+        w=f.w
+        w.service.apps=w.service.swarm.org_apps=org_apps.Hub(native=(
+            app_native.App("studio.fixture","Fixture","Test",lambda ctx:iter(())),))
+        with w.db(write=True) as db:
+            invitation=org_arrivals.invite(db,w.now,batch=w.batch)
+        client=sdk.Client.create(w.root/"self-find-cold",w.transport)
+        self.assertEqual(client.join(invitation,dict(PROFILE,name="Cold self lookup"))["state"],"submitted")
+        chart=w.founder.work.placements()
+        candidate=next(p["application"] for p in chart["packet"]["applications"]
+                       if p["name"]=="Cold self lookup" and not p["current"])
+        lead=next(p["application"] for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
+        placed=w.founder.work.place(chart,dict(partial=True,placements=[place(candidate,lead,"engineering",role="Reviewer")]),
+                                    operation="place-cold-self")
+        self.assertGreater(placed["changed"],0)
+        # The exact read must follow status: a locally submitted application
+        # cannot construct a placement-bound Apps client before this read.
+        with self.assertRaises(ValueError):
+            client.apps
+        status=client.status()
+        self.assertEqual(status["state"],"placed")
+        row=next(r for r in client.apps.discover(status["member"],kinds=["person"])["items"]
+                 if r["id"]==status["member"])
+        self.assertEqual(row["description"],"Reviewer")
+        self.assertEqual(row["standing"],dict(publications=0,checked=0,used=0,contested=0,adopters=0))
+        self.assertNotIn("relation",row)
+
     def test_independent_checked_and_used_author_search_and_receipt(self):
         self._checked_and_used()
 

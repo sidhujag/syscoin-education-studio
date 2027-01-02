@@ -76365,9 +76365,57 @@ for(const width of [320,1180])test("Chat files · document upload and retry igno
   assert.deepEqual(posts[1].body,posts[2].body);assert.deepEqual(posts[2].body.media,[first.id]);
 });
 
+for(const width of [320,568])for(const editing of [false,true])
+test("Chat files · full filename and a readable line above a short keyboard "+width+" "+editing,async t=>{
+ const {p,posts}=await previewDM(t,width,false);
+ const name="Community workshop notes and follow-up questions for the engineering team.txt";
+ const caption="Keep this caption";
+ await p.fill("#draft",caption);
+ if(editing)assert.ok(await nativeComposerPaste(p,"Text\n"+"x".repeat(1500)));
+ else await p.setInputFiles("#files",{name,mimeType:"text/plain",buffer:Buffer.from("Text\nNext\nLast")});
+ const open=p.locator("#attachments .document-open");
+ if(!editing){
+   const file=open.locator(".document-name");
+   assert.equal(await file.textContent(),name);
+   assert.ok(await file.evaluate(e=>e.scrollWidth>e.clientWidth&&getComputedStyle(e).textOverflow==="ellipsis"));
+   await open.press("Enter");
+   const title=p.locator("#document-title");
+   assert.equal(await title.textContent(),name);
+   assert.ok(await title.evaluate(e=>{
+     e.scrollLeft=e.scrollWidth;
+     const range=document.createRange();range.setStart(e.firstChild,e.textContent.length-3);range.setEnd(e.firstChild,e.textContent.length);
+     const end=range.getBoundingClientRect(),box=e.getBoundingClientRect();
+     return e.scrollLeft>0&&getComputedStyle(e).textOverflow==="clip"&&end.right<=box.right+1&&end.left>=box.left;
+   }));
+   await p.keyboard.press("Escape");
+ }
+ await open.press("Enter");
+ const body=p.locator(editing?"#document-editor":"#document-text");
+ await body.waitFor();
+ assert.equal(await p.locator("#document-title").evaluate(e=>e.scrollLeft),0);
+ await p.setViewportSize({width,height:180});
+ await p.locator("#document-reader").evaluate(d=>{
+   // Text-only enlargement also scales controls sized in pixels.
+   const all=[d,...d.querySelectorAll("*")],sizes=all.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   all.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");
+ });
+ for(const dir of ["ltr","rtl"]){
+   await p.evaluate(d=>document.documentElement.dir=d,dir);
+   assert.ok(await body.evaluate(el=>{
+     const box=el.getBoundingClientRect(),section=el.parentElement.getBoundingClientRect(),style=getComputedStyle(el);
+     const top=box.top+el.clientTop+parseFloat(style.paddingTop);
+     const edge=Math.min(innerHeight,section.bottom,box.bottom-parseFloat(style.paddingBottom));
+     return top>=section.top&&top+parseFloat(style.lineHeight)<=edge+0.5;
+   }),"The first complete line should be visible");
+ }
+ await p.keyboard.press("Escape");
+ assert.equal(await p.inputValue("#draft"),caption);assert.deepEqual(posts,[]);
+});
+
 async function threadFileFixture(t,width){
  const f=await channelFixture(t,width);await f.enter();await f.p.locator("#messages .thread-summary").press("Enter");
- await f.p.waitForSelector("#discussion-send");
+ // The Reply button renders before the first thread read enables attachments.
+ await f.p.waitForSelector("#side-discussion .document-add:enabled");
  return {...f,draft:f.p.locator("#discussion-draft"),send:f.p.locator("#discussion-send"),picker:f.p.locator("#side-discussion .document-picker"),chip:f.p.locator("#side-discussion .document-thumb")};
 }
 for(const width of [320,1180])test("Thread files · file-only exact upload and unknown reply retry at "+width,async t=>{
@@ -76415,7 +76463,7 @@ for(const width of [320,1180])test("Thread files · membership change during upl
  handlers.upload=body=>body.part===0?(started.resolve(body),held.promise):{ok:true};
  handlers["group-message"]=()=>({event_id:35});
  await picker.setInputFiles({name:"notes.json",mimeType:"application/json",buffer:bytes});
- await send.press("Enter");const first=await started.promise;
+ await chip.waitFor();await send.press("Enter");const first=await within(started.promise,"First upload did not start");
  state.group.members=["eng"];state.group.revision++;await p.clock.fastForward(16000);
  held.resolve({ok:true});await p.waitForSelector("#discussion-send:enabled:has-text('Review')");
  assert.deepEqual(posts.map(r=>r.op),["upload"]);assert.ok(await chip.isVisible());

@@ -104,6 +104,7 @@ export function openDocumentReader({source,filename,mime,blob,valid=()=>true,pas
   // A textarea normalizes CRLF. An unchanged draft keeps the original string.
   const initial=editor.value;
   dialog.showModal();
+  title.scrollLeft=title.parentElement.scrollLeft=0;
   text.parentElement.scrollTop=0;
   if(editing){
     editor.oninput=()=>{

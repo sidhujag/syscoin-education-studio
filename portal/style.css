@@ -3162,7 +3162,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 #document-reader .row>div{min-width:0;text-align:center}
 #document-reader h2{letter-spacing:normal;font-family:inherit;font-size:1rem;font-weight:600;line-height:1.4;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  white-space:nowrap;overflow-x:auto;scrollbar-width:none}
 #document-reader .row button{min-width:44px;min-height:44px;outline-offset:-3px;background:transparent;padding:0;border:0}
 #document-reader .row .icon svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
 #document-reader .row button:hover{background:#233f34}
@@ -3256,9 +3256,11 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 @media(max-height:360px){
  #document-reader[open]{max-height:calc(100dvh - 6px);padding:0 6px 4px}
  #document-reader section{padding:4px}
- #document-reader h2{font-size:1rem}
- #document-reader #document-editor{display:block;height:100%;min-height:44px;max-height:none}
- #document-reader .row{padding-block:0}
+ /* Keep one header line, including at enlarged text sizes. Long names pan in place. */
+ #document-reader .row>div{display:flex;align-items:center;justify-content:safe center;gap:10px;overflow-x:auto;scrollbar-width:none}
+ #document-reader h2,#document-info:not(:empty){flex:none;white-space:nowrap;max-height:none;overflow:visible}
+ #document-reader #document-editor{display:block;height:100%;min-height:44px;max-height:none;padding-block:4px}
+ #document-text:not(:empty){margin-top:0;padding-top:0;border-top:0}
 }
 
 /* Keep the existing 24px disc and 44px touch area. */

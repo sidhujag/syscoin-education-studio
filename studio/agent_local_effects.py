@@ -70,6 +70,41 @@ def outcomes(proposal):
     return result
 
 
+def pending_file(db,actor,request,field,key=None):
+    from . import agent_files
+    row=db.execute("""SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?
+        AND scope='private' AND kind IN ('ordinary','live')""",(actor,request)).fetchone()
+    if not row or row["kind"]=="ordinary" and row["state"]!="completed":
+        return None
+    proposal=json.loads(row["proposed"] or "{}")
+    if not isinstance(proposal,dict):
+        return None
+    for effect in proposal.get(FIELD,()):
+        result=effect.get("result",{})
+        if (effect.get("name")==agent_files.NAME and result.get("state")=="requested" and field in result
+                and (key is None or effect.get("key")==key)):
+            selected=result[field]
+            if result.get("_request")==digest(selected):
+                return row,proposal,effect,selected
+
+
+def finish_file(db,actor,request,field,key,value,result,at):
+    from .agent_store import observation_position
+    original=pending_file(db,actor,request,field,key)
+    if not original or original[3]!=value:
+        return None
+    _,proposal,found,_=original
+    position=observation_position(db)
+    private={k:v for k,v in found["result"].items() if k.startswith("_")}
+    found.update(result=dict(result,**private),at=at,position=position)
+    for attempt in proposal.get("own_requests",()):
+        if attempt["key"]==key:
+            attempt.update(at=at,position=position)
+    db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
+               (encode(proposal),actor,request))
+    return result
+
+
 def for_step(db, usage):
     """Reopen this worker's private status, without copying it into a checkpoint."""
     if usage and (row:=db.execute("""SELECT proposed FROM agent_model_runs

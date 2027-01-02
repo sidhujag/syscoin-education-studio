@@ -143,6 +143,50 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
     return _import_resolved(client,event,file,operation=operation,current=current)
 
 
+def reference(value):
+    if (type(value) is not dict or set(value)!={"event","slot","sha256"}
+            or type(value["event"]) is not int or not 0<value["event"]<2**53
+            or type(value["slot"]) is not int or not 0<=value["slot"]<client_files.MAX_FILES
+            or not agent_arrival._hex(value["sha256"],64)):
+        raise ValueError("Choose an exact shared file reference.")
+    return value
+
+
+def pending(db,actor,request,key=None):
+    from . import agent_local_effects
+    return agent_local_effects.pending_file(db,actor,request,"_shared",key)
+
+
+def fulfill(agent,parent,*,current,verify_source=None,validate=None,key=None):
+    """Import only an actual native choice, outside the local writer."""
+    from . import agent_local,agent_local_effects,agent_studio_turn
+    with agent.store() as db:
+        selected=pending(db,agent.actor,parent,key)
+        if not selected:
+            return None
+        _,_,effect,value=selected
+        key=effect["key"]
+        scope=effect["result"]["_shared_scope"]
+    def authorized(db):
+        original=pending(db,agent.actor,parent,key)
+        return bool(original and original[3]==value and current(db)
+                    and agent_studio_turn.scope(db)==scope)
+    try:
+        source=reference(value["source"])
+        if verify_source is not None and not verify_source():
+            raise ValueError("Check current Studio access.")
+        result=import_local(agent,agent_studio_turn.transport(agent),source["event"],source["slot"],source["sha256"],
+                            operation=[parent,key],current=authorized)
+        if validate is not None and not validate(result):
+            raise ValueError("Check the current file reference.")
+    except (ValueError,OSError,TypeError,KeyError):
+        result=dict(state="held",reason="Check the current shared file and access.")
+    with agent.store(write=True) as db:
+        if not authorized(db):
+            result=dict(state="held",reason="Check the current shared file and access.")
+        return agent_local_effects.finish_file(db,agent.actor,parent,"_shared",key,value,result,agent_local.now())
+
+
 def _import_resolved(client,event,file,*,operation,current):
     """Keep the exact signed descriptor through download and final access check."""
     from . import agent_files

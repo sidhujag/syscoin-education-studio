@@ -1590,7 +1590,7 @@ class Iterative(agent_local.Personal):
             # A recovered original model selection can retrieve its exact
             # helper receipt without reissuing the model or work decision.
             with database(self.agent.path,detached=True) as db:
-                receipt=ai._finish_semantic(db,self.agent.actor,receipt,
+                receipt=ai._finish_file(db,self.agent.actor,receipt,
                     dict(context="private",request_id=step.key,goal=self.goal,personal=choices,
                          verify_source=verify_source),current=semantic_current)
         if receipt["state"]=="held" and receipt.get("usage_ref") is None and page and row["step"]==0:

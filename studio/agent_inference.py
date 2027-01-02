@@ -1421,7 +1421,7 @@ def infer_file(db,actor,prompt,*,file_selection,_semantic_current=None,**options
         raise ValueError("Choose an exact file and approved private OpenAI route.")
     offer=_infer(db,actor,prompt,_file_selection=file_selection,**options)
     if not isinstance(offer,_FileOffer):
-        return _finish_semantic(db,actor,offer,options,current=_semantic_current)
+        return _finish_file(db,actor,offer,options,current=_semantic_current)
     try:
         quote=offer.count()
         _positive(quote[0].tokens)
@@ -1429,7 +1429,7 @@ def infer_file(db,actor,prompt,*,file_selection,_semantic_current=None,**options
         return _hold(route,"The selected file or its provider authorization is unavailable.")
     try:
         result=_infer(db,actor,prompt,_file_selection=file_selection,_file_quote=quote,**options)
-        return _finish_semantic(db,actor,result,options,current=_semantic_current)
+        return _finish_file(db,actor,result,options,current=_semantic_current)
     except model.StepError:
         return _hold(route,"The selected file input changed. Reconsider its current context.")
 
@@ -1616,6 +1616,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 peer_reply=peer_reply,payer_windows=payer_windows,preview=refresh,guidance=not route_pricing,
                 byte_limit=byte_limit)
 
+        from . import agent_studio_turn
+        shared_scope=agent_studio_turn.scope(db)
         prepared=compose()
         selection = options
         forecast=None
@@ -2240,7 +2242,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 agent_files.settle(db,actor,request_id,file_call["id"],file_call["arguments"],
                     at=now+elapsed//1000,source=local_effect_source,
                     validate=lambda result:not contains_key(result,current_keys),
-                    inspect=target.startswith("openai:") and context=="private",
+                    inspect=target.startswith("openai:") and context=="private",shared_scope=shared_scope,
                     semantic_routes=tuple(r for r,generation in semantic_offer
                         if agent_semantic.generation(db,actor,r)==generation and r in agent_semantic.routes(
                         db,actor,target,goal=goal,peer_reply=peer_reply,now=now+elapsed//1000,after_decision=True)))
@@ -2287,16 +2289,17 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
         return settled
 
 
-def _finish_semantic(db,actor,result,options,*,current=None):
+def _finish_file(db,actor,result,options,*,current=None):
     """Resolve only an actual selected local operation, outside the writer."""
     if (not isinstance(result,dict) or result.get("state")!="completed" or options.get("kind","ordinary")!="ordinary"
             or options.get("context")!="private" or getattr(options.get("personal"),"public_release",False)
             or result.get("local_results",{}).get("local_file",{}).get("result",{}).get("state")!="requested"):
         return result
-    from . import agent_semantic,agent_store
+    from . import agent_semantic,agent_shared_files,agent_store
     request=options["request_id"]
     with _write(db) as tx:
-        selected=agent_semantic._pending(tx,actor,request)
+        shared=agent_shared_files.pending(tx,actor,request)
+        selected=shared or agent_semantic._pending(tx,actor,request)
         if not selected:
             return result
         path=db if isinstance(db,agent_store.Slot) else tx.execute("PRAGMA database_list").fetchone()[2]
@@ -2310,8 +2313,15 @@ def _finish_semantic(db,actor,result,options,*,current=None):
         if guard is None:
             return True
         return (guard(tx,route) if options.get("personal") is not None else guard(tx)) is not False
-    agent_semantic.fulfill(agent,request,current=authorized,goal=options.get("goal",""),
-        peer_reply=bool(options.get("peer_reply")),verify_source=options.get("verify_source"))
+    if shared:
+        from .client_json import contains_key
+        def validate(value):
+            with agent.store() as tx:
+                return not contains_key(value,_disclosure_keys(tx,None,(),actor=actor))
+        agent_shared_files.fulfill(agent,request,current=authorized,verify_source=options.get("verify_source"),validate=validate)
+    else:
+        agent_semantic.fulfill(agent,request,current=authorized,goal=options.get("goal",""),
+            peer_reply=bool(options.get("peer_reply")),verify_source=options.get("verify_source"))
     with _write(db) as tx:
         return receipt(tx,actor,request) or result
 
@@ -2384,17 +2394,17 @@ def infer(db,actor,prompt,_semantic_current=None,**options):
             and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):
         # A crash after the original local selection is recovered only by an
         # already eligible continuation, never a synthetic wake or new choice.
-        from . import agent_semantic
+        from . import agent_semantic,agent_shared_files
         with _write(db) as tx:
             parent=None
             if not receipt(tx,actor,options["request_id"]):
                 for prior in reversed(previous):
                     if saved:=receipt(tx,actor,prior):
-                        if agent_semantic._pending(tx,actor,prior):
+                        if agent_shared_files.pending(tx,actor,prior) or agent_semantic._pending(tx,actor,prior):
                             parent=prior,saved
                         break
         if parent:
-            _finish_semantic(db,actor,parent[1],dict(options,request_id=parent[0]),current=_semantic_current)
+            _finish_file(db,actor,parent[1],dict(options,request_id=parent[0]),current=_semantic_current)
     if (isinstance(route,str) and route.startswith("openai:") and options.get("context")=="private"
             and not options.get("previews") and not options.get("public_visuals")
             and not options.get("replan") and not getattr(options.get("personal"),"public_release",False)
@@ -2408,7 +2418,7 @@ def infer(db,actor,prompt,_semantic_current=None,**options):
                     break
         if selected:
             return infer_file(db,actor,prompt,file_selection=selected,_semantic_current=_semantic_current,**options)
-    return _finish_semantic(db,actor,_infer(db,actor,prompt,**options),options,current=_semantic_current)
+    return _finish_file(db,actor,_infer(db,actor,prompt,**options),options,current=_semantic_current)
 
 
 def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", inputs=None, outputs=None):

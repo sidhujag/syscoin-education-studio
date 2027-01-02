@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_cloud
 from studio import agent_inference as models, agent_local, agent_models, agent_online, agent_worker
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_push, test_agent_worker_mail as worker
 
 
@@ -32,7 +33,7 @@ class Recipient(TestCase):
         self.grant(OTHER[0])
         f.a.prefer(BASE[0], effort=BASE[1])
         self.policy = Mock(return_value=OTHER)
-        self.model = self.enterContext(patch.object(agent_models, "complete",
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
                                                     return_value=("Evidence checked.", (12, 4))))
 
     def grant(self, route, **changes):
@@ -322,7 +323,7 @@ class Connection(TestCase):
         inbox.links, p.manager.wake = p.manager, inbox.wake
         args, names, _, host = agent_worker.configuration(argv)
         with (patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(p.f.fleet)),
-              patch.object(agent_models,"complete",return_value=("Build seven.",(9,4))) as model):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("Build seven.",(9,4))) as model):
             inbox.sync(p.f.fleet,args,names,host)
             self.assertTrue(inbox.event.wait(3))
             self.assertEqual(inbox.respond(argv,inbox.take()), ["idle"])

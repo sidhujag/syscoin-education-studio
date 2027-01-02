@@ -1467,23 +1467,28 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Each detail owns its panel. Keep the browser's selection and scroll
     // position in unchanged text when only the header needs replacing.
     const nextPager=paged?taskPager():null;
-    if(previousContent&&!hasInfoActions(previousContent)&&(nextPager?nextPager.isEqualNode(pager):!pager)&&
+    const samePager=nextPager?nextPager.isEqualNode(pager):!pager;
+    const priorHead=el.firstElementChild;
+    const caption=type==="person"&&person&&priorHead?.querySelector(".ph-heading small");
+    const nextCaption=caption&&head.querySelector(".ph-heading small");
+    let keepHead=caption&&nextCaption&&priorHead.isEqualNode(head);
+    if(!keepHead&&caption&&nextCaption){
+      // The panel owns one member. Its heading can survive a role change
+      // even when a held task button below it must be retired.
+      const comparable=priorHead.cloneNode(true);
+      comparable.querySelector(".ph-heading small").textContent=nextCaption.textContent;
+      const title=comparable.querySelector(".ph-heading h2"),nextTitle=head.querySelector(".ph-heading h2");
+      if(title?.getAttribute("tabindex")==="-1"&&!nextTitle?.hasAttribute("tabindex"))title.removeAttribute("tabindex");
+      keepHead=comparable.isEqualNode(head);
+    }
+    const samePerson=keepHead&&samePager&&caption.textContent===nextCaption.textContent;
+    const updateCaption=()=>{
+      if(keepHead&&caption.textContent!==nextCaption.textContent)updateChannelHeadingCaption(caption,nextCaption.textContent);
+    };
+    if(previousContent&&!hasInfoActions(previousContent)&&samePager&&
        previousContent.childNodes.length===content.childNodes.length&&
        [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
-      const priorHead=el.firstElementChild;
-      const caption=type==="person"&&person&&priorHead.querySelector(".ph-heading small");
-      const nextCaption=head.querySelector(".ph-heading small");
-      let keepHead=false;
-      if(caption&&nextCaption){
-        // This panel owns one fixed member identity. Keep its unchanged
-        // heading text only when the caption is the sole rendered change.
-        const comparable=priorHead.cloneNode(true);
-        comparable.querySelector(".ph-heading small").textContent=nextCaption.textContent;
-        const title=comparable.querySelector(".ph-heading h2"),nextTitle=head.querySelector(".ph-heading h2");
-        if(title?.getAttribute("tabindex")==="-1"&&!nextTitle?.hasAttribute("tabindex"))title.removeAttribute("tabindex");
-        keepHead=comparable.isEqualNode(head);
-        if(keepHead&&caption.textContent!==nextCaption.textContent)updateChannelHeadingCaption(caption,nextCaption.textContent);
-      }
+      updateCaption();
       if(!keepHead)priorHead.replaceWith(head);
       else if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore))restoreRowFocus(activeBefore,true);
       if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
@@ -1491,21 +1496,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       return;
     }
     const rows=[...content.children];
-    let priorPerson=type==="person"&&person?el.firstElementChild:null;
-    if(priorPerson?.querySelector(".ph-heading h2")?.getAttribute("tabindex")==="-1"&&!head.querySelector(".ph-heading h2")?.hasAttribute("tabindex")){
-      priorPerson=priorPerson.cloneNode(true);
-      priorPerson.querySelector(".ph-heading h2").removeAttribute("tabindex");
-    }
-    const samePerson=priorPerson?.isEqualNode(head)&&(nextPager?nextPager.isEqualNode(pager):!pager);
     const currentRows=previousContent&&(type==="people"||type==="task"||samePerson)?retainActions(previousContent,rows):rows;
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
+    // Measure the old row positions before a longer role can wrap.
+    updateCaption();
+    if(keepHead)head=priorHead;
     if(currentRows.some(row=>row.parentElement===previousContent)){
-      if(!samePerson)el.firstElementChild.replaceWith(head);
+      if(!keepHead)priorHead.replaceWith(head);
       updateRows(previousContent,currentRows);
       content=previousContent;
     }else if(nextPager)updateRows(el,[head,content,retainPager(pager,nextPager)]);
-    else el.replaceChildren(head,content);
+    else updateRows(el,[head,content]);
     content.scrollTop=offset||0;
     restoreTaskAnchor(content,anchors);
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){

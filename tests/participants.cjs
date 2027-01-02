@@ -5798,6 +5798,38 @@ test("Public directory · native navigation target footprint "+[width,height,sca
  if(touch)assert.ok(rows.every(r=>r.width>=44&&r.height>=44&&r.edgeHits.every(Boolean)),JSON.stringify(rows));
  else assert.ok(rows[0].height<44,JSON.stringify(rows));
 });
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · role selection with active tasks "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ const caption=side.locator(".ph-heading small"),task=side.locator(".ph-task").first();
+ await task.waitFor();
+ assert.equal(await caption.textContent(),"Agent · Product engineer");
+ for(const [selected,role,unchanged] of [
+   ["Agent","Platform engineer",true],
+   ["engineer","Systems integration engineer",true],
+   ["Systems","Test engineer",false]
+ ]){
+   const prior=await task.elementHandle();
+   const result=await caption.evaluate(async(label,{selected,role})=>{
+     const node=label.firstChild,from=node.data.indexOf(selected),range=getSelection();
+     range.setBaseAndExtent(node,from+selected.length,node,from);
+     const before=String(range);
+     fixture.info.members.find(m=>m.id==="ana").role=role;
+     await home.refresh();
+     return {before,after:String(range),same:node.isConnected&&node===label.firstChild,
+       backward:range.anchorNode===node&&range.focusNode===node&&range.anchorOffset>range.focusOffset};
+   },{selected,role});
+   assert.deepEqual(result,{before:selected,after:unchanged?selected:"",same:true,backward:unchanged});
+   assert.equal(await caption.textContent(),"Agent · "+role);
+   assert.equal(await prior.evaluate(row=>row.isConnected),false);
+   await task.waitFor();
+ }
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const focus of ["back","heading"])
 test("Exact caption-only selection 793 "+width+" "+dir+" "+focus,async t=>{
  const p=await mount(t,width,undefined,{height:600,passiveDirectory:["Shared Reading Member","Peer Reviewer"]});

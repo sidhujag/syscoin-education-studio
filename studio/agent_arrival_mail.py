@@ -979,9 +979,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # are available. Native owner lookups and previews keep their policy.
             ordinary = not mode or ((peer_reply or msg["kind"] == "group") and "media" not in msg)
             ask_policy = fresh and not probe and ordinary and callable(mail_policy) and not (pending or route or effort)
-            # A local choice precedes the final price check on both paths.
-            # An unaffordable preference need not rule out another offered effort.
-            price = ask_policy or fresh and structured and (limited or "media" in msg)
+            price = fresh and structured and (limited or "media" in msg or ask_policy)
             if probe and not price and not verifying:
                 continue
             def plain_bound(at):
@@ -991,12 +989,19 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return _plain_bound(db, agent.actor, at, key, options, objective, material,
                                     note, peer_reply, payer_windows, previous=previous)
 
+            if not structured and (ask_policy or limited and (automatic or not options["route"])):
+                size = plain_bound(now)
+                if limited:
+                    automatic_choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
+                        match_provider="media" in msg, now=now, input_bound=size, output_limit=1024,
+                        minimum_output=minimum_output, _payer_windows=payer_windows)
+                    # A quote at the preferred effort can fail while the recipient
+                    # still has other funded options. Finalize after its selection.
+                    price = ask_policy and not automatic_choice["available"]
+                    if not price:
+                        choice = automatic_choice
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
-            elif limited and not structured and (automatic or not options["route"]):
-                choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
-                    match_provider="media" in msg, now=now, input_bound=plain_bound(now), output_limit=1024,
-                    minimum_output=minimum_output, _payer_windows=payer_windows)
             if retry and choice["available"] and any(choice[k] != retry[k] for k in ("payer", "route", "effort")):
                 choice = dict(choice, available=False, reason="Review the original reply grant.")
             if not choice["available"]:
@@ -1033,7 +1038,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         route=choice["route"], payer_windows=payer_windows, sender=sender, mail_tools=mail_tools,
                         resources=resources, private_text=False, apps=apps, automatic=automatic)
                     native = quote["input_bound"]
-                size = plain_bound(quote["now"] if structured else now)
+                    size = plain_bound(quote["now"])
                 policy_offers = _offers(db, agent.actor, choice, material, size, now, payer_windows,
                                         peer_reply=peer_reply, minimum_output=minimum_output, native_bound=native)
             if mode != "resume" and not (mode == "new" and choice["structured"]):

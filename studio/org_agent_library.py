@@ -80,8 +80,12 @@ def title_query(db, text):
     return title_key(text)
 
 
-def _access(db, now, actor):
-    _, scope = org_agent_history._placement_scope(db, now, actor)
+def _access(db, now, actor, *, scoped=False):
+    if scoped:
+        org_agent_history._placed_at(db,actor)
+        scope = org_peer_access.Scope.current_actors(db,now,actor,history=True)
+    else:
+        _, scope = org_agent_history._placement_scope(db, now, actor)
     # The placement already validated the current seat in this transaction.
     # An older Start can permit personal history without opening shared resources.
     if not org_peer_access.active(db):
@@ -92,11 +96,11 @@ def _access(db, now, actor):
 
 def binding(db, now, actor):
     """An unchanged result cannot revive an earlier placement or restored grant."""
-    return _binding(*_access(db, now, actor))
+    return _binding(*_access(db, now, actor, scoped=True))
 
 
 def _binding(scope, grants):
-    return digest([scope.grant if scope else None, grants])
+    return digest([scope.seat(scope.actor).grant if scope else None, grants])
 
 
 def _public(match):
@@ -164,6 +168,8 @@ def public_guide(scope, row, *, search=None):
     if row.get("audience") != "Studio" or row["source_note"]:
         return None
     author = scope._members.get(row["author"])
+    if scope.narrow and author is None:
+        author=scope.db.execute("SELECT name FROM org_members WHERE id=%s AND active=1",(row["author"],)).fetchone()
     item = dict(title=row["title"], body=row["summary"], source=row["url"],
                 name=author["name"] if author else "Studio")
     check = re.sub(r"\b[A-Za-z_]\w*(?:\.\w+)+(?=\s*\()", lambda m: m[0].replace(".", " "), row["example"])
@@ -467,7 +473,7 @@ def cited(db, now, actor, scope, grants, key):
 
 def page(db, now, actor, query, *, limit=6, vector=None):
     """One read-only, repeatable projection. Keep complete items from each category."""
-    return _page(db, now, actor, query, *_access(db, now, actor), limit=limit, vector=vector)
+    return _page(db, now, actor, query, *_access(db, now, actor, scoped=True), limit=limit, vector=vector)
 
 
 def _page(db, now, actor, query, scope, grants, *, limit, vector):
@@ -508,7 +514,7 @@ def record(db, now, actor, signed, page, *, purpose):
     Managers inspect the original signature. A mail, query or delivery packet
     must never be stored here. Rechecks can have fresh serials and nonces.
     """
-    return _record(db, actor, signed, page, *_access(db, now, actor), purpose=purpose)
+    return _record(db, actor, signed, page, *_access(db, now, actor, scoped=True), purpose=purpose)
 
 
 def _record(db, actor, signed, page, scope, grants, *, purpose):
@@ -544,7 +550,7 @@ def _record(db, actor, signed, page, scope, grants, *, purpose):
 def history(db, now, actor, query, *, limit, vector, intent, checking):
     # The page, binding and verified selector receipt belong to one current
     # read snapshot. Standalone calls above still establish fresh authority.
-    scope, grants = _access(db, now, actor)
+    scope, grants = _access(db, now, actor, scoped=True)
     result = _page(db, now, actor, query, scope, grants, limit=limit, vector=vector)
     binding = _binding(scope, grants)
     if not checking:

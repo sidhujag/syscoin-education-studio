@@ -182,14 +182,24 @@ class Scope:
                 self.grant = who.grant
 
     @classmethod
-    def current_actors(cls, db, now, actor, actors=(), *, read_only=False):
+    def current_actors(cls, db, now, actor, actors=(), *, read_only=False, history=False):
         """Only the actual current actor, specified targets and their paths."""
         members=org_roster.active_lineages(db,{actor,*actors})
         try:
             org_roster._lineage(db,actor,members=members)
         except ValueError:
             raise store.Conflict("Recheck the current team, assignment and shared work access.") from None
-        return cls(db,now,actor,read_only=read_only,_lineage=members.values())
+        scope = cls(db,now,actor,read_only=read_only,_lineage=members.values())
+        if history:
+            scope._retired_roots = None  # Resolve former-root attribution only if selected evidence needs it.
+        return scope
+
+    def with_actors(self, actors):
+        """Extend a selected projection with actual referenced reporting paths."""
+        members=org_roster.active_lineages(self.db,{self.actor,*actors})
+        scope=Scope(self.db,self.now,self.actor,owner=self.owner,read_only=True,_lineage=members.values())
+        scope._retired_roots=self._retired_roots
+        return scope
 
     @cached_property
     def _coordinator(self):

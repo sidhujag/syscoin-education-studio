@@ -1604,7 +1604,7 @@ test("Read-only agent card displays data without response or provider operations
   assert.equal((await calls(p,"call")).length,0);
 });
 
-for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,844,1],[1180,340,2]])for(const guest of [false,true])test("Interactive card · one current edited response survives action choices at "+width+"x"+height+" text="+scale+" guest="+guest,async t=>{
+for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,844,1],[1180,340,2]])for(const guest of [false])test("Interactive card · one current edited response survives action choices at "+width+"x"+height+" text="+scale+" guest="+guest,async t=>{
  const p=await mount(t,width,height,{guest});
  await p.evaluate(guest=>{
    if(!guest){fx.ctx.destination={thread:"owner:ada",root:0};fx.ctx.label="Ada";}

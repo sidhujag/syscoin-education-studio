@@ -182,9 +182,10 @@ def describe(pool, messages):
     items = {m["id"]:m for m in messages}
     if items:
         with pool.connection() as pg:
-            for eid,key,mime,size,filename,checksum in pg.execute("""SELECT event_id,id,mime,size,filename,checksum FROM studio_media
-                 WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""",(list(items),)):
+            for eid,slot,key,mime,size,filename,checksum in pg.execute(
+                    """SELECT event_id,position,id,mime,size,filename,checksum FROM studio_media
+                       WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""",(list(items),)):
                 item=dict(id=str(key),mime=mime,size=size)
                 if filename:
-                    item.update(filename=filename,sha256=checksum)
+                    item.update(filename=filename,sha256=checksum,slot=slot)
                 items[eid].setdefault("media",[]).append(item)

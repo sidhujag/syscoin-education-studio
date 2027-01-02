@@ -656,7 +656,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-head time{font-size:11px}
 .message-more{display:grid;place-items:center;width:32px;height:32px;flex:none;padding:0;border:none;color:var(--muted);background:transparent;-webkit-tap-highlight-color:transparent}
 .message-more:is(:hover,:focus-visible,[aria-expanded=true]){background:#223a31;color:var(--fg)}
-.message-more svg,.message-actions svg{flex:none;height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.message-more svg,.message-actions svg,.response-actions svg{flex:none;height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .message-more svg{width:20px;height:20px;stroke-width:3.2}
 .message-actions{position:fixed;inset:auto;width:max-content;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);margin:0;overflow:auto;
  background:#172822;color:var(--fg);border:1px solid #395249;border-radius:13px;box-shadow:0 8px 26px #0005;
@@ -667,6 +667,11 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-actions[aria-orientation=horizontal]:popover-open{display:flex;gap:2px}
 .message-actions[aria-orientation=horizontal] button{flex:none;flex-direction:column;justify-content:center;gap:4px;
  width:max-content;min-width:44px;min-height:44px;padding:4px 2px;font-size:.875rem;line-height:1.2;white-space:nowrap}
+/* Keep the full set of touch actions together without shrinking their hit areas. */
+@media(max-width:359px){
+ .message-actions[aria-orientation=horizontal]:popover-open{gap:0;padding-inline:2px}
+ .message-actions[aria-orientation=horizontal] button{padding-inline:3px;font-size:.8rem}
+}
 /* Leave room for touch rounding at the boundary between commands. */
 @media (any-pointer:coarse),(max-width:700px){
  .message-actions button{min-height:44px}
@@ -688,7 +693,17 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
   background:#23473a;color:var(--fg);border:1px solid var(--hair);border-radius:10px
 }
 .copy-link-dialog .row{display:flex;align-items:center;justify-content:space-between}
-.copy-link-dialog input{width:100%;font-size:16px}
+.copy-link-dialog :is(input,textarea){width:100%;font-size:16px}
+.copy-link-dialog textarea{height:min(44dvh,16rem);resize:vertical}
+.response-actions{display:none}
+@media(hover:hover) and (pointer:fine) and (min-width:701px){
+ article[data-message]:not(:hover) .message-more:not(:focus-visible,[aria-expanded=true]){opacity:0}
+ .response-actions{display:flex;align-items:center;gap:3px;margin:2px 0 -8px;visibility:hidden}
+ article[data-message]:hover:not(:has(.message-actions:popover-open)) .response-actions{visibility:visible}
+ .response-actions button{display:grid;place-items:center;width:28px;height:28px;min-height:0;background:transparent;border:0;border-radius:6px;padding:0;color:var(--muted)}
+ .response-actions button:hover{background:#223a31;color:var(--fg)}
+ .response-actions svg{width:17px;height:17px}
+}
 .chat-link-warning{display:block;overflow-wrap:anywhere;color:var(--muted);padding:6px 12px}
 #detail:not([data-side=profile],[data-side=shared]) #copy-chat-link{display:none}
 #detail #copy-chat-link{margin-inline-start:auto;width:44px;height:44px;outline-offset:-3px}

@@ -20,7 +20,7 @@ for(const width of [390,1180])for(const backward of [false,true])for(const mode 
   const initial={id:21,member_id:'reader-a',body:'Ordinary fictional reading passage.',created_at:1800000000};
   const make=Function('helpers','feed','activation','initial',`
    const {node,pathIcon,button:baseButton,avatarInitials,avatarHue,statusText,selectedChildRange,shortTimeFormatter,
-          answerWithSources,copyChatLink,messageAction}=helpers;
+          answerWithSources,copyChatLink,copyChatResponse,messageAction,responseActions}=helpers;
    const thread=0,anchor=0,id=12,entry={room:{id,members:['reader-a'],people:[]},root:null},overview={id:'synthetic-viewer'};
    const write={skip:node('small','','')};let items=[initial],drawn=new Map(),displayFormat,displayName='Fictional reader';
    const member=who=>who==='reader-a'?{id:who,name:displayName}:null,name=who=>member(who)?.name||'Past member';

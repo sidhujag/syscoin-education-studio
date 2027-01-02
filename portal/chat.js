@@ -3,6 +3,11 @@ import { buttonAction, $, countLabel, node, text, statusText, button, answerWith
 import { mediaDraft, mediaViewer, isDocument, attachmentCaption } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
+// A quote keeps the displayed filename, but its only destination is the source message.
+export function quoteText(body){
+  return body?.includes("://")?answerWithSources(body).textContent:body;
+}
+
 // This belongs to the appointment, including independent workers whose
 // private voice and memory settings are controlled by their own operator.
 export function roleGuidance(api,member){
@@ -138,7 +143,7 @@ function sender(article,id,name){
 }
 
 function linkPreview(body){
-  const link=body.querySelector("a.citation");
+  const link=body.querySelector("a.citation:not(.document-link)");
   if(!link)return;
   const url=new URL(link.href),card=link.cloneNode(false);
   card.className="link-card";
@@ -740,7 +745,9 @@ function messageMenu(article){
   trigger.append(pathIcon("M5 12h.01M12 12h.01M19 12h.01"));
   menu.popover="auto";menu.setAttribute("role","menu");menu.ariaLabel="Message actions";
   trigger.popoverTargetElement=menu;
-  article.querySelector(".message-head").append(trigger,menu);
+  const head=article.querySelector(".message-head,.ph-meta");
+  if(head.classList.contains("ph-meta"))trigger.dataset.postAction="more:"+article.dataset.message;
+  head.append(trigger,menu);
   let listening,previous;
   const open=()=>menu.matches(":popover-open");
   function dismiss(){
@@ -750,7 +757,7 @@ function messageMenu(article){
   // A top-layer menu escapes the log's clip. When its message scrolls out,
   // park on the reader before closing so native focus return can't scroll back.
   function anchorOrClose(){
-    const log=article.closest("[role=log]");
+    const log=article.closest("[role=log],.ph-feed");
     let placement=elementPlacement(trigger);
     if(log&&placement){
       const width=log.clientWidth,height=log.clientHeight,row=article.offsetHeight;
@@ -863,7 +870,7 @@ function messageMenu(article){
     const {signal}=listening;
     const resize=new ResizeObserver(place),visibility=new IntersectionObserver(place);
     resize.observe(menu);resize.observe(trigger);resize.observe(article);visibility.observe(trigger);
-    const log=article.closest("[role=log]");
+    const log=article.closest("[role=log],.ph-feed");
     if(log)resize.observe(log);
     signal.addEventListener("abort",()=>{resize.disconnect();visibility.disconnect();});
     addEventListener("resize",place,{signal});
@@ -977,7 +984,27 @@ export function messageAction(article,item,icon,first=false){
   item.type="button";item.tabIndex=-1;item.setAttribute("role","menuitem");
   item.title=item.ariaLabel;
   item.prepend(pathIcon(icon));
-  if(first)menu.prepend(item);else menu.append(item);
+  // A thread summary can turn back into a Reply command on refresh.
+  if(first)menu.insertBefore(item,menu.querySelector(":scope > :not(.copy-response)"));
+  else menu.append(item);
+}
+
+// The menu remains the keyboard and touch entry point. Pointer shortcuts
+// reuse those exact actions, so a reader never gains another command.
+export function responseActions(article){
+  const menu=article.querySelector(".message-actions");
+  const bar=node("div","response-actions");
+  for(const item of menu.children){
+    if(item.classList.contains("link-to-task"))continue;
+    const shortcut=button("",item.onclick);
+    shortcut.title=shortcut.ariaLabel=item.ariaLabel;shortcut.tabIndex=-1;
+    if(item.dataset.postAction)shortcut.dataset.postAction="inline:"+item.dataset.postAction;
+    shortcut.append(item.querySelector("svg").cloneNode(true));
+    bar.append(shortcut);
+  }
+  const prior=article.querySelector(".response-actions");
+  if(prior)prior.replaceWith(bar);
+  else (article.querySelector(".ph-message")||article).append(bar);
 }
 
 export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,focusMessage,apps,canRemoveFile}){
@@ -1235,7 +1262,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function quote(item,display=author){
     const block=node("span","quoted");
-    block.append(setMemberName(node("strong"),display(item.member_id)),node("span","",item.body));
+    block.append(setMemberName(node("strong"),display(item.member_id)),node("span","",quoteText(item.body)));
     return block;
   }
   function reply(item,focus=true){
@@ -1570,7 +1597,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const frames=node("div","frames");
       for(const file of item.media){
         if((file.filename!==undefined||file.sha256!==undefined)&&!isDocument(file))continue;
-        const frame=files.render(item,file);frame.dataset.file=file.id;frames.append(frame);
+        const frame=files.render(item,file);frame.dataset.file=file.id;
+        if(isDocument(file)&&Number.isInteger(file.slot))frame.dataset.fileSlot=String(file.slot);
+        frames.append(frame);
       }
       if(item.media.every(isDocument)){
         frames.classList.add("document-list");
@@ -1610,8 +1639,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const link=article.querySelector(".thread-open, .thread-summary")||node("button");
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
+    const prior=link.classList.contains("thread-open");
     if(!info?.count){
-      if(link.classList.contains("thread-open"))return;
+      if(prior)return;
       link.className="thread-open";
       link.ariaLabel="Reply in thread";
       link.textContent="Reply";
@@ -1637,6 +1667,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       threadTime(stamp,date,day,shortTime);
     }
     if(!link.parentNode)article.append(link);
+    if(prior!==link.classList.contains("thread-open")&&article.querySelector(".response-actions"))responseActions(article);
   }
   function draw(list,decorate,visible,restore){
     edits.observe(list,box);
@@ -1683,7 +1714,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     restore??=rememberPosition(box);
     const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
-    const origin=box.contains(action)&&action.matches("article[data-message],.message-more,.edit-history,.quote,.linked-task")&&action.closest("article");
+    // A first reply can replace the hovered shortcuts while their message stays.
+    const origin=box.contains(action)&&action.matches("article[data-message],.message-more,.response-actions button,.edit-history,.quote,.linked-task")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
     const returnTo=summary?Number(action.dataset.root):origin&&Number(origin.dataset.original||origin.dataset.message);
     const reveal=returnTo&&(action===visible||elementPlacement(action)?.full);
@@ -1723,7 +1755,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           sender(excerpt,discussion.member_id,name);
           const head=node("div","message-head");
           head.append(setMemberName(node("strong"),name));
-          excerpt.append(head,node("p","thread-excerpt",discussion.body));
+          excerpt.append(head,node("p","thread-excerpt",quoteText(discussion.body)));
         }
         if(!same)threadLink(excerpt,discussion.root,discussion,today,shortTime);
         return excerpt;

@@ -1,6 +1,6 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName, spliceSelectedText, copyChatLink, setButtonDestination } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName, spliceSelectedText, copyChatLink, copyChatResponse, setButtonDestination } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
+import { trackDraft, messageSize, mentionPicker, messageAction, responseActions, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer, documentDraft, uploadAttachments, attachmentCaption } from "./media.js";
 import { sizeChat } from "./chat-size.js";
@@ -1592,7 +1592,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       log.focus({preventScroll:true});
       const retry=action===reload;
       (retry?action.parentElement:action).remove();
-      load(before,retry?requestedReply?.id||null:null,!!at&&!before);
+      load(before,retry?requestedReply:null,!!at&&!before);
     },"discussion-earlier");
     action.dataset.threadPage=before||"latest";
     return action;
@@ -1630,7 +1630,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const previous=new Map([...log.children].map(n=>[n.key,n]));
     const retrying=reload&&document.activeElement===reload;
     if(retrying)log.focus({preventScroll:true});
-    const focus=requestedReply?.id;
+    const focus=requestedReply;
     const follow=retrying||requestedReply?.follow&&document.activeElement===log&&!motion.snapshot();
     requestedReply=restorePage=restoreAnswers=reload=null;
     const divider=dividerFor(next);
@@ -1673,8 +1673,16 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     answers?.();
     decorate(log,rows);readAt=Date.now();controls();
     if(focus){
-      const target=messageAt(log,focus);
-      if(target)focusMessage(target,follow);
+      const target=messageAt(log,focus.id);
+      if(focus.slot!==undefined){
+        if(!target||!next.items.some(item=>item.id===focus.id&&!item.held)||!focusMessage(target,follow,focus)){
+          // Leave delivery and membership warnings with the composer.
+          const hint=node("small","chat-link-warning","This file is no longer available.");
+          hint.setAttribute("role","status");
+          (target||divider).after(hint);
+          if(follow)hint.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        }
+      }else if(target)focusMessage(target,follow,focus);
       else status.textContent="This reply is no longer available.";
     }else if(end&&(!restore||!log.contains(document.activeElement)))log.scrollTop=log.scrollHeight;
     else if(restore)restore();
@@ -1711,7 +1719,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       suspend();cursor=before;
     }
     if(focus!==undefined){
-      requestedReply=focus?{id:focus,follow:true}:null;
+      requestedReply=focus?{...focus,follow:true}:null;
       motion.reset();
     }
     const read=request={restricted:restricted(group)};controls();
@@ -1752,7 +1760,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }
     load();
   }
-  function open(id,focus,audience=group){
+  function open(id,focus,audience=group,slot){
     // The latest reply at the channel read may already be off the thread's
     // newest page. Read an explicit destination at its own page boundary.
     const before=focus&&focus!==id?focus+1:null;
@@ -1763,7 +1771,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       suspend();input.value="";documents=[];clearNotice();mentions.clear();pending=reviewed=cursor=null;root=id;fileDraft.draw();
     }
     show();log.focus({preventScroll:true});
-    load(before,focus||null);
+    load(before,focus?{id:focus,slot}:null);
   }
   input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
@@ -2298,17 +2306,46 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     }
     return clipped.length>0;
   }
+  // Confirmed removal retires a tile before history refreshes. Only copy the
+  // documents still on this message, with their original attachment slots.
+  function responseFiles(article,row){
+    const files=[];
+    for(const {dataset} of article.querySelectorAll(".document-file[data-file-slot]")){
+      const file=row.media?.find(f=>f.id===dataset.file&&String(f.slot)===dataset.fileSlot);
+      if(file)files.push(file);
+    }
+    return files;
+  }
   function decoratePosts(container,items){
     distinguishQuotes(container,readers.get(container));
     // Keep the existing article and its players while adding task references.
     const rows=new Map(items.map(m=>[String(m.id),m]));
     for(const article of container.querySelectorAll("article[data-message]")){
       const row=rows.get(article.dataset.message);
-      if(!row||row.held||row.simulated)continue;
+      if(!row||row.held||row.simulated||row.inferred)continue;
       if(!article.querySelector(".link-to-task")){
         const id=revision(row)?.current||row.id;
-        if(!copyChat.hidden&&!row.inferred&&Number.isSafeInteger(id)&&id>0&&id<Number.MAX_SAFE_INTEGER){
-          const link=button("Copy link",()=>copyLink(link,id),"copy-message-link");
+        if(!copyChat.hidden&&Number.isSafeInteger(id)&&id>0&&id<Number.MAX_SAFE_INTEGER){
+          if(row.member_id&&!row.app_card){
+            const fromPerson=row.member_id==="owner"||row.member_id.startsWith("human-");
+            if(row.body||responseFiles(article,row).length){
+              const copy=button("Copy",event=>{
+                if(inside()&&!copyChat.hidden)copyChatResponse(identity,id,row.body||"",responseFiles(article,row),event.currentTarget,fromPerson?"Message":"Response");
+              },"copy-response");
+              copy.ariaLabel=fromPerson?"Copy message":"Copy response";
+              messageAction(article,copy,"M9 9h11v12H9zM15 6V3H4v12h2",true);
+              if(!row.body){
+                const observer=new MutationObserver(()=>{
+                  if(responseFiles(article,row).length)return;
+                  observer.disconnect();
+                  if(document.activeElement===copy)copy.parentNode.hidePopover();
+                  copy.remove();responseActions(article);
+                });
+                observer.observe(article.querySelector(".frames"),{childList:true});
+              }
+            }
+          }
+          const link=button("Copy link",event=>copyLink(event.currentTarget,id),"copy-message-link");
           link.ariaLabel="Copy message link";
           messageAction(article,link,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
         }
@@ -2317,6 +2354,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
         b.ariaLabel="Link to task…";
         messageAction(article,b,"M8 12l3 3 5-6M7 3h10q4 0 4 4v10q0 4-4 4H7q-4 0-4-4V7q0-4 4-4z");
         article.querySelector(".message-more").dataset.workTrigger=String(row.id);
+        if(article.querySelector(".copy-response"))responseActions(article);
       }
       // Links change independently of the source. Keep the open menu, media
       // and any focused task in place while refreshing the links alone.
@@ -2443,10 +2481,10 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     discussion:discussion.open,cancelReplyJump:discussion.cancelJump,reading:()=>panel==="discussion"?discussion.log:null,
     appThread:discussion.appTarget,historyChanged:discussion.historyChanged,historyUnavailable:discussion.historyUnavailable,
     removed(event,id){gallery.removed(event,id);discussion.removed(event,id);},
-    focusReply(list,id){
+    focusReply(list,id,slot){
       const info=list.group&&list.items.find(item=>item.id===id)?.discussion;
       if(!info||info.root===id)return false;
-      discussion.open(info.root,id,list.group);return true;
+      discussion.open(info.root,id,list.group,slot);return true;
     },
     profile(){if(panel!=="profile"&&panel!=="discussion")setPanel("profile");},
     collapse(back=false){

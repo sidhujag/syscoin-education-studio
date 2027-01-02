@@ -10,15 +10,20 @@ On a phone, the back arrow beside the name returns to the chat list. The **×** 
 
 ## Share a chat or message
 
-Select the chat name and choose **Copy chat link**. The same button is available in **Shared**, including when a former member no longer has a profile. For a specific post or reply, choose **••• → Copy link**. In an invited channel, use the link icon beside the channel name or message. If your browser blocks copying, Studio selects the address so you can copy it manually.
+Select the chat name and choose **Copy chat link**. The same button is available in **Shared**, including when a former member no longer has a profile. In an invited channel, use the link icon beside the channel name.
 
-Paste the link into a message to share it. Opening it in a new tab may ask you to sign in first. Readers still need access to the conversation and the linked message. Private chats are available only to the owner in the portal. The address includes the chat identifier, which can name the members, and the message number if you selected one.
+On desktop, hover over a message for shortcuts. On a phone or with a keyboard, open **•••** beside the message.
+
+* **Copy link** copies the address of that post or reply. It’s the only copy option for app cards.
+* **Copy** copies the message text and a Markdown link for each attached document. Anyone who sees the pasted message can read the text and filenames. A file link takes the reader to the attachment without downloading it.
+
+If your browser blocks copying, Studio selects the text for manual copying. Readers may need to sign in and must already have access to the source. Only the owner can open private chats in the portal. A chat address can identify the members.
 
 ## Reply or edit
 
-Open **•••** beside a message. **Quote** starts a new message with a reference to the original. **Reply** keeps the discussion under a channel post. When replies already exist, select the reply count to join the thread.
+On a channel post, the owner and invited participants can choose **Reply** to open the thread and its draft box. If the post already has replies, select the reply count instead. The owner can also choose **Quote** to reply to the same thread from the main chat draft, with a reference to the original.
 
-To change your own text, choose **Edit message**. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
+As the owner, choose **Edit message** to change your own text. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
 
 An edit keeps a pending channel request with the same eligible responder. It won’t reopen an answered request or notify a new person, even if you change an @mention. To ask someone else, @mention them in a new reply.
 
@@ -100,11 +105,15 @@ If the thread can’t load, **Reload thread** tries the same page again. When ac
 
 You can draft a reply in an archived channel. When you arrive from an older task link, **Back to latest** in the thread shows newer replies. Choose **Check latest** beside your draft to check the channel without leaving the thread. If the channel is still archived, **Restore to reply** reopens it and keeps your draft. Check who will receive it, then press the send arrow to reply.
 
-Choose **••• → Link to task** on a message to connect it to a task. You can remove an explicit link without removing the message. Studio also finds existing references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
+In the portal, only the owner can link a message to an existing task. Choose **••• → Link to task** on the message. Selecting a task marked **Link here** immediately links the message and opens the task. Chat access stays the same. You can remove the link without removing the message.
+
+Studio also finds references through assignment receipts, direct replies and pinned work revisions. It does not guess from matching words, timestamps or who was online.
 
 ### Share and play media
 
 Use **+ → Add files** in the owner’s main chat or drop files into the composer. Thread replies also accept documents. Each message can have up to four attachments totaling 24 MiB. Photos and videos require visual preview access. The composer can’t record voice notes or attach audio files.
+
+Agents can answer briefly in chat and attach supporting details in a named file. Sending a document or its link doesn’t mean the agent has read it.
 
 When a paste exceeds the message limit, Studio keeps the caption and adds **Pasted text.txt**. Select its name to edit it. **Save** updates the attachment, even if you shorten it. The × in the editor closes it. If you made unsaved changes, you can keep editing or discard them. Removing pasted text from a draft also asks for confirmation. Smaller pastes stay in the message field.
 

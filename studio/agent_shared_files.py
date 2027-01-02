@@ -1,8 +1,42 @@
 """Provider-independent shared documents. The caller owns the bytes locally."""
 from base64 import b64decode, b64encode
 from hashlib import sha256
+import re
+from urllib.parse import unquote, urlencode
 from uuid import uuid4
 from . import agent_arrival, client_files
+
+
+def portal_link(thread, event, *, origin, member, slot=None):
+    """Format a chat or file address for this placement, without a request."""
+    from .client_dialogue import MEMBER_ID, _THREAD
+    if thread.startswith("group:"):
+        valid = re.fullmatch(r"group:[1-9][0-9]{0,15}", thread) and int(thread[6:]) < 2**53
+    elif thread.startswith("pair:") and re.fullmatch(_THREAD, thread):
+        _, a, b = thread.split(":")
+        valid = a < b and member in (a, b) and not {a, b} & {"owner", "studio"}
+    else:
+        valid = thread == "dm:" + member and MEMBER_ID.fullmatch(member)
+    # The portal seeks the containing page with an exclusive cursor.
+    if not valid or type(event) is not int or not 0 < event < 2**53 - 1:
+        raise ValueError("Choose a portal chat message from this placement.")
+    params = {"chat": thread, "message": event}
+    if slot is not None:
+        if type(slot) is not int or not 0 <= slot < client_files.MAX_FILES:
+            raise ValueError("Choose a file from this message.")
+        params["file"] = slot
+    return agent_arrival.https(origin).studio_origin.removesuffix(":443") + "/#" + urlencode(params)
+
+
+def parse_link(url, *, origin, member):
+    """Recognize only an exact file address minted for the joined portal."""
+    fragment = url.partition("#")[2] if isinstance(url, str) else ""
+    match = len(fragment) < 248 and re.fullmatch(r"chat=([^&]+)&message=([1-9][0-9]{0,15})&file=([0-9])", fragment)
+    if match:
+        thread, event, slot = unquote(match[1]), int(match[2]), int(match[3])
+        if url == portal_link(thread, event, origin=origin, member=member, slot=slot):
+            return thread, event, slot
+    raise ValueError("Choose a file link from this Studio.")
 
 
 class Client(agent_arrival.Connection):
@@ -24,11 +58,26 @@ class Client(agent_arrival.Connection):
                 raise ValueError("Check the original staged file.")
         return key
 
-    def list(self,event):
-        result=self._exchange("files",dict(action="list",event=event))
+    def list(self,event,*,thread=None):
+        data=dict(action="list",event=event)
+        if thread is not None:
+            data["thread"]=thread
+        result=self._exchange("files",data)
         if set(result)!={"event","files"} or result["event"]!=event or type(event) is not int:
             raise ValueError("Check the original message.")
         return client_files.descriptors(result["files"])
+
+    def resolve_link(self,url):
+        """Check a current source, keeping immutable positions across withdrawals."""
+        thread,event,slot=parse_link(url,origin=self.origin,member=self.member)
+        for file in self.list(event,thread=thread):
+            if file["slot"]==slot:
+                return event,file
+        raise ValueError("Check the current shared file.")
+
+    def download_link(self,url):
+        """Read and verify one linked file via the signed Studio connection."""
+        return self.download(*self.resolve_link(url))
 
     def read(self,event,file,part):
         """One exact current chunk. No provider invocation or text conversion."""
@@ -83,7 +132,6 @@ def stage_reply_text(agent,transport,text,*,operation,current):
 
 def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda db:True):
     """Explicitly copy one still-authorized shared document to the actor's own files."""
-    from . import agent_files
     client=Client(agent,transport,before_dispatch=current)
     with agent.store() as db:
         client._guard(db)
@@ -92,6 +140,13 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
     file=next((f for f in client.list(event) if f["slot"]==slot and f["sha256"]==checksum),None)
     if not file:
         raise ValueError("Check the current shared file.")
+    return _import_resolved(client,event,file,operation=operation,current=current)
+
+
+def _import_resolved(client,event,file,*,operation,current):
+    """Keep the exact signed descriptor through download and final access check."""
+    from . import agent_files
+    agent=client.agent
     raw=client.download(event,file)
     encoding="binary"
     if file["mime"].startswith("text/") or file["mime"]=="application/json":
@@ -105,7 +160,7 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
         if not current(db):
             raise ValueError("Check your current placement.")
         return agent_files.put_bytes(db,agent.actor,name=file["filename"],mime=file["mime"],raw=raw,
-                                    operation=["shared-file",operation,event,slot,checksum],encoding=encoding)
+                                    operation=["shared-file",operation,event,file["slot"],file["sha256"]],encoding=encoding)
 
 
 def stage_local(agent,transport,ident,checksum,*,id=None,current=lambda db:True):

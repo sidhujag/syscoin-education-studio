@@ -31,6 +31,10 @@ async function focusedMessageAction(row,name){
   assert.ok(state.focused&&state.hit&&state.inside,JSON.stringify({name,...state}));
   return action;
 }
+async function advanceFromCopy(p,row,label="Copy message"){
+  await focusedMessageAction(row,label);
+  await p.keyboard.press("ArrowDown");
+}
 function emptyTeamBoard(now,q){
   const midnight=new Date(now*1000);midnight.setHours(0,0,0,0);
   const start=midnight.getTime()/1000;
@@ -20511,9 +20515,10 @@ test("Chat zoom · "+(rail?"contact":"thread")+(scroll?" respects a reader scrol
   assert.deepEqual(posts,[]);
 });
 
-for(const dir of ["ltr","rtl"])test("Message menu · compact single row and keyboard navigation "+dir,async t=>{
-  const {p,enter,posts}=await channelFixture(t,320);
-  await p.setViewportSize({width:320,height:760});
+for(const width of [320,390])for(const dir of ["ltr","rtl"])
+test("Message menu · compact single row and keyboard navigation "+dir+" at "+width,async t=>{
+  const {p,enter,posts}=await channelFixture(t,width);
+  await p.setViewportSize({width,height:760});
   await enter();
   await p.evaluate(dir=>document.documentElement.dir=dir,dir);
   const own=p.locator('#messages article[data-message="5"]'),more=own.locator(".message-more");
@@ -20521,22 +20526,33 @@ for(const dir of ["ltr","rtl"])test("Message menu · compact single row and keyb
   const bar=own.locator('.message-actions:popover-open');
   const info=await bar.evaluate(m=>{
     const buttons=[...m.children],r=m.getBoundingClientRect();
-    return {horizontal:m.getAttribute("aria-orientation"),dir:getComputedStyle(m).direction,visible:m.scrollWidth<=m.clientWidth&&r.left>=7&&r.right<=innerWidth-7,
-      rows:buttons.map(b=>[b.innerText,b.title,b.ariaLabel,b.offsetTop,b.offsetHeight,b.offsetWidth,b.querySelector("svg").getBoundingClientRect().width])};
+    const labels=buttons.map(b=>{
+      const range=document.createRange();range.selectNodeContents(b.lastChild);
+      return range.getBoundingClientRect();
+    }).sort((a,b)=>a.left-b.left);
+    return {labelGaps:labels.slice(1).map((rect,i)=>rect.left-labels[i].right),
+      horizontal:m.getAttribute("aria-orientation"),dir:getComputedStyle(m).direction,visible:m.scrollWidth<=m.clientWidth&&r.left>=7&&r.right<=innerWidth-7,
+      rows:buttons.map(b=>[b.innerText,b.title,b.ariaLabel,b.offsetTop,b.offsetHeight,b.offsetWidth,b.querySelector("svg").getBoundingClientRect().width,b.scrollWidth-b.clientWidth])};
   });
   console.log("ACTION_ROW",JSON.stringify(info));
-  const names=["Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
-  assert.equal(info.dir,dir);assert.equal(info.horizontal,"horizontal");assert.ok(info.visible);
-  assert.deepEqual(info.rows.map(i=>i[0]),["Reply","Quote","Edit","Copy link","Link to task"]);
+  const names=["Copy message","Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
+  assert.equal(info.dir,dir);assert.ok(info.visible);
+  // A six-command row can exceed the available width at 320px with larger system fonts.
+  const horizontal=info.horizontal==="horizontal";
+  if(width===390)assert.ok(horizontal);
+  if(horizontal)assert.ok(info.labelGaps.every(gap=>gap>=5.5),JSON.stringify(info.labelGaps));
+  assert.deepEqual(info.rows.map(i=>i[0]),["Copy","Reply","Quote","Edit","Copy link","Link to task"]);
   for(let i=0;i<names.length;i++){
-    const [,title,label,y,h,w,icon]=info.rows[i];
+    const [,title,label,y,h,w,icon,spill]=info.rows[i];
     assert.equal(label,names[i]);assert.equal(title,label);
-    assert.equal(y,info.rows[0][3]);assert.ok(h>=44&&w>=44&&icon>=18);
+    if(horizontal)assert.equal(y,info.rows[0][3]);
+    else if(i)assert.ok(y>=info.rows[i-1][3]+info.rows[i-1][4]);
+    assert.ok(h>=44&&w>=44&&icon>=18&&spill<=1);
     await focusedMessageAction(own,names[i]);
-    await p.keyboard.press(dir==="rtl"?"ArrowLeft":"ArrowRight");
+    await p.keyboard.press(horizontal?(dir==="rtl"?"ArrowLeft":"ArrowRight"):"ArrowDown");
   }
   await focusedMessageAction(own,names[0]);
-  await p.keyboard.press(dir==="rtl"?"ArrowRight":"ArrowLeft");
+  await p.keyboard.press(horizontal?(dir==="rtl"?"ArrowRight":"ArrowLeft"):"ArrowUp");
   await focusedMessageAction(own,names.at(-1));
   await p.keyboard.press("Escape");
   assert.ok(await more.evaluate(el=>el.matches(":focus-visible")));
@@ -20581,7 +20597,7 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
       // Reach each with the keyboard and check its actual open target.
       const more=own.locator(".message-more");
       await more.press("Enter");
-      const labels=["Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
+      const labels=["Copy message","Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
       for(const label of labels){
         if(label!==labels[0])await p.keyboard.press("ArrowDown");
         const item=await focusedMessageAction(own,label);
@@ -20821,6 +20837,19 @@ test("Channel threads · keyboard return after "+update+" at "+width,async t=>{
     }
   }
   assert.deepEqual(posts,[]);
+});
+
+test("Owner document quote · folded channel excerpt keeps incomplete references literal",async t=>{
+  const {p,enter,state,posts}=await channelFixture(t,320);
+  const address=origin+"/#chat=group%3A4&message=1&file=";
+  const first="[Guide.md]("+address+"0)",second="[Release notes for review.txt]("+address+"1)";
+  state.start=9;state.limit=2;
+  state.roots[0].body=(first+"\n"+second).slice(0,150);
+  await enter();
+  const excerpt=p.locator("#messages .thread-excerpt");
+  await excerpt.waitFor();
+  assert.equal(await excerpt.textContent(),"Guide.md\n"+second.slice(0,149-first.length));
+  assert.equal(await excerpt.locator("a").count(),0);assert.deepEqual(posts,[]);
 });
 
 for(const width of [390,1180])test("Channel threads · one older root pointer, reply history and media at "+width,async t=>{
@@ -30261,6 +30290,249 @@ async function editDesk(t,width,{wheel=false,body="Review the Friday schedule."}
 }
 
 
+async function responseDesk(t,width,{group=false,documents=true,clipboard="allow"}={}){
+  const f=await chatDesk(t,width),{p,handlers}=f;
+  const path="/#chat="+(group?"group%3A7":"dm%3Aeng"),message=path+"&message=10";
+  const body="**Two checks passed.**\n\n1. First line\n2. Résumé verified";
+  // Slot 1 is absent. Renumbering the remaining files would change their links.
+  const media=documents?[
+    {id:"00000000-0000-4000-8000-000000000211",slot:0,filename:"QA summary.md",mime:"text/markdown",size:48,sha256:"a".repeat(64)},
+    {id:"00000000-0000-4000-8000-000000000212",slot:2,filename:"Review notes.txt",mime:"text/plain",size:64,sha256:"b".repeat(64)}
+  ]:[];
+  const items=[{id:9,member_id:"owner",body:"Check the sample.",created_at:now-5},
+    {id:10,member_id:"eng",body,created_at:now,...(documents?{media}:{})}];
+  const conversation=handlers.conversation;
+  if(group)handlers.conversation=thread=>({...conversation(thread),items});
+  else handlers.messages=member=>({member,items});
+  await p.addInitScript(mode=>{
+    window.responseCopies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(text){
+      responseCopies.push(text);
+      if(mode==="pending")await new Promise(resolve=>{window.finishResponseCopy=resolve;});
+      if(mode!=="allow")throw Error("Clipboard denied");
+    }}});
+  },clipboard);
+  const row=p.locator('#messages article[data-message="10"]'),more=row.locator(".message-more");
+  const copy=row.getByRole("menuitem",{name:"Copy response",exact:true});
+  const links=media.map(file=>"["+file.filename+"]("+origin+message+"&file="+file.slot+")");
+  return {...f,path,message,media,row,more,copy,expected:documents?body+"\n\n"+links.join("\n"):body};
+}
+
+for(const width of [320,1180])for(const group of [false,true])for(const documents of [false,true])
+test("Owner response · copy "+(group?"channel":"DM")+(documents?" with two documents":" plain")+" at "+width,async t=>{
+  const {p,open,path,row,more,copy,expected,posts}=await responseDesk(t,width,{group,documents});
+  await open(path);await row.waitFor();await p.fill("#draft","Keep my draft");
+  assert.equal(await row.locator(".document-file").count(),documents?2:0);
+  const direct=row.getByRole("button",{name:"Copy response",exact:true});
+  const actions=[direct,row.getByRole("button",{name:/^Quote( in chat)?$/}),row.getByRole("button",{name:/^Copy (message )?link$/})];
+  const visible=el=>el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true});
+  if(width===1180)await p.locator("#close").hover();
+  for(const action of actions)assert.ok(!await action.count()||!await action.evaluate(visible));
+  if(width===320){
+    await more.tap();await copy.waitFor();assert.equal(await copy.count(),1);
+    for(const name of ["Quote in chat","Copy message link","Link to task…"])
+      assert.ok(await row.getByRole("menuitem",{name,exact:true}).isVisible(),name);
+    assert.ok(await copy.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return r.width>=44&&r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await copy.tap();
+  }else{
+    await row.hover();await direct.waitFor();assert.equal(await direct.count(),1);
+    for(const action of actions)assert.ok(await action.evaluate(visible));
+    assert.ok(await direct.evaluate(el=>{
+      const row=el.closest("article"),r=el.getBoundingClientRect();
+      const parts=[...row.querySelectorAll(".answer,.document-file")];
+      return parts.length&&parts.every(part=>part.getBoundingClientRect().bottom<=r.top+.5)&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await direct.click();
+  }
+  await p.waitForFunction(()=>responseCopies.length);
+  assert.deepEqual(await p.evaluate(()=>responseCopies),[expected]);
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  assert.equal(p.url(),origin+path);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner response · copied files render by name and keep exact links at "+width,async t=>{
+  const {p,handlers,open,media,path,message,row,more,copy,posts}=await responseDesk(t,width,{group:true});
+  const name="Review_notes [final] (1) @team.md",url=origin+message+"&file=0";
+  media[0].filename=name;
+  const items=handlers.conversation("group:7").items;
+  await open(path);await row.waitFor();
+  await more.press("Enter");await copy.press("Enter");
+  const copied=await p.evaluate(()=>responseCopies[0]);
+  assert.ok(copied.includes("[Review\\_notes \\[final\\] (1) \\@team.md]("+url+")"),copied);
+  items.push({id:11,member_id:"owner",body:copied,created_at:now+1});
+  await p.clock.fastForward(4100);
+  const pasted=p.locator('#messages [data-message="11"]'),docs=pasted.locator(".answer a");
+  await pasted.waitFor();
+  assert.deepEqual(await docs.allTextContents(),[name,"Review notes.txt"]);
+  assert.deepEqual(await docs.evaluateAll(ns=>ns.map(n=>n.href)),[url,origin+message+"&file=2"]);
+  assert.equal(await pasted.locator(".link-card").count(),0);
+  assert.equal(await pasted.locator(".answer").textContent(),items[1].body+"\n\n"+name+"\nReview notes.txt");
+  // A lookalike on another site, a malformed local file and surrounding prose keep visible destinations.
+  const literal=await p.evaluate(async url=>{
+    const {answerWithSources}=await import("/ui.js");
+    return ["[file]("+url.replace(location.origin,"https://other.example.invalid")+")",
+      "[file]("+url+"0)","Elsewhere [file]("+url+")"].every(s=>answerWithSources(s).textContent===s);
+  },url);
+  assert.ok(literal);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner response · same-name document links stay distinct on re-copy at "+width,async t=>{
+  const {p,handlers,open,media,path,message,row,more,copy,posts}=await responseDesk(t,width,{group:true});
+  const name="Pasted text.txt",urls=[0,2].map(slot=>origin+message+"&file="+slot);
+  for(const file of media)file.filename=name;
+  const items=handlers.conversation("group:7").items;
+  const expected=items[1].body+"\n\n"+urls.map(url=>"["+name+"]("+url+")").join("\n");
+  await open(path);await row.waitFor();
+  await more.press("Enter");await copy.press("Enter");
+  const copied=await p.evaluate(()=>responseCopies[0]);
+  assert.equal(copied,expected);
+  items.push({id:11,member_id:"owner",body:copied,created_at:now+1});
+  await p.clock.fastForward(4100);
+  const pasted=p.locator('#messages [data-message="11"]'),docs=pasted.locator(".answer a");
+  await pasted.waitFor();
+  const labels=[name+" · Link 1",name+" · Link 2"];
+  assert.deepEqual(await docs.allTextContents(),labels);
+  for(const [i,label] of labels.entries()){
+    const link=pasted.getByRole("link",{name:label,exact:true});
+    assert.equal(await link.getAttribute("href"),urls[i]);
+    assert.ok(await link.evaluate(a=>[...a.getClientRects()].every(r=>r.left>=-.5&&r.right<=innerWidth+.5)));
+  }
+  await pasted.locator(".message-more").press("Enter");
+  await pasted.getByRole("menuitem",{name:"Copy message",exact:true}).press("Enter");
+  assert.deepEqual(await p.evaluate(()=>responseCopies),[expected,expected]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const left of ["another file","text only","nothing"])
+test("Owner response · Copy during delayed history after removal leaves "+left+" at "+width,async t=>{
+  const group=width===1180,op=group?"conversation":"messages";
+  const {p,open,path,message,row,more,copy,handlers,posts}=await responseDesk(t,width,{group});
+  const read=handlers[op],item=read(group?"group:7":"eng").items.at(-1);
+  if(left!=="another file")item.media.pop();
+  if(left==="nothing")item.body="";
+  const first=item.media[0],started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers["remove-media"]=({id})=>{item.media=item.media.filter(f=>f.id!==id);return {ok:true};};
+  handlers[op]=async(...args)=>{
+    if(!item.media.includes(first)){started.resolve();await release.promise;}
+    return read(...args);
+  };
+  await pauseBeforeOpen(p,2);await open(path);await row.waitFor();
+  await p.fill("#draft","Keep my draft");
+  const tile=row.locator('[data-file-slot="0"]');
+  p.once("dialog",d=>d.accept());
+  await tile.locator(".delete-file").press("Enter");
+  try{
+    await within(started.promise,"Post-removal history read did not start");
+    await tile.waitFor({state:"detached"});
+    if(left==="nothing"){
+      assert.equal(await row.locator('[aria-label="Copy response"]').count(),0);
+      await more.press("Enter");
+      await row.getByRole("menuitem",{name:"Copy message link",exact:true}).waitFor();
+      assert.deepEqual(await p.evaluate(()=>responseCopies),[]);
+    }else{
+      if(width===320){await more.tap();await copy.tap();}
+      else{await row.hover();await row.getByRole("button",{name:"Copy response",exact:true}).click();}
+      const suffix=left==="another file"?"\n\n[Review notes.txt]("+origin+message+"&file=2)":"";
+      assert.deepEqual(await p.evaluate(()=>responseCopies),[item.body+suffix]);
+    }
+    assert.equal(await p.inputValue("#draft"),"Keep my draft");
+    assert.deepEqual(posts,[{op:"remove-media",body:{id:first.id,event_id:item.id,confirm:true}}]);
+  }finally{release.resolve();}
+});
+
+test("Owner response · first reply returns inline Copy focus to the message opener",async t=>{
+  const {p,state,posts,enter}=await channelFixture(t,1180);
+  state.roots[1].member_id="eng";
+  await p.addInitScript(()=>{
+    window.copies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(text){copies.push(text);}}});
+  });
+  await pauseBeforeOpen(p,2);await enter();
+  const row=p.locator('#messages article[data-message="5"]');
+  const direct=row.getByRole("button",{name:"Copy response",exact:true});
+  await p.fill("#draft","Keep my draft");await row.hover();await direct.click();
+  assert.deepEqual(await p.evaluate(()=>copies),[state.roots[1].body]);
+  // WebKit does not focus buttons on mouse click. Exercise the same focused state.
+  if(p.context().browser().browserType().name()==="webkit")await direct.focus();
+  assert.ok(await direct.evaluate(el=>el===document.activeElement));
+  state.replies.push({id:13,member_id:"dev-1",body:"I can check.",reply_to:5,created_at:now+1});
+  await p.clock.fastForward(8400);await row.locator(".thread-summary").waitFor();
+  const opener=row.getByRole("button",{name:"More actions for message 5",exact:true});
+  assert.ok(await opener.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await focusedMessageAction(row,"Copy response");
+  await p.keyboard.press("Escape");
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner response · Copy message copies my own text at "+width,async t=>{
+  const {p,open,path,posts}=await responseDesk(t,width);
+  await open(path);
+  const self=p.locator('#messages article.mine[data-message="9"]');
+  if(width===320){
+    await self.locator(".message-more").tap();
+    await self.getByRole("menuitem",{name:"Copy message",exact:true}).tap();
+  }else{
+    await self.hover();
+    await self.getByRole("button",{name:"Copy message",exact:true}).click();
+  }
+  assert.deepEqual(await p.evaluate(()=>responseCopies),["Check the sample."]);
+  assert.equal(p.url(),origin+path);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])
+test("Owner response · keyboard copy and multiline clipboard refusal at "+width,async t=>{
+  const {p,open,path,row,more,copy,expected,posts}=await responseDesk(t,width,{clipboard:"deny"});
+  await open(path);await row.waitFor();await p.fill("#draft","Unsent");
+  await more.press("Enter");await copy.waitFor();
+  assert.ok(await row.getByRole("menuitem",{name:"Link to task…",exact:true}).isVisible());
+  await focusedMessageAction(row,"Copy response");await p.keyboard.press("Enter");
+  const field=p.locator(".copy-link-dialog textarea[readonly]");
+  await field.waitFor();assert.equal(await field.inputValue(),expected);
+  assert.deepEqual(await p.evaluate(()=>responseCopies),[expected]);
+  assert.ok(await field.evaluate(el=>el===document.activeElement&&el.selectionStart===0&&el.selectionEnd===el.value.length));
+  await p.keyboard.press("Escape");await field.waitFor({state:"detached"});
+  assert.equal(await p.inputValue("#draft"),"Unsent");assert.deepEqual(posts,[]);
+});
+
+for(const navigate of [false,true])
+test("Owner response · delayed refusal yields to "+(navigate?"another chat":"newer input"),async t=>{
+  const {p,open,path,more,copy,expected,rail,channel,posts}=await responseDesk(t,320,{clipboard:"pending"});
+  await open(path);await more.tap();await copy.tap();await p.waitForFunction(()=>!!window.finishResponseCopy);
+  if(navigate){
+    await rail();await p.click(channel);await p.waitForSelector('#messages article[data-message="44"]');
+  }else await p.fill("#draft","Continue typing");
+  await p.evaluate(()=>window.finishResponseCopy());
+  if(navigate)assert.ok(await p.isVisible('#messages article[data-message="44"]'));
+  else{
+    await p.keyboard.type("!");assert.equal(await p.inputValue("#draft"),"Continue typing!");
+    assert.ok(await p.isVisible("#draft:focus"));
+  }
+  assert.deepEqual(await p.evaluate(()=>responseCopies),[expected]);
+  assert.equal(await p.locator(".copy-link-dialog").count(),0);assert.deepEqual(posts,[]);
+});
+
+for(const group of [false,true])for(const removed of [false,true])
+test("Owner response · exact "+(group?"channel":"DM")+" file link "+(removed?"after removal":"without loading bytes"),async t=>{
+  const {p,open,message,media,row,posts}=await responseDesk(t,group?1180:320,{group});
+  if(removed)media.shift();
+  await open(message+"&file=0");await row.waitFor();
+  if(removed){
+    await p.getByText("This file is no longer available.",{exact:true}).waitFor();
+    assert.equal(await row.locator(".document-name").textContent(),"Review notes.txt");
+    assert.equal(await row.locator("[data-file-slot]:focus-within").count(),0);
+    await p.evaluate(hash=>location.hash=hash,message.slice(1)+"&file=2");
+  }
+  const file=row.locator('[data-file-slot="'+(removed?2:0)+'"]:focus-within');
+  await file.waitFor();
+  assert.equal(await file.evaluate(el=>el.closest(".chat-file").querySelector(".document-name").textContent),media[0].filename);
+  assert.ok(await p.isHidden("#document-reader"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const group of [false,true])
 test("Owner links · copy exact "+(group?"channel and reply":"DM and edited message")+" at "+width,async t=>{
   const f=group?await channelFixture(t,width):await portal(t,{width});
@@ -30279,7 +30551,11 @@ test("Owner links · copy exact "+(group?"channel and reply":"DM and edited mess
     handlers.messages=member=>({member,items});
     await f.open();await p.locator('[data-member="eng"]').first().click();
     await p.waitForSelector('#messages [data-current="19"]');
+    assert.ok(await p.locator('#messages article[data-message="21"]').isVisible());
+    assert.equal(await p.locator("#messages .copy-response").count(),1);
     assert.equal(await p.locator("#messages .copy-message-link").count(),1);
+    assert.deepEqual(await p.locator("#messages .link-to-task").evaluateAll(actions=>
+      actions.map(action=>action.closest("article").dataset.message)),["9"]);
   }
   const url=origin+"/#chat="+(group?"group%3A4":"dm%3Aeng"),prior=p.url();
   await p.fill("#draft","Keep the original draft");
@@ -30294,6 +30570,7 @@ test("Owner links · copy exact "+(group?"channel and reply":"DM and edited mess
     await p.fill("#discussion-draft","Keep the thread draft");
     const row=p.locator('.discussion-list article[data-message="9"]');
     await row.locator(".message-more").press("Enter");
+    await advanceFromCopy(p,row,"Copy response");
     await focusedMessageAction(row,"Copy message link");await p.keyboard.press("Enter");
     expected.push(url+"&message=9");
     assert.equal(await p.inputValue("#discussion-draft"),"Keep the thread draft");
@@ -30455,6 +30732,7 @@ test("Edit message · both ends of an existing enlarged message stay readable "+
   await p.fill("#draft","Keep this draft.");
   await p.evaluate(()=>{document.documentElement.dir="rtl";});
   await row.locator(".message-more").press("Enter");
+  await advanceFromCopy(p,row);
   await focusedMessageAction(row,"Quote in chat");await p.keyboard.press("ArrowDown");
   await focusedMessageAction(row,"Edit message");await p.keyboard.press("Enter");
   const field=p.locator("#edit-body");await field.waitFor();
@@ -30583,7 +30861,7 @@ test("Message menu · an incoming post keeps the active command and Escape retur
   await draft.fill("Still deciding");
   for(let i=0;i<5&&!await more.evaluate(b=>b===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
   assert.ok(await more.evaluate(b=>b===document.activeElement));
-  await p.keyboard.press("Enter");await focusedMessageAction(row,"Reply in thread");
+  await p.keyboard.press("Enter");await advanceFromCopy(p,row);await focusedMessageAction(row,"Reply in thread");
   state.roots.push({id:14,member_id:"eng",body:"The workshop is running late.",created_at:now});
   await p.clock.fastForward(9200);await p.waitForSelector('#messages [data-message="14"]');
   await focusedMessageAction(row,"Reply in thread");
@@ -30605,10 +30883,11 @@ test("Message menu · the first reply returns focus to the visible opener at "+w
   await draft.fill("Still deciding");
   for(let i=0;i<6&&!await p.locator(trigger).count();i++)await p.keyboard.press("Shift+Tab");
   await check();
-  await p.keyboard.press("Enter");await focusedMessageAction(row,"Reply in thread");
+  await p.keyboard.press("Enter");await advanceFromCopy(p,row);await focusedMessageAction(row,"Reply in thread");
   state.replies.push({id:13,member_id:"eng",body:"I can take this.",reply_to:5,created_at:now+1});
   if(extra)state.roots.push({id:14,member_id:"eng",body:"The meeting will start later.",created_at:now+2});
   await p.clock.fastForward(8400);await row.locator(".thread-summary").waitFor();
+  assert.equal(await row.locator(".message-actions:popover-open,.message-actions .thread-open").count(),0);
   // The new summary changes the height of the article after the menu closes.
   await row.evaluate(el=>new Promise(done=>{
     const observer=new ResizeObserver(()=>{observer.disconnect();done();});observer.observe(el);
@@ -30667,7 +30946,7 @@ for(const key of ["Enter","ArrowUp"])test("Message menu · a focused trigger cli
   link.changed();await p.locator("#messages .bubble").last().getByText(/A longer message/).waitFor();
   await p.setViewportSize({width:320,height:640});
   const more=row.locator(".message-more");
-  await more.press("Enter");await focusedMessageAction(row,"Quote in chat");
+  await more.press("Enter");await advanceFromCopy(p,row);await focusedMessageAction(row,"Quote in chat");
   await p.keyboard.press("Escape");
   const visible=()=>more.evaluate(async el=>el.matches(":focus-visible")&&(await import("/ui.js")).elementPlacement(el)?.full);
   assert.ok(await visible());
@@ -30680,6 +30959,7 @@ for(const key of ["Enter","ArrowUp"])test("Message menu · a focused trigger cli
   });
   assert.ok(await more.evaluate(async el=>el===document.activeElement&&!(await import("/ui.js")).elementPlacement(el)?.visible));
   await p.keyboard.press(key);
+  if(key==="Enter")await advanceFromCopy(p,row);
   await focusedMessageAction(row,key==="ArrowUp"?"Link to task…":"Quote in chat");
   await p.keyboard.press("Escape");
   assert.ok(await visible());
@@ -30722,7 +31002,7 @@ test("Message menu · tap inside "+(edit?"Edit":"Link")+" after rotation at "+wi
   if(scale!==1)await row.locator(".message-actions button").evaluateAll((buttons,scale)=>{
     for(const el of buttons)el.style.fontSize=scale*parseFloat(getComputedStyle(el).fontSize)+"px";
   },scale);
-  await more.press("Enter");await focusedMessageAction(row,"Edit message");
+  await more.press("Enter");await advanceFromCopy(p,row);await focusedMessageAction(row,"Edit message");
   await p.setViewportSize({width,height});await pollOpenThread(p);
   if(!edit){
     await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Copy message link");
@@ -30876,6 +31156,7 @@ for(const mode of ["same click","newer focus","reflow"])test("Message menu · hi
   link.changed();await p.locator("#messages .bubble").last().getByText(/Another paragraph/).waitFor();
   const log=p.locator("#messages"),more=row.locator(".message-more"),draft=p.locator("#draft");
   await more.scrollIntoViewIfNeeded();await more.press("Enter");
+  await advanceFromCopy(p,row);await focusedMessageAction(row,"Quote in chat");
   await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Edit message");
   if(mode==="same click"){
     // The source can move before the scroll event or observer runs.
@@ -30920,6 +31201,7 @@ for(const width of [320,1180])test("Edit message · retained nontext source keep
   link.changed();
   await p.waitForSelector("#messages [data-message='11'] .message-more");
   await row.locator(".message-more").press("Enter");
+  await advanceFromCopy(p,row);
   await focusedMessageAction(row,"Quote in chat");
   assert.equal(await row.locator(".edit-action").count(),0);
   await p.keyboard.press("Escape");
@@ -30991,6 +31273,7 @@ for(const width of [320,390,1180])test("Edit message · keyboard, Cancel, saved 
   const {p,requests,row,items}=await editDesk(t,width);
   await p.fill("#draft","Keep this draft.");
   await row.locator(".message-more").press("Enter");
+  await advanceFromCopy(p,row);
   await focusedMessageAction(row,"Quote in chat");
   await p.keyboard.press("ArrowDown");
   const edit=await focusedMessageAction(row,"Edit message");
@@ -31434,7 +31717,7 @@ test("Edit message · enlarged thread notice keeps actions reachable at "+width+
     coverage.reader>=Math.max(44,coverage.line),JSON.stringify(coverage));
   await composerTarget(p,"#side-close");
   assert.ok(await more.evaluate(el=>el===document.activeElement));
-  await p.keyboard.press("Enter");await focusedMessageAction(row,"Edit message");
+  await p.keyboard.press("Enter");await advanceFromCopy(p,row);await focusedMessageAction(row,"Edit message");
   await p.keyboard.press("Escape");await p.clock.runFor(80);
   if(touch)await composerTarget(p,".discussion-list [data-message='13'] .message-more");
   assert.deepEqual(posts,[]);
@@ -37562,7 +37845,7 @@ for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipp
     await p.waitForFunction(y=>document.querySelector("#messages").scrollTop!==y,top);
     const row=log.locator('[data-message="42"]');
     await p.keyboard.press("Tab");assert.ok(await visibleFocus(".message-more"));
-    await p.keyboard.press("Enter");await focusedMessageAction(row,"Quote in chat");
+    await p.keyboard.press("Enter");await advanceFromCopy(p,row,"Copy response");await focusedMessageAction(row,"Quote in chat");
     await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Copy message link");
     await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
     await p.keyboard.press("Escape");assert.ok(await visibleFocus(".message-more"));
@@ -44813,6 +45096,7 @@ test("Channel thread reload · "+mode+" at "+width,async t=>{
     await p.locator("#side-close").press("Enter");
     const row=p.locator('#messages article[data-message="5"]');
     await row.locator(".message-more").press("Enter");
+    await advanceFromCopy(p,row);
     await focusedMessageAction(row,"Reply in thread");await p.keyboard.press("Enter");
     await side.locator('[data-message="5"]').waitFor();
     await p.fill("#discussion-draft","Only for the next thread");
@@ -50250,7 +50534,7 @@ test("Thread continuity · More actions through reflow at "+width+"×"+height+" 
     }else assert.ok(await usable(),"The whole action should stay in view");
   }
   if(!reading){
-    await p.keyboard.press("Enter");await focusedMessageAction(row,"Edit message");await p.keyboard.press("Escape");
+    await p.keyboard.press("Enter");await advanceFromCopy(p,row);await focusedMessageAction(row,"Edit message");await p.keyboard.press("Escape");
     assert.ok(await usable());
   }
   assert.equal(await p.inputValue("#draft"),"Check the platform.");
@@ -50273,7 +50557,7 @@ for(const width of [320,1180])test("Thread continuity · keyboard task links aft
   await pollOpenThread(p);
   assert.ok(!await old.evaluate(el=>el.isConnected),"An updated byline should replace the old message header");
   assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
-  await p.keyboard.press("Enter");await focusedMessageAction(row,"Copy message link");
+  await p.keyboard.press("Enter");await advanceFromCopy(p,row,"Copy response");await focusedMessageAction(row,"Copy message link");
   await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
   state.replies[1].tasks[0].title="Updated release";
   await pollOpenThread(p);
@@ -62802,10 +63086,11 @@ for(const width of [320,1180])for(const mode of ["root","excerpt"])test("Owner C
    state.replies.splice(state.replies.findIndex(r=>r.id===6),1);
    await p.clock.fastForward(5200);
    await p.waitForSelector(`#messages [data-message="4"] .thread-summary`,{state:"detached"});
-   await p.locator(`#messages [data-message="4"] .message-more`).press("Enter");
-   const action=p.locator(`#messages [data-message="4"]`).getByRole("menuitem",{name:"Reply in thread",exact:true});
-   await action.waitFor();assert.equal(await action.getAttribute("aria-label"),null);
-   await action.press("Enter");await p.waitForSelector(`.discussion-root[data-message="4"]`);
+   const row=p.locator('#messages article[data-message="4"]');
+   await row.locator(".message-more").press("Enter");await advanceFromCopy(p,row,"Copy response");
+   const action=await focusedMessageAction(row,"Reply in thread");
+   assert.equal(await action.getAttribute("aria-label"),"Reply in thread");
+   await p.keyboard.press("Enter");await p.waitForSelector(`.discussion-root[data-message="4"]`);
    await p.locator("#side-close").press("Enter");
    state.replies.push({id:9,member_id:"dev-1",body:"A new first-root reply.",created_at:now,reply_to:4});
    await p.clock.fastForward(5200);await p.waitForSelector(`#messages .thread-summary[data-root="4"]`);
@@ -67341,6 +67626,27 @@ test(`Portrait explicit dismiss launcher aperture ${scope} ${width} ${height} ${
  if(scope==="profile")assert.equal(await p.inputValue("#draft"),"Keep this fictional unrelated draft.");assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Owner document quote · show the filename and keep the source at "+width,async t=>{
+  const {p,open,path,handlers,row,posts}=await responseDesk(t,width,{documents:false});
+  const raw="[QA\\_1.md]("+origin+path+"&message=7&file=0)";
+  const [source,reply]=handlers.messages("eng").items;
+  source.body=raw;reply.reply={id:source.id,member_id:source.member_id,body:raw};
+  await open(path);
+  const preview=row.locator("button.quote");
+  await preview.waitFor();
+  assert.equal(await preview.locator(".quoted > span").innerText(),"QA_1.md");
+  assert.match(await preview.getAttribute("aria-label"),/Message #9 .*QA_1\.md$/);
+  await chooseMessageAction(p,9,"Quote in chat");
+  assert.equal(await p.innerText("#quote .quoted > span"),"QA_1.md");
+  assert.equal(await p.innerText("#quote-reference"),"Message #9");
+  assert.equal(await p.locator("#quote a,#messages button.quote a").count(),0);
+  await p.locator("#quote button").click();
+  await chooseMessageAction(p,9,"Copy message");
+  assert.deepEqual(await p.evaluate(()=>responseCopies),[raw]);
+  await chooseMessageAction(p,9,"Edit message");await p.waitForSelector("#edit-body");
+  assert.equal(await p.inputValue("#edit-body"),raw);assert.deepEqual(posts,[]);
+});
+
 // Two authorized quotes can have the same real author/body, including an
 // authored decoy ID suffix. Only the actual reply ID identifies the target.
 for(const width of [320,1180])for(const mode of ["direct","historical pair"])
@@ -71001,8 +71307,9 @@ test("Meet DM held message actions during receipt · "+width+" "+driver+" "+mode
  assert.equal(current.open,opened?1:0,JSON.stringify(current));assert.deepEqual(current.clicks,opened?["8"]:[]);
  if(opened){
    assert.ok(observed.connected&&observed.active&&after.sameHit,JSON.stringify(current));
-   const action=menu.getByRole("menuitem",{name:"Quote in chat",exact:true});
+   const action=menu.getByRole("menuitem",{name:"Copy message",exact:true});
    assert.ok(await action.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Quote in chat");
    assert.equal(await row.locator(".edit-action").count(),0);
    await p.keyboard.press("Escape");assert.ok(await trigger.evaluate(e=>e===document.activeElement));
  }else{

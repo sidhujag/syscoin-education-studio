@@ -16,6 +16,20 @@ async function chooseMessageAction(row,name){
   await row.locator(".message-more").click();
   await row.getByRole("menuitem",{name,exact:true}).click();
 }
+async function startParticipantThread(p,id,keyboard=false){
+  const row=p.locator('.ph-main [data-message="'+id+'"]');
+  const more=button(row,"More actions for message "+id);
+  const reply=row.getByRole("menuitem",{name:"Reply to Sam · Message #"+id,exact:true});
+  if(keyboard){
+    await more.press("Enter");await p.keyboard.press("ArrowDown");
+    assert.ok(await reply.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+  }else if(await p.evaluate(()=>navigator.maxTouchPoints)){
+    await more.tap();await reply.tap();
+  }else{
+    await more.click();await reply.click();
+  }
+}
 const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
@@ -827,7 +841,7 @@ test("Apps chooser · mention an agent at the participant caret in a "+(reply?"r
   const main=p.locator(".ph-main"),pane=reply?p.locator(".ph-side"):main;
   if(reply){
     await main.locator("textarea").fill("Keep the channel draft.");
-    await main.locator('[data-message="38"] .ph-reply').click();
+    await startParticipantThread(p,38);
   }
   const draft=pane.locator("textarea"),plus=pane.locator(".apps-add");
   const menu=p.getByRole("dialog",{name:"Add to chat",exact:true}),mention=button(menu,"Mention an agent");
@@ -912,7 +926,7 @@ test("Apps chooser · a rotated participant reply reveals its return control aft
   const {p,user,requests,writes}=await mount(t,{role:"participant",width:390,height:640});
   const main=p.locator(".ph-main"),draft=p.locator(".ph-side textarea"),menu=p.locator(".apps-chooser");
   await main.locator("textarea").fill("Keep the channel draft.");
-  await main.locator('[data-message="38"] .ph-reply').click();
+  await startParticipantThread(p,38);
   await draft.fill("Check these plans.");await draft.evaluate(el=>el.setSelectionRange(6,11,"backward"));
   const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
   const before=await selection();assert.deepEqual(before,["Check these plans.",6,11,"backward"]);
@@ -2281,7 +2295,7 @@ for(const [role,width] of [["participant",320],["participant",390],["viewer",880
     await main.locator('.ap-choice[aria-pressed="true"]').waitFor();
     assert.equal(requests.filter(r=>r.action==="vote").length,1);
     await main.locator(".ph-compose textarea").fill("An unsent idea.");
-    await main.locator('[data-message="38"] .ph-reply').click();
+    await startParticipantThread(p,38);
     const draft=p.locator(".ph-side textarea");await draft.fill("Thread draft");
     await pick(".ph-side");await run();await button(p,"Share…").click();await button(p,"Share snapshot").waitFor();
     assert.deepEqual(requests.find(r=>r.action==="preview").destination,{thread:"group:8",root:38});
@@ -2553,7 +2567,7 @@ test("Shared apps · one channel prefix with an exact destination in "+role+" ch
   for(const root of [0,38]){
     if(root){
       if(owner)await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Reply in thread");
-      else await main.locator('[data-message="38"] .ph-reply').click();
+      else await startParticipantThread(p,38);
     }
     const pane=root?p.locator(owner?".discussion-compose":".ph-side"):main;
     await pane.locator("textarea:enabled").waitFor();
@@ -3260,7 +3274,7 @@ for(const close of [false,true])test("A detail vote interrupted after opening a 
   await channel.locator(".ap-open").click();
   await p.locator(".apps-host .ap-choice").first().click();await ready;
   if(close)await button(p,"Close Apps").click();
-  await channel.locator('[data-message="38"] .ph-reply').click();
+  await startParticipantThread(p,38);
   const draft=p.locator(".ph-side textarea");
   await draft.fill("Please");
   const lost=p.waitForEvent("requestfailed",r=>r.url().includes("op=apps"));
@@ -6464,7 +6478,7 @@ test("Channel and discussion · later root read wins · "+change+(opened?" after
   await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
   card.audience="#Infrastructure · 3 people";delete card.actions[0].inputSchema.properties.build.enum;
   channel.app_revision++;await p.clock.fastForward(6100);await button(row,"Choose build").waitFor();
-  await row.locator(".ph-reply").click();await button(root,"Choose build").waitFor();
+  await startParticipantThread(p,39);await button(root,"Choose build").waitFor();
   if(opened){
     await button(row,"Open").click();await button(panel,"Choose build").waitFor();
     await button(p,"Close Apps").click();
@@ -6545,7 +6559,7 @@ for(const width of [390,1180])for(const repaint of [false,"row","card"])test('Ag
   const row=main.locator('[data-message="39"]'),root=side.locator('[data-message="39"]');
   await row.locator('.ap-card').waitFor();signedPrivateCard(card,history);card.audience='#Infrastructure · 3 people';
   channel.app_revision++;await p.clock.fastForward(6100);await button(row,'Choose build').waitFor();
-  await main.locator('textarea').fill('Keep the channel draft.');await row.locator('.ph-reply').click();
+  await main.locator('textarea').fill('Keep the channel draft.');await startParticipantThread(p,39);
   const reply=side.locator('textarea');await reply.fill('Keep the discussion draft.');
   const open=button(root,'Open');await open.waitFor();const prior=await open.elementHandle(),slot=await root.locator('.apps-inline').elementHandle();
   await open.press('Enter');await button(panel,'Choose build').waitFor();
@@ -6859,7 +6873,7 @@ test("Participant global Find closes to the visible current pane after rotation 
  const text="Preserve this separate channel draft.";
  await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(2,12,"backward"));
  if(mode==="thread"){
-  await main.locator('[data-message="38"] .ph-reply').press("Enter");
+  await startParticipantThread(p,38,true);
   await side.locator("textarea").waitFor();await side.locator("textarea").fill("Preserve thread reply.");
  }else{
   await main.locator('[data-message="38"] .ph-author').press("Enter");await side.locator(".ph-heading h2").waitFor();

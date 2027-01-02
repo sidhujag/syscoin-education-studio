@@ -332,9 +332,10 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
         # Signed files are ordinary conversation capabilities, not owner-only
         # resource lookup or a requirement to enable cognitive memory.
         from importlib.util import find_spec
-        file_actions=bool((decide or mail_tools) and (msg.get("files") or agent_store.has_table(db,"actor_files"))
-                          and find_spec("studio.agent_files") is not None)
-        eligible = listen or tools or local_memory or file_actions
+        eligible = listen or tools or local_memory
+        if not eligible and (decide or mail_tools) and find_spec("studio.agent_files") is not None:
+            from .agent_mail_context import _file_links
+            eligible = bool(msg.get("files")) or agent_store.has_table(db,"actor_files") or any(_file_links(db,msg["body"]))
         if prior and (not eligible or prior["blocked"]):
             inactive = prior["blocked"] and _may_yield(db, prior, blocked_message=msg)
             if inactive is not None or not tools:

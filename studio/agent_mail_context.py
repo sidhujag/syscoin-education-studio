@@ -34,6 +34,7 @@ class _Mail(MailDecision):
     signed_sender: bool = False
     shared_files: tuple = ()
     local_files: bool = False
+    file_links: tuple = ()
 
     def native_instructions(self):
         guide=("Reply naturally to the current sender in their language, max 1200 chars. "
@@ -100,6 +101,8 @@ class _Mail(MailDecision):
                       "The result is available only to this private reasoning turn.",**agent_mailbox.READ_SCHEMA["properties"])
         if self.shared_files:
             offer("import_shared_file","Copy one file from this exact message into your own private files. Only selected contents are fetched; later read your local file by its returned reference.",slot=integer,sha256=string)
+        if self.file_links:
+            offer("import_linked_file","Copy one accessible Studio file into your private files. Use its exact link from this message. Read locally by the returned reference.",link=string)
         if self.local_files and not self.destination:
             offer("reply_file","Share the selected exact local file with this message's current reply audience. Answer briefly in text. Keep details in the named file.",id=string,sha256=string,text=string)
         if self.card:
@@ -142,6 +145,10 @@ class _Mail(MailDecision):
             if not any(args==dict(slot=f["slot"],sha256=f["sha256"]) for f in self.shared_files):
                 raise ValueError("Choose a file from this message.")
             return turn.text,dict(local_history=dict(shared_file=dict(event=self.event,**args)),history_parent=self.history_parent),reflection
+        if name=="import_linked_file":
+            if not any(args==dict(link=url) for url in self.file_links):
+                raise ValueError("Choose a file link from this message.")
+            return turn.text,dict(local_history=dict(shared_file=args),history_parent=self.history_parent),reflection
         if name=="reply_file":
             from . import agent_files, agent_arrival
             if not agent_files.ID.fullmatch(args["id"]) or not agent_arrival._hex(args["sha256"],64):
@@ -358,6 +365,23 @@ def _private_route(msg,private_text,route):
     return ""
 
 
+def _file_links(db,body):
+    """Recognize complete links in the sender's own text without opening them."""
+    if "&file=" not in body:
+        return
+    from .agent_shared_files import parse_link
+    from .text_rules import prose_links
+    seat=agent_arrival._link(db)
+    if not seat or seat["state"]!="placed" or not seat["origin"]:
+        return
+    for url in prose_links(body):
+        try:
+            parse_link(url,origin=seat["origin"],member=seat["member"])
+        except ValueError:
+            continue
+        yield url
+
+
 def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="", local_check=False):
     from . import agent_memory, client_files
     from importlib.util import find_spec
@@ -372,6 +396,7 @@ def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="
                  history_parent=check, event=msg["id"],
                  destination=msg.get("reply_audience",{}).get("reference",""), card=card,
                  signed_sender=sender is not None,shared_files=shared_files,
+                 file_links=tuple(_file_links(db,msg["body"])) if local_files and (not check or local_check) else (),
                  local_files=local_files and agent_store.has_table(db,"actor_files") and (not check or local_check))
 
 
@@ -526,15 +551,23 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,
             pin=agent_recall.decode_page_pin(stamp)
             if "shared_file" in selector:
                 from . import agent_shared_files
-                selected=selector["shared_file"]
+                selected=source=selector["shared_file"]
+                references=False
+                if "link" in selected:
+                    if pin==dict(unavailable=digest(selected)):
+                        if len(requests)==1:
+                            latest=dict(file_unavailable=selected["link"])
+                        continue
+                    if not isinstance(pin,dict) or set(pin)!={"event","slot","sha256","view"}:
+                        raise ValueError("Review the selected file link.")
+                    source,pin=pin,pin["view"]
                 # Include the current decision before its receipt becomes the
                 # next marker. Never consult other conversations or goals.
                 active=_answer_request(db,agent.actor,key,check)[0]
-                imported=agent_shared_files.imported_local(db,agent,selected["event"],selected["slot"],
-                    selected["sha256"],operation=request,edits=(active,*requests[:-1]))
-                if digest(imported)!=pin:
+                imported=agent_shared_files.imported_local(db,agent,source["event"],source["slot"],
+                    source["sha256"],operation=request,edits=(active,*requests[:-1]))
+                if digest([selected,imported] if "link" in selected else imported)!=pin:
                     raise ValueError("Review the changed local file.")
-                references=False
                 if len(requests)==1:
                     latest=dict(imported_file=imported)
                 continue
@@ -1117,17 +1150,39 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     if lookup_local and "shared_file" in lookup_local:
         from . import agent_shared_files
         selected=lookup_local["shared_file"]
-        if (proposal.get("history_parent")!=check or shared_check or selected["event"]!=event
-                or not any(dict(event=event,slot=f["slot"],sha256=f["sha256"])==selected for f in msg.get("files",[]))):
+        if proposal.get("history_parent")!=check or shared_check:
+            return result("held",block=True)
+        linked="link" in selected
+        if linked:
+            with agent.store() as db:
+                valid=any(selected==dict(link=url) for url in _file_links(db,msg["body"]))
+        else:
+            valid=any(dict(event=event,slot=f["slot"],sha256=f["sha256"])==selected for f in msg.get("files",[]))
+        if not valid:
             return result("held",block=True)
         try:
             # Network transfer belongs to the already chosen signed read, not
             # to the local SQLite writer or a second automatic model call.
-            imported=agent_shared_files.import_local(agent,transport,event,selected["slot"],selected["sha256"],operation=request,current=current)
+            if linked:
+                client=agent_shared_files.Client(agent,transport,before_dispatch=current)
+                target,file=client.resolve_link(selected["link"])
+                imported=agent_shared_files._import_resolved(client,target,file,operation=request,current=current)
+                pin=dict(event=target,slot=file["slot"],sha256=file["sha256"],view=digest([selected,imported]))
+            else:
+                imported=agent_shared_files.import_local(agent,transport,event,selected["slot"],selected["sha256"],
+                    operation=request,current=current)
+                pin=digest(imported)
+        except OSError:
+            return result("held")
+        except ValueError:
+            if not linked:
+                return result("held",block=True)
+            pin=dict(unavailable=digest(selected))
+        try:
             with agent.store(write=True) as db:
                 if not current(db):
                     return result("held")
-                marker=_memory_marker(request,digest(imported))
+                marker=_memory_marker(request,pin)
                 db.execute("""UPDATE arrival_reads SET evidence=?
                     WHERE reference=? AND event=? AND stamp=? AND evidence=?""",(marker,*selector))
             return result("ready")

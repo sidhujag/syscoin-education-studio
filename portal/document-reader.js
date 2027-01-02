@@ -134,6 +134,7 @@ export function openDocumentReader({source,filename,mime,blob,valid=()=>true,pas
     if(!active()||more.ariaDisabled==="true")return;
     more.ariaDisabled="true";
     const end=Math.min(blob.size,offset+limit),partial=end<blob.size;
+    let hasMore=false;
     try{
       const bytes=await blob.slice(offset,end).arrayBuffer();
       if(!active())return;
@@ -145,16 +146,17 @@ export function openDocumentReader({source,filename,mime,blob,valid=()=>true,pas
       else text.append(document.createTextNode(value));
       offset=end;
       status.textContent=partial?"Showing the first "+(end/1024).toLocaleString("en")+" KiB.":text.textContent?"":"This file is empty.";
-      more.hidden=!partial;
+      hasMore=partial;
     }catch{
       if(active()){
-        more.hidden=true;
         status.textContent=offset?"The rest of this file isn’t valid UTF-8 text.":"Can’t read this file as UTF-8 text.";
       }
     }finally{
       if(active()){
         more.removeAttribute("aria-disabled");
-        if(more.hidden&&document.activeElement===more)text.parentElement.focus({preventScroll:true});
+        // Hiding the focused button can send keyboard focus to the page.
+        if(!hasMore&&document.activeElement===more)text.parentElement.focus({preventScroll:true});
+        if(active())more.hidden=!hasMore;
       }
     }
   }

@@ -9758,8 +9758,31 @@ for(const width of [320,1180])test("Participant files · long single-line JSON p
    }));
    if(end<json.length)await more.press("Enter");
  }
- assert.ok(await more.isHidden());await p.keyboard.press("Escape");
+ assert.ok(await more.isHidden());
+ assert.ok(await text.evaluate(el=>el.parentElement===document.activeElement));
+ await p.keyboard.press("Escape");
  assert.equal(await text.textContent(),"");assert.ok(await open.evaluate(e=>e===document.activeElement));
+});
+
+test("Participant files · malformed last page leaves the earlier text keyboard accessible",async t=>{
+ const prefix="Read this line.\n".repeat(16384);
+ const bytes=Buffer.concat([Buffer.from(prefix),Buffer.from([255])]);
+ const {p}=await participantFile(t,320,bytes);
+ const open=p.locator('.ph-main [data-message="43"] .document-open');
+ await open.press("Enter");
+ const text=p.locator("#document-text"),more=p.locator("#document-more");
+ await more.waitFor();
+ assert.equal(await text.textContent(),prefix.slice(0,128*1024));
+ await more.press("Enter");
+ await p.waitForFunction(n=>document.querySelector("#document-text").textContent.length===n,prefix.length);
+ await more.press("Enter");await more.waitFor({state:"hidden"});
+ assert.match(await p.locator("#document-status").textContent(),/isn’t valid UTF-8 text/);
+ assert.equal(await text.textContent(),prefix);
+ const top=await text.evaluate(el=>el.parentElement.scrollTop);
+ assert.ok(await text.evaluate(el=>el.parentElement===document.activeElement));
+ await p.keyboard.press("PageUp");
+ await p.waitForFunction(y=>document.querySelector("#document-text").parentElement.scrollTop<y,top);
+ await p.keyboard.press("Escape");assert.ok(await open.evaluate(el=>el===document.activeElement));
 });
 
 for(const width of [320,1180])test("Participant files · exact inert download, retry and native target at "+width,async t=>{

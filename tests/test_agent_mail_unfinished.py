@@ -70,6 +70,11 @@ class UnfinishedReplies(TestCase):
             [dict(event=self.f.event, reason=model.OUTPUT_LIMIT_REACHED)])
         self.f.queue[0]["source"] = "b"*64
         self.assertNotIn("unfinished_replies", self.poll())
+        self.grant(110000)
+        with patch.object(agent_models, "complete") as provider:
+            self.assertEqual(self.scheduled(plain=True), ("ready", 1))
+            provider.assert_not_called()
+        self.assertFalse(self.f.delivered)
 
     def test_first_decision_cutoff_does_not_follow_an_identical_question(self):
         f = self.f
@@ -133,7 +138,7 @@ class UnfinishedReplies(TestCase):
             self.assertEqual(provider.call_args.kwargs["limit"], 1024)
         self.assertNotIn("unfinished_replies", self.poll())
 
-    def rolling_cutoff(self, lookups, **options):
+    def rolling_allowance(self):
         from studio import agent_local
         f = self.f
         clock = self.enterContext(patch.object(agent_local, "now", return_value=1800000000))
@@ -144,19 +149,127 @@ class UnfinishedReplies(TestCase):
                 SELECT actor,'earlier',payer,?,?, 'completed',93901 FROM agent_model_grants
                 WHERE actor=? AND route=?""", (clock.return_value-86000, clock.return_value-86000,
                                                f.a.actor, f.route))
-        f.ready(lookups)
+        return clock
+
+    def rolling_cutoff(self, lookups, **options):
+        clock = self.rolling_allowance()
+        self.f.ready(lookups)
         self.cutoff(**options)
         return clock
 
-    def scheduled(self, *, plain=False):
-        from studio import agent_cloud, agent_peer_work
+    def tick(self, *, plain=False):
+        from studio import agent_cloud
         f = self.f
         agent = Agent(f.a.path)
         def wake():
             return mail.idle(agent, f.send, mail_tools=not plain, decide=not plain, distinguish_wait=True)
+        return agent_cloud._studio_turn(agent, (0, 0, False), f.send, wake)
+
+    def scheduled(self, *, plain=False):
+        from studio import agent_peer_work
         with patch.object(agent_peer_work, "advance", return_value="ready") as work:
-            state = agent_cloud._studio_turn(agent, (0, 0, False), f.send, wake)
-            return state, work.call_count
+            return self.tick(plain=plain), work.call_count
+
+    def failed_mail_then_study(self, *, plain, reconcile):
+        from studio import agent_peer_work
+        f = self.f
+        clock = self.rolling_allowance()
+        agent_peer_work.approve(f.a, operation="study", objective="Repeat this value", topic="Independent work",
+            cases=[dict(input="kiwi-91", output="kiwi-91")], calls=1, batches=0, share=False,
+            choose=True, allow_paid=True)
+        usage = cloud_usage.Usage((10, 3), {}, cost_micros=10)
+        error = TimeoutError() if reconcile else model.StepError("declined", usage=usage)
+        with patch.object(agent_models, "complete", side_effect=error) as provider:
+            self.assertEqual(self.tick(plain=plain), "unknown" if reconcile else "failed")
+            self.assertLess(provider.call_args.kwargs["limit"], 1024)
+            clock.return_value += 400
+            if reconcile:
+                self.assertEqual(self.tick(plain=plain), "unknown")
+                with f.a.store(write=True) as db:
+                    request, = db.execute("SELECT request_id FROM agent_model_runs WHERE state='unknown'").fetchone()
+                    ai.reconcile(db, f.a.actor, request, now=clock.return_value, evidence="mock-receipt", spent_micros=10)
+                self.assertEqual(self.tick(plain=plain), "failed")
+            provider.assert_called_once()
+        answer = agent_models.NativeTurn("kiwi-91"), cloud_usage.Usage((10, 3), {}, cost_micros=33)
+        with patch.object(agent_models, "complete", return_value=answer) as provider:
+            self.assertEqual([self.tick(plain=plain) for _ in range(3)], ["ready", "completed", "held"])
+            provider.assert_called_once()
+            self.assertIn("kiwi-91", provider.call_args.args[1])
+        with f.a.store() as db:
+            bills = db.execute("""SELECT state,cost,dispatches FROM agent_model_runs
+                WHERE request_id!='earlier' ORDER BY rowid""")
+            self.assertEqual(list(map(tuple, bills)), [("failed", 10, 1), ("completed", 33, 1)])
+        self.assertFalse(f.delivered)
+
+    def test_billed_plain_failure_releases_study_without_retrying_mail(self):
+        self.failed_mail_then_study(plain=True, reconcile=False)
+
+    def test_unknown_choice_releases_study_only_after_reconciliation(self):
+        self.failed_mail_then_study(plain=False, reconcile=True)
+
+    def test_billed_failure_after_two_lookups_releases_other_work(self):
+        self.grant(110000)
+        self.f.ready(2)
+        usage = cloud_usage.Usage((10, 3), {}, cost_micros=10)
+        with patch.object(agent_models, "complete", side_effect=model.StepError("failed", usage=usage)) as provider:
+            self.assertEqual(self.scheduled(), ("failed", 0))
+            self.assertEqual(self.scheduled(), ("ready", 1))
+            provider.assert_called_once()
+        self.assertFalse(self.f.delivered)
+
+    def reconciled_plain(self, *, changed_source, answer=""):
+        f = self.f
+        self.grant(110000)
+        with patch.object(agent_models, "complete", side_effect=TimeoutError()) as provider:
+            first = mail.run_one(Agent(f.a.path), f.send, automatic=True, route=f.route)
+            self.assertEqual(first["state"], "unknown")
+            if changed_source:
+                f.queue[0]["source"] = "b"*64
+            else:
+                self.grant(110000)
+            self.assertEqual(self.scheduled(plain=True), ("held", 0))
+            with f.a.store(write=True) as db:
+                request, started = db.execute("SELECT request_id,started FROM agent_model_runs").fetchone()
+                ai.reconcile(db, f.a.actor, request, now=started+1, evidence="bill", spent_micros=10, text=answer)
+            self.assertEqual([self.scheduled(plain=True) for _ in range(2)], [("ready", 1),("ready", 1)])
+            provider.assert_called_once()
+        self.assertFalse(f.delivered)
+
+    def test_changed_audience_yields_only_after_unknown_charge_is_settled(self):
+        self.reconciled_plain(changed_source=True)
+
+    def test_changed_audience_never_gets_a_recovered_answer(self):
+        self.reconciled_plain(changed_source=True,answer="Checked.")
+
+    def test_replaced_grant_yields_only_after_unknown_charge_is_settled(self):
+        self.reconciled_plain(changed_source=False)
+
+    def test_active_plain_lease_stays_pinned_if_a_receipt_arrives_during_dispatch(self):
+        f = self.f
+        self.grant(110000)
+        def in_flight(*args, **kwargs):
+            f.queue[0]["source"] = "b"*64
+            self.assertEqual(self.scheduled(plain=True), ("held", 0))
+            with f.a.store(write=True) as db:
+                request, started = db.execute("SELECT request_id,started FROM agent_model_runs").fetchone()
+                ai.reconcile(db, f.a.actor, request, now=started+1, evidence="bill", spent_micros=10)
+            self.assertEqual(self.scheduled(plain=True), ("held", 0))
+            raise TimeoutError()
+        with patch.object(agent_models, "complete", side_effect=in_flight) as provider:
+            self.assertEqual(self.scheduled(plain=True), ("failed", 0))
+            self.assertEqual(self.scheduled(plain=True), ("ready", 1))
+            provider.assert_called_once()
+        self.assertFalse(f.delivered)
+
+    def test_changed_audience_after_explicit_retry_does_not_resend_or_block(self):
+        self.cutoff(plain=True)
+        goal, = Agent(self.f.a.path).inspect()["goals"]
+        Agent(self.f.a.path).retry(goal["id"])
+        self.f.queue[0]["source"] = "b"*64
+        with patch.object(agent_models, "complete") as provider:
+            self.assertEqual(self.scheduled(plain=True), ("ready", 1))
+            provider.assert_not_called()
+        self.assertFalse(self.f.delivered)
 
     def test_plain_reconciled_failure_leaves_later_mail_eligible(self):
         f = self.f
@@ -189,7 +302,8 @@ class UnfinishedReplies(TestCase):
         with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("Checked."), usage)) as provider:
             self.assertEqual(self.scheduled(plain=True), ("completed", 0))
             self.assertEqual(list(f.delivered), [f.event])
-            self.assertEqual(self.scheduled(plain=True), ("held", 0))
+            self.assertEqual(mail.idle(Agent(f.a.path), f.send), "held")
+            self.assertEqual(self.scheduled(plain=True), ("ready", 1))
             provider.assert_called_once()
             self.assertEqual(Agent(f.a.path).retry(goal["id"])["state"], "ready")
             self.grant(110000)

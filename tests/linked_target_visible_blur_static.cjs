@@ -15,7 +15,7 @@ for(const [width,dir,forcedColors] of [[390,'rtl','active'],[1180,'ltr','none']]
   const {node,channelTitle,spliceSelectedText,selectedChildRange}=await import(ui),root=document.getElementById('team-task-work'),dialog=document.getElementById('team-task');
   const at=1800000000-20,m={thread:'group:7',id:44,title:'Fictional review group'},data={thread:'group:7',group:{id:7,title:'Fictional review group'},names:{eng:'Sam',owner:'Owner'},items:[{id:43,member_id:'owner',created_at:at-45,body:'Earlier fictional context'},{id:44,member_id:'eng',created_at:at,body:'Test on Android'}]};
   window.actions=[];const make=Function('node','channelTitle','spliceSelectedText','selectedChildRange','root','dialog','m','data',clockDefs+'\n'+heading+'\n'+discussion+'\n'+selectedPage+'\n'+render+`
-   const team=true,page={message:m,earlier:true},outputKeys=new WeakMap();
+   const team=true,embedded=root.id==="directory-work",page={message:m,earlier:true},outputKeys=new WeakMap();
    const action=(caption,run,key,cls="task-action")=>{const b=node("button",cls,caption);b.type="button";b.dataset.workControl=key;b.onclick=()=>{actions.push(key);throw Error("Unexpected action")};return b;};
    const display=(names,id)=>names[id]||id;
    const showTaskList=visible=>{document.getElementById('team-task-list').hidden=!visible};

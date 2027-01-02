@@ -300,7 +300,13 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(!old||!old.matches(".task-page"))return box;
     const keyFor=row=>outputKeys.get(row)??row.dataset.taskPassage;
     const linked=team&&page.message;
-    let selected=linked?[]:selectedChildRange(old,row=>keyFor(row)!==undefined);
+    // A visible unfocused embedded reader can still own one plain task
+    // description or expected-result passage. Keep other selections under
+    // the existing focused-reader policy and the exact row matcher below.
+    const visibleBlur=embedded&&!document.hasFocus()&&!document.hidden&&document.activeElement===document.body;
+    let selected=linked?[]:selectedChildRange(old,row=>keyFor(row)!==undefined&&
+      (!visibleBlur||row.matches(".task-copy")&&row.dataset.taskPassage!==undefined),visibleBlur);
+    if(visibleBlur&&selected.length!==1)selected=[];
     // Clicking passive prose in the Team modal focuses the dialog itself.
     // Its exact linked target is still this reader's native selection.
     if(linked&&[dialog,document.body].includes(document.activeElement)){

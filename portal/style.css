@@ -27,7 +27,7 @@ input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);m
 /* Enter accepts the keyboard choice, even when the pointer is over another name. */
 .ap-member-option:hover,:is(#mentions,.mention-menu) button:hover{background:#21382f}
 .ap-member-option[aria-selected=true],:is(#mentions,.mention-menu) button[aria-selected=true]{
- color:var(--mint);background:#304f43;box-shadow:inset var(--choice-edge,3px) 0 var(--mint)}
+ color:var(--mint);background:#2b463b;box-shadow:inset var(--choice-edge,3px) 0 var(--mint)}
 [role=option]:dir(rtl){--choice-edge:-3px}
 .primary{background:var(--mint);font-weight:650;color:#0e241c}
 .primary:hover:enabled{background:#c7fcda}
@@ -715,7 +715,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #document-reader[open]{display:grid;grid-template-rows:auto minmax(0,1fr);width:min(680px,100vw - 24px);padding:4px 12px 12px}
 #document-reader section{overflow:auto;overscroll-behavior:contain;padding:8px;outline-offset:-2px;overflow-wrap:anywhere}
 #document-status:not(:empty){margin-top:8px}
-#document-text:not(:empty){margin-top:12px;padding-top:12px;border-top:1px solid var(--hair);color:var(--fg);
+#document-status:not(:empty)~#document-text:not(:empty){margin-top:12px;padding-top:12px;border-top:1px solid var(--hair)}
+#document-text:not(:empty){color:var(--fg);
  font-size:1rem;line-height:1.5;white-space:pre-wrap;unicode-bidi:plaintext;tab-size:4;user-select:text}
 #edit-form{display:grid;gap:12px}
 /* The bordered editor must fit at least one complete enlarged text line. */
@@ -1565,7 +1566,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .task-page{font-size:14px;overflow-wrap:anywhere}
 .task-page h4{margin:18px 0 8px;font-weight:600;font-size:15px;letter-spacing:-.02em}
-.task-page .task-title{margin:4px 0 9px;scroll-margin-block:6px;font-size:20px;line-height:1.24}
+.task-page .task-title{margin:12px 0;scroll-margin-block:6px;font-size:20px;line-height:1.24}
 .task-nav,.task-filter,.task-byline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .task-nav{justify-content:space-between;margin:0 0 10px}
 .task-nav>strong{font-size:15px;flex:1 1 min-content;overflow-wrap:break-word}
@@ -1652,14 +1653,12 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task-list{margin-inline-start:auto;padding:8px 0;color:var(--mint)}
 #team-task-work{overflow:auto;overscroll-behavior:contain;flex:1;padding:12px var(--inset) 24px}
 #team-task .task-page{font-size:15px}
-#team-task .task-title{font:400 clamp(26px,3vw,34px)/1.15 var(--serif);letter-spacing:-.035em;margin:8px 0 12px;width:fit-content}
+#team-task .task-title{font:400 clamp(26px,3vw,34px)/1.15 var(--serif);letter-spacing:-.035em;width:fit-content}
 #team-task .task-context{margin:-8px -10px 0 0;gap:6px}
 #team-task .task-context .task-byline{flex:1 1 10em;gap:4px 8px;justify-content:flex-start}
-#team-task .task-context .task-state{margin-inline-start:auto}
 #team-task .task-context .task-refresh{display:grid;place-items:center;margin:0;width:44px;height:44px}
 #team-task :is(.task-refresh,.task-contact) svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #team-task .task-contact{display:inline-flex;align-items:center;gap:8px;text-decoration:none;text-align:start}
-#team-task .task-context+.task-title{margin-top:4px}
 #team-task .task-report time{white-space:normal;overflow-wrap:anywhere}
 #team-task .task-contact:hover bdi{text-decoration:underline}
 #team-task .task-facts{font-size:14px}
@@ -3284,6 +3283,40 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail #send #attachments #file-previews:has(.document-thumb){display:flex;align-items:center;height:auto;min-height:44px;max-height:clamp(52px,22dvh,112px);max-width:100%;flex:1;overflow:auto;gap:6px}
 #detail #send #attachments:has(.document-thumb) #preview-access{flex:0 0 44px;justify-content:center}
 #detail #send #attachments .document-thumb{padding:0;max-width:min(100%,19em);background:var(--surface)}
+/* Keep the sharing notice available beside the scrolling files. */
+#detail #send #attachments:has(.document-thumb):has(#file-count:not(:empty)){
+ /* Keep files and their access button together. Let the explanation
+    move below them when the actual composer cannot fit all three. */
+ flex-wrap:wrap;
+ & #preview-scope{order:1;flex:1 1 16em;line-height:1.25}
+ &:has(img) #preview-scope{flex-basis:32em}
+ @container conversation (width < max(600px,40em)){
+  flex-wrap:nowrap;
+  & #preview-scope{display:none}
+ }
+ /* Keep the start of tall chips scrollable. Mixed files share spare
+    width until the name or Remove action needs the horizontal scroller. */
+ & #file-previews{align-items:safe center;flex-basis:min(11em,40%)}
+ & #file-previews:has(img) .document-thumb{flex-shrink:1;min-width:min(100%,max(9rem,5.5em))}
+ & #preview-access span{display:none}
+ & #preview-access{display:flex;flex-basis:auto;container-type:normal;gap:4px;padding:0;margin-block:0;height:auto;min-height:44px}
+ & #preview-access svg{margin:0}
+ & #preview-access #file-count{display:inline;font-weight:500}
+ & #preview-access.unavailable{
+  display:grid;grid-template-columns:auto auto;align-content:center;row-gap:0;
+  & span{display:block;grid-column:1/-1;color:#ebc89c}
+ }
+}
+/* In narrow strips, snap to a whole document so a neighbour's Remove
+   button cannot appear on its own without the filename. */
+:is(#file-previews,.document-draft-files):has(>.document-thumb + .document-thumb):not(:has(img)){
+ container:documents / inline-size;
+ scroll-snap-type:x mandatory;
+ & > .document-thumb{scroll-snap-align:center}
+}
+@container documents (max-width:22rem){
+ .document-thumb{min-width:100%}
+}
 
 
 @media(max-height:360px){
@@ -3293,7 +3326,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #document-reader .row>div{display:flex;align-items:center;justify-content:safe center;gap:10px;overflow-x:auto;scrollbar-width:none}
  #document-reader h2,#document-info:not(:empty){flex:none;white-space:nowrap;max-height:none;overflow:visible}
  #document-reader #document-editor{display:block;height:100%;min-height:44px;max-height:none;padding-block:4px}
- #document-text:not(:empty){margin-top:0;padding-top:0;border-top:0}
+ #document-status:not(:empty)~#document-text:not(:empty){margin-top:0;padding-top:0;border-top:0}
 }
 
 /* Keep the existing 24px disc and 44px touch area. */

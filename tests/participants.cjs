@@ -9948,6 +9948,27 @@ async function participantDraftFiles(t,width,thread=false){
  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
  return {p,scope,draft,picker,send,uploads,posts};
 }
+for(const thread of [false,true])for(const dir of ["ltr","rtl"])
+test("Participant file drafts · reveal only newly added attachments "+dir+" "+thread,async t=>{
+  const {p,scope,picker,draft,uploads,posts}=await participantDraftFiles(t,320,thread);
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await draft.fill("Keep these notes");await draft.evaluate(e=>e.setSelectionRange(1,4));
+  const file=name=>({name,mimeType:"text/plain",buffer:Buffer.from("Project notes")});
+  await picker.setInputFiles(["Review checklist for Thursday.txt","Notes from the team.txt","Schedule.txt"].map(file));
+  const strip=scope.locator(".document-draft-files");
+  const full=()=>strip.evaluate(el=>{
+    const box=el.getBoundingClientRect(),chip=el.lastElementChild.getBoundingClientRect();
+    return el.scrollWidth>el.clientWidth&&Math.abs(chip.left-box.left)<=1&&Math.abs(chip.right-box.right)<=1;
+  });
+  assert.ok(await full());
+  await strip.evaluate(el=>el.scrollLeft=0);await p.evaluate(()=>home.refresh());
+  assert.ok(await strip.evaluate(el=>Math.abs(el.scrollLeft)<1));
+  await picker.setInputFiles(file("Final notes.txt"));assert.ok(await full());
+  assert.deepEqual(await draft.evaluate(e=>[e===document.activeElement,e.value,e.selectionStart,e.selectionEnd]),
+    [true,"Keep these notes",1,4]);
+  assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+});
+
 for(const width of [320,1180])for(const thread of [false,true])
 test("Participant file drafts · file-only exact upload and unknown post retry "+width+" "+thread,async t=>{
  const {p,scope,picker,send,uploads,posts}=await participantDraftFiles(t,width,thread),bytes=Buffer.alloc(256*1024+11,71);

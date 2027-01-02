@@ -36,6 +36,19 @@ class PlainWorker(TestCase):
         send.return_value.getresponse.return_value.__enter__.return_value = reply
         return send
 
+    def test_capabilities_do_not_load_the_file_search_runtime(self):
+        self.assertEqual(self.worker.capabilities("local:extractive")["modalities"],["text"])
+        self.assertEqual(self.worker.capabilities("openai:gpt-5")["modalities"],["text"])
+        for route in self.worker.model.EMBEDDING_ROUTES:
+            with self.subTest(route=route):
+                details = self.worker.capabilities(route)
+                self.assertEqual(details["modalities"],["embedding"])
+                self.assertFalse(details["delegate"])
+                with self.assertRaises(self.worker.model.StepError) as refused:
+                    self.worker.complete(route,"hello",effort="low",instructions="Reply")
+                self.assertTrue(refused.exception.unspent)
+        self.assertNotIn("_minimal_worker.agent_semantic",sys.modules)
+
     def test_responses_with_thumbnail_meter_and_no_studio_state(self):
         entry = dict(type="message",content=[dict(type="output_text",text="ready")])
         send = self.wire(self.responses,dict(status="completed",output=[entry],usage=dict(

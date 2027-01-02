@@ -108,6 +108,28 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
                                     operation=["shared-file",operation,event,slot,checksum],encoding=encoding)
 
 
+def reply_function():
+    from .agent_decisions import native_function
+    string=dict(type="string")
+    return native_function("reply_file","Share the selected exact local file with this message's current reply audience. Answer briefly in text. Keep details in the named file.",id=string,sha256=string,text=string)
+
+
+def reply_selection(args):
+    from . import agent_files
+    from .client_dialogue import mail_text
+    if not agent_files.ID.fullmatch(args["id"]) or not agent_arrival._hex(args["sha256"],64):
+        raise ValueError("Choose an exact local file reference.")
+    return mail_text(args["text"],1200),dict(action="answer",file={k:args[k] for k in ("id","sha256")})
+
+
+def stage_reply_file(agent,transport,selected,*,operation,current):
+    from uuid import UUID
+    from .agent_store import digest
+    # A recovered completed reply retries the same signed bytes and UUID.
+    ident=str(UUID(hex=digest([*operation,selected])[:32],version=4))
+    return stage_local(agent,transport,selected["id"],selected["sha256"],id=ident,current=current)
+
+
 def stage_local(agent,transport,ident,checksum,*,id=None,current=lambda db:True):
     """Choose one exact local file for a separate ordinary signed post; no recipient yet."""
     from . import agent_files

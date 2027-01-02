@@ -220,6 +220,188 @@ class Conversations(TestCase):
                 sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
                 self.assertEqual((sent["source"],sent["body"],sent["files"]),(f.msg["source"],answer,[first["id"]]))
 
+    def first_file(self,kind,*,memory=False,existing=False,mail_tools=True):
+        from base64 import b64decode
+        from hashlib import sha256
+        from studio import agent_memory
+        f=self.fresh(kind,memory=memory)
+        if existing:
+            f.agent.file("create",name="Earlier.txt",text="Earlier private scratch.")
+        with f.agent.store() as db:
+            self.assertEqual(bool(agent_memory.settings(db)),memory)
+            self.assertEqual(agent_store.has_table(db,"actor_files"),existing)
+        report="Calibration: exact synthetic reading.\n"*55
+        answer="The exact measurements are attached."
+        f.msg["body"]=f.rows[-1]["text"]="Summarize the findings and attach the detailed report."
+        uploads=[]
+        model_calls=[]
+        def choose(payload,functions):
+            model_calls.append(tuple(functions))
+            if len(model_calls)==1:
+                self.assertIn("local_file",functions)
+                self.assertEqual("reply_file" in functions,existing)
+                return "",[("local_file",dict(action="create",name="Measurements.txt",id="",
+                                               sha256="",offset=0,text=report))]
+            request=json.loads(payload["messages"][-1]["content"])
+            self.assertIn("reply_file",functions)
+            ref=request["previous_local_results"]["local_file"]["result"]
+            self.assertEqual(ref["sha256"],sha256(report.encode()).hexdigest())
+            self.assertNotIn(report.splitlines()[0],json.dumps(request,ensure_ascii=False))
+            return "",[("reply_file",dict(id=ref["id"],sha256=ref["sha256"],text=answer))]
+        def send(packet):
+            req=wire._verify(packet["public_key"],b"request",packet)
+            if req["action"]!="files":
+                return f.send(packet)
+            uploads.append(req["data"])
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=dict(ok=True)))
+        packets=self.complete(f,choose)
+        def wake():
+            return agent_arrival_mail.idle(Agent(f.agent.path),send,mail_tools=mail_tools)
+        try:
+            first=wake()
+        except (ValueError,TypeError) as exc:
+            first=type(exc).__name__
+        files=f.agent.file("list")["files"]
+        with f.agent.store() as db:
+            receipts=[tuple(r) for r in db.execute("SELECT state,text,proposed FROM agent_model_runs")]
+        print("FIRST_FILE_CONTINUATION",kind,"memory",memory,"existing",existing,"first",first,
+              "model_calls",len(packets),"file_count",len(files),
+              "receipt_states",[r[0] for r in receipts],"effects",
+              [len(json.loads(r[2] or "{}").get("own_effects",[])) for r in receipts],flush=True)
+        self.assertEqual(first,"ready")
+        self.assertEqual(len(files),1+int(existing))
+        self.assertEqual((uploads,f.delivered),([],[]))
+        self.assertEqual(wake(),"completed")
+        self.assertEqual(len(packets),2)
+        self.assertEqual(len(uploads),1)
+        staged,=uploads
+        self.assertEqual((staged["filename"],b64decode(staged["data"])),("Measurements.txt",report.encode()))
+        sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
+        self.assertEqual((sent["source"],sent["body"],sent["files"]),(f.msg["source"],answer,[staged["id"]]))
+        self.assertEqual(wake(),"idle")
+
+    def test_first_owner_file_without_memory(self):self.first_file("message")
+    def test_first_peer_file_without_memory(self):self.first_file("handoff")
+    def test_first_group_file_without_memory(self):self.first_file("group")
+    def test_first_peer_file_mail_only(self):self.first_file("handoff",mail_tools=False)
+    def test_first_group_file_mail_only(self):self.first_file("group",mail_tools=False)
+    def test_existing_peer_file_without_memory(self):self.first_file("handoff",existing=True)
+    def test_first_group_file_with_memory(self):self.first_file("group",memory=True)
+
+    def plain_file_receipts(self, *, interrupt=False, regrant=False, exhausted=False, rejected=False, unknown=False):
+        from studio import agent_inference as ai,agent_local
+        f=self.fresh("handoff",memory=False)
+        if exhausted:
+            with f.agent.store(write=True) as db:
+                ai.grant(db,f.agent.actor,route=ROUTE,private=True,calls=1,payer="own")
+        requests=[]
+        def choose(payload,functions):
+            requests.append(payload)
+            if len(requests)==1:
+                self.assertIn("local_file",functions)
+                self.assertNotIn("reply_file",functions)
+                if rejected:
+                    return "",[("local_file",dict(action="read",name="",id="missing",sha256="0"*64,offset=0,text=""))]
+                return "",[("local_file",dict(action="create",name="One.txt",id="",sha256="",offset=0,text="exact private detail"))]
+            body=json.loads(payload["messages"][-1]["content"])
+            self.assertEqual(body["previous_local_results"]["local_file"]["ok"],not rejected)
+            if unknown:
+                raise OSError("Unconfirmed second actual model response.")
+            return "I checked the local result.",[]
+        packets=self.complete(f,choose)
+        def wake():
+            return agent_arrival_mail.run_one(Agent(f.agent.path),f.send,automatic=True)
+        original=agent_local.Personal.advance
+        def after_actual(driver,*args,**kwargs):
+            # Receipt/effect committed; checkpoint has not advanced.
+            if interrupt:
+                raise OSError("Interrupted after exact local effect.")
+            if regrant:
+                with f.agent.store(write=True) as db:
+                    ai.grant(db,f.agent.actor,route=ROUTE,private=True,calls=30,payer="own")
+            return original(driver,*args,**kwargs)
+        if interrupt or regrant:
+            with patch.object(agent_local.Personal,"advance",after_actual):
+                if interrupt:
+                    with self.assertRaises(OSError):
+                        wake()
+                else:
+                    self.assertEqual(wake()["state"],"held")
+        else:
+            self.assertEqual(wake()["state"],"ready")
+        with f.agent.store() as db:
+            goal,=db.execute("SELECT id FROM goals").fetchone()
+            first,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            pin,=db.execute("SELECT generation FROM arrival_choices WHERE goal=?",(goal,)).fetchone()
+            saved=ai.receipt(db,f.agent.actor,first)
+            self.assertEqual(saved["state"],"completed")
+            self.assertEqual(saved["local_results"]["local_file"]["ok"],not rejected)
+        if interrupt:
+            recovered=wake()
+            self.assertEqual((recovered["state"],recovered["goal"]),("ready",goal))
+            self.assertEqual(len(packets),1)
+        if regrant or exhausted:
+            held=wake()
+            self.assertEqual((held["state"],held["goal"]),("held",goal))
+            self.assertEqual(len(packets),1)
+            self.assertFalse(f.delivered)
+        elif unknown:
+            result=wake()
+            self.assertEqual((result["state"],result["goal"]),("unknown",goal))
+            self.assertNotEqual(wake()["state"],"delivered")
+            self.assertEqual(len(packets),2)
+            self.assertFalse(f.delivered)
+        else:
+            delivered=wake()
+            self.assertEqual((delivered["state"],delivered["goal"]),("delivered",goal))
+            self.assertEqual(len(packets),2)
+            self.assertEqual(len(f.delivered),1)
+        with f.agent.store() as db:
+            self.assertEqual(ai.receipt(db,f.agent.actor,first),saved)
+            self.assertEqual(db.execute("SELECT generation FROM arrival_choices WHERE goal=?",(goal,)).fetchone()[0],pin)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],len(packets))
+        if not rejected:
+            self.assertEqual(len(f.agent.file("list")["files"]),1)
+
+    def test_plain_local_action_cold_checkpoint_replay(self):self.plain_file_receipts(interrupt=True)
+    def test_plain_local_action_regrant_before_checkpoint_holds(self):self.plain_file_receipts(regrant=True)
+    def test_plain_local_action_last_allowance_holds(self):self.plain_file_receipts(exhausted=True)
+    def test_plain_rejected_local_action_continues(self):self.plain_file_receipts(rejected=True)
+    def test_plain_local_action_unknown_next_receipt_not_repeated(self):self.plain_file_receipts(unknown=True)
+
+    def test_file_capability_does_not_force_structured_extractive_reply(self):
+        from studio import agent_inference as ai
+        f=self.fresh("handoff",memory=False)
+        route="local:extractive"
+        with f.agent.store(write=True) as db:
+            ai.grant(db,f.agent.actor,route=route,private=True,calls=30,payer="own")
+        f.agent.prefer(route)
+        f.msg["body"]=f.rows[-1]["text"]="What is the reading?\nThe reading is seventeen."
+        with patch.object(agent_models,"complete",wraps=self.actual) as model:
+            self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),("answered","completed"))
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[0],route)
+            self.assertFalse(model.call_args.kwargs.get("functions"))
+        self.assertEqual(len(f.delivered),1)
+        with f.agent.store() as db:
+            self.assertFalse(agent_store.has_table(db,"actor_files"))
+            if agent_store.has_table(db,"arrival_reads"):
+                self.assertFalse(db.execute("SELECT 1 FROM arrival_reads").fetchone())
+
+    def test_unavailable_file_contract_keeps_plain_mail_reply(self):
+        from studio import agent_files
+        f=self.fresh("handoff",memory=False)
+        with patch.object(agent_files,"contract",return_value=()):
+            packets=self.complete(f,lambda payload,functions:(NATURAL,[]))
+            self.assertIn(agent_arrival_mail.idle(f.agent,f.send),("answered","completed"))
+        self.assertEqual(len(packets),1)
+        self.assertFalse(packets[0].get("tools"))
+        self.assertEqual(f.delivered[0]["text"],NATURAL)
+        with f.agent.store() as db:
+            if agent_store.has_table(db,"arrival_reads"):
+                self.assertFalse(db.execute("SELECT 1 FROM arrival_reads").fetchone())
+
     def test_native_worklog_page_selectors(self):
         from studio.agent_mail_context import _Mail
         offer = _Mail({"worklog": True}, {}, {}, 0, 0, "fixture")

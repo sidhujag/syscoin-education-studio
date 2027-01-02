@@ -385,8 +385,10 @@ def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_
     if not route:
         return agent_inference._bound(agent_store.task_title(objective) + "\n" + material, "", None)
     prompt = note + objective + "\n" + material
+    from . import agent_shared_files
+    reply=(agent_shared_files.reply_function(),) if agent_store.has_table(db,"actor_files") else ()
     prepared = agent_inference._compose_context(db, actor, now,
-        (prompt, agent_memory.reply_instructions(db, now), None), (), False, memory_route=route,
+        (prompt, agent_memory.reply_instructions(db, now), None), reply, bool(reply), memory_route=route,
         local_tools=tools, goal=goal, peer_reply=peer_reply, payer_windows=windows, preview=True, guidance=False)
     size, _ = agent_inference._route_pricing(db, actor, now, prepared, goal=goal, peer_reply=peer_reply,
                                             payer_windows=windows, starting=True)
@@ -552,7 +554,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             result["reason"] = reason
         # A confirmed cutoff has no delivery in flight. Keep its goal visible
         # while it waits for the same eligible route and enough allowance.
-        if retry:
+        if retry or pending and agent_local.local_parent(db,agent.actor,agent.identity,pending):
             result["goal"] = pending["id"]
         if (automatic and mode != "resume" and not lost and _plain_may_yield(db, pending)
                 and (skipped["state"] == "idle" or skipped.get("inactive") or skipped.get("confirmed_wait"))
@@ -799,9 +801,15 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if peer_reply and (unspent or retry):
                 options["peer_reply"] = True
             saved = _saved(db, pending["id"]) if pending and not mode else None
+            continuation=bool(pending and not mode and agent_local.local_parent(db,agent.actor,agent.identity,pending))
+            if continuation and (not saved or route and route!=saved[0] or effort and effort!=saved[1]):
+                result=unavailable(db,msg,skipped,pending,mode,"Review the original reply grant.")
+                if defer(msg,result):
+                    continue
+                return result
             # The operator can override a suggestion before the first send.
             # An existing receipt, including an unknown one, is immutable.
-            override = saved and (route or effort) and unspent and not retry and pending["deadline"] <= agent_local.now()
+            override = saved and (route or effort) and unspent and not retry and not continuation and pending["deadline"] <= agent_local.now()
             if saved and not override:
                 options.update(route=saved[0], effort=saved[1])
             if mode == "resume":
@@ -1014,11 +1022,19 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     expected_step = 1 if retry else pending["step"] if pending else 0
 
     def selected(db, row=None):
-        # Another wake may already have checkpointed this exact cutoff.
+        nonlocal suggestion
+        # Another wake may already have checkpointed this exact cutoff or action.
         if row is not None and row["step"] != expected_step:
             return False
         if pushed and not pushed.current(db) or not current(db, row):
             return False
+        # The existing local settlement writer calls this same authority
+        # check after recording an actual choice and before applying it.
+        # Pin an implicit route only here; normal prose/holds remain unchanged.
+        if not saved and not suggestion and row is not None:
+            request=agent_local._step(agent.identity,row).key
+            if (actual:=agent_inference.receipt(db,agent.actor,request)) and actual["state"]=="completed" and actual.get("local_results"):
+                suggestion=choice["route"],choice["effort"],generation
         if suggestion:
             # First lease wins. Keep the selected grant across a restart even
             # if the next worker doesn't use a policy or has a different one.
@@ -1032,6 +1048,11 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                              local_effect_source=reply_source(msg), minimum_output=minimum_output)
     receipt = dict(state=result["state"], event=event, goal=goal)
     if result["state"] != "completed":
+        if receipt["state"]=="ready":
+            with agent.store() as db:
+                row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+                if agent_local.local_parent(db,agent.actor,agent.identity,row):
+                    return receipt  # One actual native action per mail wake.
         if receipt["state"] in ("routing", "route_check", "ready"):
             return dict(receipt, state="held")
         return receipt
@@ -1050,9 +1071,23 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     # Send only the answer. The Studio never sees inference receipts, cost or credentials.
     from . import agent_shared_files
     body=result["text"]
-    overflow=agent_shared_files.overflow_text(body)
+    with agent.store() as db:
+        row=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+        request=agent_local._step(agent.identity,dict(row,step=row["step"]-1)).key
+        final=agent_inference.receipt(db,agent.actor,request)
+        selected_file=((final.get("proposal") or {}).get("file") if final
+                       and final["usage_ref"]==result.get("receipt",{}).get("usage_ref") else None)
+    overflow=not selected_file and agent_shared_files.overflow_text(body)
     payload = dict(event=event, body="Full reply attached." if overflow else body, source=msg["source"])
-    if overflow:
+    if selected_file:
+        try:
+            payload["files"]=[agent_shared_files.stage_reply_file(agent,transport,selected_file,
+                                                                  operation=[reference,event,request],current=current)]
+        except (OSError,ValueError):
+            return dict(receipt,state="held")
+        except agent_arrival.Superseded:
+            return dict(receipt,state="held")
+    elif overflow:
         try:
             payload["files"]=[agent_shared_files.stage_reply_text(agent,transport,body,
                                                                   operation=[reference,event,goal],current=current)]

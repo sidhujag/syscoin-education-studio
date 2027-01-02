@@ -88,14 +88,24 @@ def _source(db,note,url):
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL""",(note,url)).fetchone()
 
 
-def _bases(db,key=None,*,public=False):
+def _bases(db,key=None,*,public=False,author=None):
     if _installed(db,"org_guide_bases"):
         sql="SELECT guide,card FROM org_guide_bases"
-        if public:
-            sql += " WHERE guide IN (SELECT id FROM org_guides WHERE withdrawn=0 AND sector='*')"
+        conditions,args=[],[]
+        if public or author is not None:
+            scope=["withdrawn=0"]
+            if public:
+                scope.append("sector='*'")
+            if author is not None:
+                scope.append("author=%s")
+                args.append(author)
+            conditions.append("guide IN (SELECT id FROM org_guides WHERE "+" AND ".join(scope)+")")
         if key is not None:
-            sql += (" AND " if public else " WHERE ")+"guide=%s"
-        rows=db.execute(sql,() if key is None else (key,))
+            conditions.append("guide=%s")
+            args.append(key)
+        if conditions:
+            sql+=" WHERE "+" AND ".join(conditions)
+        rows=db.execute(sql,tuple(args))
         return {k:json.loads(card) for k,card in rows}
     return {}
 
@@ -214,7 +224,7 @@ def adopters(db,now,*,author=None):
         return people
     methods=_methods(db,now,adopters=True,author=author)
     if methods:
-        bases=_bases(db)
+        bases=_bases(db,author=author)
         sql="SELECT * FROM org_guides WHERE withdrawn=0"
         rows=db.execute(sql) if author is None else db.execute(sql+" AND author=%s",(author,))
         for row in rows:

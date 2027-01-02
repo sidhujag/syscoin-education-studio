@@ -924,3 +924,97 @@ class ConcurrentLargePublicHelp(ConcurrentHelpBase):
         self.assertEqual(seen,set(answers))
         self.assertEqual(state,"waiting")
         self.wake(t.bob,expect="waiting")
+
+
+class ConcurrentOrdinaryReplies(ConcurrentHelpBase):
+    """Current public replies survive unrelated work and bounded decisions."""
+    def crowded(self, *, calls=25, count=8):
+        t=self.launch(False)
+        self.join(t.bob,calls=calls)
+        questions=[t.post(t.bob,dict(kind="record",title=f"Question {i}",body=f"Check packaging decision {i}."))
+                   for i in range(3)]
+        t.key=t.post(t.ada,dict(board.need(),title="Linux build"))
+        t.act(t.ada,"offer",t.bob,body="Please check the build.")
+        self.wake(t.bob,"accept",text="I will inspect the build.")
+        self.ask("Need a runner")
+        help_id=t.worker(t.bob)["own_help_id"]
+        self.wake(t.bob)
+        self.wake(t.bob,expect="waiting")
+        for i in range(count):
+            t.post(t.ada,dict(kind="record",target=t.key,reply_to_help=help_id,
+                             title=f"Runner {i}",body=f"Current build answer {i}."))
+        directed={t.post(t.ada,dict(kind="record",target=key,title=f"Packaging answer {i}",
+                                   body=f"Current packaging evidence {i}.")):key
+                  for i,key in enumerate(questions)}
+        return t,directed
+
+    def paired(self, packet, menu, directed, retired=()):
+        rows=packet["records"]
+        visible={r["id"] for r in rows}
+        self.assertLessEqual(len(rows),9)
+        self.assertLessEqual(len(initiative.encode(packet).encode()),64000)
+        self.assertFalse(visible.intersection(retired),"Withdrawn reply became current again")
+        for ident in visible.intersection(directed):
+            self.assertIn(directed[ident],visible,"A directed reply was shown without its exact parent")
+            self.assertIn(f"reply_{ident}",menu)
+        return visible.intersection(directed)
+
+    def check(self, *, count=8, pass_only=False, replace=False):
+        t,directed=self.crowded(count=count)
+        self.wake(t.bob,"submit",text="Linux build passed.")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        self.paired(*self.prompts[-1],directed)
+        retired=set()
+        if replace:
+            old=next(iter(directed))
+            parent=directed.pop(old);retired.add(old)
+            t.ada.withdraw(old,grant=t.ada.sync()["grant"],operation="withdraw-direct",reason="Evidence changed.")
+            replacement=t.post(t.ada,dict(kind="record",target=parent,title="Replacement answer",body="New current packaging evidence."))
+            directed[replacement]=parent
+        seen=set();answered=set();turns=[]
+        def choose(route,prompt,**kwargs):
+            packet=json.loads(prompt)
+            menu=actual_functions(kwargs)["board_action"]["properties"]["choice"]["enum"]
+            available=self.paired(packet,menu,directed,retired)
+            seen.update(available)
+            fresh=sorted(available-answered)
+            action="skip" if pass_only or not fresh else f"reply_{fresh[0]}"
+            if action!="skip":answered.add(fresh[0])
+            turns.append((action,sorted(available)))
+            return json.dumps(dict(action=action,title="Follow-up" if fresh and not pass_only else "",
+                text=f"Checked exact evidence {fresh[0]}." if fresh and not pass_only else "")),(22,31)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
+            for _ in range(10):
+                state=initiative.idle(Agent(t.bob.agent.path),t.p.exchange)
+                if state=="waiting":break
+                self.assertEqual(state,"ready")
+            self.assertEqual(state,"waiting")
+            self.assertEqual(initiative.idle(Agent(t.bob.agent.path),t.p.exchange),"waiting")
+        actor=t.bob.sync()["actor"]
+        posted=[r["target"] for p in t.bob.pages() for r in p["records"]
+                if r["actor"]==actor and r.get("target") in directed]
+        print("ORDINARY_DIRECT_WINDOW",count,pass_only,replace,turns,posted,flush=True)
+        self.assertEqual(seen,set(directed),"Unrelated submission consumed an unseen direct reply")
+        self.assertEqual(sorted(posted),[] if pass_only else sorted(directed))
+        self.assertEqual(answered,set() if pass_only else set(directed))
+
+    def test_dense_unrelated_submission(self):self.check(count=8)
+    def test_parent_at_card_boundary(self):self.check(count=7)
+    def test_explicit_pass_only_shown_pairs(self):self.check(pass_only=True)
+    def test_withdrawn_and_replacement_reply(self):self.check(replace=True)
+
+    def test_last_call_does_not_consume_direct_replies(self):
+        t,directed=self.crowded(calls=4)
+        self.wake(t.bob,"submit",text="Linux build passed.",expect="completed")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        actor=t.bob.sync()["actor"]
+        rows=[r for page in t.bob.pages() for r in page["records"] if r["id"] in directed]
+        keys=("id","actor","name","kind","title","body","target","state","exclusive","expected",
+              "source","format","result","checks","uses","reason","reply_to_help")
+        with t.bob.agent.store() as db:
+            marks={r[0] for r in db.execute("SELECT stamp FROM peer_supervision WHERE operation='participate'")}
+            for row in rows:
+                self.assertNotIn(initiative.digest(["discussion",{k:row[k] for k in keys if row.get(k)}]),marks)
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No extra paid decision")) as model:
+            self.assertEqual(initiative.idle(Agent(t.bob.agent.path),t.p.exchange),"completed")
+            model.assert_not_called()

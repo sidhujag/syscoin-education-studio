@@ -250,10 +250,13 @@ def _call_note(grant):
 
 
 def _tool_visit(grant,read,*args):
-    """The observer answers for this visit, independently of the tool outcome."""
+    """Return a local check tied to this tool's signed visit, or no admission."""
     from .agent_studio_turn import read_current
-    check=getattr(grant,"_check_visit",None)
-    return read_current(lambda:check(read,*args) if check else read(*args),grant.current)
+    def verify():
+        return read_current(lambda:read(*args),grant.current)
+    if admit:=getattr(grant,"_admit_tool",None):
+        return admit(verify)
+    return grant.current if verify() else None
 
 
 @dataclass(frozen=True, repr=False)
@@ -275,10 +278,10 @@ class Grant:
     _notepad: dict[str, str | None] = field(default_factory=dict, compare=False)
     _semantic_routes: dict[str,str] = field(default_factory=dict, compare=False)
 
-    _check_visit: object = field(default=None,compare=False)
+    _admit_tool: object = field(default=None,compare=False)
 
-    def for_relay(self,check):
-        return replace(self,_check_visit=check)
+    def for_relay(self,admit):
+        return replace(self,_admit_tool=admit)
 
     @property
     def media(self):
@@ -607,7 +610,8 @@ class Grant:
             return None
         try:
             # Recheck the visit itself without reopening any historical group.
-            _tool_visit(self,self.source_snapshot,{},[])
+            if not _tool_visit(self,self.source_snapshot,{},[]):
+                return None
         except (OSError,ValueError,TypeError,KeyError):
             return None
         return self.recall_current(value,pins,{})
@@ -637,11 +641,11 @@ class Grant:
 
     def local_reminder(self,name,call_id,arguments):
         from . import agent_reminders, agent_models
-        if not self.current() or not _tool_visit(self,self.observer_current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current)):
             return None
         try:
             with self._agent.store(write=True) as db:
-                if not self.current(db):
+                if not current(db):
                     return None
                 # The observer read retries only the original voice authority.
                 # Recheck the admitted local session and own standing here;
@@ -675,11 +679,11 @@ class Grant:
 
     def local_notepad(self,call_id,arguments):
         from . import agent_notepad, agent_models, agent_local_effects
-        if not self.current() or not _tool_visit(self,self.observer_current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current)):
             return None
         try:
             with self._agent.store(write=True) as db:
-                if not self.current(db) or not self.context_access(db=db):
+                if not current(db) or not self.context_access(db=db):
                     return None
                 call=_row(db,self.ticket)
                 if call["state"]!="open" or not call["session"]:
@@ -727,11 +731,11 @@ class Grant:
     def local_file(self,call_id,arguments):
         from . import agent_files,agent_models,agent_semantic
         from .client_json import contains_key
-        if not self.current() or not _tool_visit(self,self.observer_current):
+        if not self.current() or not (current:=_tool_visit(self,self.observer_current)):
             return None
         try:
             with self._agent.store(write=True) as db:
-                if not self.current(db):
+                if not current(db):
                     return None
                 call=_row(db,self.ticket)
                 if call["state"]!="open" or not call["session"]:
@@ -783,8 +787,8 @@ class Grant:
             if args["action"]=="semantic" and result.get("state")=="requested":
                 # The exact native user-selected operation is external work;
                 # neither provider connection nor embedding POST holds the writer.
-                result=agent_semantic.fulfill(self._agent,request,current=self.current,key=digest(call_id),
-                    verify_source=lambda:_tool_visit(self,self.observer_current),
+                result=agent_semantic.fulfill(self._agent,request,current=current,key=digest(call_id),
+                    verify_source=lambda:bool(_tool_visit(self,self.observer_current)),
                     validate=lambda value:not contains_key(value,keys)) or dict(state="held",reason="Check the current file search.")
             return {"result":result}
         except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):

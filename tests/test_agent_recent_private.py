@@ -462,6 +462,86 @@ class SpokenTurn(PrivateTurn):
                     _,_,fresh=relay.current_renderer_context("",set())
                     self.assertEqual(fresh()[1],set())
 
+    def test_later_visit_approval_cannot_admit_a_waiting_local_write(self):
+        from studio import agent_live,agent_reminders
+        f=setup_fixture(self,meet.Recall())
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+            db.execute("""INSERT INTO agent_model_runs(actor,request_id,kind,scope,started,state)
+                VALUES(?,'voice','live','private',0,'unknown')""",(f.agent.actor,))
+        f.agent.continuation(dict(route=LLAMA,effort="low",steps=3,budget_micros=0))
+        with f.agent.store() as db:
+            grant=replace(f.grant,_reminder_generation=agent_reminders.approval(db,f.agent.actor)[0],
+                          _reminder_tools=agent_reminders.contract(db,f.agent.actor,0))
+        self.enterContext(patch.object(agent_live,"_row",return_value=dict(
+            state="open",session="session",request="voice")))
+        tools={"write_notepad":dict(text="Read the report."),
+               "local_file":dict(action="create",id="",sha256="",offset=0,name="report.txt",text="Report"),
+               "schedule_reminder":dict(after_seconds=60,reason="Check the report.")}
+
+        def renew():
+            relay._check_visit(lambda:False)
+            relay._check_visit(lambda:True)
+        def approved():
+            if stage=="observer":
+                renew()
+            return True
+        store=Agent.store
+        def acquire(actor,write=False):
+            if write:
+                self.assertEqual(stage,"writer")
+                renew()
+            return store(actor,write=write)
+
+        for kind in ("private","meet"):
+            relay=self.opening(grant,kind)
+            for name,args in tools.items():
+                for stage in ("observer","writer"):
+                    with (self.subTest(kind=kind,name=name,stage=stage),
+                          patch.object(type(grant),"observer_current",side_effect=approved) as proof,
+                          patch.object(Agent,"store",new=acquire)):
+                        self.assertIsNone(relay.grant.live_tool(name,"waiting",json.dumps(args)))
+                        proof.assert_called_once_with()
+        with Agent(f.agent.path).store() as db:
+            self.assertFalse(db.execute("SELECT proposed FROM agent_model_runs WHERE request_id='voice'").fetchone()[0])
+            self.assertFalse(agent_reminders.pending(db))
+        for name,args in tools.items():
+            self.assertNotIn("error",relay.grant.live_tool(name,"fresh-"+name,json.dumps(args))["result"])
+
+    def test_returned_tool_and_continuation_belong_to_the_original_visit(self):
+        f=setup_fixture(self,meet.Recall())
+        events=["response.item.create","response.create"]
+        async def exercise(relay,stage,answer):
+            sent=[]
+            async def send(event):
+                sent.append(event)
+            async def tool(call):
+                yield meet.tool("local_recall",call,dict(query="",cursor="",open=[f.key]))
+            relay.live.send=send
+            deliver=relay._send_tool
+            async def delayed(send,event,call,**kwargs):
+                if event["type"]==events[stage]:
+                    # A separate context check finishes while this result
+                    # or its continuation is waiting for the event loop.
+                    with patch.object(type(f.grant),"observer_current",side_effect=[answer,True]):
+                        await relay.refresh_context()
+                    await relay.refresh_context()
+                return await deliver(send,event,call,**kwargs)
+
+            with patch.object(relay,"_send_tool",new=delayed):
+                await relay._read(tool("prior"),None)
+            self.assertEqual([event["type"] for event in sent],events if answer is True else events[:stage])
+            sent.clear()
+            await relay._read(tool("fresh"),None)
+            self.assertEqual([event["type"] for event in sent],events)
+            self.assertIn(meet.NOTE,sent[0]["item"]["output"])
+
+        for kind in ("private","meet"):
+            for stage in range(2):
+                for answer in (True,False,OSError("No current visit proof")):
+                    with self.subTest(kind=kind,stage=stage,answer=answer):
+                        asyncio.run(exercise(self.opening(f.grant,kind),stage,answer))
+
     def test_native_observer_and_snapshot_refusals_stop_pending_speech(self):
         from studio.agent_studio_turn import NativeReader
         f=setup_fixture(self,meet.Recall())

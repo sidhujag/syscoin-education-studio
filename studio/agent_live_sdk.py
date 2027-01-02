@@ -321,6 +321,7 @@ def _usage(response):
 
 class _Reservation(NamedTuple):
     turn: int | None
+    visit: object
     state: str = "queued"
 
     @property
@@ -373,7 +374,7 @@ class _Relay:
         self._visit_epoch=object()  # A refusal retires all earlier checks and prepared turns.
         self._visit_check=self._visit_epoch
         if bind:=getattr(grant,"for_relay",None):
-            self.grant=bind(self._check_visit)
+            self.grant=bind(self._admit_tool)
         if native is not None:
             from functools import partial
             from .agent_studio_turn import NativeReader
@@ -586,6 +587,7 @@ class _Relay:
             return dict(type=kind,response=dict(id=row["id"],usage=dict(input_tokens=row["inputs"],
                 output_tokens=row["outputs"],input_tokens_details=dict(cached_tokens=row["cached"]))))
         if kind=="response.output_item.done" and self._can_deliver():
+            visit=self._visit_check
             item = event.get("item") or {}
             # Retired actions cannot affect a newer turn, even by failing
             # validation. Usage above belongs to every turn.
@@ -657,7 +659,7 @@ class _Relay:
                 self.live.discard_tool(call,turn=origin)
                 return
             _require(current)
-            self.seen[call]=_Reservation(origin)
+            self.seen[call]=_Reservation(origin,visit)
             self.pending[call] = name
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))
 
@@ -819,12 +821,14 @@ class _Relay:
 
     def _can_deliver(self,call=None,*,consumed=False):
         # A result consumes the renderer's pending ID. Its continuation
-        # still belongs to the same admitted turn and live peer.
+        # still belongs to the same admitted turn, visit and live peer.
         if self.draining or self.authority_lost or getattr(self.worker,"media_stopped",False) is True:
             return False
         if call is None:
             return True
         binding=self.seen.get(call)
+        if binding and binding.visit is not self._visit_check:
+            return False
         origin=binding.turn if binding else None
         current=getattr(self.live,"tool_current",None)
         if consumed or current is None:
@@ -888,7 +892,7 @@ class _Relay:
             if reservation is not None:
                 if reservation.started:
                     return False
-                self.seen[call]=_Reservation(reservation.turn,"running")
+                self.seen[call]=reservation._replace(state="running")
             return True
 
     def _run_current(self,call,reservation,operation,*args):
@@ -898,7 +902,7 @@ class _Relay:
             # check or wait on delivery. The operation itself is finished.
             if reservation is not None:
                 with self._admission:
-                    self.seen[call]=_Reservation(reservation.turn,"returned")
+                    self.seen[call]=reservation._replace(state="returned")
             return result
 
     async def _signed(self,operation,*args,tool=False,call=None):
@@ -1434,6 +1438,16 @@ class _Relay:
                     self._chat_inputs.discard(ident)
                     self.context_seen.pop(ident,None)
                 return
+
+    def _admit_tool(self,verify):
+        # A newer approval can admit a new tool, never one still waiting
+        # for its answer or for the local writer.
+        check=self._visit_check
+        def valid():
+            with self._probes:
+                return check is self._visit_check and self._visit is True and not self.authority_lost
+        if self._check_visit(verify) and valid():
+            return lambda db:self.grant.current(db) and valid()
 
     def _check_visit(self,read,*args,turn=False):
         """Publish the signed result on its worker, before the event loop resumes."""

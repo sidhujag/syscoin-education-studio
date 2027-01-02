@@ -230,6 +230,8 @@ async function downloadBytes(file){
   return Buffer.concat(chunks);
 }
 async function enterHistory(p){
+  // The shell can appear before the account's history routes are available.
+  await p.waitForSelector("#chat-history[open]:visible, #show-chats:visible, #detail[open]:visible, #work-history:visible, #team-threads:visible");
   if(await p.isVisible("#chat-history[open]"))return;
   if(await p.isVisible("#show-chats")&&!await p.isVisible("#detail"))await p.click("#show-chats");
   if(await p.isVisible("#detail")&&!await p.isVisible("#rail-history")&&await p.isVisible("#rail-toggle"))await p.click("#rail-toggle");
@@ -76410,6 +76412,36 @@ test("Chat files · full filename and a readable line above a short keyboard "+w
  }
  await p.keyboard.press("Escape");
  assert.equal(await p.inputValue("#draft"),caption);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568])for(const rtl of [false,true])
+test("Chat files · preview opens at the beginning of a long "+(rtl?"RTL":"LTR")+" name at "+width,async t=>{
+ const {p,posts}=await previewDM(t,width,false);
+ const name=(rtl?"תכנון סדנה קהילתית ":"Community workshop notes ").repeat(5)+"1.txt";
+ await p.setInputFiles("#files",{name,mimeType:"text/plain",buffer:Buffer.from("Review")});
+ const open=p.locator("#attachments .document-open"),title=p.locator("#document-title");
+ await open.waitFor();
+ await p.setViewportSize({width,height:240});
+ for(const scale of [1,3])for(const dir of ["ltr","rtl"]){
+   await p.evaluate(({dir,scale})=>{
+     document.documentElement.dir=dir;
+     document.documentElement.style.fontSize=15*scale+"px";
+   },{dir,scale});
+   await open.press("Enter");await title.waitFor();
+   assert.equal(await title.textContent(),name);
+   const first=await title.evaluate(el=>{
+     const strip=el.parentElement,b=strip.getBoundingClientRect();
+     const r=document.createRange();r.setStart(el.firstChild,0);r.setEnd(el.firstChild,1);
+     const g=r.getBoundingClientRect(),shown=g.width>0&&g.left>=b.left-1&&g.right<=b.right+1&&
+       el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2));
+     // The next open must start at the beginning even after panning to the end.
+     strip.scrollLeft=getComputedStyle(strip).direction==="rtl"?-strip.scrollWidth:strip.scrollWidth;
+     return {shown,from:g.left,to:g.right,left:b.left,right:b.right};
+   });
+   assert.ok(first.shown,JSON.stringify({dir,rtl,width,scale,first}));
+   await p.keyboard.press("Escape");await title.waitFor({state:"hidden"});
+ }
+ assert.deepEqual(posts,[]);
 });
 
 async function threadFileFixture(t,width){

@@ -731,9 +731,9 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
 
 // A current native text selection belongs to consecutive direct children.
 // Callers decide which children and current values are eligible for reuse.
-export function selectedChildRange(parent,accepts){
+export function selectedChildRange(parent,accepts,allowVisibleBlur=false){
   const selection=document.getSelection();
-  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
+  if(!(document.hasFocus()||(allowVisibleBlur&&!document.hidden))||selection?.rangeCount!==1||selection.isCollapsed||
      (document.activeElement!==document.body&&!parent.contains(document.activeElement)))return [];
   // Native Range endpoints are ordered, even for a backward selection.
   const range=selection.getRangeAt(0),children=[...parent.children];

@@ -3,7 +3,7 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{test,before,after}=require('node:test'),{chromium,webkit}=require('playwright-core');
 const read=n=>fs.readFileSync(path.join(__dirname,'../portal',n),'utf8'),app=read('app.js'),css=read('style.css'),ui='data:text/javascript;base64,'+Buffer.from(read('ui.js')).toString('base64'),markup=read('index.html').match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0];
 const extract=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i);assert.ok(i>=0&&j>i);return app.slice(i,j)};
-const draw=extract('function historyReadingGuard(list){','\nfor(const b of $("chat-filter").children)'),capture=extract('function captureHistoryFocus(){','function historyFailed(){'),filter=extract('let historyFilterRead;',"// Only this page's exact Work visit");
+const draw=extract('function historyReadingGuard(','\nfor(const b of $("chat-filter").children)'),capture=extract('function captureHistoryFocus(){','function historyFailed(){'),filter=extract('let historyFilterRead;',"// Only this page's exact Work visit");
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==='1';
 let browser;before(async()=>browser=await (useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));after(()=>browser.close());
 for(const [width,height,scale,dir,forcedColors] of [[320,400,2,'rtl','active'],[1180,760,1,'ltr','none']])for(const mode of ['survivor','retired','contraction','changed'])for(const backward of [false,true])for(const passage of ['survivor','retired',...(['retired','contraction'].includes(mode)?['across-survivors','across-retired']:[])])for(const parked of (passage.startsWith('across-')?[false]:[false,true]))test([width,mode,backward,passage,parked].join(' '),async t=>{

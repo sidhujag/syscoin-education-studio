@@ -3,7 +3,7 @@ const root=path.join(__dirname,"../portal"),source=fs.readFileSync(path.join(roo
 const start=source.indexOf("function drawBriefing(next){"),end=source.indexOf("\n}\nfor(const b of",start);assert.ok(start>=0&&end>start);
 const filterStart=source.indexOf("let historyFilterRead;"),filterEnd=source.indexOf("// Only this page's exact Work visit",filterStart);
 const filterSource=source.slice(start,end).includes("historyFilterRead")?(assert.ok(filterStart>=0&&filterEnd>filterStart),source.slice(filterStart,filterEnd)):"";
-const guardStart=source.indexOf("function historyReadingGuard(list){");
+const guardStart=source.indexOf("function historyReadingGuard(");
 const guardSource=guardStart<0?"function historyReadingGuard(){}":source.slice(guardStart,start);
 const shared=import("data:text/javascript;base64,"+Buffer.from(ui).toString("base64"));
 async function fixture(){

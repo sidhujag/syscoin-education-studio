@@ -177,15 +177,55 @@ class PriorSharedFile(TestCase):
                 event=org_store.event(db,self.live.now,"owner","message","Review file",
                     "Please review the earlier Northstar reference.",peer=member,notify=True)
         calls=[]
+        selected=[]
+        def shared_reference(value):
+            # Parse only the metadata in the selected visible source. Do not
+            # supply the original fixture's hidden event/digest as tool input.
+            if isinstance(value,dict):
+                if type(value.get("event")) is int and isinstance(value.get("files"),list):
+                    for file in value["files"]:
+                        if file.get("filename")==NAME:
+                            return dict(event=value["event"],slot=file["slot"],sha256=file["sha256"])
+                for part in value.values():
+                    if result:=shared_reference(part):
+                        return result
+            elif isinstance(value,list):
+                for part in value:
+                    if result:=shared_reference(part):
+                        return result
+            elif isinstance(value,str):
+                for line in value.splitlines():
+                    if line.startswith("Shared files: "):
+                        if result:=shared_reference(json.loads(line.removeprefix("Shared files: "))):
+                            return result
+            return None
         def complete(route,prompt,**kw):
             calls.append(prompt)
-            if len(calls)==1:
-                print("PRIOR_IMPORT_ORDINARY",kind,"filename",NAME in prompt,"digest",CHECKSUM in prompt,
-                      "tools",[tool["name"] for tool in kw.get("functions",())],"files",self.actions.count("files"),flush=True)
-                self.menu(prompt,kw["functions"])
-                kw["before_post"]()
-                return agent_models.native_turn("",dict(id="ordinary-import",name="local_file",arguments=self.value()),kw["functions"]),(30,8)
             self.assertNotIn(RAW.decode(),prompt)
+            body=json.loads(prompt)
+            if not selected:
+                source=shared_reference(body)
+                if source is None and len(calls)==1:
+                    # The owner DM can omit an earlier record from the
+                    # bounded ambient frame. Let the actual local recall
+                    # tool retrieve it by its current question's topic.
+                    self.assertEqual(kind,"direct")
+                    self.assertIn("local_recall",{tool["name"] for tool in kw["functions"]})
+                    self.assertIn("Northstar",prompt)
+                    self.assertEqual(self.actions.count("files"),0)
+                    kw["before_post"]()
+                    return agent_models.native_turn("",dict(id="recall-file",name="local_recall",
+                        arguments=dict(query="Northstar",cursor="",open=[])),kw["functions"]),(30,8)
+                self.assertIsNotNone(source,prompt)
+                self.menu(prompt,kw["functions"])
+                self.assertEqual(source,self.value()["source"])
+                if kind=="direct":
+                    self.assertIn("local_history",body)
+                    self.assertEqual(len(calls),2)
+                selected.append(source)
+                kw["before_post"]()
+                return agent_models.native_turn("",dict(id="ordinary-import",name="local_file",arguments=dict(
+                    action="import",id="",name="",sha256="",offset=0,text="",source=source)),kw["functions"]),(30,8)
             item,=self.agent.file("list")["files"]
             self.imported(item)
             self.assertIn(item["id"],prompt)
@@ -195,10 +235,17 @@ class PriorSharedFile(TestCase):
             first=agent_arrival_mail.run_one(self.agent,self.transport,automatic=True,mail_tools=True,decide=True)
             self.assertEqual((first["event"],first["state"]),(event,"ready"),first)
             self.assertEqual(len(calls),1)
+            if kind=="direct":
+                self.assertEqual(self.actions.count("files"),0)
+                self.assertFalse(selected)
+                second=agent_arrival_mail.run_one(self.agent,self.transport,automatic=True,mail_tools=True,decide=True)
+                self.assertEqual((second["event"],second["state"]),(event,"ready"),second)
+                self.assertEqual(len(calls),2)
             self.assertEqual(self.actions.count("files"),3)
+            self.assertEqual(len(selected),1)
             final=agent_arrival_mail.run_one(self.agent,self.transport,automatic=True,mail_tools=True,decide=True)
             self.assertEqual((final["event"],final["state"]),(event,"delivered"),final)
-        self.assertEqual(len(calls),2)
+        self.assertEqual(len(calls),3 if kind=="direct" else 2)
         self.assertEqual(self.actions.count("files"),3)
 
     def test_prior_file_owner_dm_import(self):self.ordinary("direct")

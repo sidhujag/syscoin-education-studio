@@ -144,7 +144,8 @@ def _decision(child, seat, approval, profile, welcome, step, reads, memory, guar
     with agent_store.database(child.path, detached=True) as db:
         return ai.infer(db, child.actor, prompt, objective=_OBJECTIVE, request_id=key,
                         now=now, route=route["route"], effort=route["effort"], context="private",
-                        output_limit=_LIMIT, personal=offer, before_send=before)
+                        output_limit=_LIMIT, personal=offer, before_send=before,
+                        previous_requests=tuple(_request(seat,previous) for previous in range(step)))
 
 
 def _request(seat, step):

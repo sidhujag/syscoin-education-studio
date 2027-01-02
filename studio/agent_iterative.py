@@ -396,6 +396,7 @@ class Choice(agent_decisions.Choices):
     mailbox: bool = False
     answer_lengths: tuple = ()
     brief_length: int = 0
+    local_results_incomplete: bool = False
 
     def _operation_contract(self):
         actions=[k for k,v in self.methods.items() if not v.get("authoring") and not v.get("public_proposal")]
@@ -483,10 +484,11 @@ class Choice(agent_decisions.Choices):
             return ("This is an isolated releasable context. Only the listed public source and scoped observations are available; no private history is included. "
                     "Ordinary text ends this public consideration without submitting anything. Use publish_reviewed_asset only to submit the exact offered reviewed image. "
                     "It authorizes no other effect and no ordinary text is published. If the result is not shown, do not claim to have seen it. Respect the remaining allowance.")
-        if not self.local_ids:
-            return super().native_instructions()
-        return ("Consider observations privately. Natural text stays local; functions perform actual chosen effects. "
-                "Use only disclosed evidence; external replies use exact offered audience, never private notes or credentials.")
+        guide=(super().native_instructions() if not self.local_ids else
+               "Consider observations privately. Natural text stays local; functions perform actual chosen effects. "
+               "Use only disclosed evidence; external replies use exact offered audience, never private notes or credentials.")
+        from . import agent_context
+        return agent_context.with_history_hint(guide,self.local_results_incomplete)
 
     def attention_functions(self):
         string=dict(type="string")
@@ -1443,12 +1445,16 @@ class Iterative(agent_local.Personal):
             prompt["public_visual_routes"]=[name for name in routes if agent_public_scope.visuals_allowed(db,self.agent.actor,name)]
         if previous is not None:
             prompt["previous_decision"] = previous
+        local_results=[]
         if not public and row["step"]:
             from . import agent_local_effects
-            last=db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND phase='iterate'
-                ORDER BY step DESC LIMIT 1""",(self.goal,)).fetchone()
-            if last and (results:=agent_local_effects.for_step(db,json.loads(last[0]).get("usage_ref"))):
-                prompt["previous_local_results"]=results
+            from . import agent_memory
+            recent=list(db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND phase='iterate'
+                AND NOT(step>=? AND step<=?) ORDER BY step DESC LIMIT ?""",
+                (self.goal,*excluded,agent_memory.RECENT_OBSERVATIONS)))
+            usage=[json.loads(item[0]).get("usage_ref") for item in reversed(recent)]
+            local_results=[(key,agent_local_effects.for_step(db,key)) for key in usage]
+            ai.local_result_context(prompt,local_results,pack_earlier=False)
         if local_pin:
             bodies=[i["body"] for i in local_page["items"]] if local_page else []
             # A possible external reply still uses the isolated original
@@ -1458,6 +1464,10 @@ class Iterative(agent_local.Personal):
         if memory_page is not None:
             prompt["local_history"]=memory_page
         lengths=_finish_window(prompt,total,self.goal,choices,answer,row["step"])
+        # An earlier receipt is optional context. Reserve the chosen current
+        # page and original current brief before packing that older material.
+        if ai.local_result_context(prompt,local_results):
+            choices=replace(choices,local_results_incomplete=True)
         brief_length=len(row["brief"]) if isinstance(prompt.get("brief"),dict) else 0
         if choices.again and (lengths or brief_length):
             choices=replace(choices,answer_lengths=lengths,brief_length=brief_length)

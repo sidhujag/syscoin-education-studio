@@ -317,7 +317,7 @@ def status(agent, operation, *, stop=False):
             agent_assignment.hold(db,agent,pending,"The initiative approval was stopped.")
         work_calls=agent_assignment.counts(db,agent,pending)[0] if pending else 0
         result = dict(operation=operation,state=row["state"],calls=row["spent"]+int(bool(charge))+work_calls,
-                      limit=spec["calls"],oversee=spec.get("oversee",False),last=row["last_result"],
+                      limit=spec["calls"],oversee=spec.get("oversee",False),last=json.loads(row["last_result"] or "{}").get("decision",""),
                       pending=pending["key"] if pending else "",receipt=charge["state"] if charge else "")
         if pending and (task_status:=agent_assignment.status(db,agent,pending)):
             result["work"]=task_status
@@ -1191,6 +1191,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     operation = row["operation"]
     now = agent_local.now()
     run = json.loads(row["run"]) if row["run"] else None
+    last = json.loads(row["last_result"] or "{}")
 
     def current(db, destination=None):
         # A newer board snapshot can replace an unspent offer at exactly
@@ -1269,7 +1270,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 return "held"
             key = "initiative-"+digest([agent.identity,operation,row["spent"],changes])
             run = dict(route,key=key,changes=changes,prompt=prompt,epoch=epoch,
-                       memory=agent_memory.revision(db))
+                       memory=agent_memory.revision(db),previous_requests=ai.continuation_requests(
+                           last,epoch,"review" if fresh else "board"))
             if fresh:
                 run.update(review=review)
             else:
@@ -1359,7 +1361,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,run["prompt"],objective=cfg["goal"],request_id=key,
                 now=now,route=run["route"],effort=run["effort"],context="private",
-                personal=offer,before_send=authorized,bind_context=True)
+                personal=offer,before_send=authorized,bind_context=True,
+                previous_requests=run.get("previous_requests",()))
     if receipt and receipt["state"]=="unknown":
         return "unknown"
     if receipt and receipt["state"]=="held":
@@ -1501,10 +1504,13 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         defer_board = separate and bool(packet["records"])
         exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
         consume = "reminder" in run and (receipt or not authorized(db))
+        saved=dict(decision=decision)
+        if not exhausted and decision=="local" and not separate and authorized(db):
+            saved.update(ai.retain_continuation(run,receipt,epoch,"review" if "review" in run else "board"))
         finished = db.execute("""UPDATE peer_initiative SET spent=?,previous=?,run=NULL,state=?,last_result=?
                       WHERE operation=? AND run=?""",
                    (spent,run["changes"] if receipt and "review" not in run and not defer_board else row["previous"],
-                    "completed" if exhausted else "active",decision,
+                    "completed" if exhausted else "active",encode(saved),
                     operation,encode(run))).rowcount
         if finished and consume:
             db.execute("DELETE FROM peer_revisit WHERE operation=? AND reminder=?",

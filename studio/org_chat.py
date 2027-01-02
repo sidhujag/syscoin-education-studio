@@ -156,7 +156,8 @@ def inbox(db,now):
                     OR NOT EXISTS (SELECT 1 FROM org_chat_log ql
                                    WHERE ql.event_id=q.id AND ql.thread=l.thread))
                   THEN e.body END AS mention""")+"""
-          LEFT JOIN org_events q ON q.id=e.reply_to
+          LEFT JOIN LATERAL (SELECT id,member_id FROM org_events
+               WHERE starts_with(l.thread,'group:') AND id=e.reply_to LIMIT 1) q ON TRUE
           LEFT JOIN org_decision_queue d ON d.event_id=e.id AND d.action IN ('escalate','direct')
           WHERE e.member_id!='owner' AND l.inferred=0 AND d.event_id IS NULL
             AND CASE WHEN starts_with(l.thread,'group:')

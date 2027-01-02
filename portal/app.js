@@ -1,4 +1,4 @@
-import { selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, spliceSelectedText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -1936,18 +1936,28 @@ function restoreSharedReaderFocus(anchor){
   }
 }
 function renderWorkingCount(){
+  // Both visible fields can change in an accepted activity snapshot. Preserve
+  // unchanged selected text, not a partial passage after an activity change.
+  let sampled=false,selection;
+  const replaceCaption=(id,value,atomic=false)=>{
+    const field=$(id),current=field.firstChild;
+    if(field.textContent===value)return;
+    if(!current||current.nodeType!==Node.TEXT_NODE||current.nextSibling){text(id,value);return;}
+    if(!sampled){sampled=true;selection=document.getSelection();}
+    spliceSelectedText(current,value,selection,atomic);
+  };
   const members=state?.members||[],activeMembers=members.filter(workingNow);
   // The public roster omits private activity. Missing signals cannot establish a zero.
   const unavailable=$("alert").dataset.offline||!owner()&&!activeMembers.length;
   const value=unavailable?"–":String(activeMembers.length);
-  if($("working").textContent!==value)text("working",value);
+  replaceCaption("working",value,true);
   // The roster distinguishes Studio-observed activity from self-reports.
   const reported=activeMembers.filter(p=>!p.working).length;
   // The total includes independent self-reports, not just observations.
   // Keep that distinction visible for touch readers, not only in a tooltip.
   const caption=unavailable?"Activity unavailable":!reported?"Active now":
     reported===activeMembers.length?"Reported working":"Active or reported working";
-  if($("working-label").textContent!==caption)text("working-label",caption);
+  replaceCaption("working-label",caption);
   const counts=["idle","waiting","paused","unknown"].map(kind=>
     members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
   const summary=unavailable?caption:members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+

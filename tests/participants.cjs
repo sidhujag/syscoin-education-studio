@@ -5884,6 +5884,40 @@ test("Public member detail · selection crosses into the task list "+width+" "+d
  await noParticipantWrites(p);
 });
 
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · a refreshed passage is exact or cleared "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task").first().waitFor();
+ for(const mode of ["rename","newer","withdraw"]){
+   const before=await side.evaluate((panel,mode)=>{
+     const role=panel.querySelector(".ph-heading small").firstChild;
+     const title=panel.querySelector(".ph-task strong").firstChild;
+     const s=getSelection();
+     if(mode==="withdraw")s.setBaseAndExtent(role,role.data.indexOf("engineer"),title,5);
+     else s.setBaseAndExtent(title,5,role,role.data.indexOf("engineer"));
+     if(mode==="withdraw")fixture.info.tasks=[];
+     else fixture.info.tasks[0].title=mode==="rename"?"Updated instructions":"Second review";
+     fixture.releaseDirectory=null;fixture.holdDirectory=true;fixture.pending=home.refresh();
+     return String(s);
+   },mode);
+   assert.ok(before.includes("engineer")&&before.includes("Public tasks"));
+   await p.waitForFunction(()=>fixture.releaseDirectory);
+   const after=await side.evaluate(async(panel,mode)=>{
+     if(mode==="newer"){
+       const label=panel.querySelector(".ph-content .ph-label").firstChild;
+       getSelection().setBaseAndExtent(label,6,label,0);
+     }
+     fixture.releaseDirectory();await fixture.pending;
+     return String(getSelection());
+   },mode);
+   assert.equal(after,mode==="newer"?"Public":"");
+ }
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const focus of ["back","heading"])
 test("Exact caption-only selection 793 "+width+" "+dir+" "+focus,async t=>{
  const p=await mount(t,width,undefined,{height:600,passiveDirectory:["Shared Reading Member","Peer Reviewer"]});

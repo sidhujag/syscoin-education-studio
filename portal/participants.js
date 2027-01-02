@@ -95,8 +95,10 @@ function updateRows(feed,rows){
 
 // A native Range can follow an insertBefore into unrelated task text.
 // Retain a selection only when its exact selected passage still exists.
+// Lists supply their next rows. A detail can span the heading and body,
+// so verify the complete passage after any in-place caption splice.
 function preserveTaskSelection(pane,rows){
-  if(!document.getSelection||pane.children.length===rows.length&&
+  if(!document.getSelection||rows&&pane.children.length===rows.length&&
      rows.every((row,i)=>pane.children[i]===row)||!document.hasFocus())return;
   const owner=pane.parentElement,localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
   const selection=document.getSelection();
@@ -110,7 +112,7 @@ function preserveTaskSelection(pane,rows){
   const selected=first>=0&&last>=first?children.slice(first,last+1):[];
   const channelRow=row=>row.matches(".ph-nav[data-anchor]")&&row.dataset.anchor.startsWith("channel:");
   const channels=pane.matches?.(".ph-list")&&selected.length&&selected.every(channelRow);
-  if(!selected.length||!channels&&!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
+  if(!selected.length||rows&&!channels&&!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
   const {startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
   const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection;
   const copy=selection.toString();
@@ -1513,6 +1515,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
     // Measure the old row positions before a longer role can wrap.
     updateCaption();
+    const restoreSelection=preserveTaskSelection(el);
     if(keepHead)head=priorHead;
     if(currentRows.some(row=>row.parentElement===previousContent)){
       if(!keepHead)priorHead.replaceWith(head);
@@ -1534,6 +1537,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(row)restoreDetailRowFocus(row,revealRow,content);
       else restoreRowFocus(target,revealRow);
     }else restoreHeading();
+    restoreSelection?.();
     watchInfoReaders();
   }
   function portrait(id,room){

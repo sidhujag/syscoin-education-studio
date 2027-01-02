@@ -78,10 +78,15 @@ class Semantic(TestCase):
                 "studio","manager" if i*16+1<len(actors) else "staff",
                 f"Unrelated worker {i}","Reviewer","Global","","",self.p.now)
                 for i,key in enumerate(actors)))
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            frontier=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
             db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
-                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
-                ((self.p.batch,key,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
-                  self.p.now+3600,self.p.now) for i,key in enumerate(actors)))
+                invite_hash,expires,submitted,placed,placed_after)
+                VALUES(%s,'placed',%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                ((self.p.batch,key,f"{i+10000:032x}",
+                  Ed25519PrivateKey.from_private_bytes((i+20000).to_bytes(32,"big")).public_key().public_bytes_raw().hex(),
+                  f"{i+30000:032x}",f"{i+40000:064x}",
+                  self.p.now+3600,self.p.now,self.p.now,frontier) for i,key in enumerate(actors)))
         preflight=cloud_assembly._shared_topic
         def scoped(*args,**kwargs):
             with patch.object(org_peer_access,"_full_roster",wraps=org_peer_access._full_roster) as full, \

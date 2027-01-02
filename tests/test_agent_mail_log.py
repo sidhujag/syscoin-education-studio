@@ -8,6 +8,7 @@ from studio import agent_arrival_mail as mail, agent_cloud, agent_inference, age
 from studio import agent_messages, agent_models, agent_store, cloud_usage, org_chat
 from studio.agent import Agent
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_worker_mail
 
 
@@ -21,6 +22,7 @@ class PlainMail(TestCase):
         t.place()
         self.p, self.a = t.p, t.a
         self.model = self.enterContext(patch.object(agent_models, "complete",
+                                                    new_callable=NativeMemoryFixture,
                                                     return_value=(ANSWER, (19, 8))))
 
     def delivered(self, thread=None, *, lose_receipt=False):

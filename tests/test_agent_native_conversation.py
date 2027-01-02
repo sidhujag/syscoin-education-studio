@@ -92,7 +92,16 @@ class Conversations(TestCase):
                             self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",
                                                     automatic=automatic,limited=True,linked=linked)
 
-    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False,linked=True):
+    def test_cheaper_automatic_route_does_not_replace_the_recipients_preference(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for linked in (False,True):
+                    with self.subTest(kind=kind,automatic=automatic,linked=linked):
+                        self.linked_file_policy(kind,"choose","anthropic:claude-sonnet-4-6",automatic=automatic,
+                                                limited=True,linked=linked,fallback="llama:local")
+
+    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False,linked=True,
+                           fallback=None):
         from unittest.mock import Mock
         from studio import agent_inference as ai, cloud_usage
         f=self.fresh(kind,memory=False)
@@ -114,6 +123,9 @@ class Conversations(TestCase):
                     rates.update(input_rate=10000,output_rate=10000)
                 ai.grant(db,f.agent.actor,route=route,payer=payer,private=True,calls=20,
                          efforts=[level] if limited else ["low","high"],budget_micros=5000,**rates)
+            if fallback:
+                ai.grant(db,f.agent.actor,route=fallback,payer="demo",private=True,calls=20,
+                         efforts=["low"],budget_micros=5000)
         f.agent.prefer(usual[0],effort=usual[1])
         policy=Mock(return_value=None if mode=="decline" else other)
         if mode=="revoke":
@@ -134,7 +146,11 @@ class Conversations(TestCase):
         if limited and mode!="absent":
             policy.assert_called_once()
             _,choices,default=policy.call_args.args
-            self.assertEqual((choices,default),((other,),usual))
+            if fallback:
+                self.assertEqual(default,usual)
+                self.assertCountEqual(choices,(other,(fallback,"low")))
+            else:
+                self.assertEqual((choices,default),((other,),usual))
         if mode in ("revoke","absent") or (limited and mode=="decline"):
             self.assertEqual(policy.call_count,int(mode!="absent"))
             self.assertEqual(result["state"],"held")

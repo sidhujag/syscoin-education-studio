@@ -4,9 +4,6 @@ from . import org_store as store
 
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS org_decision_policy(
- id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, revision BIGINT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS org_decision_queue(
  event_id BIGINT PRIMARY KEY REFERENCES org_events(id),
  queued_at BIGINT NOT NULL, action TEXT, answer_id BIGINT UNIQUE REFERENCES org_events(id),

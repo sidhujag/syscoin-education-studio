@@ -1168,7 +1168,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function show({kind:type="",term="",disputeOrigin:origin,key:id="",offset=0,path=[],anchor,restore,opener}={}){
     if(!allowed())return;
     session=thread();
-    if(!box.open){returnFocus=opener||document.activeElement;restoreFocus=restore;}
+    if(!box.open||opener){returnFocus=opener||document.activeElement;restoreFocus=restore;}
     filter(type,origin);search.value=term;
     if(!box.open){
       if(dock(()=>{if(isDocked())close(false,true);})){

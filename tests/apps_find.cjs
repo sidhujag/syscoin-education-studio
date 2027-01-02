@@ -3941,3 +3941,34 @@ test("Find Knowledge handoff · newer chat navigation retires return",async t=>{
  assert.equal(await pick("Release helper").count(),0);
  assert.ok(!calls.slice(start).some(x=>x.action==="knowledge"||x.action==="discover"&&x.query!=="sam"));
 });
+
+
+test("Find Knowledge handoff · newer exact reference replaces already docked return",async t=>{
+ const {p,panel,pick,button,find,search,calls}=await mount(t,1180,856,false,false,10000);
+ const draft=p.locator("#draft"),text="Keep this private fictional draft.";
+ await p.locator('#root [data-member="coordinator"]').click();await draft.fill(text);
+ const browse=async()=>{await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();await find();};
+ await browse();await pick("Release helper").press("Enter");
+ await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ await button("Open in Knowledge").press("Enter");
+ const knowledge=p.locator("#knowledge");
+ await p.locator("#knowledge-detail").getByText("Current text for tool:1",{exact:true}).waitFor();
+ assert.ok(await knowledge.evaluate(el=>el.open&&!el.matches(":modal")));
+ await panel.waitFor({state:"hidden"});
+ await browse();await pick("Release timing").press("Enter");
+ await panel.getByText("Current text for knowledge:4",{exact:true}).waitFor();
+ assert.ok(await knowledge.evaluate(el=>el.open&&!el.matches(":modal")));
+ await button("Open in Knowledge").press("Enter");
+ await p.locator("#knowledge-detail").getByText("Current text for knowledge:4",{exact:true}).waitFor();
+ assert.ok(await knowledge.evaluate(el=>el.open&&!el.matches(":modal")));
+ await panel.waitFor({state:"hidden"});
+ const start=calls.length;
+ await p.locator("#knowledge-close").press("Enter");await knowledge.waitFor({state:"hidden"});
+ await panel.getByText("Current text for knowledge:4",{exact:true}).waitFor();
+ assert.deepEqual(calls.slice(start),[{action:"knowledge",key:"knowledge:4"}]);
+ assert.ok(await button("Open in Knowledge").evaluate(el=>el===document.activeElement));
+ await button("Back").press("Enter");await pick("Release timing").waitFor();
+ assert.equal(await search.inputValue(),"release");assert.ok(await pick("Release timing").evaluate(el=>el===document.activeElement));
+ assert.equal(await draft.inputValue(),text);
+ assert.ok(calls.every(x=>["catalog","discover","knowledge"].includes(x.action)));
+});

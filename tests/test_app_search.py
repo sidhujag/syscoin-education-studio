@@ -599,7 +599,7 @@ class PublishedExpertise(TestCase):
         lead=next(p["application"] for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
         placed=w.founder.work.place(chart,dict(partial=True,placements=[place(candidate,lead,"engineering",role="Reviewer")]),
                                     operation="place-cold-self")
-        self.assertGreater(placed["changed"],0)
+        self.assertEqual(placed["placed"],1)
         # The exact read must follow status: a locally submitted application
         # cannot construct a placement-bound Apps client before this read.
         with self.assertRaises(ValueError):

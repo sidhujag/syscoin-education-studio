@@ -890,7 +890,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const visit=epoch,controller=openingLink=new AbortController(),{signal}=controller;
     const current=()=>!signal.aborted&&isCurrent(visit)&&session().expires_at*1000>Date.now()&&
       !document.hidden&&channel(room)?.revision===revision&&channel(room)?.app_revision===grant.app_revision;
-    for(const type of ["pointerdown","keydown","input","focusin","wheel","visibilitychange"])
+    for(const type of ["pointerdown","keydown","input","paste","drop","change","focusin","wheel","visibilitychange"])
       document.addEventListener(type,()=>controller.abort(),{capture:true,passive:true,signal});
     const query="&member="+thread+(id?"&root="+id:"");
     const allowed=page=>page?.thread===thread&&page.group?.id===room&&page.group.revision===revision&&
@@ -921,7 +921,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }finally{controller.abort();}
     const keep=id&&main?.type==="chat"&&main.id===room;
     if(apps()?.leave(keep?side:space)===false)return false;
-    const panel=chat(room,id?page.root.id:0,{page,stamp},anchor);
+    const panel=chat(room,id?page.root.id:0,{page,stamp,anchor,reply:id&&id!==page.root.id?id:0});
     if(!keep)main=id?chat(room):panel;
     detail=id?panel:null;menu=false;stack=[];directoryVersion=null;
     layout();
@@ -1543,11 +1543,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }finally{if(visit===epoch)checkingDrafts=false;}
   }
 
-  function chat(id,thread=0,firstPage,anchor=0){
+  function chat(id,thread=0,firstPage){
+    // A linked reply can start on the latest page and fall off it later.
+    // Keep the destination separate from the page we are currently reading.
+    let linked=firstPage?.reply||0,anchor=firstPage?.anchor||0;
     const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     entry.posted=()=>{
-      if(!anchor||entry!==detail)return;
+      if(entry!==detail)return;
+      linked=0;
+      if(!anchor)return;
       anchor=0;
       if(!feed.contains(document.activeElement))feed.scrollTop=feed.scrollHeight;
     };
@@ -2178,13 +2183,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room)note.replaceChildren();
       else showProgress(note,"Loading messages…","Still loading messages…",{announce:false});
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
+      const superseded=()=>seek&&seek!==anchor;
       try{
         const page=await api("channel-read",null,"&member=group:"+id+(until?"&before="+until:"")+(root?"&root="+(seek||root):""));
         if(readyCards&&session()?.apps&&!apps())await readyCards(page);
         if(!current())return;
+        if(superseded()){pending.refresh=true;return;}
         if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root||
            seek&&(page.root.id!==root||!page.items.some(post=>post.id===seek))){
           readError(true,"This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
+        }
+        // Don't replace the linked reply with a disjoint tail. Reuse the
+        // same bounded, authorized read as an initially historical link.
+        if(!cursor&&!seek&&linked&&page.before&&page.items[0]?.id>linked&&
+           !items.some(post=>post.id===page.items[0].id)){
+          anchor=linked;pending.refresh=true;return;
         }
         if(!cursor&&(retryEarlier||appRevision!==pending.appRevision)&&page.items.length){
           const first=page.items[0].id,index=items.findIndex(m=>m.id===first);
@@ -2199,7 +2212,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             pending.retry=older.retry;
           }
         }
-        if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
+        if(superseded()||pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
         // Let the next normal workspace refresh retry an interrupted
         // batch even if the channel and Apps revisions stayed the same.
         if(!cursor){appRevision=pending.appRevision;retryEarlier=!!pending.retry;}
@@ -2209,6 +2222,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           feed.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }catch(error){
         if(!current())return;
+        if(superseded()){pending.refresh=true;return;}
         if([403,404,409].includes(error.status)){
           if(root&&!seek&&error.status===409)forget(id+":"+root);
           readError(true,"This conversation is no longer available.");

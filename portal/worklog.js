@@ -1603,10 +1603,15 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const divider=log.querySelector(".discussion-divider")||node("div","discussion-divider");
     const count=next.root.discussion?.count||0;
     const label=count?count+(count===1?" reply":" replies"):"No replies yet";
-    if(!divider.firstChild){
-      divider.append(document.createTextNode(label));
-      if(cursor)divider.append(pageButton("Back to latest",null));
-    }else if(divider.firstChild.data!==label)divider.firstChild.data=label;
+    if(!divider.firstChild)divider.append(document.createTextNode(label));
+    else if(divider.firstChild.data!==label)divider.firstChild.data=label;
+    const latest=divider.querySelector('[data-thread-page="latest"]');
+    if(cursor&&next.root.discussion?.latest!==next.items.at(-1)?.id){
+      if(!latest)divider.append(pageButton("Back to latest",null));
+    }else if(latest){
+      if(latest===document.activeElement)log.focus({preventScroll:true});
+      latest.remove();
+    }
     if(page?.before!==next.before){
       const old=page?.before&&divider.querySelector("button");
       const focused=old&&document.activeElement===old;
@@ -1747,8 +1752,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }
     load();
   }
-  function open(id,focus,info,audience=group){
-    const before=focus&&info?.latest!==focus?focus+1:null;
+  function open(id,focus,audience=group){
+    // The latest reply at the channel read may already be off the thread's
+    // newest page. Read an explicit destination at its own page boundary.
+    const before=focus&&focus!==id?focus+1:null;
     if(root&&!(root===id?canPage(before):canLeave()))return;
     group=audience;
     if(!root||id!==root){
@@ -2295,12 +2302,14 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       if(!article.querySelector(".link-to-task")){
         const id=revision(row)?.current||row.id;
         if(!copyChat.hidden&&!row.inferred&&Number.isSafeInteger(id)&&id>0&&id<Number.MAX_SAFE_INTEGER){
-          const link=button("Copy message link",()=>copyLink(link,id),"copy-message-link");
-          messageAction(article,link,"M9 9h11v12H9zM15 6V3H4v12h2");
+          const link=button("Copy link",()=>copyLink(link,id),"copy-message-link");
+          link.ariaLabel="Copy message link";
+          messageAction(article,link,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
         }
-        const b=button("Link to task…",()=>postTask(article.querySelector(".message-more"),"",
+        const b=button("Link to task",()=>postTask(article.querySelector(".message-more"),"",
           {thread:identity,id}),"link-to-task");
-        messageAction(article,b,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
+        b.ariaLabel="Link to task…";
+        messageAction(article,b,"M8 12l3 3 5-6M7 3h10q4 0 4 4v10q0 4-4 4H7q-4 0-4-4V7q0-4 4-4z");
         article.querySelector(".message-more").dataset.workTrigger=String(row.id);
       }
       // Links change independently of the source. Keep the open menu, media
@@ -2431,7 +2440,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     focusReply(list,id){
       const info=list.group&&list.items.find(item=>item.id===id)?.discussion;
       if(!info||info.root===id)return false;
-      discussion.open(info.root,id,info,list.group);return true;
+      discussion.open(info.root,id,list.group);return true;
     },
     profile(){if(panel!=="profile"&&panel!=="discussion")setPanel("profile");},
     collapse(back=false){

@@ -235,7 +235,7 @@ const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refr
   portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
   sharedVoice:()=>memberDetails?.sharedVoice,sharedMeet:meetAllowed,
-  openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,focusMessage,
+  openDiscussion:(root,id)=>tools.discussion(root,id),openQuote,focusMessage,
   ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
@@ -4431,7 +4431,7 @@ function drawMessages(list,auth=session,readAt){
     if((inboxTarget.quote||inboxTarget.fromLink)&&!list.items.some(i=>i.id===id&&!i.held))unavailable();
     else if(post)focusMessage(post,inboxTarget.offset,!inboxTarget.keepFocus);
     else if(inboxTarget.keepFocus&&list.group&&list.items.some(i=>i.id===id&&i.discussion))
-      text("receipt","Open the thread to see this reply.");
+      chatLinkWarning("Open the thread to see this reply.");
     else if(!tools.focusReply(list,id))unavailable();
     inboxTarget=null;
   }else{
@@ -4858,6 +4858,7 @@ function confirmSectionDiscard(){
 function chatLinkWarning(message){
   // A link warning must not replace a delivery receipt or audience review.
   if($("detail").open){
+    $("chat").querySelector(".chat-link-warning")?.remove();
     const status=node("small","chat-link-warning",message);
     status.setAttribute("role","status");
     $("messages").after(status);

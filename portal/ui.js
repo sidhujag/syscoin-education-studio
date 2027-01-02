@@ -44,7 +44,7 @@ export async function copyChatLink(thread,id,source){
   }
   // A permission prompt can outlive the action. A newer interaction owns
   // focus, including typing into a draft that already had focus on touch.
-  for(const type of ["pointerdown","keydown","input","focusin","visibilitychange"])
+  for(const type of ["pointerdown","keydown","input","paste","drop","change","focusin","visibilitychange"])
     document.addEventListener(type,clearChatCopy,{capture:true,passive:true,signal:waiting.signal});
   let copied=false;
   try{

@@ -658,17 +658,23 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .message-more:is(:hover,:focus-visible,[aria-expanded=true]){background:#223a31;color:var(--fg)}
 .message-more svg,.message-actions svg{flex:none;height:18px;width:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .message-more svg{width:20px;height:20px;stroke-width:3.2}
-.message-actions{position:fixed;inset:auto;width:min(222px,100vw - 16px);max-height:calc(100dvh - 16px);margin:0;overflow:auto;
+.message-actions{position:fixed;inset:auto;width:max-content;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);margin:0;overflow:auto;
  background:#172822;color:var(--fg);border:1px solid #395249;border-radius:13px;box-shadow:0 8px 26px #0005;
- padding:5px;overscroll-behavior:contain;scrollbar-width:thin}
-.message-actions button{display:flex;align-items:center;gap:12px;text-align:start;min-height:44px;width:100%;padding:8px 10px;
+ padding:4px;overscroll-behavior:contain;scrollbar-width:thin}
+.message-actions button{display:flex;align-items:center;gap:8px;text-align:start;min-height:36px;width:100%;padding:5px 10px;
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
+/* Keep touch actions side by side when all their labels fit. */
+.message-actions[aria-orientation=horizontal]:popover-open{display:flex;gap:2px}
+.message-actions[aria-orientation=horizontal] button{flex:none;flex-direction:column;justify-content:center;gap:4px;
+ width:max-content;min-width:44px;min-height:44px;padding:4px;font-size:.875rem;line-height:1.2;white-space:nowrap}
 /* Leave room for touch rounding at the boundary between commands. */
-.message-actions button+button{margin-block-start:4px}
+@media (any-pointer:coarse),(max-width:700px){
+ .message-actions button{min-height:44px}
+ .message-actions:not([aria-orientation=horizontal]) button+button{margin-block-start:2px}
+}
 .message-actions.message-actions-compact{padding:3px}
-.message-actions-compact button{padding:0;gap:0;line-height:1.1}
-.message-actions-compact button svg{display:none}
-.message-actions svg{color:var(--muted)}
+.message-actions-compact button{padding:2px 6px;gap:8px;line-height:1.2}
+.message-actions svg{color:var(--muted);width:clamp(18px,.8em,32px);height:clamp(18px,.8em,32px)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 /* At enlarged type, keep the exact message reference inside its byline. */
@@ -2105,7 +2111,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail .chat-head #chat-avatar{display:none}
  #detail .chat-head #manage-group:has(svg){width:36px;height:38px}
 }
-@container heading (max-width:459px) or (width < 24em){
+@container heading (width < 460px) or (width < 24em){
  #detail .chat-head #top-knowledge span{display:none}
  #detail .chat-head #top-knowledge{width:36px;padding:0}
 }

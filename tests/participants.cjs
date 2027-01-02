@@ -10442,6 +10442,37 @@ test("Participant chat links · short screen copy feedback "+dir+" "+width,async
   await noParticipantWrites(p);
 });
 
+for(const when of ["during","after"])for(const n of [39,40,41])
+test("Participant chat links · a full page arriving "+when+" open · "+n,async t=>{
+  const p=await mount(t,when==="during"?1180:320),side=p.locator(".ph-side");
+  await p.evaluate(()=>{
+    fixture.calls.length=0;fixture.wait=fixture.waitForThread=true;
+    fixture.opening=home.openChatLink({thread:"group:1",id:41});
+  });
+  await p.waitForFunction(()=>!!fixture.release);
+  const release=()=>p.evaluate(()=>{fixture.release();return fixture.opening;});
+  if(when==="after")assert.ok(await release());
+  await p.evaluate(async n=>{
+    for(let i=0;i<n;i++)fixture.add(1,43+i,"ana","Arrival "+(43+i),40);
+    await home.refresh();
+  },n);
+  if(when==="during")assert.ok(await release());
+  const tail=side.locator('[data-message="'+(42+n)+'"]'),latest=button(side,"Latest replies");
+  await tail.or(latest).first().waitFor({timeout:3000});
+  await p.evaluate(async()=>{await home.refresh();await home.refresh();});
+  assert.equal(await side.evaluate(el=>el.querySelector("article:focus")?.dataset.message),"41");
+  assert.equal(await tail.isVisible(),n<40);
+  assert.equal(await latest.isVisible(),n>=40);
+  const seeks=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&before=")).map(c=>c.query));
+  assert.deepEqual(seeks,n<40?[]:["&member=group:1&before=42&root=41"]);
+  if(n>=40){
+    await latest.press("Enter");await tail.waitFor();
+    assert.equal(await side.locator("article:focus").getAttribute("data-message"),"40");
+    assert.ok(!await latest.isVisible());
+  }
+  await noParticipantWrites(p);
+});
+
 for(const target of ["message","root","latest"])
 test("Participant chat links · new reply during a linked "+target+" read",async t=>{
   const p=await mount(t,1180),main=p.locator(".ph-main"),side=p.locator(".ph-side");

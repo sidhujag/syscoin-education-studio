@@ -20511,6 +20511,38 @@ test("Chat zoom · "+(rail?"contact":"thread")+(scroll?" respects a reader scrol
   assert.deepEqual(posts,[]);
 });
 
+for(const dir of ["ltr","rtl"])test("Message menu · compact single row and keyboard navigation "+dir,async t=>{
+  const {p,enter,posts}=await channelFixture(t,320);
+  await p.setViewportSize({width:320,height:760});
+  await enter();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const own=p.locator('#messages article[data-message="5"]'),more=own.locator(".message-more");
+  await more.press("Enter");
+  const bar=own.locator('.message-actions:popover-open');
+  const info=await bar.evaluate(m=>{
+    const buttons=[...m.children],r=m.getBoundingClientRect();
+    return {horizontal:m.getAttribute("aria-orientation"),dir:getComputedStyle(m).direction,visible:m.scrollWidth<=m.clientWidth&&r.left>=7&&r.right<=innerWidth-7,
+      rows:buttons.map(b=>[b.innerText,b.title,b.ariaLabel,b.offsetTop,b.offsetHeight,b.offsetWidth,b.querySelector("svg").getBoundingClientRect().width])};
+  });
+  console.log("ACTION_ROW",JSON.stringify(info));
+  const names=["Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
+  assert.equal(info.dir,dir);assert.equal(info.horizontal,"horizontal");assert.ok(info.visible);
+  assert.deepEqual(info.rows.map(i=>i[0]),["Reply","Quote","Edit","Copy link","Link to task"]);
+  for(let i=0;i<names.length;i++){
+    const [,title,label,y,h,w,icon]=info.rows[i];
+    assert.equal(label,names[i]);assert.equal(title,label);
+    assert.equal(y,info.rows[0][3]);assert.ok(h>=44&&w>=44&&icon>=18);
+    await focusedMessageAction(own,names[i]);
+    await p.keyboard.press(dir==="rtl"?"ArrowLeft":"ArrowRight");
+  }
+  await focusedMessageAction(own,names[0]);
+  await p.keyboard.press(dir==="rtl"?"ArrowRight":"ArrowLeft");
+  await focusedMessageAction(own,names.at(-1));
+  await p.keyboard.press("Escape");
+  assert.ok(await more.evaluate(el=>el.matches(":focus-visible")));
+  assert.deepEqual(posts,[]);
+});
+
 test("Chat controls · phone targets leave room for enlarged names, timestamps and corrections",async t=>{
   const {p,state,handlers,enter,posts}=await channelFixture(t,320);
   const name="Cristina Alexandra Fernández de la Vega 佐藤 雅子",original=handlers.conversation;
@@ -23375,6 +23407,106 @@ test("Chat links · delayed DM link keeps a newer draft and rejects a neighborin
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const timing of ["during the thread read","after opening"])
+test("Chat links · owner keeps the newest linked reply through a full page of arrivals "+timing+" at "+width,async t=>{
+  const {p,user,open,state,handlers,posts}=await channelFixture(t,width);
+  user.conversations=true;
+  const read=handlers.conversation,started=Promise.withResolvers(),release=Promise.withResolvers();
+  const threadReads=[],during=timing==="during the thread read";
+  let latestAtOpen;
+  handlers.conversation=async(thread,before,job,q)=>{
+    if(q.has("root")){
+      threadReads.push([thread,q.get("root"),before]);
+      if(during&&threadReads.length===1){started.resolve();await release.promise;}
+    }
+    const page=read(thread,before,job,q);
+    if(!q.has("root"))latestAtOpen??=page.items.find(row=>row.id===12)?.discussion.latest;
+    return page;
+  };
+  // 12 is the latest reply under root 4 at the channel read. One full
+  // page of newer replies puts it just outside an unbounded thread read.
+  const arrive=()=>{
+    for(let id=13;id<=52;id++)state.replies.push({id,reply_to:4,member_id:"eng",body:"Follow-up "+id,created_at:now-360+id});
+  };
+  const log=p.locator("#side-discussion .discussion-list"),target=log.locator('[data-message="12"]');
+  const draft=p.locator("#discussion-draft"),text="Keep this question";
+  await pauseBeforeOpen(p,2);
+  try{
+    await open("/#chat=group%3A4&message=12");
+    if(during){await within(started.promise,"Linked thread read did not start");arrive();}
+  }finally{release.resolve();}
+  await log.locator('[data-message="12"].target-message:focus').waitFor({timeout:3000});
+  assert.equal(latestAtOpen,12);
+  assert.ok(await target.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),"The link must reveal and focus the requested reply");
+  if(!during){
+    arrive();
+    await pollOpenThread(p);
+    await log.locator(".discussion-divider",{hasText:"43 replies"}).waitFor();
+    assert.ok(await target.evaluate(el=>el===document.activeElement),"A poll must not evict the focused linked reply");
+  }
+  await draft.fill(text);await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  await pollOpenThread(p);
+  assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    [true,text,2,8,"backward"]);
+  assert.equal(await target.count(),1);
+  assert.equal(await log.locator('[data-message="52"]').count(),0);
+  assert.equal(await p.getByText("This reply is no longer available.",{exact:true}).count(),0);
+  await tabToThreadAction(p,"Back to latest");
+  await p.keyboard.press("Enter");
+  await log.locator('[data-message="52"]').waitFor();
+  assert.deepEqual(threadReads.at(-1),["group:4","4",null]);
+  assert.equal(await target.count(),0);
+  assert.ok(await log.evaluate(el=>el===document.activeElement&&el.scrollHeight-el.clientHeight-el.scrollTop<2));
+  assert.equal(await draft.inputValue(),text);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chat links · a delayed folded reply keeps the membership review and draft at "+width,async t=>{
+  const {p,user,open,state,handlers,posts}=await channelFixture(t,width);
+  user.conversations=true;
+  const read=handlers.conversation,started=Promise.withResolvers(),release=Promise.withResolvers();
+  const requests=[];
+  handlers.conversation=async(thread,before,job,q)=>{
+    requests.push([thread,before,q.get("root")]);
+    if(thread==="group:4"&&before==="10"&&!q.has("root")){
+      started.resolve();await release.promise;
+    }
+    return read(thread,before,job,q);
+  };
+  // Check both notices before another poll can recreate a displaced review.
+  await pauseBeforeOpen(p,2);
+  await open("/#chat=group%3A4");
+  await p.locator("#messages .thread-summary").waitFor();
+  const draft=p.locator("#draft"),review=p.locator("#audience"),send=p.locator("#post");
+  const text="Keep this draft for review",caret=5;
+  const editing=()=>draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd]);
+  try{
+    await p.evaluate(()=>location.hash="chat=group%3A4&message=9");
+    await within(started.promise,"The linked channel page did not start");
+    await draft.fill(text);await draft.evaluate((el,i)=>el.setSelectionRange(i,i),caret);
+    assert.deepEqual(await editing(),[true,text,caret,caret]);
+    state.group.revision++;state.group.members.push("coordinator");
+  }finally{release.resolve();}
+  await review.waitFor();
+  assert.ok(await send.isDisabled());assert.ok(await p.isHidden("#side-discussion"));
+  assert.deepEqual(await editing(),[true,text,caret,caret]);
+  const warning=await p.innerText("#receipt");
+  const confirmation=p.waitForEvent("dialog").then(async d=>{const message=d.message();await d.accept();return message;});
+  await review.press("Enter");
+  assert.equal(await confirmation,"Use this audience?\nSam\nAlex Reed\nAster");
+  const reviewed=await p.innerText("#receipt");
+  assert.match(warning,/Membership changed\. Review the recipients before sending\./,
+    "The folded reply hint must not replace the membership warning: "+warning);
+  assert.match(reviewed,/Members reviewed\./);
+  assert.ok(await review.isHidden());assert.ok(await send.isEnabled());
+  assert.deepEqual(await editing(),[true,text,caret,caret]);
+  assert.deepEqual(requests,[["group:4",null,null],["group:4","10",null]]);
+  assert.deepEqual(posts,[]);
+});
+
 test("Chat links · a channel link can open an older exact reply",async t=>{
   const {p,user,open,handlers,posts}=await channelFixture(t,1180);
   user.conversations=true;
@@ -25302,11 +25434,18 @@ for(const group of [false,true])test("Chat controls · Knowledge stays on one li
       const range=document.createRange();
       range.selectNodeContents(button.querySelector("span"));
       const inside=r=>r.left>=box.left&&r.right<=box.right&&r.top>=box.top&&r.bottom<=box.bottom;
+      // Check the query's actual content box, including fractional widths.
+      const header=button.closest(".chat-head"),style=getComputedStyle(header);
+      const available=header.getBoundingClientRect().width-parseFloat(style.paddingInlineStart)-parseFloat(style.paddingInlineEnd)
+        -parseFloat(style.borderInlineStartWidth)-parseFloat(style.borderInlineEndWidth);
       const lines=[...range.getClientRects()];
-      return {lines:lines.length,labelFits:lines.every(inside),iconFits:icon.width>=15&&inside(icon),
-        headerFits:button.parentElement.scrollWidth<=button.parentElement.clientWidth};
+      return {available,lines:lines.length,labelFits:lines.every(inside),iconFits:icon.width>=15&&inside(icon),
+        headerFits:header.scrollWidth<=header.clientWidth};
     });
-    assert.deepEqual(state,{lines:width>=472?1:0,labelFits:true,iconFits:true,headerFits:true},String(width));
+    const {available,...fit}=state;
+    if(width<472)assert.ok(available<460);
+    if(width>472)assert.ok(available>=460);
+    assert.deepEqual(fit,{lines:available>=460?1:0,labelFits:true,iconFits:true,headerFits:true},JSON.stringify({width,state}));
     await deskActions(p,"#profile-toggle","#top-knowledge","#open-work","#close");
   }
   assert.deepEqual(posts,[]);
@@ -30753,7 +30892,7 @@ for(const width of [320,390,1180])test("Edit message · keyboard, Cancel, saved 
   await focusedMessageAction(row,"Quote in chat");
   await p.keyboard.press("ArrowDown");
   const edit=await focusedMessageAction(row,"Edit message");
-  assert.equal(await edit.innerText(),"Edit message");
+  assert.equal(await edit.innerText(),"Edit");
   assert.ok(await edit.evaluate(el=>{
     const text=document.createRange();text.selectNodeContents(el.lastChild);
     const b=el.getBoundingClientRect(),r=text.getBoundingClientRect();
@@ -56316,14 +56455,20 @@ for(const height of [180,240])for(const scale of [2,3])for(const dir of ["ltr","
    const fits=r=>r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5;
    const range=document.createRange(),text=[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE);range.selectNodeContents(text);
    const glyphs=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+   const icon=e.querySelector("svg").getBoundingClientRect();
+   const words=[...text.data.matchAll(/\S+/g)].every(({index,0:word})=>{
+     range.setStart(text,index);range.setEnd(text,index+word.length);
+     return new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size===1;
+   });
    const triggerHit=trigger.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2));
-   return {name:e.textContent,focused:e===document.activeElement,full:fits(r),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:glyphs.length,glyphsFull:glyphs.filter(fits).length,button:r.toJSON(),menu:b.toJSON(),trigger:a.toJSON(),triggerVisible:elementPlacement(trigger)?.visible,triggerHit};
+   return {name:e.textContent,words,icon:icon.width>=18&&fits(icon),focused:e===document.activeElement,full:fits(r),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:glyphs.length,glyphsFull:glyphs.filter(fits).length,button:r.toJSON(),menu:b.toJSON(),trigger:a.toJSON(),triggerVisible:elementPlacement(trigger)?.visible,triggerHit};
   });
   samples.push(sample);
  }
  console.log("MENU_APERTURE",JSON.stringify({height,scale,dir,id,samples}));
  await p.keyboard.press("Escape");assert.ok(await trigger.evaluate(e=>e===document.activeElement));assert.deepEqual(requests("message"),[]);
  assert.ok(samples.every(s=>s.focused&&s.full&&s.hit&&s.glyphs>0&&s.glyphs===s.glyphsFull&&s.triggerHit),JSON.stringify(samples));
+ assert.ok(samples.every(s=>s.words&&s.icon),JSON.stringify(samples.filter(s=>!s.words||!s.icon)));
  // The same physical trigger remains an actual dismiss target, not a
  // command underneath the second tap. Neither tap activates a command.
  await trigger.tap();await menu.waitFor();

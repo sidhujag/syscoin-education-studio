@@ -222,11 +222,15 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-day::before,#participant-home .ph-day::after{content:"";height:1px;flex:1;background:var(--hair)}
 #participant-home .ph-reply{gap:7px;font-size:13px;color:var(--mint)}
 #participant-home .ph-message>.ph-reply{background:#152a23;border-color:#315647;padding:7px 10px;margin-top:7px}
-#participant-home .ph-meta:has(.ph-reply){position:relative;padding-right:34px}
-#participant-home .ph-meta .ph-reply{position:absolute;top:-7px;right:-5px;min-width:36px;height:34px;color:var(--muted)}
-#participant-home .ph-reply svg{width:17px;height:17px}
+#participant-home .ph-meta:has(.ph-reply,.ph-copy-message){--ph-action:40px;position:relative;padding-right:var(--ph-action)}
+#participant-home .ph-meta:has(.ph-reply):has(.ph-copy-message){padding-right:calc(2 * var(--ph-action))}
+#participant-home .ph-meta :is(.ph-reply,.ph-copy-message){
+  position:absolute;top:-10px;right:0;min-width:40px;min-height:36px;padding:0;color:var(--muted);
+}
+#participant-home .ph-meta:has(.ph-reply) .ph-copy-message{right:var(--ph-action)}
+#participant-home :is(.ph-reply,.ph-copy-message) svg{width:17px;height:17px}
 @media (hover:hover) and (pointer:fine){
-  #participant-home .ph-post:not(:hover,:focus-within) .ph-meta .ph-reply{opacity:0}
+  #participant-home .ph-post:not(:hover,:focus-within) .ph-meta :is(.ph-reply,.ph-copy-message){opacity:0}
 }
 #participant-home .ph-quote{
   display:block;max-width:100%;padding:2px 9px;margin:7px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
@@ -373,7 +377,6 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-notice:has(.recipient-list) .ph-options{max-width:calc(75% - 20px)}
   #participant-home .ph-visibility{font-size:11px}
   #participant-home .ph-box{gap:4px;padding:7px min(7px,var(--ph-inset) - 2px)}
-  #participant-home .ph-meta .ph-reply{min-width:40px;right:-8px;height:38px;top:-10px}
   #participant-home .ph-message>.ph-reply{min-height:42px}
   #participant-home .ph-content{padding:12px}
 }
@@ -384,9 +387,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
     display:flex;align-items:center;gap:8px;padding-block:4px;flex:none;max-height:none;line-height:1.2;
   }
   #participant-home>.ph-notice>button{flex:none;max-width:50%}
-  #participant-home .ph-feed :is(.ph-older,.ph-reply,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
-  #participant-home .ph-meta:has(.ph-reply){min-height:44px;padding-right:48px}
-  #participant-home .ph-meta .ph-reply{top:0;right:0}
+  #participant-home .ph-feed :is(.ph-older,.ph-reply,.ph-copy-message,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
+  #participant-home .ph-meta:has(.ph-reply,.ph-copy-message){--ph-action:48px;min-height:44px}
+  #participant-home .ph-meta :is(.ph-reply,.ph-copy-message){top:0}
   #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile,.ph-list>.ph-nav){min-height:44px;min-width:44px}
   /* Oversized channel details can scroll before they push the composer out. */
   #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}

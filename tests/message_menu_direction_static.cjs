@@ -16,6 +16,8 @@ for(const dir of ["ltr","rtl"])test("Menu label logical start "+[width,height,sc
   await page.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><div role="menu" class="message-actions'+(compact?' message-actions-compact':'')+'" style="inset:8px auto auto 8px">'+item(text)+item(short)+'</div></html>');
   await page.evaluate(scale=>{
     const menu=document.querySelector(".message-actions"),nodes=[menu,...menu.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    // Model the space beside the trigger so the compact label must wrap in both directions.
+    if(menu.classList.contains("message-actions-compact"))menu.style.width="260px";
     nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
   },scale);
   const controls=page.getByRole("menuitem");
@@ -31,12 +33,14 @@ for(const dir of ["ltr","rtl"])test("Menu label logical start "+[width,height,sc
       if(q.left>=b.left-.75&&q.right<=b.right+.75&&q.left>=-.75&&q.right<=innerWidth+.75&&q.top>=-.5&&q.bottom<=innerHeight+.5&&e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2)))reachable++;
     }
     const s=getComputedStyle(e),icon=e.querySelector("svg"),g=icon.getBoundingClientRect(),menu=e.parentElement;
-    const gutter=(s.direction==="rtl"?parseFloat(s.paddingRight):parseFloat(s.paddingLeft))+(getComputedStyle(icon).display==="none"?0:g.width+parseFloat(s.columnGap));
-    return {total,reachable,box:b.toJSON(),lines:[...lines.values()],gutter,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),focus:e===document.activeElement,spill:menu.scrollWidth-menu.clientWidth,root:document.documentElement.scrollWidth};
+    const gutter=parseFloat(s.paddingInlineStart)+g.width+parseFloat(s.columnGap);
+    const iconVisible=g.width>=18&&g.height>=18&&icon.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2));
+    return {total,reachable,box:b.toJSON(),lines:[...lines.values()],gutter,iconVisible,hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),focus:e===document.activeElement,spill:menu.scrollWidth-menu.clientWidth,root:document.documentElement.scrollWidth};
   });
   for(const control of await controls.all()){
     await control.focus();await control.scrollIntoViewIfNeeded();
     const layout=await measure(control);
+    assert.ok(layout.iconVisible,JSON.stringify(layout));
     assert.ok(layout.total>0&&layout.reachable===layout.total&&layout.hit&&layout.focus&&layout.spill<=1&&layout.root<=width,JSON.stringify(layout));
     await control.evaluate(e=>e.blur());
   }

@@ -787,10 +787,19 @@ function messageMenu(article){
     if(!rect)return;
     const left=visualViewport.offsetLeft+8,right=left+visualViewport.width-16;
     const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
+    // A trial layout can collapse a scrolled menu to one row. Keep the
+    // reader's offset until we have the final bounds for this placement.
+    const offset=menu.scrollTop;
     menu.style.maxWidth=Math.max(0,right-left)+"px";
     menu.style.width="";menu.classList.remove("message-actions-compact");
-    let w=menu.offsetWidth;
     const above=rect.top-top-4,below=bottom-rect.bottom-4,vertical=Math.max(above,below),height=bottom-top;
+    menu.style.maxHeight="";
+    if(matchMedia("(any-pointer:coarse),(max-width:700px)").matches){
+      menu.setAttribute("aria-orientation","horizontal");
+      if(menu.scrollWidth>menu.clientWidth||menu.offsetHeight>vertical||menu.scrollHeight>menu.clientHeight)
+        menu.removeAttribute("aria-orientation");
+    }else menu.removeAttribute("aria-orientation");
+    let w=menu.offsetWidth;
     const sideLeft=rect.left-left-4,sideRight=right-rect.right-4;
     const space=Math.max(sideLeft,sideRight);
     let h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
@@ -800,10 +809,10 @@ function messageMenu(article){
     let beside=vertical<h&&!!side;
     let limit=beside?height:vertical;
     const commandHeight=()=>Math.max(...[...menu.children].map(b=>b.offsetHeight))+menu.offsetHeight-menu.clientHeight+2;
-    if(commandHeight()>limit&&space>=96){
+    if((commandHeight()>limit||beside&&menu.scrollHeight>height)&&space>=96){
       // A full-sized menu can leave less than one command line. Try the
       // larger physical side with its actual width and retain the user's
-      // text size, dropping only the decorative icons and spare padding.
+      // text size and command icons, with closer spacing.
       menu.style.width=Math.min(space,right-left)+"px";
       menu.classList.add("message-actions-compact");
       // A tall wrapped command can still be read line by line. Only use
@@ -817,12 +826,13 @@ function messageMenu(article){
         menu.style.width="";menu.classList.remove("message-actions-compact");
       }
     }
-    const up=below<h&&above>below;
+    const up=above>=h||below<h&&above>below;
     menu.style.maxHeight=Math.max(0,limit)+"px";
     const x=beside?(side<0?rect.left-w-4:rect.right+4):rect.right-w;
     menu.style.left=Math.max(left,Math.min(right-w,x))+"px";
     menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
       up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
+    if(menu.scrollTop!==offset)menu.scrollTop=offset;
     // A resize or arrow key can leave a command partly clipped. Move only the menu.
     if(menu.contains(document.activeElement)){
       const item=document.activeElement.getBoundingClientRect(),box=menu.getBoundingClientRect();
@@ -877,8 +887,11 @@ function messageMenu(article){
     const item=document.activeElement,first=menu.firstElementChild,last=menu.lastElementChild;
     if(e.key==="Tab"){dismiss();return;}
     if(e.key==="Escape"){e.preventDefault();e.stopPropagation();dismiss();return;}
+    let key=e.key;
+    if(menu.getAttribute("aria-orientation")==="horizontal"&&(key==="ArrowLeft"||key==="ArrowRight"))
+      key=(key==="ArrowRight")!==(getComputedStyle(menu).direction==="rtl")?"ArrowDown":"ArrowUp";
     const next={ArrowDown:item.nextElementSibling||first,ArrowUp:item.previousElementSibling||last,
-      Home:first,End:last}[e.key];
+      Home:first,End:last}[key];
     if(next){e.preventDefault();next.focus({preventScroll:true});place(undefined,true);}
   };
   menu.addEventListener("click",e=>{
@@ -962,6 +975,7 @@ export function guardChatActions(dialog,actions){
 export function messageAction(article,item,icon,first=false){
   const menu=article.querySelector(".message-actions")||messageMenu(article);
   item.type="button";item.tabIndex=-1;item.setAttribute("role","menuitem");
+  item.title=item.ariaLabel;
   item.prepend(pathIcon(icon));
   if(first)menu.prepend(item);else menu.append(item);
 }
@@ -1501,12 +1515,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(human)byline.append(node("small","","Human"));
     article.append(head);
     if(item.id&&!item.held&&allowReply){
-      const choose=node("button","reply-action","Quote in chat");
+      const choose=node("button","reply-action","Quote");
+      choose.ariaLabel="Quote in chat";
       choose.onclick=()=>reply(edit?{...item,id:edit.current}:item);
       messageAction(article,choose,"M10 11H5v6h5v-6M5 11Q5 5 10 5m9 6h-5v6h5v-6m-5 0q0-6 5-6");
     }
     if(active?.owner&&editable(item)&&(allowReply||list.root&&!list.root.held)&&!list.group?.status?.restore_required){
-      const change=node("button","edit-action","Edit message");
+      const change=node("button","edit-action","Edit");
+      change.ariaLabel="Edit message";
       change.onclick=()=>edits.open(item,container);
       messageAction(article,change,"m4 16-1 5 5-1L21 7l-4-4zM14 6l4 4");
     }
@@ -1543,7 +1559,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       back.onclick=()=>{
         if(container===box)return openQuote(item.reply.id,article);
         const origin=messageAt(container,item.reply.id);
-        if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id,list.root.discussion);
+        if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id);
         if(!origin){hint("This message is on another page. Use Earlier messages or Back to latest.");return;}
         focusMessage(origin,Math.max(0,(container.clientHeight-origin.offsetHeight)/2));
       };
@@ -1597,8 +1613,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if(!info?.count){
       if(link.classList.contains("thread-open"))return;
       link.className="thread-open";
-      link.removeAttribute("aria-label");
-      link.textContent="Reply in thread";
+      link.ariaLabel="Reply in thread";
+      link.textContent="Reply";
       messageAction(article,link,"M8 15H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3h-5l-5 5z",true);
     }else{
       if(link.closest(".message-actions")){
@@ -1616,7 +1632,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const stamp=node("time");
       if(info.edited)stamp.dataset.threadEdited="1";
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
-      link.className="thread-summary";
+      link.className="thread-summary";link.removeAttribute("aria-label");link.removeAttribute("title");
       link.replaceChildren(faces,node("strong","",info.count+(info.count===1?" reply":" replies")),stamp);
       threadTime(stamp,date,day,shortTime);
     }

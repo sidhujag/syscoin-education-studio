@@ -3,8 +3,8 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{test,before,after}=require('node:test'),{chromium}=require('playwright-core');
 const read=n=>fs.readFileSync(path.join(__dirname,'../portal',n),'utf8'),src=read('participants.js'),css=read('style.css')+'\n'+read('participants.css'),ui='data:text/javascript;base64,'+Buffer.from(read('ui.js')).toString('base64');
 const cut=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert.ok(i>=0&&j>i);return src.slice(i,j)};
-const defs=cut('const paths={','function face(')+cut('  function focusNavigation(','  // A breakpoint')+cut('  function heading(','  function choose(')+cut('  function updateChannelHeadingCaption(','  function renderInfo(');
-const updateStamp=cut('      const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,','      // Recheck a deferred answer');
+const defs=cut('const paths={','function face(')+cut('  function focusNavigation(','  // A breakpoint')+cut('  function heading(','  const linkNotice=')+cut('  function updateChannelHeadingCaption(','  function renderInfo(')+cut('    function copyControl(','    function postRow(');
+const updateStamp=cut('  const chatStamp=','  let channelLabels=');
 const identify=cut('    const memberCount=','    el.append(identifyHeading(newHeader())'),refresh=cut('    function refreshHeading(){','    // A membership recheck');
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser.close());
 for(const width of [390,1180])for(const backward of [false,true])for(const mode of ['unchanged title','changed title'])test('Participant exact visible unfocused channel title '+[width,backward,mode].join(' '),async t=>{
@@ -16,7 +16,7 @@ for(const width of [390,1180])for(const backward of [false,true])for(const mode 
   const helpers=await import(ui),base=document.querySelector('.ph-main'),el=base.firstElementChild,activation=[];
   const initial={id:12,title:'Reading notes',revision:1,latest:44,updated_at:1800000000,app_revision:1,portrait_revision:1,members:['reader-a'],people:[]},directoryMembers=new Map([['reader-a',{id:'reader-a',name:'Fictional reader',role:'Reader'}]]);
   const make=Function('helpers','base','el','initial','directoryMembers','activation',`
-    const {node,pathIcon,elementPlacement,button:baseButton,channelLabel,countLabel:count,line,authoredDisplayName,spliceSelectedText}=helpers;
+    const {node,pathIcon,elementPlacement,button:baseButton,channelLabel,countLabel:count,line,authoredDisplayName,spliceSelectedText,copyChatLink}=helpers;
     const id=initial.id,thread=0,channelLabels=new Map(),entry={room:null};let headerVersion,channelRecord=initial;
     const channel=key=>key===id?channelRecord:null,session=()=>({role:'viewer'});
     const back=()=>activation.push('back'),showMenu=()=>activation.push('workspace'),inspect=()=>activation.push('people'),info=x=>x;
@@ -27,7 +27,7 @@ for(const width of [390,1180])for(const backward of [false,true])for(const mode 
     el.querySelector('.ph-feed').tabIndex=0;
     const projection=(current,overview)=>{
 ${updateStamp}
-return stamp;};
+return chatStamp(current);};
     return {accept(next,role,name='Fictional reader'){const before=projection(channelRecord,{members:[...directoryMembers.values()]});channelRecord=next;directoryMembers.set('reader-a',{...directoryMembers.get('reader-a'),role,name});const after=projection(channelRecord,{members:[...directoryMembers.values()]});entry.room=next;refreshHeading();return {before,after,changed:before!==after};}};
   `)(helpers,base,el,initial,directoryMembers,activation);
   make.accept(initial,'Reader');base.focus();
@@ -49,7 +49,10 @@ return stamp;};
  const blurred=await sample();assert.ok(!blurred.hasFocus&&blurred.visibility==='visible'&&blurred.exact&&blurred.copy===before.copy&&blurred.direction===before.direction,JSON.stringify(blurred));
  // Same room revision and identity, only current roster role display differs.
  // Changed-title control advances the coherent accepted room/directory revision.
- const accepted=await frame.evaluate(mode=>{const {initial,make}=fixture;return make.accept(mode==='changed title'?{...initial,title:'Research notes',revision:2}:initial,'Reviewer','Fictional reader updated');},mode);assert.ok(accepted.changed);const aStamp=JSON.parse(accepted.before),bStamp=JSON.parse(accepted.after);assert.notDeepEqual(aStamp[6],bStamp[6]);if(mode==='unchanged title')assert.deepEqual(aStamp.slice(0,6),bStamp.slice(0,6));
+ const accepted=await frame.evaluate(mode=>{const {initial,make}=fixture;return make.accept(mode==='changed title'?{...initial,title:'Research notes',revision:2}:initial,'Reviewer','Fictional reader updated');},mode);assert.ok(accepted.changed);const aStamp=JSON.parse(accepted.before),bStamp=JSON.parse(accepted.after);
+ // These are ordinary channel visits. Check the new leading link anchor separately.
+ assert.equal(aStamp.shift(),0);assert.equal(bStamp.shift(),0);
+ assert.notDeepEqual(aStamp[6],bStamp[6]);if(mode==='unchanged title')assert.deepEqual(aStamp.slice(0,6),bStamp.slice(0,6));
  const after=await sample();assert.equal(await host.evaluate(()=>document.activeElement.id),'parent-focus');assert.ok(!after.hasFocus&&after.freshPeople);assert.equal(after.caption,before.caption);assert.equal(after.people,before.people);assert.equal(after.title,mode==='changed title'?'# Research notes':before.title);
  await host.keyboard.press('Tab');assert.ok(await frame.evaluate(()=>document.hasFocus()),'native Tab re-enters child');
  const refocused=await sample();

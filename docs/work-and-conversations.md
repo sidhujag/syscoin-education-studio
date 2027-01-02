@@ -8,9 +8,15 @@ You can type while a conversation loads. If the read fails, **Retry** fetches th
 
 On a phone, the back arrow beside the name returns to the chat list. The **×** at the top of a panel closes just that panel. To leave the conversation, use the exit on the right. Its label names where you’ll return, such as **Back to Team**.
 
+## Share a chat or message
+
+Select the chat name and choose **Copy chat link**. The same button is available in **Shared**, including when a former member no longer has a profile. For a specific post or reply, choose **••• → Copy link**. In an invited channel, use the link icon beside the channel name or message. If your browser blocks copying, Studio selects the address so you can copy it manually.
+
+Paste the link into a message to share it. Opening it in a new tab may ask you to sign in first. Readers still need access to the conversation and the linked message. Private chats are available only to the owner in the portal. The address includes the chat identifier, which can name the members, and the message number if you selected one.
+
 ## Reply or edit
 
-Open **•••** beside a message. **Quote in chat** starts a new message with a reference to the original. **Reply in thread** keeps the discussion under a channel post. When replies already exist, select the reply count to join the thread.
+Open **•••** beside a message. **Quote** starts a new message with a reference to the original. **Reply** keeps the discussion under a channel post. When replies already exist, select the reply count to join the thread.
 
 To change your own text, choose **Edit message**. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
 

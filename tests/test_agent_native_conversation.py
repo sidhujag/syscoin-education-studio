@@ -109,6 +109,15 @@ class Conversations(TestCase):
                             self.linked_file_policy(kind,change,"anthropic:claude-sonnet-4-6",linked=False,
                                                     automatic=automatic,limited=bool(fallback),fallback=fallback)
 
+    def test_explicit_choice_survives_pause_on_first_claim_of_reopened_reply(self):
+        for kind in ("handoff","group"):
+            for automatic in (True,False):
+                for mode in ("explicit_pause","implicit_pause"):
+                    for fallback in (None,"llama:local"):
+                        with self.subTest(kind=kind,automatic=automatic,mode=mode,fallback=fallback):
+                            self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",linked=False,
+                                                    automatic=automatic,limited=bool(fallback),fallback=fallback)
+
     def test_interruption_before_dispatch_leaves_the_first_choice_open_on_restart(self):
         for kind in ("handoff","group"):
             for linked in (False,True):
@@ -162,7 +171,7 @@ class Conversations(TestCase):
         else:
             f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
         restart=mode in ("restore","replace_preference","pause")
-        unclaimed=mode in ("unclaimed","new_preference")
+        unclaimed=mode in ("unclaimed","new_preference","explicit_pause")
         if unclaimed:
             create=f.agent.goal
             def stop_after_create(*args,**options):
@@ -190,6 +199,33 @@ class Conversations(TestCase):
                 self.assertEqual(tuple(goal)[1:],(0,"route_check",""))
                 self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
                 self.assertIsNone(agent_arrival_mail._saved(db,goal["id"]))
+        if mode in ("explicit_pause","implicit_pause"):
+            from studio import agent_local
+            # Stop after the first lease commits but before making a model request.
+            run=agent_local.Turn.run
+            def pause(turn,*args,**kwargs):
+                f.agent.pause()
+                return run(turn,*args,**kwargs)
+            def interrupt(**choice):
+                with patch.object(agent_local.Turn,"run",pause):
+                    result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,**choice)
+                self.assertEqual(result["state"],"interrupted")
+                policy.assert_not_called()
+                f.model.assert_not_called()
+                self.assertFalse(f.delivered)
+                f.agent=Agent(f.agent.path)
+                f.agent.resume()
+            if mode=="implicit_pause":
+                interrupt()
+            interrupt(mail_policy=policy,route=other[0],effort=other[1])
+            result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,mail_policy=policy)
+            self.assertEqual(result["state"],"delivered")
+            policy.assert_not_called()
+            f.model.assert_called_once()
+            args,options=f.model.call_args
+            self.assertEqual((args[0],options["effort"]),other)
+            self.assertEqual([m["text"] for m in f.delivered],["Confirmed."])
+            return
         if restart:
             selected=other if mode=="restore" else usual
             def withdraw_before_first_lease(*_):

@@ -632,7 +632,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if suggestion:
             target, level, generation = suggestion
             choice = dict(route=target, effort=level)
-        elif (route or effort) and not pending:
+        elif (route or effort) and unspent and not saved and (not pending or not pending["step"]):
+            # A goal or a paused default attempt can predate the first
+            # explicit choice. Pin it on the lease that accepts it.
             suggestion = choice["route"], choice["effort"], generation
         goal = agent.goal(objective, text=material, operation=operation, require_route=True)
 

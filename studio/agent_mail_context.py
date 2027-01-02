@@ -1172,9 +1172,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 imported=agent_shared_files.import_local(agent,transport,event,selected["slot"],selected["sha256"],
                     operation=request,current=current)
                 pin=digest(imported)
-        except OSError:
-            return result("held")
-        except ValueError:
+        except (OSError, ValueError) as error:
+            if agent_arrival.temporary_read_failure(error):
+                return result("held")
             if not linked:
                 return result("held",block=True)
             pin=dict(unavailable=digest(selected))

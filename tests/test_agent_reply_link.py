@@ -4,7 +4,7 @@ import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival_mail as mail, agent_mail_context as context, agent_models
+from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_mail_context as context, agent_models
 
 
 class Offer(TestCase):
@@ -61,8 +61,17 @@ class Reply(TestCase):
     def test_withdrawn_link_reports_unavailable_on_the_same_reply(self):
         self._linked("withdraw")
 
-    def _linked(self,mode):
-        from studio import cloud_media, org_store
+    def test_refused_link_metadata_does_not_block_later_mail(self):
+        self._linked("refused",deny="list")
+
+    def test_refused_link_read_does_not_block_later_mail(self):
+        self._linked("refused",deny="read")
+
+    def test_interrupted_link_reuses_the_decision_until_the_read_succeeds(self):
+        self._linked("import",retry=(TimeoutError,wire.SequenceRejected,wire.StaleSequence,wire.Superseded))
+
+    def _linked(self,mode,*,deny="",retry=()):
+        from studio import cloud_assembly, cloud_media, org_store
         from studio.agent import Agent
         from tests.borrowed_fixture import setup_fixture
         from tests.native_work_fixture import actual_functions
@@ -86,6 +95,20 @@ class Reply(TestCase):
         link=ORIGIN+f"/#chat=group%3A{room}&message={source}&file=1"
         body="Check the build.\n\n[Report.txt]("+link+")" if mode=="read" else "Please check this report: "+link
         event=f.owner(body=body)["event_id"]
+        if deny:
+            later=f.owner(body="Are you still available?")["event_id"]
+        if deny or retry:
+            # Keep the signed placement and the normal request log. Fail only the selected file read.
+            original=cloud_assembly.exchange
+            failures=iter(retry)
+            def exchange(service,request):
+                if request["action"]=="files":
+                    if request["data"]["action"]==deny:
+                        raise wire.ResponseRejected()
+                    if failure:=next(failures,None):
+                        raise failure()
+                return original(service,request)
+            self.enterContext(patch.object(cloud_assembly,"exchange",exchange))
         def remove():
             with f.p.db() as db:
                 cloud_media.remove(db,dict(id=reports[1]["id"],event_id=source,confirm=True))
@@ -96,6 +119,10 @@ class Reply(TestCase):
         def answer(route,prompt,**options):
             self.assertNotIn("UNSELECTED_BYTES",prompt)
             packet=json.loads(prompt)
+            if deny and "Are you still available?" in packet["message"]:
+                self.assertNotIn("SELECTED_PRIVATE_BYTES",prompt)
+                self.assertNotIn("local_history",packet)
+                return agent_models.NativeTurn("Yes."),(30,8)
             self.assertIn(link,packet["message"])
             if mode=="read" and "previous_local_results" in packet:
                 result=packet["previous_local_results"]["local_file"]["result"]
@@ -110,7 +137,7 @@ class Reply(TestCase):
                 if mode=="ignore":
                     return agent_models.NativeTurn("I have not opened it."),(30,8)
                 return agent_models.NativeTurn("",dict(id="copy",name="import_linked_file",arguments=dict(link=link))),(30,8)
-            if mode=="withdraw":
+            if mode=="withdraw" or deny:
                 self.assertEqual(packet["local_history"],dict(file_unavailable=link))
                 return agent_models.NativeTurn("The file is unavailable."),(30,8)
             local=packet["local_history"]["imported_file"]
@@ -123,14 +150,22 @@ class Reply(TestCase):
         with patch.object(agent_models,"complete",side_effect=answer) as provider:
             state=mail.idle(f.a,send,mail_tools=True)
             provider.assert_called_once()
+            lookup=dict(action="list",event=source,thread=f"group:{room}")
+            for i in range(len(retry)):
+                self.assertEqual(state,"held")
+                self.assertEqual(requests(),[lookup]*(i+1))
+                self.assertFalse(f.a.file("list")["files"])
+                state=mail.idle(Agent(f.a.path),send,mail_tools=True)
+                provider.assert_called_once()
             if mode=="ignore":
                 self.assertEqual(requests(),[])
             else:
                 self.assertEqual(state,"ready")
-                expected=[dict(action="list",event=source,thread=f"group:{room}")]
+                expected=[lookup]*(len(retry)+1)
+                if mode in ("import","read") or deny=="read":
+                    expected.append(dict(action="read",event=source,slot=1,part=0,sha256=reports[1]["sha256"]))
                 if mode in ("import","read"):
-                    expected.extend([dict(action="read",event=source,slot=1,part=0,sha256=reports[1]["sha256"]),
-                                     dict(action="list",event=source)])
+                    expected.append(dict(action="list",event=source))
                 self.assertEqual(requests(),expected)
                 if mode in ("import","read"):
                     remove()  # The continuation needs only its existing private copy.
@@ -146,4 +181,12 @@ class Reply(TestCase):
                     self.assertEqual(provider.call_count,3)
                     self.assertEqual([r["data"]["body"] for r in f.p.sent if r["action"]=="deliver"],["Build passed."])
             self.assertEqual(state,"completed")
+            if deny:
+                self.assertEqual(mail.idle(Agent(f.a.path),send,mail_tools=True),"completed")
+                self.assertEqual(provider.call_count,3)
+                self.assertEqual(requests(),before)
+                self.assertFalse(f.a.file("list")["files"])
+                self.assertEqual([(r["data"]["event"],r["data"]["body"]) for r in f.p.sent if r["action"]=="deliver"],
+                                 [(event,"The file is unavailable."),(later,"Yes.")])
+                return
         self.assertEqual([r["data"]["event"] for r in f.p.sent if r["action"]=="deliver"],[event])

@@ -404,6 +404,7 @@ class ContextPins(dict):
     omitted=False
     bodies=()
     authority=None
+    visit=None  # No conclusive signed answer in this sweep.
     needs_snapshot=False
 
     def spoken_selection(self,grant,exclude):
@@ -543,10 +544,13 @@ def live_context(grant,query="",seen=None):
         seen.needs_snapshot=True
         try:
             result=read(*args)
-        except (OSError,ValueError) as error:
+        except (OSError,ValueError,KeyError,TypeError) as error:
             if wire.temporary_read_failure(error):
                 seen.authority=allowed
+            else:
+                seen.visit=False
             raise
+        seen.visit=bool(result)
         seen.needs_snapshot=not result
         return result
 

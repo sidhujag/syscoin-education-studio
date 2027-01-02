@@ -361,6 +361,7 @@ class _Relay:
         self._opening_context=None
         self._opening_until=0
         self.renderer_context=None
+        self._visit=True  # Current, refused (False), or awaiting proof (None).
         self._last_chat_inputs={}
         self.recall_sources=set()
         self.recalled=False
@@ -1425,9 +1426,7 @@ class _Relay:
 
         def require_visit(current):
             # Another sweep can refuse the visit between preparation and dispatch.
-            view=self.renderer_context
-            refused=view and getattr(view[2],"needs_snapshot",False) and not view[2].authority
-            if not current or refused or not self._can_deliver():
+            if not current or self._visit is False or not self._can_deliver():
                 raise ValueError("Check the current call authority.")
 
         # Check only inputs in this exact request. A complete direct input
@@ -1993,6 +1992,7 @@ class _Relay:
                         return
                 else:
                     failures=0
+                    self._visit=True
                     refresh.set()
             if wake is None:
                 await asyncio.sleep(1)
@@ -2076,6 +2076,13 @@ class _Relay:
         # this read produced no new text. A direct frame has no body stamp.
         # A prepared renderer window itself is never a presented input.
         if renderer:
+            # Skipping recall and losing a read cannot reverse a signed refusal.
+            # A temporary interruption of an approved visit needs a fresh proof.
+            if seen.visit is not None:
+                self._visit=seen.visit
+            if self._visit and seen.needs_snapshot:
+                self._visit=None
+            seen.needs_snapshot=not self._visit
             self.context_seen={key:seen[key] for key in seen if key in seen.presented}
             # A notice alone has no observations to reuse on the first poll.
             if not context:

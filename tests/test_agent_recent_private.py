@@ -351,6 +351,51 @@ class SpokenTurn(PrivateTurn):
                     asyncio.run(relay.refresh_context())
                     self.assertIn(ANSWER,relay.renderer_context[0])
 
+    def test_skipping_recall_does_not_approve_a_refused_visit(self):
+        f=setup_fixture(self,meet.Recall())
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+        for kind in ("private","meet"):
+            with self.subTest(kind=kind), patch.object(type(f.grant),"observer_current",return_value=True) as observer:
+                f.agent.memory(enabled=True,core=[])
+                relay=self.opening(f.grant,kind)
+                _,_,pending=relay.current_renderer_context("",set())
+                observer.return_value=False
+                asyncio.run(relay.refresh_context())
+                # A timeout is not a newer approval, even for an empty turn.
+                with patch.object(type(f.grant),"observer_current",side_effect=OSError()):
+                    asyncio.run(relay.refresh_context())
+                with self.assertRaisesRegex(ValueError,"current call authority"):
+                    pending()
+                # An already queued refresh now has no local sources to read.
+                f.agent.memory(enabled=False)
+                observer.reset_mock()
+                for _ in range(2):
+                    asyncio.run(relay.refresh_context())
+                observer.assert_not_called()
+                self.assertFalse(relay.renderer_context[0])
+                for prepare in (pending,lambda:relay.current_renderer_context("Again?",set())):
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        prepare()
+                # A fresh signed watchdog approval works with recall still off.
+                observer.return_value=True
+                async def approve():
+                    wake=asyncio.Event()
+                    task=asyncio.create_task(relay._remote_authority(asyncio.get_running_loop().time()+5,wake))
+                    try:
+                        await asyncio.wait_for(wake.wait(),1)
+                        await relay.refresh_context()
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task,return_exceptions=True)
+                asyncio.run(approve())
+                observer.assert_called_once_with()
+                with patch.object(type(f.grant),"source_snapshot") as proof:
+                    view,_,admit=relay.current_renderer_context("Again?",set())
+                    self.assertEqual(view,"")
+                    self.assertEqual(admit()[1],set())
+                    proof.assert_not_called()
+
 
 class MixedSources(PrivateTurn):
     def test_private_sources_share_the_bounded_window_with_each_observation_source(self):

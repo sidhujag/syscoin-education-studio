@@ -1169,4 +1169,3 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     cached = inbox  # No other candidate here. Check the group page directly.
                 continue
         return result
-

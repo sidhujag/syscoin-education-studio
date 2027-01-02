@@ -77,11 +77,13 @@ class Conversations(TestCase):
             for mode in ("choose","decline","explicit","revoke"):
                 with self.subTest(kind=kind,mode=mode):
                     self.linked_file_policy(kind,mode)
-            for target in ("anthropic:claude-sonnet-4-6","local:extractive"):
-                with self.subTest(kind=kind,target=target):
-                    self.linked_file_policy(kind,"choose",target)
+            for automatic in (True,False):
+                for target in ("anthropic:claude-sonnet-4-6","local:extractive"):
+                    for mode in ("choose","different_payer","explicit","revoke"):
+                        with self.subTest(kind=kind,target=target,automatic=automatic,mode=mode):
+                            self.linked_file_policy(kind,mode,target,automatic=automatic)
 
-    def linked_file_policy(self,kind,mode,target="openai:second"):
+    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True):
         from unittest.mock import Mock
         from studio import agent_inference as ai, cloud_usage
         f=self.fresh(kind,memory=False)
@@ -97,7 +99,8 @@ class Conversations(TestCase):
             for route,_ in (usual,other):
                 key="MAIL_OTHER_KEY" if route==target else "MAIL_TEST_KEY"
                 rates={} if route in agent_models.LOCAL else dict(key_env=key,input_rate=2,output_rate=4)
-                ai.grant(db,f.agent.actor,route=route,payer="demo",private=True,calls=20,
+                payer="other" if mode=="different_payer" and route==target else "demo"
+                ai.grant(db,f.agent.actor,route=route,payer=payer,private=True,calls=20,
                          efforts=["low","high"],budget_micros=5000,**rates)
         f.agent.prefer(usual[0],effort=usual[1])
         policy=Mock(return_value=None if mode=="decline" else other)
@@ -108,11 +111,12 @@ class Conversations(TestCase):
                 return other
             policy.side_effect=withdraw
         f.model.side_effect=None
-        if target in agent_models.LOCAL:
+        use_local=target in agent_models.LOCAL and mode in ("choose","explicit")
+        if use_local:
             f.model.return_value="Confirmed.", (12,4)
         else:
             f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
-        result=agent_arrival_mail.run_one(f.agent,f.send,automatic=True,mail_tools=True,mail_policy=policy,
+        result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,mail_policy=policy,
                                           route=other[0] if mode=="explicit" else "")
         if mode=="revoke":
             policy.assert_called_once()
@@ -124,7 +128,7 @@ class Conversations(TestCase):
         f.model.assert_called_once()
         args,options=f.model.call_args
         self.assertIn(link,args[1])
-        if target in agent_models.LOCAL:
+        if use_local:
             self.assertFalse(options.get("functions"))
         else:
             self.assertIn("import_linked_file",{t["name"] for t in options["functions"]})
@@ -139,7 +143,10 @@ class Conversations(TestCase):
             brief,choices,default=policy.call_args.args
             self.assertEqual(brief,{k:f.msg[k] for k in ("kind","subject","body")})
             self.assertEqual(default,usual)
-            self.assertIn(other,choices)
+            if mode=="different_payer":
+                self.assertNotIn(target,{route for route,_ in choices})
+            else:
+                self.assertIn(other,choices)
 
     def test_short_owner_mail_keeps_full_menu_and_prices_the_entire_request(self):
         self.short_owner_mail(automatic=False)

@@ -482,11 +482,16 @@ def _discussion_mark(row):
 
 
 def _ordinary_reply(row, parents, actor):
-    # Work-item discussion retains its existing current assignment/help lifecycle.
-    # An ordinary conversation reply addresses the author of its exact non-work parent.
-    return (row["kind"]=="record" and row.get("actor")!=actor and not row.get("reply_to_help")
-            and row.get("target") in parents and parents[row["target"]].get("actor")==actor
-            and parents[row["target"]]["kind"]!="opportunity")
+    # A reply to an authored request can concern a different assignment.
+    # Mere interest or a declined commitment is not current accepted work.
+    # Keep other own commitment comments on their existing lifecycle.
+    parent = parents.get(row.get("target"))
+    if (row["kind"]!="record" or row.get("actor")==actor or row.get("reply_to_help")
+            or not parent or parent.get("actor")!=actor):
+        return False
+    return (parent["kind"]!="opportunity" or
+            not any(i["member"]==actor and i["state"] not in ("interested","declined")
+                    for i in parent.get("task",{}).get("commitments",())))
 
 
 def _handled(packet, cfg, offered, proposal, decision):
@@ -608,7 +613,11 @@ def _window(rows, actor, mine, recent, unseen, direct):
     ranks = {r["id"]:tasks.priority(r,actor) for r in rows}
     def priority(r):
         rank = ranks[r["id"]]
-        return (r["id"] in pending,rank>=3,r["actor"]!=actor and r.get("target") in mine,rank,
+        # A submission may close its current help request. Fit those
+        # pending answers first. Ordinary replies retain their own marks.
+        pending_help = r["id"] in pending and bool(r.get("reply_to_help"))
+        return (r["id"] in pending,rank>=3,pending_help,
+                r["actor"]!=actor and r.get("target") in mine,rank,
                 r["kind"]=="opportunity" and r["state"]=="open")
 
     ranked = sorted(rows,key=priority,reverse=True)

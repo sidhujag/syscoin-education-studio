@@ -1957,6 +1957,9 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
+  const standingMotion=watchReaderScroll({events:targets.profile,
+    focused:()=>inside()&&panel==="profile"&&standing.contains(document.activeElement)?document.activeElement:null,
+    position:()=>targets.profile.scrollTop,limit:()=>Math.max(0,targets.profile.scrollHeight-targets.profile.clientHeight)});
   let pendingReview,nextReview=0;
   function clearStanding(passive=false){
     const active=document.activeElement;
@@ -1977,7 +1980,15 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
-    const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
+    const placement=focus&&elementPlacement(focus),top=targets.profile.scrollTop;
+    // A wrapped review on a short screen cannot fit the reader. Its
+    // midpoint can still be in view when Tab or a pointer selects it.
+    const centered=placement?.visible&&focus.matches("button[data-key]")&&
+      placement.rect.height>placement.clip.bottom-placement.clip.top&&
+      placement.rect.top+placement.rect.height/2>=placement.clip.top&&
+      placement.rect.top+placement.rect.height/2<placement.clip.bottom;
+    const moved=standingMotion.snapshot();
+    const reveal=placement?.full||centered&&!moved;
     const previous=[...standing.children],fresh=[...next.children];
     // The same absolute receipt time can age between polls. Compare
     // every attribute and other visible field, with only that label current.
@@ -2077,10 +2088,15 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
         .find(action=>action.dataset.key===focus.dataset.key);
       restored=focus===retryAnchor?report:same||title;
-      if(document.activeElement!==restored)restored.focus({preventScroll:true});
+      if(document.activeElement!==restored){
+        const refocus=()=>restored.focus({preventScroll:true});
+        if(moved===focus&&focus.matches("button[data-key]")&&restored===same)
+          standingMotion.park(restored,refocus);
+        else refocus();
+      }
     }
     targets.profile.scrollTop=top;
-    if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
+    if(reveal&&(!centered||restored!==focus)&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     if(restored&&restored!==focus&&restored===document.activeElement)repairSelection?.();
   }

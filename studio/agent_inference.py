@@ -2325,6 +2325,43 @@ def _finish_file(db,actor,result,options,*,current=None):
         return receipt(tx,actor,request) or result
 
 
+def continuation_requests(checkpoint, epoch, purpose):
+    """The exact private receipt window already owned by this continuation."""
+    from . import agent_local
+    saved=checkpoint.get("_continuation",{})
+    return agent_local.local_requests(saved.get("requests",[])) if (
+        saved.get("epoch")==epoch and saved.get("purpose")==purpose) else []
+
+
+def retain_continuation(run, receipt, epoch, purpose):
+    """Persist only the original settled receipt pointers in an existing checkpoint."""
+    from . import agent_local
+    if not receipt or receipt["state"]!="completed" or not (run.get("previous_requests") or receipt.get("local_results")):
+        return {}
+    return {"_continuation":dict(epoch=epoch,purpose=purpose,
+        requests=agent_local.local_requests([*run.get("previous_requests",()),run["key"]]))}
+
+
+def local_result_context(body, entries, *, pack_earlier=True):
+    """Latest selected result and bounded earlier observations, never new selections."""
+    from . import agent_context,agent_recall
+    entries=list(entries)
+    if not entries:
+        return False
+    latest=entries[-1][1]
+    if latest:
+        body["previous_local_results"]=latest
+    if not pack_earlier or len(entries)==1:
+        return False
+    earlier=((key,value) for key,value in reversed(entries[:-1]) if value)
+    available=min(agent_recall._BUDGET-len(_json(latest or {}).encode()),
+                  PROMPT_BYTES-len(_json(dict(body,earlier_local_results=[])).encode()))
+    packed,clipped=agent_context.pack(earlier,budget=available)
+    if packed:
+        body["earlier_local_results"]=[result for _,result in reversed(packed)]
+    return clipped
+
+
 def _previous_context(db,actor,prompt,instructions,previous_requests,*,ordinary=False):
     """Project only the exact previous private receipt into a new packet."""
     from . import agent_context,agent_recall
@@ -2341,25 +2378,10 @@ def _previous_context(db,actor,prompt,instructions,previous_requests,*,ordinary=
         instructions=agent_context.with_history_hint(instructions,len(visible)<len(previous_requests))
         previous_requests=visible
     if previous_requests:
-        # A continuation may list unused page slots. Stop at the latest
-        # actual turn even when it requested no local actions.
-        latest=None
-        for request_key in reversed(previous_requests):
-            if prior_run:=receipt(db,actor,request_key):
-                latest=request_key
-                if prior_run.get("local_results"):
-                    body["previous_local_results"]=prior_run["local_results"]
-                break
-        if len(previous_requests)>1:
-            # Earlier confirmed steps are observations, not new selection or recovery.
-            earlier=((key,saved["local_results"]) for key in reversed(previous_requests) if key!=latest
-                     and (saved:=receipt(db,actor,key)) and saved.get("local_results"))
-            available=min(agent_recall._BUDGET-len(_json(body.get("previous_local_results",{})).encode()),
-                          PROMPT_BYTES-len(_json(dict(body,earlier_local_results=[])).encode()))
-            packed,clipped=agent_context.pack(earlier,budget=available)
-            if packed:
-                body["earlier_local_results"]=[result for _,result in reversed(packed)]
-            instructions=agent_context.with_history_hint(instructions,clipped)
+        # Missing page slots are not turns. The latest actual receipt owns
+        # the immediate result; older settled results are only observations.
+        entries=((key,saved.get("local_results")) for key in previous_requests if (saved:=receipt(db,actor,key)))
+        instructions=agent_context.with_history_hint(instructions,local_result_context(body,entries))
         view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
         instructions=agent_context.with_history_hint(instructions,omitted and not view)
         if previous:=view.get("previous_action_text"):

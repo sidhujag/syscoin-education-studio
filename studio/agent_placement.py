@@ -249,7 +249,7 @@ def status(agent, operation, *, stop=False):
         cfg = json.loads(row["approval"])
         return dict(operation=operation, state=row["state"], calls=row["spent"]+int(bool(receipt))+int(bool(generation)),
                     limit=cfg["calls"], standing=cfg.get("standing", False),
-                    last={k:v for k,v in json.loads(last).items() if k!="_review"} if last else {},
+                    last={k:v for k,v in json.loads(last).items() if k not in ("_review","_continuation")} if last else {},
                     pending=("image-"+key if generation and generation["state"]=="unknown" else key),
                     receipt=generation["state"] if generation else receipt["state"] if receipt else "")
 
@@ -284,7 +284,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         if not _current_approval("review",cfg) or work._link(db) != cfg["link"]:
             return "held"
         run = json.loads(row["run"]) if row["run"] else None
-        prior = json.loads(row["last_result"]).get("_review",{}) if row["last_result"] else {}
+        last = json.loads(row["last_result"]) if row["last_result"] else {}
+        prior = last.get("_review",{})
         receipt = ai.receipt(db, agent.actor, run["key"]) if run else None
         generation=ai.receipt(db,agent.actor,"image-"+run["key"]) if run else None
         if any(r and r["state"]=="unknown" for r in (receipt,generation)):
@@ -330,7 +331,10 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             if navigation is not None:
                 review=dict(paged=bool(run.get("page")),revision=run.get("notice_revision"),page=navigation,
                             wait=result.get("review")=="wait",navigate=result.get("review")!="wait")
-            saved=dict(result,_review=review) if review else result
+            saved=dict(result,_review=review) if review else dict(result)
+            if (run and not exhausted and state=="active" and current(db)
+                    and (result.get("reconsider") or navigation is not None and result.get("review")!="wait")):
+                saved.update(ai.retain_continuation(run,charged,epoch,"appearance" if run.get("appearance") else "chart"))
             if not db.execute("""UPDATE peer_placement SET spent=?,state=?,run=NULL,last_result=?
                     WHERE operation=? AND state='active' AND spent=? AND approval=? AND run IS ?""",
                     (spent, state, encode(saved), operation, row["spent"], row["approval"],
@@ -556,6 +560,7 @@ def idle(agent, transport=None, *, distinguish_wait=False):
                 run=dict(key="appearance-"+digest([agent.identity,operation,row["spent"],stamp]),
                          appearance=True,stamp=stamp,body=prompt,visuals=sig,epoch=epoch,grant=cfg["grant"],
                          memory=agent_memory.revision(db),route=route["route"],effort=route["effort"],generation=generation)
+                run["previous_requests"]=ai.continuation_requests(last,epoch,"appearance")
                 db.execute("UPDATE peer_placement SET run=? WHERE operation=?",(encode(run),operation))
         elif run["body"]!=prompt or run["visuals"]!=sig:
             return finish(dict(appearance_superseded=True))
@@ -567,7 +572,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
             objective=client_expenses.objective_id("Appearance review for "+cfg["goal"])
             receipt=ai.infer(db,agent.actor,prompt,objective=objective,request_id=run["key"],now=now,
                 route=run["route"],effort=run["effort"],context="private",output_limit=1024,
-                personal=offer,before_send=current,public_visuals=visuals,bind_context=True)
+                personal=offer,before_send=current,public_visuals=visuals,bind_context=True,
+                previous_requests=run.get("previous_requests",()))
         if receipt["state"] in ("unknown","held"):
             return receipt["state"]
         if receipt["state"]!="completed" or not receipt["proposal"]:
@@ -610,6 +616,7 @@ def idle(agent, transport=None, *, distinguish_wait=False):
                 run = dict(key=key, epoch=epoch, grant=cfg["grant"], stamp=preview["stamp"],
                            memory=agent_memory.revision(db),
                            route=route["route"], effort=route["effort"], generation=generation)
+                run["previous_requests"]=ai.continuation_requests(last,epoch,"chart")
                 if cfg.get("standing"):
                     run["notices"] = preview["notices"]
                 if paged:
@@ -620,7 +627,8 @@ def idle(agent, transport=None, *, distinguish_wait=False):
         with agent_store.database(agent.path, detached=True) as db:
             receipt = ai.infer(db, agent.actor, prompt, objective=cfg["goal"], request_id=run["key"],
                                now=now, route=run["route"], effort=run["effort"], context="private",
-                               output_limit=limit, personal=offer, before_send=current,bind_context=True)
+                               output_limit=limit, personal=offer, before_send=current,bind_context=True,
+                               previous_requests=run.get("previous_requests",()))
         if receipt["state"] in ("unknown", "held"):
             return receipt["state"]
         if receipt["state"] != "completed" or not receipt["proposal"]:

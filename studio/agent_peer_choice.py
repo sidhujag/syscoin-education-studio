@@ -238,11 +238,20 @@ def step(study):
         return study.current(db) and route==run["route"] and _authorized(db,agent.actor,run)
 
     if not receipt:
+        from . import agent_local
+        with agent.store() as db:
+            # Continue only the model receipts committed by this study, not
+            # other work sharing its objective. Keep the normal context window.
+            refs=agent_local.local_requests([a["receipt"] for a in p["attempts"] if a["kind"]=="model"])
+            previous=tuple(row[0] for ref in refs if ref and (row:=db.execute("""
+                SELECT request_id FROM agent_model_runs WHERE actor=? AND usage_ref=?
+                AND objective=? AND scope='private' AND kind='ordinary' AND state='completed'
+                """,(agent.actor,ref,study.goal)).fetchone()))
         with agent_store.database(agent.path,detached=True) as db:
             try:
                 receipt=ai.infer(db,agent.actor,prompt,objective=study.goal,request_id=run["key"],
                     now=study.now,route=run["route"],effort=run["effort"],context="private",
-                    personal=_Options(actions,{},{},0,0,stamp),before_send=approved)
+                    personal=_Options(actions,{},{},0,0,stamp),before_send=approved,previous_requests=previous)
             except ValueError:
                 # A newer poll can reprice and reserve this decision before
                 # our quote reaches inference. Only a stale worker should yield.

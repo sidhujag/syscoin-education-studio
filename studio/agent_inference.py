@@ -2343,15 +2343,18 @@ def _previous_context(db,actor,prompt,instructions,previous_requests,*,ordinary=
     if previous_requests:
         # A continuation may list unused page slots. Stop at the latest
         # actual turn even when it requested no local actions.
+        latest=None
         for request_key in reversed(previous_requests):
             if prior_run:=receipt(db,actor,request_key):
+                latest=request_key
                 if prior_run.get("local_results"):
                     body["previous_local_results"]=prior_run["local_results"]
                 break
-        if ordinary and len(previous_requests)>1 and "previous_local_results" in body:
+        if len(previous_requests)>1:
             # Earlier confirmed steps are observations, not new selection or recovery.
-            earlier=((key,receipt(db,actor,key)["local_results"]) for key in reversed(previous_requests[:-1]))
-            available=min(agent_recall._BUDGET-len(_json(body["previous_local_results"]).encode()),
+            earlier=((key,saved["local_results"]) for key in reversed(previous_requests) if key!=latest
+                     and (saved:=receipt(db,actor,key)) and saved.get("local_results"))
+            available=min(agent_recall._BUDGET-len(_json(body.get("previous_local_results",{})).encode()),
                           PROMPT_BYTES-len(_json(dict(body,earlier_local_results=[])).encode()))
             packed,clipped=agent_context.pack(earlier,budget=available)
             if packed:
@@ -2364,7 +2367,8 @@ def _previous_context(db,actor,prompt,instructions,previous_requests,*,ordinary=
             ident=previous["source_id"]
             prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
     if (supplied is not None or "previous_action_text" in body
-            or supplied_results is not None or "previous_local_results" in body or supplied_earlier is not None):
+            or supplied_results is not None or "previous_local_results" in body or supplied_earlier is not None
+            or "earlier_local_results" in body):
         prompt=_json(body)
     return prompt,instructions,prior
 

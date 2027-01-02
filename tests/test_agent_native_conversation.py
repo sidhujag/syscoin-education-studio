@@ -522,6 +522,32 @@ class Conversations(TestCase):
     def test_plain_mail_compares_two_files_with_memory_across_restarts(self):
         self.plain_file_comparison(memory=True)
 
+    def test_plain_mail_marks_history_only_after_a_confirmed_read_drops_out(self):
+        from studio import agent_context, agent_inference, agent_memory
+        f=self.fresh(memory=False)
+        limit=agent_memory.RECENT_OBSERVATIONS
+        facts=[f"Reading {i}." for i in range(limit+1)]
+        refs=[f.agent.file("create",name=f"Report-{i}.txt",text=text) for i,text in enumerate(facts)]
+        f.msg["body"]=f.rows[-1]["text"]="Compare the reports."
+        def choose(payload,functions):
+            n=len(packets)-1
+            if n:
+                packet=json.loads(payload["messages"][-1]["content"])
+                results=[*packet.get("earlier_local_results",[]),packet["previous_local_results"]]
+                self.assertEqual([r["local_file"]["result"]["text"] for r in results],facts[:n][-limit:])
+                self.assertEqual(payload["messages"][0]["content"].count(agent_context.HISTORY_HINT),int(n>limit))
+            if n==len(refs):
+                return "Reports compared.",[]
+            ref=refs[n]
+            return "",[("local_file",dict(action="read",name="",id=ref["id"],sha256=ref["sha256"],offset=0,text=""))]
+        packets=self.complete(f,choose)
+        with patch.object(agent_inference,"infer",wraps=agent_inference.infer) as infer:
+            states=[agent_arrival_mail.idle(Agent(f.agent.path),f.send) for _ in range(len(refs)+1)]
+        self.assertEqual(states,["ready"]*len(refs)+["completed"])
+        reads=[call.kwargs["request_id"] for call in infer.call_args_list[:-1]]
+        self.assertEqual(infer.call_args.kwargs["previous_requests"],tuple(reads[-limit:]))
+        self.assertEqual([post["text"] for post in f.delivered],["Reports compared."])
+
     def plain_file_comparison(self, *, memory):
         f=self.fresh(memory=memory)
         f.hide_anchor=True

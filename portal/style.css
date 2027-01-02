@@ -3170,6 +3170,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   overflow-wrap:anywhere;line-height:1.5;max-height:3em;overflow:hidden}
 #document-info:empty{display:none}
 #document-save{font-size:1rem;font-weight:600;color:var(--mint);white-space:nowrap}
+/* Avoid repeatedly shaping the whole line at every wrap in large text files. */
+#document-text,#document-editor{font-kerning:none;font-variant-ligatures:none}
 #document-reader #document-editor{
   margin:0;height:clamp(7rem,100dvh - 7rem,32rem);max-height:68dvh;box-sizing:border-box;width:100%;
   font-size:16px;line-height:1.5;resize:vertical;min-height:max(3.5rem,1.6lh + 22px);

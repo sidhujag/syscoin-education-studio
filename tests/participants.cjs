@@ -9725,9 +9725,9 @@ test("Pass593 public Tasks local passage repair "+[width,backward?"backward":"fo
  else assert.ok(after.range===1&&!after.collapsed&&after.exact&&after.copy===before.copy,JSON.stringify(after));
 });
 
-async function participantFile(t,width){
+async function participantFile(t,width,bytes){
  const p=await mount(t,width);
- const bytes=Buffer.alloc(256*1024+11,65);Buffer.from("<script>inert</script>").copy(bytes);
+ if(!bytes){bytes=Buffer.alloc(256*1024+11,65);Buffer.from("<script>inert</script>").copy(bytes);}
  const file={slot:0,filename:"review.json",mime:"application/json",size:bytes.length,sha256:require("node:crypto").createHash("sha256").update(bytes).digest("hex")};
  const split=data=>[data.subarray(0,256*1024).toString("base64"),data.subarray(256*1024).toString("base64")];
  await p.evaluate(async({file,parts,bad})=>{
@@ -9742,6 +9742,26 @@ async function participantFile(t,width){
    for await(const part of await download.createReadStream())parts.push(part);assert.deepEqual(Buffer.concat(parts),bytes);};
  return {p,file,control,requests,read};
 }
+for(const width of [320,1180])test("Participant files · long single-line JSON paints and pages without changing the text "+width,async t=>{
+ const json=JSON.stringify("A".repeat(256*1024+9));
+ const {p}=await participantFile(t,width,Buffer.from(json));
+ const open=p.locator('.ph-main [data-message="43"] .document-open');
+ await open.press("Enter");
+ const text=p.locator("#document-text"),more=p.locator("#document-more");
+ for(const end of [128*1024,256*1024,json.length]){
+   await p.waitForFunction(size=>document.querySelector("#document-text").textContent.length===size,end);
+   assert.equal(await text.textContent(),json.slice(0,end));
+   assert.ok(await text.evaluate(async el=>{
+     await new Promise(requestAnimationFrame);
+     const pane=el.parentElement;
+     return el.clientHeight>0&&pane.scrollWidth<=pane.clientWidth+1;
+   }));
+   if(end<json.length)await more.press("Enter");
+ }
+ assert.ok(await more.isHidden());await p.keyboard.press("Escape");
+ assert.equal(await text.textContent(),"");assert.ok(await open.evaluate(e=>e===document.activeElement));
+});
+
 for(const width of [320,1180])test("Participant files · exact inert download, retry and native target at "+width,async t=>{
  const {p,file,control,requests,read}=await participantFile(t,width);
  const row=control.locator("..");

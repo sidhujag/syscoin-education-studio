@@ -1,13 +1,4 @@
-"""Record distinct shared work and review evidence.
-
-The ledger records what happened, never a personality score or a model's private reasoning.
-A milestone needs an identifiable interaction or artifact. Posting more often earns nothing.
-"""
-
-import re
-
-from . import org_readers
-
+"""Read the exact already-recorded Work evidence."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_milestones(
@@ -20,49 +11,6 @@ CREATE TABLE IF NOT EXISTS org_milestones(
 );
 CREATE INDEX IF NOT EXISTS org_progress ON org_milestones(member_id,id DESC);
 """
-# Explicit attribution in the submitted body. Ordinary references in messages
-# may be deferrals or requests, and are insufficient for a citation.
-_USED_WORK = re.compile(r"^[ \t]*(?:using(?: only)?|based on|built on) work #([1-9]\d{0,14})\b", re.I|re.M)
-
-
-def _record(db, now, key, kind, reference, title, detail, work_id=None):
-    # A private panel is never trained to seek approval or agreement.
-    if kind != "inquiry" and db.execute("""SELECT 1 FROM org_reading WHERE member_id=%s""", (key,)).fetchone():
-        return
-    inserted = db.execute("""INSERT INTO org_milestones(member_id,kind,reference,title,detail,created_at,work_id)
-                  VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(member_id,kind,reference) DO NOTHING RETURNING id""",
-               (key,kind,str(reference),title,detail,now,work_id))
-    if inserted.rowcount:
-        return inserted.fetchone()[0]
-
-
-def capture(db, who, now, context, work_id, project_id, read, observation):
-    """Record distinct, committed changes only. Never accept a self-reported skill level."""
-    key = who["id"]
-    item = work_id and db.execute("""SELECT body,ok
-        FROM org_work WHERE id=%s AND member_id=%s""",(work_id,key)).fetchone()
-    if project_id:
-        from . import org_signoffs
-        org_signoffs.capture(db,who,now,project_id)
-    # Give credit for applying a colleague's work in a different deliverable.
-    # An attachment is evidence of a handoff, never evidence of external usage.
-    if item and item["ok"] != 0:
-        cited = {int(ident) for ident in _USED_WORK.findall(item["body"])}
-        for msg in context.get("messages",[]):
-            if msg.get("kind")!="handoff" or msg.get("work_id") not in cited:
-                continue
-            entry = db.execute("""SELECT root,title FROM org_work WHERE id=%s AND member_id=%s
-                       AND member_id!=%s AND ok IS DISTINCT FROM 0""",(msg["work_id"],msg["sender"],key)).fetchone()
-            if entry:
-                _record(db,now,msg["sender"],"handoff",entry["root"],"A colleague cited this work",
-                        f"{who['name']} cited {entry['title']} in Work #{work_id}.",msg["work_id"])
-    # Simulated readers gain experience through inquiry. Agreement, approval,
-    # selecting an outcome or coming back often never influences effort.
-    if context.get("simulation"):
-        previous = context.get("prior_reaction", {})
-        if previous.get("question") and read and org_readers._resource(observation or {}):
-            _record(db,now,key,"inquiry",read,"Followed a question into the sources",
-                    "Received a source for an open question in the private exercise.")
 
 
 def current(db):

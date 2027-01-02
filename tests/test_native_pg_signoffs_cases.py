@@ -3,8 +3,9 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import (org_store, org_roster, org_work, org_projects, org_signoffs,
-                    org_growth, org_cases,
+                    org_cases,
                     org_improve, org_voice_outcomes, pg_workspace)
+from tests import historical_work_receipts
 from tests.native_pg_fixture import native_workspace
 
 
@@ -23,17 +24,17 @@ class SignoffsCases(TestCase):
             project=org_projects.apply(db,manager,103,dict(action="create",id=0,title="Orchid",body="Check timetable",status="active",lead_id=staff))
             org_projects.apply(db,who,104,dict(action="update",id=project,title="",body="Measured",status="active",lead_id=""),work)
             org_projects.apply(db,manager,105,dict(action="update",id=project,title="",body="Accepted evidence",status="done",lead_id=""))
-            org_signoffs.capture(db,manager,105,project)
+            historical_work_receipts.seed_project_signoff(db,manager,105,project)
             audit=org_signoffs.report(db)
             self.assertEqual(audit["counts"],{"supported":2,"held":0})
             self.assertEqual({r["receipt"]["work"] for r in audit["milestones"]},{work})
-            org_signoffs.capture(db,manager,105,project)
+            historical_work_receipts.seed_project_signoff(db,manager,105,project)
             self.assertEqual(org_signoffs.report(db)["counts"]["supported"],2)
             db.execute("DELETE FROM org_attachment_pins WHERE work_id=%s",(work,))
             self.assertEqual(org_signoffs.report(db)["counts"],{"supported":0,"held":2})
             # No marker may be manufactured by a prose description or stale
             # decision. Only a new deliberate pinned submission is eligible.
-            org_signoffs.capture(db,manager,105,project)
+            historical_work_receipts.seed_project_signoff(db,manager,105,project)
             self.assertEqual(org_signoffs.report(db)["counts"],{"supported":0,"held":2})
         with self.workspace.org_database() as db:
             self.assertEqual(org_signoffs.report(db)["counts"],{"supported":0,"held":2})

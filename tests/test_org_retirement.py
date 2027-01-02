@@ -1,6 +1,7 @@
 """Prior stored receipt attribution never transfers to an unrelated new actor."""
 from unittest import TestCase
-from studio import org_chat, org_directory, org_growth, org_knowledge, org_store as store
+from studio import org_chat, org_directory, org_knowledge, org_store as store
+from tests import historical_work_receipts
 from tests import historical_workspace_fixture as historical
 
 
@@ -16,7 +17,7 @@ class Retirement(TestCase):
         with store.database(f.path,write=True) as db:
             old=store.member(db,"rpc")
             note=store.remember(db,f.now,"rpc","personal",old,"lesson","Experiment",private,"Self review")
-            org_growth._record(db,f.now,"rpc","accepted","fixture","Verified result","Observed.")
+            historical_work_receipts.record_milestone(db,f.now,"rpc","accepted","fixture","Verified result","Observed.")
             store.event(db,f.now,"rpc","owner","Earlier task",answer)
             successor=store.retire(db,f.now,old,"Reorganize earlier chart.",True,owner=True)
         f.restart()

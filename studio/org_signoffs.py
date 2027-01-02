@@ -1,4 +1,4 @@
-"""Receipts for accepting work and reviewing it. All writes use the caller's transaction.
+"""Read exact recorded Work acceptance and review receipts.
 
 A work revision can be submitted to more than one project. The submission and
 the manager's decision are two different immutable updates. Neither the current
@@ -36,8 +36,6 @@ _VALID = """
     AND EXISTS(SELECT 1 FROM org_projects WHERE id=d.project_id)
     AND w.created_at<=s.created_at AND s.created_at<=d.created_at
     AND NOT EXISTS(SELECT 1 FROM org_simulated_work WHERE id=w.id)"""
-_FIELDS = """d.project_id AS project,s.id AS submission,d.id AS decision,w.id AS work,
-             w.root,w.version,w.member_id AS author,d.member_id AS reviewer"""
 _PIN = """EXISTS(SELECT 1 FROM org_attachment_pins a WHERE a.kind='update' AND a.ref=s.id
                  AND a.work_id=w.id AND a.version=w.version)"""
 _KINDS = "('accepted','review')"
@@ -70,49 +68,9 @@ def current(db):
           AND NOT EXISTS(SELECT 1 FROM org_project_signoffs r WHERE r.replaces=c.milestone)))"""
 
 
-def _bind(db, milestone, now, method, through, pair=None, issue="", replaces=None):
-    db.execute("""INSERT INTO org_project_signoffs
-        (milestone,method,recorded_at,through_update,issue,project,submission,decision,
-         work,root,version,author,reviewer,replaces) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-        (milestone,method,now,through,issue,*(tuple(pair) if pair else (None,)*8),replaces))
-
-
 def install(db):
     """Fresh schema; a missing historical signoff is never inferred."""
     db.execute(_SCHEMA)
-
-
-def capture(db, who, now, project):
-    """Credit each role once per root. A replacement needs another explicit submission AND review."""
-    from . import org_growth
-    row = db.execute(f"""SELECT {_FIELDS} FROM org_project_updates d {_PAIR}
-        WHERE d.id=(SELECT max(id) FROM org_project_updates WHERE project_id=%s AND kind!='reassign')
-          AND d.member_id=%s AND d.created_at=%s AND {_VALID}""",(project,who["id"],now)).fetchone()
-    if not row:
-        return
-    from . import org_projects
-    if not org_projects.pinned(db,"update",row["submission"],row["work"]):
-        return
-    title = db.execute("SELECT title FROM org_project_updates WHERE id=%s",(row["decision"],)).fetchone()[0]
-    suffix = f"off on version {row['version']} for {title.rstrip('.')}."
-    eligible = current(db)
-    for member,kind,label,detail in (
-            (row["author"],"accepted","Work accepted",who["name"]+" signed "+suffix),
-            (row["reviewer"],"review","Reviewed a colleague’s work","Signed "+suffix)):
-        prior = db.execute(f"""SELECT id,c.through_update,{eligible} AS usable
-            FROM org_milestones LEFT JOIN org_project_signoffs c ON c.milestone=org_milestones.id
-            WHERE member_id=%s AND kind=%s AND (reference=%s OR c.root=%s) ORDER BY id DESC LIMIT 1""",
-            (member,kind,str(row["root"]),row["root"])).fetchone()
-        if prior and (prior["usable"] or prior["through_update"] is None or
-                      row["submission"]<=prior["through_update"]):
-            continue
-        # Keep the old receipt, even for a reconfirmation of the exact same work.
-        # Its promotion and saved model choice cannot follow the replacement.
-        ref = str(row["root"])+(f"/review/{row['decision']}" if prior else "")
-        key = org_growth._record(db,now,member,kind,ref,label,detail,row["work"])
-        if key:
-            _bind(db,key,now,"reconfirmation" if prior else "turn",row["decision"],row,
-                  replaces=prior["id"] if prior else None)
 
 
 def receipt(db, milestone, *, tables=None):

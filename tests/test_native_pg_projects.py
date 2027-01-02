@@ -4,8 +4,9 @@ from unittest.mock import patch
 from psycopg import errors
 
 from studio import (org_store, org_roster, org_knowledge, org_projects, org_readers,
-                    org_lineage, org_chat, org_growth,
+                    org_lineage, org_chat,
                     cloud_calendar, org_decisions, org_work, org_delivery, pg_workspace)
+from tests import historical_work_receipts
 from tests.native_pg_fixture import native_workspace
 
 
@@ -51,9 +52,9 @@ class ProjectSpine(TestCase):
             # evidence; a private newer draft cannot replace it.
             self.assertEqual(org_projects.context(db,staff,project)[0]["work_id"],work)
             self.assertFalse(db.table_exists("org_agenda"))
-            milestone=org_growth._record(db,106,staff["id"],"inquiry",project,"Observed","Exact event",work)
+            milestone=historical_work_receipts.record_milestone(db,106,staff["id"],"inquiry",project,"Observed","Exact event",work)
             self.assertIsInstance(milestone,int)
-            self.assertIsNone(org_growth._record(db,106,staff["id"],"inquiry",project,"Observed","Exact event",work))
+            self.assertIsNone(historical_work_receipts.record_milestone(db,106,staff["id"],"inquiry",project,"Observed","Exact event",work))
         with self.workspace.org_database() as db:
             self.assertEqual(org_projects.board(db,root)["items"][0]["work_id"],work)
             self.assertEqual(db.execute("SELECT count(*) FROM org_project_updates WHERE project_id=%s",(project,)).fetchone()[0],2)

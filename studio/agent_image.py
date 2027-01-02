@@ -100,13 +100,14 @@ def _decoder():
     return None
 
 
-def offer(db, actor, route, now, action="image_generation"):
-    """Capability discovery is read-only. No credentials, provider probes or automatic spend."""
+def offer(db, actor, route, now, action="image_generation", *, after=(0,0)):
+    """Read-only discovery, optionally pricing after a known selected action."""
     profile=approved(db,actor,route,action)
     if not profile or not _decoder() or not _space(db):
         return None
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
     calls, used, unresolved=ai._window(db,grant["payer"],now)
+    calls,used=calls+after[0],used+after[1]
     if (grant["calls"] is not None and calls>=grant["calls"] or unresolved
             or grant["budget"] is not None and used+profile["reserve_micros"]>grant["budget"]):
         return None

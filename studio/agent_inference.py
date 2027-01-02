@@ -1297,8 +1297,10 @@ def decision_bound(db,actor,now,prompt,offer,*,route,effort,goal,objective,previ
     payer_windows={}
     memory_route,_,local_tools=_context_menu(db,actor,now,options,context="private",
         personal=offer,goal=goal,release=release,payer_windows=payer_windows)
+    from . import agent_memory
+    frame=agent_memory.personal(db,goal,now,after_tool=True) if memory_route else None
     prepared=_compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
-        memory_route=memory_route,local_tools=local_tools,goal=goal,personal=offer,
+        memory_route=memory_route,local_tools=local_tools,goal=goal,personal=offer,memory=frame,
         payer_windows=payer_windows,preview=True)
     body,guide,schema,tools,frame,_,_=prepared
     if offer.preferences and not release:

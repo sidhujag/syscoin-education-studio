@@ -67,16 +67,16 @@ def visuals_allowed(db,actor,route):
     return bool(row and route.startswith("openai:") and "public_visuals" in json.loads(row["tools"]) and ai._ready(db,row))
 
 
-def entry(db,actor,config,route,sources,remaining,remaining_money):
+def entry(db,actor,config,route,sources,remaining,remaining_money,*,after=(0,0)):
     # Entry, one model/edit pair, model/reviewed proposal pair and final model.
     source=(sources or {}).get("public:image_edit")
-    caps=agent_owned_actions.capabilities(db,actor,config,available=True,selected_route=route)
+    caps=agent_owned_actions.capabilities(db,actor,config,available=True,selected_route=route,after=after)
     if (remaining<6 or "appearance_propose" not in config.get("public_actions",[]) or not source
             or not visuals_allowed(db,actor,route) or not any(c["reserve_micros"]<=remaining_money and edit_compatible(c) for c in caps)):
         return {}
     grant=db.execute("SELECT calls FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
     used,_,_=ai._window(db,config["payer"],agent_local.now())
-    if not grant or grant["calls"] is not None and grant["calls"]-used<5:
+    if not grant or grant["calls"] is not None and grant["calls"]-used-after[0]<5:
         return {}
     return {"scope:1":dict(public_scope="appearance_propose",source=source)}
 
@@ -167,7 +167,7 @@ def prepare_preview(agent,goal,public,*,current,fresh):
         return "ready"
 
 
-def proposal(db,actor,goal,config,public,route,assets,remaining):
+def proposal(db,actor,goal,config,public,route,assets,remaining,*,review_shape=None):
     # Only an exact same-scope image shown to this deciding model can be
     # proposed. No arbitrary image reference, text, URL or previous private asset.
     from . import agent_image, agent_appearance, client_media
@@ -177,6 +177,12 @@ def proposal(db,actor,goal,config,public,route,assets,remaining):
     if not row or not row["preview"]:
         raise ValueError("The original canonical visual is unavailable.")
     original=client_media.PublicVisual(public["source"]["sha256"],row["preview"])
+    if review_shape is not None:
+        # A prospective quote prices the optional new result preview and
+        # proposal contract, never a fabricated asset or actual publication.
+        item=dict(public_proposal=public["kind"],asset=dict(sha256=review_shape),
+                  source=public["source"],review_route=route,review_generation=config["routes"][route])
+        return ({"publish:1":item} if remaining>=3 else {}),(original,)
     if not assets:
         return {},(original,)
     candidate=assets[-1]

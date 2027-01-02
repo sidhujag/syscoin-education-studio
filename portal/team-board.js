@@ -361,6 +361,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
     }),"board-decision");
     b.dataset.decisionId=item.id;b.dataset.revision=item.revision;b.dataset.lead=item.lead_id;
+    // The Board projection pins these exact source fields for the fresh
+    // Owner decision read; visible captions alone cannot distinguish them.
+    b.dataset.decisionKey=JSON.stringify([item.id,item.revision,item.lead_id,item.title,item.question]);
     b.setAttribute("aria-haspopup","dialog");
     if(lead)b.append(avatar(lead));
     const by=node("span","decision-who");
@@ -372,7 +375,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     // even if the visible prompt prefix and author are indistinguishable.
     const identity=showQuestions?"Decision #"+item.id:"";
     const department=departmentCaption(lead?.sector);
-    const detail=node("span","",line(elapsed(item.updated_at),identity));
+    const detail=node("span");
+    detail.append(showWhen(node("time","decision-updated"),item.updated_at,elapsed));
+    if(identity)detail.append(" · ",identity);
     if(department.text){
       const place=copy("bdi","decision-place",department.text);
       place.title=department.title;
@@ -443,6 +448,45 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     toolPage++;
     draw();
   }
+  // Keep unchanged controls attached through a passive update to another
+  // item. The key includes the action's exact current identity.
+  // Relative age is presentation, not a different action. The exact
+  // timestamp, absolute tooltip and every other part of the row must agree.
+  function sameRow(old,next){
+    if(old.isEqualNode(next))return true;
+    const selector="time.team-updated,time.team-reported,time.decision-updated";
+    const prior=[...old.querySelectorAll(selector)],fresh=[...next.querySelectorAll(selector)];
+    if(!prior.length||prior.length!==fresh.length)return false;
+    const matching=next.cloneNode(true),ages=[...matching.querySelectorAll(selector)];
+    for(let i=0;i<prior.length;i++){
+      const a=prior[i],b=fresh[i],c=ages[i];
+      if(!a.dateTime||a.dateTime!==b.dateTime||a.childNodes.length!==1||b.childNodes.length!==1||
+         a.firstChild.nodeType!==3||b.firstChild.nodeType!==3)return false;
+      c.firstChild.data=a.firstChild.data;c.ariaLabel=a.ariaLabel;
+    }
+    if(!old.isEqualNode(matching))return false;
+    for(let i=0;i<prior.length;i++){
+      const a=prior[i],b=fresh[i];
+      if(a.firstChild.data!==b.firstChild.data)a.firstChild.data=b.firstChild.data;
+      if(a.ariaLabel!==b.ariaLabel)a.ariaLabel=b.ariaLabel;
+    }
+    return true;
+  }
+  function keepRows(oldRows,nextRows,key){
+    const existing=new Map([...oldRows.children].filter(row=>row.dataset[key]).map(row=>[row.dataset[key],row]));
+    const desired=[...nextRows.children].map(row=>{
+      const same=existing.get(row.dataset[key]);
+      return same&&sameRow(same,row)?same:row;
+    });
+    const focused=desired.find(row=>row.contains(document.activeElement)),keep=new Set(desired);
+    for(const row of [...oldRows.children])if(!keep.has(row))row.remove();
+    let anchor=null;
+    for(let i=desired.length-1;i>=0;i--){
+      const row=desired[i];
+      if(row!==focused&&(row.parentNode!==oldRows||row.nextSibling!==anchor))oldRows.insertBefore(row,anchor);
+      anchor=row;
+    }
+  }
   function drawTools(overview,extra){
     const keys=Object.keys(toolGroups).filter(key=>overview[key]?.count);
     if(!keys.length)keys.push("about");
@@ -492,23 +536,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(prior?.isEqualNode(section))return;
     const oldList=prior?.querySelector(".tool-list");
     const oldRows=oldList?.querySelector(".lane-items"),nextRows=list.querySelector(".lane-items");
-    if(!oldRows||!nextRows||oldList.dataset.lane!==list.dataset.lane){catalog.replaceChildren(section);return;}
-    // Each release action opens its exact immutable version. Keep an
-    // unchanged displayed row connected when a sibling or count changes.
-    const existing=new Map([...oldRows.children].filter(row=>row.dataset.toolKey).map(row=>[row.dataset.toolKey,row]));
-    const desired=[...nextRows.children].map(row=>{
-      const same=existing.get(row.dataset.toolKey);
-      return same?.isEqualNode(row)?same:row;
-    });
-    const focused=desired.find(row=>row.contains(document.activeElement)),keep=new Set(desired);
-    for(const row of [...oldRows.children])if(!keep.has(row))row.remove();
-    let anchor=null;
-    for(let i=desired.length-1;i>=0;i--){
-      const row=desired[i];
-      if(row!==focused&&(row.parentNode!==oldRows||row.nextSibling!==anchor))oldRows.insertBefore(row,anchor);
-      anchor=row;
-    }
-    if(!prior.firstElementChild.isEqualNode(bar))prior.firstElementChild.replaceWith(bar);
+    if(!oldList){catalog.replaceChildren(section);return;}
+    const oldBar=prior.firstElementChild;
+    if(!oldBar.isEqualNode(bar))keepRows(oldBar,bar,"boardAction");
+    if(!oldRows||!nextRows||oldList.dataset.lane!==list.dataset.lane){oldList.replaceWith(list);return;}
+    keepRows(oldRows,nextRows,"toolKey");
     // The pager retains its existing current-snapshot/cursor behavior.
     for(const child of [...oldList.children])if(child!==oldRows)child.remove();
     for(const child of [...list.children])if(child!==nextRows)oldList.append(child);
@@ -613,6 +645,18 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     el.append(content);
     return el;
   }
+  function updateLane(old,next,key){
+    if(!old||old.dataset.lane!==next.dataset.lane)return false;
+    const content=old.querySelector(".lane-content"),fresh=next.querySelector(".lane-content");
+    const rows=content?.querySelector(".lane-items"),nextRows=fresh?.querySelector(".lane-items");
+    if(!rows||!nextRows)return false;
+    keepRows(rows,nextRows,key);
+    // Other controls retain their existing snapshot and cursor replacement.
+    for(const child of [...content.children])if(child!==rows)child.remove();
+    for(const child of [...fresh.children])if(child!==nextRows)content.append(child);
+    if(old.firstElementChild!==content)old.firstElementChild.replaceWith(next.firstElementChild);
+    return true;
+  }
   // Match native controls by their stable identities, never their old index.
   // Restore an intentionally clipped keyboard position as well as a visible one.
   function maintain(draw,move){
@@ -700,7 +744,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(group.count<2)showQuestions=false;
       if(group.count){
         const next=section("decisions",overview,extra.get("decisions"));
-        if(!questions.firstChild?.isEqualNode(next))questions.replaceChildren(next);
+        if(!questions.firstChild?.isEqualNode(next)&&!updateLane(questions.firstElementChild,next,"decisionKey"))questions.replaceChildren(next);
       }else if(questions.childNodes.length)questions.replaceChildren();
       const empty=!latest.pendingDay&&!overview.lanes.some(l=>l.count);
       $("board-times").hidden=empty;
@@ -719,7 +763,10 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
         if(old&&laneVersions.get(old)===version)continue;
         const next=section(id,overview,page);
         if(!old){columns.append(next);laneVersions.set(next,version);}
-        else if(!old.isEqualNode(next)){old.replaceWith(next);laneVersions.set(next,version);}
+        else if(!old.isEqualNode(next)){
+          if(updateLane(old,next,"taskKey"))laneVersions.set(old,version);
+          else{old.replaceWith(next);laneVersions.set(next,version);}
+        }
         else laneVersions.set(old,version);
       }
     },move);

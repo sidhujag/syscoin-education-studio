@@ -295,6 +295,15 @@ def _answer_room(db,actor,anchor,now,needed,peer_reply):
     return left is None or left>=needed
 
 
+def answer_reserve(db,actor,parent,now,extra,peer_reply):
+    """Keep one earlier quoted ordinary turn on this same payer, not a new reservation."""
+    from . import agent_inference as ai
+    original=db.execute("SELECT kind,route,reserve FROM agent_model_runs WHERE actor=? AND request_id=?",(actor,parent)).fetchone()
+    if not original or original["kind"]!="ordinary":
+        return True
+    return ai.continuation_room(db,actor,original,now,extra,peer_reply=peer_reply)
+
+
 def routes(db,actor,anchor,*,goal="",peer_reply=False,now=None,after_decision=False,live=False):
     """Only currently compatible explicit embedding grants, never a model preference."""
     from . import agent_inference as ai, agent_iterative, agent_assignment, agent_local, agent_public_scope
@@ -364,9 +373,9 @@ def parent_for_goal(db,actor,goal):
             return row[0]
 
 
-def goal_allowed(db,actor,goal,parent,route,reserve,operation):
+def goal_allowed(db,actor,goal,parent,route,reserve,operation,*,peer_reply=False):
     """Use the existing cumulative task and assignment-attempt ledger."""
-    from . import agent_iterative as loop, agent_public_scope
+    from . import agent_iterative as loop, agent_public_scope, agent_inference as ai, agent_local
     pending=_pending(db,actor,parent)
     saved=loop.policy(db,goal)
     if (not pending or not saved or agent_store.local_only(db,goal) or agent_public_scope.scope(db,goal)
@@ -384,7 +393,8 @@ def goal_allowed(db,actor,goal,parent,route,reserve,operation):
         return False
     # The pending helper itself is already charged to the goal after reservation.
     spent=loop._spent(db,actor,goal)
-    if spent+(0 if prior else reserve)>config["budget_micros"]:
+    if not ai.continuation_room(db,actor,pending[0],agent_local.now(),0 if prior else reserve,
+                                peer_reply=peer_reply,goal_room=config["budget_micros"]-spent):
         return False
     used,unknown=db.execute("""SELECT count(*),coalesce(max(r.state='unknown'),0)
         FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
@@ -411,10 +421,11 @@ def fulfill(agent,parent,*,current,goal="",peer_reply=False,verify_source=None,v
                               (agent.actor,operation)).fetchone()
             # Admission counts our reservation once; a completed exact
             # receipt still returns its paid result if later work uses room.
-            if ((helper is None or helper["state"]=="unknown" and helper["ended"] is None)
-                    and not _answer_room(tx,agent.actor,anchor,agent_local.now(),
-                                         1 if helper else 2,peer_reply)):
-                return False
+            if helper is None or helper["state"]=="unknown" and helper["ended"] is None:
+                now=agent_local.now()
+                if (not _answer_room(tx,agent.actor,anchor,now,1 if helper else 2,peer_reply)
+                        or helper and not goal and not answer_reserve(tx,agent.actor,parent,now,0,peer_reply)):
+                    return False
         return bool(original and original[2]["key"]==key and original[3]==value
                     and current(tx) and generation(tx,agent.actor,value["name"])==approved
                     and _pair(tx,agent.actor,value["name"],anchor,peer_reply))

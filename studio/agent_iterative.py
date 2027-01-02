@@ -1714,7 +1714,7 @@ class Iterative(agent_local.Personal):
                 saved=policy(db,self.goal)
                 route,effort=saved["route"],saved["effort"]
                 from . import agent_memory
-                pad=agent_memory.note_revision(db)
+                memory_version=(agent_memory.revision(db),agent_memory.note_revision(db))
                 if review_quote is None:
                     projection=agent_owned_actions.review_observation(plan,number+1)
                     original=json.loads(saved["offer"])
@@ -1724,15 +1724,15 @@ class Iterative(agent_local.Personal):
                     quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
                         effort=effort,goal=self.goal,objective=self.objective,after=projection["usage"],
                         preview_count=max(len(visuals),1+projection["previews"]) if choices.public_release else len(visuals))
-                    review_quote=(route,effort,quote,pad,packet,choices)
-                elif review_quote[3]!=pad and not review_quote[5].public_release:
-                    # The mutable working note can change without withdrawing
+                    review_quote=(route,effort,quote,memory_version,packet,choices)
+                elif review_quote[3]!=memory_version and not review_quote[5].public_release:
+                    # Profile, core selection or working note can change without withdrawing
                     # an earlier choice. Reprice the same proposed review with
                     # the current private context before dispatching an edit.
                     packet,choices=review_quote[4:]
                     quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
                         effort=effort,goal=self.goal,objective=self.objective,after=(0,0))
-                    review_quote=(*review_quote[:2],quote,pad,packet,choices)
+                    review_quote=(*review_quote[:2],quote,memory_version,packet,choices)
                 # The same invocation keeps its prospective quote. Its own
                 # unresolved reservation is not tomorrow's review context.
                 # Recheck actual call/spend room after the asset is counted.

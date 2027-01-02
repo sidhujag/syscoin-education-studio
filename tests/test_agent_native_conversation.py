@@ -443,6 +443,8 @@ class Conversations(TestCase):
         from hashlib import sha256
         from studio import agent_memory
         f=self.fresh(kind,memory=memory)
+        with f.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET origin=?",("https://example.invalid:443",))
         if existing:
             f.agent.file("create",name="Earlier.txt",text="Earlier private scratch.")
         with f.agent.store() as db:
@@ -473,6 +475,7 @@ class Conversations(TestCase):
             uploads.append(req["data"])
             return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
                 state="placed",member=f.scope[2],result=dict(ok=True)))
+        send.studio_origin="https://example.invalid:443"
         packets=self.complete(f,choose)
         def wake():
             return agent_arrival_mail.idle(Agent(f.agent.path),send,mail_tools=mail_tools)

@@ -6,6 +6,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_models
 from studio.agent_store import digest
 from studio import org_people_view, org_replies, org_store as store
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_org_people_chat as chat
 from tests.native_pg_fixture import reopen_workspace
 
@@ -34,7 +35,8 @@ class Replies(TestCase):
         self.assertEqual(post["responders"],[h.t.member])
         offer, = h.poll()
         self.assertEqual(offer["id"],post["event_id"])
-        with patch.object(agent_models,"complete",return_value=("Both builds are ready.",(11,5))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          return_value=("Both builds are ready.", (11, 5))) as model:
             self.assertEqual(h.t.cold_wake(),"completed")
             self.assertEqual(h.t.cold_wake(),"idle")
             model.assert_called_once()
@@ -72,7 +74,8 @@ class Replies(TestCase):
             h.t.owner("remove_group",group_id=h.room,revision=4,members=[h.t.member])
             h.t.owner("add_group",group_id=h.room,revision=5,members=[h.t.member])
             return "Do not deliver.",(11,5)
-        with patch.object(agent_models,"complete",side_effect=withdraw) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          side_effect=withdraw) as model:
             self.assertEqual(h.t.cold_wake(),"held")
             self.assertEqual(h.t.cold_wake(),"idle")
             model.assert_called_once()

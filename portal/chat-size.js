@@ -121,7 +121,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     save(box.scrollTop===top,readingUp,!dir&&!reflow?travel:moving?dir:0);
   },{passive:true});
   let photoOrigin;
-  function revealPhoto(target,placement=elementPlacement(target)){
+  function revealControl(target,placement=elementPlacement(target)){
     if(placement&&!placement.full)box.scrollTop+=controlOffset(target,placement);
   }
   // Capture a direct tap on the photo edge before a cached original
@@ -139,7 +139,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       if(motion.focused()||!aligned)return;
     }
     motion.reset();
-    revealPhoto(active,placement);
+    revealControl(active,placement);
     save();
   },true);
   // Tab can reach a button in the new layout before the resize observer
@@ -149,7 +149,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     if(mediaOnly&&!mediaControl(target))return;
     // The inactive reader can reflow while its image is open. Follow only
     // the launcher the browser actually returned to when the viewer closed.
-    if(target===photoOrigin&&relatedTarget?.closest("#photo-view"))revealPhoto(target);
+    if(target===photoOrigin&&relatedTarget?.closest("#photo-view"))revealControl(target);
     photoOrigin=null;
     keepFocus=target!==box&&inView(target);
     // Text zoom can reflow messages after the pane has settled.
@@ -224,7 +224,13 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   // WebKit may reveal the new target between focusin and Tab release,
   // with its scroll event still pending when a resize starts.
   box.addEventListener("keyup",e=>{
-    if(e.key==="Tab"&&e.target===focusedControl()){tabbed=e.target;save();}
+    if(e.key!=="Tab"||e.target!==focusedControl())return;
+    tabbed=e.target;
+    // A native Tab scroll may still be pending. Save the selected control,
+    // not the offscreen position it briefly occupied before reflow.
+    if(!motion.focused()&&!tabbed.closest(":popover-open")&&tabbed.matches("button,a[href]"))
+      revealControl(tabbed);
+    save();
   });
   box.addEventListener("focusout",({target})=>{
     // Losing keyboard focus can shrink the pane before focusout runs.

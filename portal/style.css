@@ -670,7 +670,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 /* Keep the full set of touch actions together without shrinking their hit areas. */
 @media(max-width:359px){
  .message-actions[aria-orientation=horizontal]:popover-open{gap:0;padding-inline:2px}
- .message-actions[aria-orientation=horizontal] button{padding-inline:3px;font-size:.8rem}
+ .message-actions[aria-orientation=horizontal] button{padding-inline:3px;font-size:.8rem;
+  font-family:-apple-system,"Helvetica Neue",Arial,sans-serif;letter-spacing:-.015em}
 }
 /* Leave room for touch rounding at the boundary between commands. */
 @media (any-pointer:coarse),(max-width:700px){

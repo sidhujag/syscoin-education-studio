@@ -20537,9 +20537,9 @@ test("Message menu · compact single row and keyboard navigation "+dir+" at "+wi
   console.log("ACTION_ROW",JSON.stringify(info));
   const names=["Copy message","Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
   assert.equal(info.dir,dir);assert.ok(info.visible);
-  // A six-command row can exceed the available width at 320px with larger system fonts.
+  // At normal text size even the six-command menu fits the narrow phone.
   const horizontal=info.horizontal==="horizontal";
-  if(width===390)assert.ok(horizontal);
+  assert.ok(horizontal,JSON.stringify(info));
   if(horizontal)assert.ok(info.labelGaps.every(gap=>gap>=5.5),JSON.stringify(info.labelGaps));
   assert.deepEqual(info.rows.map(i=>i[0]),["Copy","Reply","Quote","Edit","Copy link","Link to task"]);
   for(let i=0;i<names.length;i++){
@@ -50524,7 +50524,9 @@ test("Thread continuity · More actions through reflow at "+width+"×"+height+" 
   if(mode==="larger text")await log.locator(".bubble").evaluateAll(nodes=>{
     for(const el of nodes)el.style.fontSize="25px";
   });
-  await p.clock.runFor(64);await p.waitForTimeout(100);
+  // The fixture clock does not drive native resize delivery. Sample the full
+  // hit target after layout, including the enlarged text reflow.
+  await p.clock.runFor(64);await taskSearchLayout(row);
   assert.deepEqual(reads.slice(count),[]);
   for(const poll of [false,true]){
     if(poll){add(29);await pollOpenThread(p);await log.locator('[data-message="29"]').waitFor();}

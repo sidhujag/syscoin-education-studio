@@ -1850,6 +1850,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   log.onscroll=seen;
   return {
     open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
+    cancelJump(){requestedReply=null;},
     resume(){
       show();log.focus({preventScroll:true});
       if(checkHistory)controls();else load();
@@ -2439,7 +2440,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       else board.refresh();
     },
     clearBoard:board.reset,
-    discussion:discussion.open,reading:()=>panel==="discussion"?discussion.log:null,
+    discussion:discussion.open,cancelReplyJump:discussion.cancelJump,reading:()=>panel==="discussion"?discussion.log:null,
     appThread:discussion.appTarget,historyChanged:discussion.historyChanged,historyUnavailable:discussion.historyUnavailable,
     removed(event,id){gallery.removed(event,id);discussion.removed(event,id);},
     focusReply(list,id){

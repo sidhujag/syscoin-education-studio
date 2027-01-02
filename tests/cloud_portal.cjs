@@ -23453,6 +23453,59 @@ test("Chat links · Shared jump retires only the prior warning · "+scenario+" a
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const folded of [false,true])
+test("Chat links · a newer address supersedes a delayed "+(folded?"reply":"Shared jump")+" at "+width,async t=>{
+  const {p,user,open,handlers,posts}=folded?await channelFixture(t,width):await chatDesk(t,width);
+  user.conversations=true;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  const hold=()=>{started.resolve();return release.promise;};
+  const chat=folded?"chat=group%3A4":"chat=dm%3Aeng";
+  const change=id=>p.evaluate(hash=>location.hash=hash,chat+"&message="+id);
+  await pauseBeforeOpen(p,2);
+  if(folded){
+    const read=handlers.conversation;
+    handlers.conversation=async(thread,before,job,q)=>{
+      if(q.has("root"))await hold();
+      return read(thread,before,job,q);
+    };
+    await open("/#"+chat+"&message=9");
+  }else{
+    const url="https://example.invalid/guide";
+    const rows=Array.from({length:47},(_,i)=>({id:38+i,member_id:"eng",created_at:now-50+i,body:i?"Update "+i:url}));
+    handlers.messages=async(member,before)=>{
+      if(before==="39")await hold();
+      const all=rows.filter(item=>!before||item.id<Number(before)),items=all.slice(-40);
+      return {member,items,before:all.length>items.length?items[0].id:null};
+    };
+    handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+      items:q.get("category")==="links"?[{...rows[0],links:[url]}]:[]});
+    await open("/#"+chat);
+    await p.locator('#messages [data-message="84"]').waitFor();
+    await p.fill("#draft","Keep this draft.");
+    if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+    await p.locator("#open-shared").press("Enter");
+    await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");
+    await p.locator('.shelf-entry[data-event="38"] .shelf-jump').press("Enter");
+  }
+  const warning=p.locator("#chat > .chat-link-warning");
+  try{
+    await within(started.promise,"Older message read did not start");
+    await change(0);
+    await warning.waitFor({state:"attached"});
+    assert.equal(await warning.textContent(),"This chat link is invalid.");
+  }finally{release.resolve();}
+  const old=p.locator(folded?'.discussion-list [data-message="9"]':'#messages [data-message="38"]');
+  await old.waitFor({state:"attached"});
+  assert.ok(await old.evaluate(el=>!el.matches(".target-message,:focus-within")));
+  assert.deepEqual(await warning.allTextContents(),["This chat link is invalid."]);
+  await change(folded?5:78);
+  await p.locator('#messages [data-message="'+(folded?5:78)+'"].target-message:focus').waitFor();
+  assert.equal(await warning.count(),0);
+  if(!folded)assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const timing of ["during the thread read","after opening"])
 test("Chat links · owner keeps the newest linked reply through a full page of arrivals "+timing+" at "+width,async t=>{
   const {p,user,open,state,handlers,posts}=await channelFixture(t,width);

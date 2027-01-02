@@ -4911,10 +4911,13 @@ function navigate(verified){
   clearChatLinkWarning();
   if(linkWarning?.isConnected)notice();
   linkWarning=null;
-  if(inboxTarget?.fromLink)inboxTarget=null;
   const hash=location.hash;
   pendingChatLink=hash.startsWith("#chat=")?{hash,link:parseChatLink(hash),focus:document.activeElement}:null;
+  // A newer chat address owns the result even when invalid. Let an older
+  // history read finish without taking focus or retiring the new warning.
+  if(inboxTarget?.fromLink||pendingChatLink)inboxTarget=null;
   if(pendingChatLink){
+    tools.cancelReplyJump();
     returnMember=returnChannel=routeFocus=null;
     if(owner()&&state&&!document.hidden)return followChatLink();
   }

@@ -482,7 +482,7 @@ class Connections(TestCase):
         self.agent.prefer("llama:demo")
         self.service.swarm.model_provider = "local"
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(self.f.fleet)))
-        model = self.enterContext(patch.object(agent_models, "complete", return_value=("Build seven passed.", (9, 4))))
+        model = self.enterContext(patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("Build seven passed."), (9, 4))))
         inbox.sync(self.f.fleet, args, names, host)
         self.assertTrue(inbox.event.wait(3))
         self.assertEqual(inbox.respond(argv, inbox.take()), ["idle"])

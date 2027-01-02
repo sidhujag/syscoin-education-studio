@@ -77,22 +77,28 @@ class Conversations(TestCase):
             for mode in ("choose","decline","explicit","revoke"):
                 with self.subTest(kind=kind,mode=mode):
                     self.linked_file_policy(kind,mode)
+            for target in ("anthropic:claude-sonnet-4-6","local:extractive"):
+                with self.subTest(kind=kind,target=target):
+                    self.linked_file_policy(kind,"choose",target)
 
-    def linked_file_policy(self,kind,mode):
+    def linked_file_policy(self,kind,mode,target="openai:second"):
         from unittest.mock import Mock
         from studio import agent_inference as ai, cloud_usage
         f=self.fresh(kind,memory=False)
         f.send.studio_origin="https://example.invalid:443"
         link="https://example.invalid/#chat=group%3A4&message=42&file=0"
-        f.msg["body"]=f.rows[-1]["text"]="Please check this report: "+link
+        f.msg["body"]=f.rows[-1]["text"]="Please check this report.\nBuild 42 was verified. "+link
         usual=("openai:usual","low")
-        other=("openai:second","high")
-        self.enterContext(patch.dict("os.environ",MAIL_TEST_KEY="synthetic-model-for-offline-mail"))
+        other=(target,"high")
+        self.enterContext(patch.dict("os.environ",MAIL_TEST_KEY="synthetic-model-for-offline-mail",
+                                     MAIL_OTHER_KEY="synthetic-alternate-for-offline-mail"))
         with f.agent.store(write=True) as db:
             db.execute("UPDATE arrival_link SET origin=?",(f.send.studio_origin,))
             for route,_ in (usual,other):
+                key="MAIL_OTHER_KEY" if route==target else "MAIL_TEST_KEY"
+                rates={} if route in agent_models.LOCAL else dict(key_env=key,input_rate=2,output_rate=4)
                 ai.grant(db,f.agent.actor,route=route,payer="demo",private=True,calls=20,
-                         key_env="MAIL_TEST_KEY",efforts=["low","high"],input_rate=2,output_rate=4,budget_micros=5000)
+                         efforts=["low","high"],budget_micros=5000,**rates)
         f.agent.prefer(usual[0],effort=usual[1])
         policy=Mock(return_value=None if mode=="decline" else other)
         if mode=="revoke":
@@ -102,7 +108,10 @@ class Conversations(TestCase):
                 return other
             policy.side_effect=withdraw
         f.model.side_effect=None
-        f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
+        if target in agent_models.LOCAL:
+            f.model.return_value="Confirmed.", (12,4)
+        else:
+            f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
         result=agent_arrival_mail.run_one(f.agent,f.send,automatic=True,mail_tools=True,mail_policy=policy,
                                           route=other[0] if mode=="explicit" else "")
         if mode=="revoke":
@@ -115,7 +124,10 @@ class Conversations(TestCase):
         f.model.assert_called_once()
         args,options=f.model.call_args
         self.assertIn(link,args[1])
-        self.assertIn("import_linked_file",{t["name"] for t in options["functions"]})
+        if target in agent_models.LOCAL:
+            self.assertFalse(options.get("functions"))
+        else:
+            self.assertIn("import_linked_file",{t["name"] for t in options["functions"]})
         self.assertFalse(any(r["action"]=="files" for r in f.requests))
         self.assertEqual([m["text"] for m in f.delivered],["Confirmed."])
         if mode=="explicit":

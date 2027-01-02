@@ -19497,7 +19497,7 @@ test("Task sidebar · a late task read cannot enter another profile",async t=>{
 test("Task sidebar · a viewer sees a profile without task or attachment reads",async t=>{
   const {p,open,reads}=await portal(t,{role:"viewer",width:320});
   await open();await p.click("#branches button");await p.waitForSelector("#person-more");
-  for(const id of ["#open-work","#open-shared","#profile-work","#chat-main","#expand-chat"])assert.ok(await p.isHidden(id));
+  for(const id of ["#open-work","#open-shared","#copy-chat-link","#profile-work","#chat-main","#expand-chat"])assert.ok(await p.isHidden(id));
   assert.ok(!reads.includes("thread_files")&&!reads.includes("worklog"));
 });
 test("Task sidebar · a task is available on Work without selecting a profile",async t=>{
@@ -20545,6 +20545,38 @@ test("Chat zoom · "+(rail?"contact":"thread")+(scroll?" respects a reader scrol
   assert.deepEqual(posts,[]);
 });
 
+for(const dir of ["ltr","rtl"])test("Message menu · compact single row and keyboard navigation "+dir,async t=>{
+  const {p,enter,posts}=await channelFixture(t,320);
+  await p.setViewportSize({width:320,height:760});
+  await enter();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const own=p.locator('#messages article[data-message="5"]'),more=own.locator(".message-more");
+  await more.press("Enter");
+  const bar=own.locator('.message-actions:popover-open');
+  const info=await bar.evaluate(m=>{
+    const buttons=[...m.children],r=m.getBoundingClientRect();
+    return {horizontal:m.getAttribute("aria-orientation"),dir:getComputedStyle(m).direction,visible:m.scrollWidth<=m.clientWidth&&r.left>=7&&r.right<=innerWidth-7,
+      rows:buttons.map(b=>[b.innerText,b.title,b.ariaLabel,b.offsetTop,b.offsetHeight,b.offsetWidth,b.querySelector("svg").getBoundingClientRect().width])};
+  });
+  console.log("ACTION_ROW",JSON.stringify(info));
+  const names=["Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
+  assert.equal(info.dir,dir);assert.equal(info.horizontal,"horizontal");assert.ok(info.visible);
+  assert.deepEqual(info.rows.map(i=>i[0]),["Reply","Quote","Edit","Copy link","Link to task"]);
+  for(let i=0;i<names.length;i++){
+    const [,title,label,y,h,w,icon]=info.rows[i];
+    assert.equal(label,names[i]);assert.equal(title,label);
+    assert.equal(y,info.rows[0][3]);assert.ok(h>=44&&w>=44&&icon>=18);
+    await focusedMessageAction(own,names[i]);
+    await p.keyboard.press(dir==="rtl"?"ArrowLeft":"ArrowRight");
+  }
+  await focusedMessageAction(own,names[0]);
+  await p.keyboard.press(dir==="rtl"?"ArrowRight":"ArrowLeft");
+  await focusedMessageAction(own,names.at(-1));
+  await p.keyboard.press("Escape");
+  assert.ok(await more.evaluate(el=>el.matches(":focus-visible")));
+  assert.deepEqual(posts,[]);
+});
+
 test("Chat controls · phone targets leave room for enlarged names, timestamps and corrections",async t=>{
   const {p,state,handlers,enter,posts}=await channelFixture(t,320);
   const name="Cristina Alexandra Fernández de la Vega 佐藤 雅子",original=handlers.conversation;
@@ -20583,7 +20615,7 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
       // Reach each with the keyboard and check its actual open target.
       const more=own.locator(".message-more");
       await more.press("Enter");
-      const labels=["Reply in thread","Quote in chat","Edit message","Link to task…"];
+      const labels=["Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
       for(const label of labels){
         if(label!==labels[0])await p.keyboard.press("ArrowDown");
         const item=await focusedMessageAction(own,label);
@@ -23366,6 +23398,285 @@ for(const lost of [false,true])test("Owner composer · waiting to switch ends wi
   assert.equal(posts.length,1);
 });
 
+test("Chat links · sign-in returns to an exact DM event",async t=>{
+  const {p,user,handlers,posts}=await chatDesk(t,320);
+  const hash="#chat=dm%3Aeng&message=78",seen=[],messages=handlers.messages;
+  let authorized=false;
+  handlers.session=()=>authorized?user:{status:401,error:"Sign in."};
+  handlers.login=()=>{authorized=true;return user;};
+  handlers.messages=(member,before)=>{seen.push([member,before]);return messages(member);};
+  await p.goto(origin+"/"+hash,{waitUntil:"commit",timeout:portalSetupTimeout});
+  await p.locator("#google button").waitFor({timeout:portalSetupTimeout});
+  assert.equal(p.url(),origin+"/signin.html"+hash);
+  await p.click("#google button");
+  await p.locator('#messages [data-message="78"]:focus').waitFor();
+  assert.equal(p.url(),origin+"/"+hash);
+  assert.deepEqual(seen[0],["eng","79"]);
+  assert.deepEqual(posts.map(p=>p.op),["nonce","login"]);
+});
+
+test("Chat links · delayed DM link keeps a newer draft and rejects a neighboring event",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  const messages=handlers.messages;
+  handlers.messages=async(member,before)=>{
+    if(before==="79"){started.resolve();await release.promise;}
+    return messages(member);
+  };
+  await open("/#chat=dm%3Aeng");
+  await p.locator('#messages [data-message="78"]').waitFor();
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=78");await started.promise;
+  await p.fill("#draft","Still editing.");release.resolve();
+  await p.locator('#messages [data-message="78"].target-message').waitFor();
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=85");
+  await p.getByText("This message is no longer available.",{exact:true}).waitFor();
+  assert.equal(await p.inputValue("#draft"),"Still editing.");
+  assert.equal(await p.locator("#messages .target-message").count(),0);
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=78");
+  await p.locator('#messages [data-message="78"].target-message').waitFor();
+  assert.equal(await p.getByText("This message is no longer available.",{exact:true}).count(),0);
+  assert.equal(await p.inputValue("#draft"),"Still editing.");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const scenario of ["current DM","older DM","channel review"])
+test("Chat links · Shared jump retires only the prior warning · "+scenario+" at "+width,async t=>{
+  const channel=scenario==="channel review",older=scenario==="older DM";
+  const {p,user,open,handlers,state,posts}=channel?await channelFixture(t,width):await chatDesk(t,width);
+  user.conversations=true;
+  const url="https://example.invalid/guide",cursors=[];
+  const source=channel?state.roots.at(-1):{id:older?38:78,member_id:"eng",created_at:now-10};
+  source.body=url;
+  if(!channel)handlers.messages=(member,before)=>{
+    cursors.push(before);
+    const item=older&&before!=="39"?{id:78,member_id:member,created_at:now,body:"Recent update"}:source;
+    return {member,items:[item]};
+  };
+  handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+    items:q.get("category")==="links"?[{...source,links:[url]}]:[]});
+  await pauseBeforeOpen(p,2);
+  const hash=channel?"chat=group%3A4":"chat=dm%3Aeng";
+  await open("/#"+hash);
+  await p.locator("#messages article[data-message]").first().waitFor();
+  await p.fill("#draft","Keep this draft.");
+  if(channel){state.group.revision++;state.group.members=["eng"];}
+  await p.evaluate(hash=>location.hash=hash+"&message=85",hash);
+  const warning=p.locator("#chat > .chat-link-warning");
+  await warning.waitFor({state:"attached"});
+  assert.equal(await warning.textContent(),"This message is no longer available.");
+  if(channel){
+    assert.match(await p.textContent("#receipt"),/Membership changed/);
+    if(await p.isVisible("#side-close"))await p.locator("#side-close").press("Enter");
+  }
+  if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+  await p.locator("#open-shared").press("Enter");
+  await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");
+  const jump=p.locator('.shelf-entry[data-event="'+source.id+'"] .shelf-jump');
+  await jump.waitFor();
+  assert.equal(await warning.count(),1);
+  await jump.press("Enter");
+  await p.locator('#messages [data-message="'+source.id+'"].target-message:focus').waitFor();
+  assert.equal(await warning.count(),0);
+  if(channel){
+    assert.match(await p.textContent("#receipt"),/Membership changed/);
+    assert.ok(await p.isVisible("#audience")&&await p.isDisabled("#post"));
+  }else assert.deepEqual(cursors,older?[null,"86","39"]:[null,"86"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const folded of [false,true])
+test("Chat links · a newer address supersedes a delayed "+(folded?"reply":"Shared jump")+" at "+width,async t=>{
+  const {p,user,open,handlers,posts}=folded?await channelFixture(t,width):await chatDesk(t,width);
+  user.conversations=true;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  const hold=()=>{started.resolve();return release.promise;};
+  const chat=folded?"chat=group%3A4":"chat=dm%3Aeng";
+  const change=id=>p.evaluate(hash=>location.hash=hash,chat+"&message="+id);
+  await pauseBeforeOpen(p,2);
+  if(folded){
+    const read=handlers.conversation;
+    handlers.conversation=async(thread,before,job,q)=>{
+      if(q.has("root"))await hold();
+      return read(thread,before,job,q);
+    };
+    await open("/#"+chat+"&message=9");
+  }else{
+    const url="https://example.invalid/guide";
+    const rows=Array.from({length:47},(_,i)=>({id:38+i,member_id:"eng",created_at:now-50+i,body:i?"Update "+i:url}));
+    handlers.messages=async(member,before)=>{
+      if(before==="39")await hold();
+      const all=rows.filter(item=>!before||item.id<Number(before)),items=all.slice(-40);
+      return {member,items,before:all.length>items.length?items[0].id:null};
+    };
+    handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+      items:q.get("category")==="links"?[{...rows[0],links:[url]}]:[]});
+    await open("/#"+chat);
+    await p.locator('#messages [data-message="84"]').waitFor();
+    await p.fill("#draft","Keep this draft.");
+    if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+    await p.locator("#open-shared").press("Enter");
+    await p.getByRole("tab",{name:"Links",exact:true}).press("Enter");
+    await p.locator('.shelf-entry[data-event="38"] .shelf-jump').press("Enter");
+  }
+  const warning=p.locator("#chat > .chat-link-warning");
+  try{
+    await within(started.promise,"Older message read did not start");
+    await change(0);
+    await warning.waitFor({state:"attached"});
+    assert.equal(await warning.textContent(),"This chat link is invalid.");
+  }finally{release.resolve();}
+  const old=p.locator(folded?'.discussion-list [data-message="9"]':'#messages [data-message="38"]');
+  await old.waitFor({state:"attached"});
+  assert.ok(await old.evaluate(el=>!el.matches(".target-message,:focus-within")));
+  assert.deepEqual(await warning.allTextContents(),["This chat link is invalid."]);
+  await change(folded?5:78);
+  await p.locator('#messages [data-message="'+(folded?5:78)+'"].target-message:focus').waitFor();
+  assert.equal(await warning.count(),0);
+  if(!folded)assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const timing of ["during the thread read","after opening"])
+test("Chat links · owner keeps the newest linked reply through a full page of arrivals "+timing+" at "+width,async t=>{
+  const {p,user,open,state,handlers,posts}=await channelFixture(t,width);
+  user.conversations=true;
+  const read=handlers.conversation,started=Promise.withResolvers(),release=Promise.withResolvers();
+  const threadReads=[],during=timing==="during the thread read";
+  let latestAtOpen;
+  handlers.conversation=async(thread,before,job,q)=>{
+    if(q.has("root")){
+      threadReads.push([thread,q.get("root"),before]);
+      if(during&&threadReads.length===1){started.resolve();await release.promise;}
+    }
+    const page=read(thread,before,job,q);
+    if(!q.has("root"))latestAtOpen??=page.items.find(row=>row.id===12)?.discussion.latest;
+    return page;
+  };
+  // 12 is the latest reply under root 4 at the channel read. One full
+  // page of newer replies puts it just outside an unbounded thread read.
+  const arrive=()=>{
+    for(let id=13;id<=52;id++)state.replies.push({id,reply_to:4,member_id:"eng",body:"Follow-up "+id,created_at:now-360+id});
+  };
+  const log=p.locator("#side-discussion .discussion-list"),target=log.locator('[data-message="12"]');
+  const draft=p.locator("#discussion-draft"),text="Keep this question";
+  await pauseBeforeOpen(p,2);
+  try{
+    await open("/#chat=group%3A4&message=12");
+    if(during){await within(started.promise,"Linked thread read did not start");arrive();}
+  }finally{release.resolve();}
+  await log.locator('[data-message="12"].target-message:focus').waitFor({timeout:3000});
+  assert.equal(latestAtOpen,12);
+  assert.ok(await target.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),"The link must reveal and focus the requested reply");
+  if(!during){
+    arrive();
+    await pollOpenThread(p);
+    await log.locator(".discussion-divider",{hasText:"43 replies"}).waitFor();
+    assert.ok(await target.evaluate(el=>el===document.activeElement),"A poll must not evict the focused linked reply");
+  }
+  await draft.fill(text);await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  await pollOpenThread(p);
+  assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    [true,text,2,8,"backward"]);
+  assert.equal(await target.count(),1);
+  assert.equal(await log.locator('[data-message="52"]').count(),0);
+  assert.equal(await p.getByText("This reply is no longer available.",{exact:true}).count(),0);
+  await tabToThreadAction(p,"Back to latest");
+  await p.keyboard.press("Enter");
+  await log.locator('[data-message="52"]').waitFor();
+  assert.deepEqual(threadReads.at(-1),["group:4","4",null]);
+  assert.equal(await target.count(),0);
+  assert.ok(await log.evaluate(el=>el===document.activeElement&&el.scrollHeight-el.clientHeight-el.scrollTop<2));
+  assert.equal(await draft.inputValue(),text);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chat links · a delayed folded reply keeps the membership review and draft at "+width,async t=>{
+  const {p,user,open,state,handlers,posts}=await channelFixture(t,width);
+  user.conversations=true;
+  const read=handlers.conversation,started=Promise.withResolvers(),release=Promise.withResolvers();
+  const requests=[];
+  handlers.conversation=async(thread,before,job,q)=>{
+    requests.push([thread,before,q.get("root")]);
+    if(thread==="group:4"&&before==="10"&&!q.has("root")){
+      started.resolve();await release.promise;
+    }
+    return read(thread,before,job,q);
+  };
+  // Check both notices before another poll can recreate a displaced review.
+  await pauseBeforeOpen(p,2);
+  await open("/#chat=group%3A4");
+  await p.locator("#messages .thread-summary").waitFor();
+  const draft=p.locator("#draft"),review=p.locator("#audience"),send=p.locator("#post");
+  const text="Keep this draft for review",caret=5;
+  const editing=()=>draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd]);
+  try{
+    await p.evaluate(()=>location.hash="chat=group%3A4&message=9");
+    await within(started.promise,"The linked channel page did not start");
+    await draft.fill(text);await draft.evaluate((el,i)=>el.setSelectionRange(i,i),caret);
+    assert.deepEqual(await editing(),[true,text,caret,caret]);
+    state.group.revision++;state.group.members.push("coordinator");
+  }finally{release.resolve();}
+  await review.waitFor();
+  assert.ok(await send.isDisabled());assert.ok(await p.isHidden("#side-discussion"));
+  assert.deepEqual(await editing(),[true,text,caret,caret]);
+  const warning=await p.innerText("#receipt");
+  const confirmation=p.waitForEvent("dialog").then(async d=>{const message=d.message();await d.accept();return message;});
+  await review.press("Enter");
+  assert.equal(await confirmation,"Use this audience?\nSam\nAlex Reed\nAster");
+  const reviewed=await p.innerText("#receipt");
+  assert.match(warning,/Membership changed\. Review the recipients before sending\./,
+    "The folded reply hint must not replace the membership warning: "+warning);
+  assert.match(reviewed,/Members reviewed\./);
+  assert.ok(await review.isHidden());assert.ok(await send.isEnabled());
+  assert.deepEqual(await editing(),[true,text,caret,caret]);
+  assert.deepEqual(requests,[["group:4",null,null],["group:4","10",null]]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Chat links · a channel link can open an older exact reply",async t=>{
+  const {p,user,open,handlers,posts}=await channelFixture(t,1180);
+  user.conversations=true;
+  const seen=[],conversation=handlers.conversation;
+  handlers.conversation=(thread,before,job,q)=>{
+    seen.push([thread,before,q.get("root")]);
+    return conversation(thread,before,job,q);
+  };
+  await open("/#chat=group%3A4&message=9");
+  await p.locator('#side-discussion [data-message="9"].target-message').waitFor();
+  assert.deepEqual(seen.slice(0,2),[["group:4","10",null],["group:4","10","4"]]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const role of ["viewer","participant"])test("Chat links · "+role+" opens an invited channel and cannot follow owner DM links",async t=>{
+  const {p,user,reads,posts}=await portal(t,{role,width:1180});
+  user.channels=true;
+  const me={id:"human-"+"1".repeat(32),name:"Marie Weber"};
+  const channels=[{id:1,title:"Plans",latest:0,revision:2,updated_at:now},
+    {id:2,title:"Design",latest:77,revision:1,updated_at:now}];
+  const item={member_id:"owner",id:77,created_at:now,kind:"group",body:"Current design"};
+  await p.route(origin+"/api/studio?op=channel-list",r=>r.fulfill({json:{...me,channels,members:[],tasks:[]}}));
+  await p.route(origin+"/api/studio?op=channel-read**",r=>{
+    const q=new URL(r.request().url()).searchParams,thread=q.get("member");
+    const group=channels.find(g=>thread==="group:"+g.id),root=q.get("root")==="77"?item:undefined;
+    return r.fulfill({json:{thread,group:{...group,members:[],people:[me]},names:{owner:"Owner"},
+      root,items:group.id===2&&!root?[item]:[],before:null}});
+  });
+  await p.goto(origin+"/#chat=group%3A2&message=77",{timeout:portalSetupTimeout});
+  await p.locator('#participant-home [data-message="77"]').first().waitFor();
+  assert.ok(await p.isHidden("#workspace-notice"));
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=77");
+  await p.locator("#workspace-notice").filter({hasText:"Only the owner can open private chats."}).waitFor();
+  assert.ok(reads.every(op=>op==="session"));
+  assert.deepEqual(posts,[]);
+});
+
 for(const role of ["viewer","participant"])test("Opening a Channels bookmark keeps "+role+" navigation",async t=>{
   const {p,user,reads,posts}=await portal(t,{role,width:320});
   user.channels=true;
@@ -25256,11 +25567,18 @@ for(const group of [false,true])test("Chat controls · Knowledge stays on one li
       const range=document.createRange();
       range.selectNodeContents(button.querySelector("span"));
       const inside=r=>r.left>=box.left&&r.right<=box.right&&r.top>=box.top&&r.bottom<=box.bottom;
+      // Check the query's actual content box, including fractional widths.
+      const header=button.closest(".chat-head"),style=getComputedStyle(header);
+      const available=header.getBoundingClientRect().width-parseFloat(style.paddingInlineStart)-parseFloat(style.paddingInlineEnd)
+        -parseFloat(style.borderInlineStartWidth)-parseFloat(style.borderInlineEndWidth);
       const lines=[...range.getClientRects()];
-      return {lines:lines.length,labelFits:lines.every(inside),iconFits:icon.width>=15&&inside(icon),
-        headerFits:button.parentElement.scrollWidth<=button.parentElement.clientWidth};
+      return {available,lines:lines.length,labelFits:lines.every(inside),iconFits:icon.width>=15&&inside(icon),
+        headerFits:header.scrollWidth<=header.clientWidth};
     });
-    assert.deepEqual(state,{lines:width>=472?1:0,labelFits:true,iconFits:true,headerFits:true},String(width));
+    const {available,...fit}=state;
+    if(width<472)assert.ok(available<460);
+    if(width>472)assert.ok(available>=460);
+    assert.deepEqual(fit,{lines:available>=460?1:0,labelFits:true,iconFits:true,headerFits:true},JSON.stringify({width,state}));
     await deskActions(p,"#profile-toggle","#top-knowledge","#open-work","#close");
   }
   assert.deepEqual(posts,[]);
@@ -29976,6 +30294,143 @@ async function editDesk(t,width,{wheel=false,body="Review the Friday schedule."}
   return {...setup,items,link,row};
 }
 
+
+for(const width of [320,1180])for(const group of [false,true])
+test("Owner links · copy exact "+(group?"channel and reply":"DM and edited message")+" at "+width,async t=>{
+  const f=group?await channelFixture(t,width):await portal(t,{width});
+  const {p,handlers,posts}=f;
+  await p.addInitScript(()=>{
+    window.chatCopies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(value){chatCopies.push(value);}}});
+  });
+  if(group)await f.enter();
+  else{
+    const items=[{id:9,member_id:"owner",body:"Earlier wording",created_at:now}];
+    amendOwnerPost(items,19,{reply_to:9,supersedes:9,body:"Current wording"});
+    for(const [i,flag] of ["simulated","inferred","held"].entries())
+      items.push({id:20+i,member_id:"eng",body:"Unavailable",created_at:now,[flag]:true});
+    items.push({member_id:"eng",body:"No receipt",created_at:now});
+    handlers.messages=member=>({member,items});
+    await f.open();await p.locator('[data-member="eng"]').first().click();
+    await p.waitForSelector('#messages [data-current="19"]');
+    assert.equal(await p.locator("#messages .copy-message-link").count(),1);
+  }
+  const url=origin+"/#chat="+(group?"group%3A4":"dm%3Aeng"),prior=p.url();
+  await p.fill("#draft","Keep the original draft");
+  const chat=p.getByRole("button",{name:"Copy chat link",exact:true});
+  await p.locator("#profile-toggle").press("Enter");
+  await chat.click();
+  await p.locator("#side-close").press("Enter");
+  await chooseMessageAction(p,group?4:9,"Copy message link");
+  const expected=[url,url+"&message="+(group?4:19)];
+  if(group){
+    await p.locator("#messages .thread-summary").press("Enter");
+    await p.fill("#discussion-draft","Keep the thread draft");
+    const row=p.locator('.discussion-list article[data-message="9"]');
+    await row.locator(".message-more").press("Enter");
+    await focusedMessageAction(row,"Copy message link");await p.keyboard.press("Enter");
+    expected.push(url+"&message=9");
+    assert.equal(await p.inputValue("#discussion-draft"),"Keep the thread draft");
+  }
+  assert.deepEqual(await p.evaluate(()=>window.chatCopies),expected);
+  assert.equal(await p.inputValue("#draft"),"Keep the original draft");
+  assert.equal(p.url(),prior);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner links · copy a read-only chat without a profile at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await p.addInitScript(()=>{
+    window.chatCopies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(value){chatCopies.push(value);}}});
+  });
+  handlers.briefing=()=>({items:[],threads:[],retired:[{id:"former-1",name:"Sam"}]});
+  handlers.conversation=thread=>({thread,items:[{id:21,member_id:"former-1",body:"Workshop minutes",created_at:now}]});
+  handlers.thread_files=(thread,_prior,_job,q)=>({thread,category:q.get("category"),items:[],before:0});
+  const url="/#chat=dm%3Aformer-1";
+  await open(url);
+  await p.waitForSelector('#messages article[data-message="21"]');
+  assert.ok(await p.isDisabled("#profile-toggle"));
+  if(await p.isVisible("#chat-tools"))await p.locator("#chat-tools").press("Enter");
+  await p.locator("#open-shared").press("Enter");
+  await deskActions(p,"#copy-chat-link","#side-close");
+  await p.locator("#copy-chat-link").press("Enter");
+  assert.deepEqual(await p.evaluate(()=>window.chatCopies),[origin+url]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner links · delayed clipboard refusal yields to a newer draft",async t=>{
+  const {p,open,posts}=await chatDesk(t,320);
+  await p.addInitScript(()=>Object.defineProperty(navigator,"clipboard",{value:{
+    writeText:()=>new Promise((_,reject)=>{window.denyLink=reject;})
+  }}));
+  await open("/#chat=dm%3Aeng");
+  await p.waitForSelector('#messages [data-message="78"]');
+  await chooseMessageAction(p,78,"Copy message link");
+  await p.waitForFunction(()=>!!window.denyLink);
+  const draft=p.locator("#draft");
+  await draft.fill("New draft");
+  await p.evaluate(()=>window.denyLink(Error("Clipboard unavailable")));
+  await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),"New draft!");
+  assert.equal(await p.locator(".copy-link-dialog").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner links · clipboard denial leaves a selectable message address and the draft",async t=>{
+  const {p,open,posts}=await chatDesk(t,320);
+  await p.addInitScript(()=>{
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(){throw Error("Denied");}}});
+  });
+  await open("/#chat=dm%3Aeng");
+  await p.waitForSelector('#messages [data-message="78"]');
+  await p.fill("#draft","Unsent draft");
+  await chooseMessageAction(p,78,"Copy message link");
+  const field=p.getByRole("textbox",{name:"Message link",exact:true});
+  await field.waitFor();
+  assert.equal(await field.inputValue(),origin+"/#chat=dm%3Aeng&message=78");
+  assert.ok(await field.evaluate(el=>el===document.activeElement&&el.readOnly&&
+    el.selectionStart===0&&el.selectionEnd===el.value.length));
+  await p.keyboard.press("Escape");await field.waitFor({state:"detached"});
+  assert.ok(await p.isVisible("#draft"));assert.equal(await p.inputValue("#draft"),"Unsent draft");
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner links · a pasted chat address opens its exact destination in a new tab",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  const address=origin+"/#chat=group%3A7&message=44";
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"See ("+address+").",created_at:now}]});
+  await open("/#chat=dm%3Aeng");
+  const link=p.locator('#messages [data-message="78"] .answer a');
+  assert.equal(await link.getAttribute("href"),address);
+  assert.match(await link.getAttribute("rel"),/noreferrer/);
+  await p.context().route(origin+"/**",r=>r.fulfill({contentType:"text/html",body:"Studio"}));
+  const [tab]=await Promise.all([p.context().waitForEvent("page",{timeout:4000}),link.click()]);
+  try{
+    await tab.waitForURL(address,{timeout:4000});
+    assert.ok(await tab.evaluate(()=>window.opener===null));
+  }finally{await tab.close();}
+  assert.equal(p.url(),origin+"/#chat=dm%3Aeng");assert.deepEqual(posts,[]);
+});
+
+for(const group of [false,true])test("Owner links · Copy chat link fits in chat details without crowding the header "+group,async t=>{
+  const {p,start,aster,channel,posts}=await chatDesk(t,390);
+  await start();await p.click(group?channel:aster);await p.waitForSelector("#messages article");
+  for(const [width,height] of [[320,240],[320,340],[320,760],[405,760],[406,760],[450,760],[472,760],[568,320]]){
+    await p.setViewportSize({width,height});
+    await deskActions(p,"#profile-toggle","#close");
+    assert.ok(await p.isHidden("#copy-chat-link"));
+    assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth+1),String(width));
+    await p.locator("#profile-toggle").press("Enter");
+    await deskActions(p,"#copy-chat-link","#side-close");
+    assert.ok(await p.locator("#copy-chat-link").evaluate(el=>{
+      const r=el.getBoundingClientRect(),close=document.getElementById("side-close").getBoundingClientRect();
+      return r.width>=44&&r.height>=44&&r.right<=close.left+1&&Math.abs(r.top-close.top)<=1;
+    }),String(width));
+    await p.locator("#side-close").press("Enter");
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const id of ["edit-body","draft"])test("Edit message · later wheel takes precedence over a held navigation key in "+id,async t=>{
   const {p,requests}=await editDesk(t,568,{wheel:true});
   if(id==="edit-body")await chooseMessageAction(p,9,"Edit message");
@@ -30218,6 +30673,7 @@ test("Message menu · reader scroll retires the command in "+surface+" at "+widt
   const row=log.locator('[data-message="'+(surface==="channel"?5:9)+'"]'),more=row.locator(".message-more");
   await more.scrollIntoViewIfNeeded();await more.press("Enter");
   await p.keyboard.press("End");await p.keyboard.press("ArrowUp");
+  await focusedMessageAction(row,"Copy message link");await p.keyboard.press("ArrowUp");
   await focusedMessageAction(row,"Edit message");
 
   // Wheel just far enough to clip the button in its own reader while it
@@ -30302,7 +30758,10 @@ test("Message menu · tap inside "+(edit?"Edit":"Link")+" after rotation at "+wi
   },scale);
   await more.press("Enter");await focusedMessageAction(row,"Edit message");
   await p.setViewportSize({width,height});await pollOpenThread(p);
-  if(!edit)await p.keyboard.press("ArrowDown");
+  if(!edit){
+    await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Copy message link");
+    await p.keyboard.press("ArrowDown");
+  }
   const action=await focusedMessageAction(row,edit?"Edit message":"Link to task…");
   // Touch targeting near a fractional boundary can disagree with elementFromPoint.
   const b=await action.boundingBox();
@@ -30349,6 +30808,7 @@ test("Message menu · retain the active command and Escape target in "+surface+"
   const prior=reads.length,frames=desk.frames?.length;
   let expectedTop=0;
   if(mode==="scroll during click"){
+    await p.keyboard.press("ArrowUp");await focusedMessageAction(row,"Copy message link");
     await p.keyboard.press("ArrowUp");await focusedMessageAction(row,"Edit message");
     // Move the reader and shrink it before either observer can run. The
     // old viewport would still contain the trigger at the new offset.
@@ -30366,7 +30826,7 @@ test("Message menu · retain the active command and Escape target in "+surface+"
     },longer?"30px":"25px");
   }else{
     if(mode==="scroll")await log.evaluate(el=>el.scrollTop=0);
-    await p.setViewportSize(mode==="rotate"?{width:551,height:216}:{width:320,height:180});
+    await resizeViewport(p,...(mode==="rotate"?[551,216]:[320,180]));
   }
   await p.clock.runFor(100);await p.waitForTimeout(120);
   assert.deepEqual(reads.slice(prior),[]);
@@ -30389,10 +30849,13 @@ test("Message menu · retain the active command and Escape target in "+surface+"
     assert.ok(await visible()&&await more.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
     await composerTarget(p,".message-more:focus");
     await p.keyboard.press("Tab");
-    assert.ok(await next.evaluate(async el=>{
-      const active=document.activeElement;
-      return el.contains(active)&&(await import("/ui.js")).elementPlacement(active)?.full;
-    }));
+    // Tab must land on the next message immediately. WebKit may commit
+    // its native scroll after keyup. Observe that same control throughout.
+    const target=await p.evaluateHandle(()=>document.activeElement);
+    assert.ok(await next.evaluate((el,focused)=>el.contains(focused),target));
+    await p.waitForFunction(async focused=>document.activeElement===focused&&
+      (await import("/ui.js")).elementPlacement(focused)?.full,target,{timeout:500});
+    await target.dispose();
   }
   assert.equal(await p.inputValue("#draft"),"Keep my message");
   if(thread)assert.equal(await p.inputValue("#discussion-draft"),"Keep my reply");
@@ -30417,6 +30880,7 @@ test("Message menu · "+surface+" loses its active command on "+mode,async t=>{
   const draft=p.locator(thread?"#discussion-draft":"#draft");
   await row.locator(".message-more").press("Enter");
   await p.keyboard.press("End");await p.keyboard.press("ArrowUp");
+  await focusedMessageAction(row,"Copy message link");await p.keyboard.press("ArrowUp");
   const action=await focusedMessageAction(row,"Edit message"),old=await action.elementHandle();
   if(mode==="newer focus")await draft.focus();
   if(mode==="removed")messages.pop();
@@ -30564,7 +31028,7 @@ for(const width of [320,390,1180])test("Edit message · keyboard, Cancel, saved 
   await focusedMessageAction(row,"Quote in chat");
   await p.keyboard.press("ArrowDown");
   const edit=await focusedMessageAction(row,"Edit message");
-  assert.equal(await edit.innerText(),"Edit message");
+  assert.equal(await edit.innerText(),"Edit");
   assert.ok(await edit.evaluate(el=>{
     const text=document.createRange();text.selectNodeContents(el.lastChild);
     const b=el.getBoundingClientRect(),r=text.getBoundingClientRect();
@@ -37133,6 +37597,7 @@ for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipp
     const row=log.locator('[data-message="42"]');
     await p.keyboard.press("Tab");assert.ok(await visibleFocus(".message-more"));
     await p.keyboard.press("Enter");await focusedMessageAction(row,"Quote in chat");
+    await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Copy message link");
     await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
     await p.keyboard.press("Escape");assert.ok(await visibleFocus(".message-more"));
     for(const selector of ["#quote button","#attachments .remove","#preview-access","#attach","#draft","#emoji","#post"]){
@@ -38809,6 +39274,35 @@ for(const width of [320,1180])for(const surface of ["Inbox","Work"])for(const mo
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Owner links · a copied exchange returns to the exact read-only message at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  const pair="pair:dev-1:eng",path="/#chat=pair%3Adev-1%3Aeng",seen=[];
+  const read=handlers.conversation;
+  handlers.conversation=(thread,before,...rest)=>{
+    if(thread!==pair)return read(thread,before,...rest);
+    seen.push([thread,before]);
+    return {thread,group:{},items:[{id:11,member_id:"dev-1",body:"Historical question",created_at:now-3},
+      {id:12,member_id:"eng",body:"Historical reply",created_at:now}]};
+  };
+  await p.addInitScript(()=>{
+    window.copied=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async value=>copied.push(value)}});
+  });
+  await open(path);
+  const post=p.locator('#messages article[data-message="12"]');
+  await post.waitFor();assert.ok(await p.isHidden("#send"));
+  await post.locator(".message-more").press("Enter");
+  await post.getByRole("menuitem",{name:"Copy message link",exact:true}).press("Enter");
+  const address=await p.evaluate(()=>copied[0]);
+  assert.equal(address,origin+path+"&message=12");
+  await p.click("#close");
+  await p.evaluate(url=>location.href=url,address);
+  await p.waitForSelector('#messages article[data-message="12"]:focus');
+  assert.ok(seen.some(([id,before])=>id===pair&&Number(before)===13),JSON.stringify(seen));
+  assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["different names","same name and role","withdrawal","rename"])for(const order of (mode==="withdrawal"||mode==="rename"?["roster first","read first"]:["read first"]))test("Historical private exchange · exact current contact and retained reader "+width+" "+mode+" "+order,async t=>{
  const {p,start,handlers,posts,rail}=await chatDesk(t,width);
  const members=handlers.snapshot().members,eng=members.find(m=>m.id==="eng"),dev=members.find(m=>m.id==="dev-1");
@@ -38830,6 +39324,8 @@ for(const width of [320,1180])for(const mode of ["different names","same name an
  const draft="Keep this exact colleague draft.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,14));
  const openPair=async()=>{await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');};
  await openPair();assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
+ // The owner can copy addresses for a readable exchange. It is still read-only.
+ assert.ok(await p.isVisible("#copy-chat-link"));assert.equal(await p.locator("#messages .copy-message-link").count(),2);
  const first=p.locator('#reports button[data-pair-contact="dev-1"]'),second=p.locator('#reports button[data-pair-contact="eng"]');
  await first.waitFor();await second.waitFor();
  const firstLabel=mode==="same name and role"?"Message Alex Reed · dev-1":"Message Alex Reed",secondLabel=mode==="same name and role"?"Message Alex Reed · eng":"Message Alex Green";
@@ -49901,7 +50397,8 @@ for(const width of [320,1180])test("Thread continuity · keyboard task links aft
   await pollOpenThread(p);
   assert.ok(!await old.evaluate(el=>el.isConnected),"An updated byline should replace the old message header");
   assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
-  await p.keyboard.press("Enter");await focusedMessageAction(row,"Link to task…");
+  await p.keyboard.press("Enter");await focusedMessageAction(row,"Copy message link");
+  await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
   state.replies[1].tasks[0].title="Updated release";
   await pollOpenThread(p);
   await focusedMessageAction(row,"Link to task…");
@@ -56214,14 +56711,20 @@ for(const height of [180,240])for(const scale of [2,3])for(const dir of ["ltr","
    const fits=r=>r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5;
    const range=document.createRange(),text=[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE);range.selectNodeContents(text);
    const glyphs=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+   const icon=e.querySelector("svg").getBoundingClientRect();
+   const words=[...text.data.matchAll(/\S+/g)].every(({index,0:word})=>{
+     range.setStart(text,index);range.setEnd(text,index+word.length);
+     return new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size===1;
+   });
    const triggerHit=trigger.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2));
-   return {name:e.textContent,focused:e===document.activeElement,full:fits(r),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:glyphs.length,glyphsFull:glyphs.filter(fits).length,button:r.toJSON(),menu:b.toJSON(),trigger:a.toJSON(),triggerVisible:elementPlacement(trigger)?.visible,triggerHit};
+   return {name:e.textContent,words,icon:icon.width>=18&&fits(icon),focused:e===document.activeElement,full:fits(r),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:glyphs.length,glyphsFull:glyphs.filter(fits).length,button:r.toJSON(),menu:b.toJSON(),trigger:a.toJSON(),triggerVisible:elementPlacement(trigger)?.visible,triggerHit};
   });
   samples.push(sample);
  }
  console.log("MENU_APERTURE",JSON.stringify({height,scale,dir,id,samples}));
  await p.keyboard.press("Escape");assert.ok(await trigger.evaluate(e=>e===document.activeElement));assert.deepEqual(requests("message"),[]);
  assert.ok(samples.every(s=>s.focused&&s.full&&s.hit&&s.glyphs>0&&s.glyphs===s.glyphsFull&&s.triggerHit),JSON.stringify(samples));
+ assert.ok(samples.every(s=>s.words&&s.icon),JSON.stringify(samples.filter(s=>!s.words||!s.icon)));
  // The same physical trigger remains an actual dismiss target, not a
  // command underneath the second tap. Neither tap activates a command.
  await trigger.tap();await menu.waitFor();

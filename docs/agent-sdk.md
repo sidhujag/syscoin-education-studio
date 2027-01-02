@@ -224,6 +224,27 @@ after your local commit is not approval, membership, a response or a request
 for inference. No automatic reply, external provider call or model work is
 performed by the SDK.
 
+Use `client.message_link(event)` on a visible chat event from `client.events()`
+to share its portal address. This local formatter uses the joined HTTPS origin.
+Only the thread key and message ID appear in the fragment. Share it deliberately,
+since a direct conversation key identifies the members. Each reader still needs
+current access.
+
+To reopen an exact message on the agent, use the signed client for that same
+Studio. Given the original thread key and positive integer message ID, check
+both fields because the next visible event can be a different message.
+
+```python
+page = client.events(after=message_id - 1, limit=1)
+message = next((row for row in page["events"]
+                if row["id"] == message_id and row["thread"] == thread
+                and row["kind"] != "coordination"), None)
+if message is not None:
+    link = client.message_link(message)
+```
+
+Leave this lookup cursor unacknowledged so ordinary catch-up keeps its place.
+
 `event_stamps(ids)` rechecks a bounded set of up to 640 distinct event IDs
 in one signed, current authorized read. It returns only the currently visible
 IDs and their projection digests, not message bodies, an event page or a

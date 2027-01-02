@@ -2,10 +2,12 @@
 // rename. No runtime, actual messages/roster operations, apps or media.
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{test,before,after}=require('node:test'),{chromium}=require('playwright-core');
 const read=n=>fs.readFileSync(path.join(__dirname,'../portal',n),'utf8'),src=read('participants.js'),css=read('style.css')+'\n'+read('participants.css'),ui='data:text/javascript;base64,'+Buffer.from(read('ui.js')).toString('base64');
-const cut=(a,b,start=0)=>{const i=src.indexOf(a,start),j=src.indexOf(b,i);assert.ok(i>=0&&j>i);return src.slice(i,j)};
-const defs=cut('const paths={','function status(')+cut('function time(','function warning(')+cut('function updateRows(','// A native Range')+cut('    function postButton(','    function rememberPostAction(');
-const postAt=src.indexOf('    function postRow(');
-const plain=cut('    function postRow(','      if(item.app_card',postAt)+cut('        const copy=node("p","ph-body",','      }\n      const files=',postAt)+cut('      if(!thread){\n        const n=item.discussion','    function refreshHeading(',postAt);
+const cut=(a,b,source=src)=>{const i=source.indexOf(a),j=source.indexOf(b,i);assert.ok(i>=0&&j>i,a);return source.slice(i,j)};
+const defs=cut('const paths={','function status(')+cut('function time(','function sameDocument(')+cut('function updateRows(','// A native Range')+cut('    function postButton(','    function rememberPostAction(');
+// Keep the full post renderer and its real commands, including their own button helper.
+const plain=cut('    function copyControl(','    function refreshHeading('),chat=read('chat.js');
+const actions='data:text/javascript;base64,'+Buffer.from("import {node,button,pathIcon,elementPlacement} from '"+ui+"';\n"+
+ cut('function messageMenu(','export function checkChannelButton(',chat)+cut('export function messageAction(','export function chatPanel(',chat)).toString('base64');
 const draw=cut('    function drawRows(','      if(thread&&entry.root)display('),days=cut('      let day;\n      for(const post of items){','      if(!items.length&&!thread)rows.push(');
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser.close());
 for(const width of [390,1180])for(const backward of [false,true])for(const mode of ['same body new byline','different source body'])test('Participant exact visible blur plain body '+[width,backward,mode].join(' '),async t=>{
@@ -13,18 +15,19 @@ for(const width of [390,1180])for(const backward of [false,true])for(const mode 
  const requests=[],errors=[];host.on('pageerror',e=>errors.push(e.message));await host.route('**/*',r=>{requests.push(r.request().url());return r.abort()});
  await host.setContent('<!doctype html><style>body{margin:0}iframe{display:block;width:100%;height:700px;border:0}button{height:44px}</style><button id=parent-focus type=button>Other region</button><iframe></iframe>');
  const frame=host.frames()[1];await frame.setContent('<!doctype html><html dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main id="participant-home"><div class="ph-space"><div class="ph-main"><section class="ph-panel ph-chat"><div class="ph-head"><h2>Reading notes</h2></div><div class="ph-feed" tabindex="0" aria-label="Channel messages"></div></section></div></div></main></html>');
- await frame.evaluate(async({ui,defs,plain,draw,days})=>{
-  const helpers=await import(ui),feed=document.querySelector('.ph-feed'),activation=[];
+ await frame.evaluate(async({ui,actions,defs,plain,draw,days})=>{
+  const helpers={...await import(ui),...await import(actions)},feed=document.querySelector('.ph-feed'),activation=[];
   const initial={id:21,member_id:'reader-a',body:'Ordinary fictional reading passage.',created_at:1800000000};
   const make=Function('helpers','feed','activation','initial',`
-   const {node,pathIcon,button:baseButton,avatarInitials,avatarHue,statusText,selectedChildRange,shortTimeFormatter}=helpers;
-   const thread=0,id=12,entry={room:{id,members:['reader-a'],people:[]},root:null},overview={id:'synthetic-viewer'};
+   const {node,pathIcon,button:baseButton,avatarInitials,avatarHue,statusText,selectedChildRange,shortTimeFormatter,
+          answerWithSources,copyChatLink,messageAction}=helpers;
+   const thread=0,anchor=0,id=12,entry={room:{id,members:['reader-a'],people:[]},root:null},overview={id:'synthetic-viewer'};
    const write={skip:node('small','','')};let items=[initial],drawn=new Map(),displayFormat,displayName='Fictional reader';
    const member=who=>who==='reader-a'?{id:who,name:displayName}:null,name=who=>member(who)?.name||'Past member';
    const inspect=()=>activation.push('inspect'),info=x=>x,chat=()=>null,apps=()=>null;
    // All inputs are plain text, no card, held state, document or preview.
    // A decorative local face has no image/portrait payload or request.
-   const previews=()=>[],portrait=()=>null,paintPortrait=el=>el;
+   const portrait=()=>null,paintPortrait=el=>el;
    ${defs}
    ${plain}
    ${draw}
@@ -38,7 +41,7 @@ for(const width of [390,1180])for(const backward of [false,true])for(const mode 
   const row=feed.querySelector('article[data-message]'),body=row.querySelector('.ph-body');
   window.fixture={initial,make,feed,row,body,author:row.querySelector('.ph-author'),activation};
   window.copyRecords=[];document.addEventListener('copy',e=>{copyRecords.push({trusted:e.isTrusted,text:getSelection().toString()});e.preventDefault()},true);
- },{ui,defs,plain,draw,days});
+ },{ui,actions,defs,plain,draw,days});
  const body=frame.locator('.ph-body');await body.waitFor();
  const coords=await body.evaluate(e=>{const n=e.firstChild,pos=i=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const q=r.getBoundingClientRect(),x=q.left+q.width*.25,y=q.top+q.height/2;return {x,y,hit:e.contains(document.elementFromPoint(x,y))&&!document.elementFromPoint(x,y).closest('button,a')};};return {from:pos(2),to:pos(18)};});
  assert.ok(coords.from.hit&&coords.to.hit,JSON.stringify(coords));const o=await host.locator('iframe').boundingBox(),a=backward?coords.to:coords.from,b=backward?coords.from:coords.to;

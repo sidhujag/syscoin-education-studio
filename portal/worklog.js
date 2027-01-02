@@ -49,6 +49,35 @@ const taskClockText=(clock,at)=>{
   const date=new Date(at*1000);
   return Number.isFinite(date.getTime())?clock.format(date):date.toLocaleString();
 };
+// An accepted clock-only read changes the date label, not its whole row.
+// Preserve exact unchanged copied text, including zero-width boundaries.
+function updateTaskTime(t,label,root,selection){
+  const text=t.firstChild;
+  if(text?.nodeType!==Node.TEXT_NODE){t.textContent=label;return;}
+  const old=text.data;
+  let start=0,end=old.length,nextEnd=label.length;
+  while(start<end&&start<nextEnd&&old[start]===label[start])start++;
+  while(end>start&&nextEnd>start&&old[end-1]===label[nextEnd-1]){end--;nextEnd--;}
+  let boundary;
+  if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
+     root.contains(selection.anchorNode)&&root.contains(selection.focusNode)&&selection.getRangeAt(0).intersectsNode(t)){
+    const range=selection.getRangeAt(0);
+    const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
+    const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
+    if(from<end&&to>start)selection.removeAllRanges();
+    else{
+      const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection;
+      const offset=(n,i)=>n===text&&(i>end||i===end&&(end>start||from>=start))?i+nextEnd-end:i;
+      const a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
+      boundary=()=>{
+        if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+          selection.setBaseAndExtent(anchor,a,focus,f);
+      };
+    }
+  }
+  text.replaceData(start,end-start,label.slice(start,nextEnd));
+  boundary?.();
+}
 function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -1121,11 +1150,14 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
               if(t.textContent!==label)t.textContent=label;
             }
           }else{
-            let format;
+            let format,sampled=false,selection;
             const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
             for(const t of root.querySelectorAll("time[data-task-time]")){
               const at=Number(t.dataset.taskTime),label=relativeTime(at,observed,day);
-              if(t.textContent!==label)t.textContent=label;
+              if(t.textContent!==label){
+                if(!sampled){sampled=true;if(document.hasFocus())selection=document.getSelection();}
+                updateTaskTime(t,label,root,selection);
+              }
               if(changed){
                 const title=taskClockText(clock,at);
                 if(t.title!==title)t.title=title;

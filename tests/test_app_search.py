@@ -594,10 +594,12 @@ class PublishedExpertise(TestCase):
         client=sdk.Client.create(w.root/"self-find-cold",w.transport)
         self.assertEqual(client.join(invitation,dict(PROFILE,name="Cold self lookup"))["state"],"submitted")
         chart=w.founder.work.placements()
-        candidate=next(p for p in chart["packet"]["applications"] if not p["current"])
-        lead=next(p for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
-        w.founder.work.place(chart,dict(partial=True,placements=[place(candidate,lead,"engineering",role="Reviewer")]),
-                             operation="place-cold-self")
+        candidate=next(p["application"] for p in chart["packet"]["applications"]
+                       if p["name"]=="Cold self lookup" and not p["current"])
+        lead=next(p["application"] for p in chart["packet"]["applications"] if p["name"]=="Engineering lead")
+        placed=w.founder.work.place(chart,dict(partial=True,placements=[place(candidate,lead,"engineering",role="Reviewer")]),
+                                    operation="place-cold-self")
+        self.assertGreater(placed["changed"],0)
         # The exact read must follow status: a locally submitted application
         # cannot construct a placement-bound Apps client before this read.
         with self.assertRaises(ValueError):

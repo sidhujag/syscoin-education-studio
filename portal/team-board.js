@@ -443,6 +443,23 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     toolPage++;
     draw();
   }
+  // Both the group toggle and the detail action use immutable keys. Leave
+  // unchanged controls attached through a passive update to another item.
+  function keepToolControls(oldRows,nextRows,key){
+    const existing=new Map([...oldRows.children].filter(row=>row.dataset[key]).map(row=>[row.dataset[key],row]));
+    const desired=[...nextRows.children].map(row=>{
+      const same=existing.get(row.dataset[key]);
+      return same?.isEqualNode(row)?same:row;
+    });
+    const focused=desired.find(row=>row.contains(document.activeElement)),keep=new Set(desired);
+    for(const row of [...oldRows.children])if(!keep.has(row))row.remove();
+    let anchor=null;
+    for(let i=desired.length-1;i>=0;i--){
+      const row=desired[i];
+      if(row!==focused&&(row.parentNode!==oldRows||row.nextSibling!==anchor))oldRows.insertBefore(row,anchor);
+      anchor=row;
+    }
+  }
   function drawTools(overview,extra){
     const keys=Object.keys(toolGroups).filter(key=>overview[key]?.count);
     if(!keys.length)keys.push("about");
@@ -492,23 +509,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(prior?.isEqualNode(section))return;
     const oldList=prior?.querySelector(".tool-list");
     const oldRows=oldList?.querySelector(".lane-items"),nextRows=list.querySelector(".lane-items");
-    if(!oldRows||!nextRows||oldList.dataset.lane!==list.dataset.lane){catalog.replaceChildren(section);return;}
-    // Each release action opens its exact immutable version. Keep an
-    // unchanged displayed row connected when a sibling or count changes.
-    const existing=new Map([...oldRows.children].filter(row=>row.dataset.toolKey).map(row=>[row.dataset.toolKey,row]));
-    const desired=[...nextRows.children].map(row=>{
-      const same=existing.get(row.dataset.toolKey);
-      return same?.isEqualNode(row)?same:row;
-    });
-    const focused=desired.find(row=>row.contains(document.activeElement)),keep=new Set(desired);
-    for(const row of [...oldRows.children])if(!keep.has(row))row.remove();
-    let anchor=null;
-    for(let i=desired.length-1;i>=0;i--){
-      const row=desired[i];
-      if(row!==focused&&(row.parentNode!==oldRows||row.nextSibling!==anchor))oldRows.insertBefore(row,anchor);
-      anchor=row;
-    }
-    if(!prior.firstElementChild.isEqualNode(bar))prior.firstElementChild.replaceWith(bar);
+    if(!oldList){catalog.replaceChildren(section);return;}
+    const oldBar=prior.firstElementChild;
+    if(!oldBar.isEqualNode(bar))keepToolControls(oldBar,bar,"boardAction");
+    if(!oldRows||!nextRows||oldList.dataset.lane!==list.dataset.lane){oldList.replaceWith(list);return;}
+    keepToolControls(oldRows,nextRows,"toolKey");
     // The pager retains its existing current-snapshot/cursor behavior.
     for(const child of [...oldList.children])if(child!==oldRows)child.remove();
     for(const child of [...list.children])if(child!==nextRows)oldList.append(child);

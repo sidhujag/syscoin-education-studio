@@ -436,8 +436,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // bypass the original preview boundary by using a document chip.
     if(files.some(f=>unsupportedVisual(f)&&
       (!visual()||!previewTypes.has(normalize(f.type)))))
-      return reject(!visual()?"Visual previews unavailable. You can still attach files.":mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
-        "Choose a photo or video. This agent receives visual previews only.",!visual()?"Visual previews unavailable.":"Use photo or video.");
+      return reject(!visual()?"Visual previews unavailable. You can still attach files.":
+        "Choose a photo or video. Media uses visual previews only; other files can be attached.",!visual()?"Visual previews unavailable.":"Photo, video, file.");
     const tooMany=entries.length+files.length>4;
     if(tooMany||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return reject("Use up to four attachments, 24 MiB total.",tooMany?"Max four files.":"24 MiB maximum.");

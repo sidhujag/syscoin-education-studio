@@ -356,6 +356,7 @@ class _Relay:
         self._probes = Condition()
         self._probing = 0
         self._authority = None
+        self._visit_observer = None
         self.worker=worker
         self.native=native
         self._native_task=None
@@ -836,9 +837,20 @@ class _Relay:
         return current(call,turn=origin) if origin is not None else current(call)
 
     async def _send_tool(self,send,event,call,*,check_voice=False):
+        # A signed visit observer can overlap an admitted tool. Settle any
+        # already-started observer before publishing the result, without
+        # another read or replaying the command. It can retire this visit.
+        observed=True
+        while (observer:=self._visit_observer) is not None:
+            try:
+                observed=bool(await asyncio.shield(observer))
+            except (ValueError,OSError,KeyError,TypeError):
+                observed=False
+            if not observed or self._visit_observer is observer:
+                break
         # _while_open schedules delivery on another turn of the event loop.
         consumed=event["type"]=="response.create"
-        if (not self._can_deliver(call,consumed=consumed)
+        if (not observed or not self._can_deliver(call,consumed=consumed)
                 or check_voice and (not self._current() or not self._can_deliver(call,consumed=consumed))):
             if not consumed:
                 self._discard_tool(call)
@@ -2081,6 +2093,7 @@ class _Relay:
                 await (update or self.refresh_context)()
 
     async def _remote_authority(self,deadline,refresh):
+        from .agent_studio_turn import read_current
         next_check=0
         failures=0
         from . import agent_stream
@@ -2094,8 +2107,20 @@ class _Relay:
             if now>=next_check or hinted:
                 next_check=now+_CONTEXT_INTERVAL
                 try:
-                    if not await asyncio.to_thread(self._probe,self._current,self._check_visit,self.grant.observer_current):
-                        return
+                    # Retry only the exact signed read before publishing a
+                    # temporary sequence conflict as an interrupted visit.
+                    read=lambda:read_current(self.grant.observer_current,self._current)
+                    observer=asyncio.create_task(asyncio.to_thread(self._probe,self._current,self._check_visit,read))
+                    self._visit_observer=observer
+                    try:
+                        if not await asyncio.shield(observer):
+                            return
+                    finally:
+                        if self._visit_observer is observer:
+                            self._visit_observer=None
+                        if not observer.done():
+                            # The probe worker remains owned by _join_probes.
+                            observer.add_done_callback(lambda task:None if task.cancelled() else task.exception())
                 except Exception:
                     failures+=1
                     if failures>=3:

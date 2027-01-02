@@ -95,22 +95,28 @@ function updateRows(feed,rows){
 
 // A native Range can follow an insertBefore into unrelated task text.
 // Retain a selection only when its exact selected passage still exists.
+// Lists supply their next rows. A detail can span the heading and body,
+// so verify the complete passage after any in-place caption splice.
 function preserveTaskSelection(pane,rows){
-  if(!document.getSelection||pane.children.length===rows.length&&
-     rows.every((row,i)=>pane.children[i]===row)||!document.hasFocus())return;
+  if(!document.getSelection)return;
+  if(rows&&(!document.hasFocus()||pane.children.length===rows.length&&rows.every((row,i)=>pane.children[i]===row)))return;
   const owner=pane.parentElement,localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
   const selection=document.getSelection();
-  if(!localFocus()||selection?.rangeCount!==1||!selection.toString()||
-     !pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))return;
+  if((rows&&!localFocus())||selection?.rangeCount!==1||
+     !pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode)||!selection.toString())return;
   // Local search, heading or Close can own focus while the exact task
   // passage is selected. Capture the Range directly without requiring a
   // task row to be the active control.
-  const range=selection.getRangeAt(0),children=[...pane.children],
-    first=children.findIndex(row=>row.contains(range.startContainer)),last=children.findIndex(row=>row.contains(range.endContainer));
-  const selected=first>=0&&last>=first?children.slice(first,last+1):[];
+  function span(left,right){
+    if(!rows)return [pane];
+    const children=[...pane.children],first=children.findIndex(row=>row.contains(left)),
+      last=children.findIndex(row=>row.contains(right));
+    return first>=0&&last>=first?children.slice(first,last+1):[];
+  }
+  const range=selection.getRangeAt(0),selected=span(range.startContainer,range.endContainer);
   const channelRow=row=>row.matches(".ph-nav[data-anchor]")&&row.dataset.anchor.startsWith("channel:");
   const channels=pane.matches?.(".ph-list")&&selected.length&&selected.every(channelRow);
-  if(!selected.length||!channels&&!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
+  if(!selected.length||rows&&!channels&&!selected.every(row=>row.matches(".ph-task[data-anchor]")))return;
   const {startContainer:start,startOffset:from,endContainer:end,endOffset:to}=range;
   const {anchorNode:anchor,anchorOffset:a,focusNode:focus,focusOffset:f}=selection;
   const copy=selection.toString();
@@ -154,7 +160,9 @@ function preserveTaskSelection(pane,rows){
     return pane.contains(part[0])?[part[0],part[first?1:2]]:null;
   }
   return ()=>{
-    if(!document.hasFocus()||!localFocus()||document.getSelection()!==selection)return;
+    if((rows&&(!document.hasFocus()||!localFocus()))||document.getSelection()!==selection)return;
+    // Respect a newer selection, including one made inside this panel.
+    if(!rows&&selection.rangeCount&&selection.getRangeAt(0)!==range&&selection.toString())return;
     // A synchronous focus repair may clear the native Range. An actual
     // newer nonempty selection outside this pane is not ours to change.
     if(selection.rangeCount&&(!pane.contains(selection.anchorNode)||!pane.contains(selection.focusNode))&&selection.toString())return;
@@ -162,9 +170,7 @@ function preserveTaskSelection(pane,rows){
       const left=channelBoundary(start,from,startEdge,true),right=channelBoundary(end,to,endEdge,false);
       let same=false;
       if(left&&right)try{
-        const children=[...pane.children],first=children.findIndex(row=>row.contains(left[0])),
-          last=children.findIndex(row=>row.contains(right[0]));
-        const current=first>=0&&last>=first?children.slice(first,last+1):[];
+        const current=span(left[0],right[0]);
         if(current.length&&current.every(channelRow)){
           const next=document.createRange();next.setStart(...left);next.setEnd(...right);
           const after=pieces(next,current);
@@ -186,9 +192,7 @@ function preserveTaskSelection(pane,rows){
     }
     let same=false;
     if(pane.contains(start)&&pane.contains(end)){
-      const children=[...pane.children],first=children.findIndex(row=>row.contains(start)),
-        last=children.findIndex(row=>row.contains(end));
-      const current=first>=0&&last>=first?children.slice(first,last+1):[];
+      const current=span(start,end);
       if(current.length===selected.length&&current.every((row,i)=>row===selected[i]))try{
         const next=document.createRange();next.setStart(start,from);next.setEnd(end,to);
         const after=pieces(next,current);
@@ -506,7 +510,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(infoReaders.has(pane))fitInfoReader(pane);
     }
   });
-  const hasInfoActions=pane=>pane.querySelector("button,a[href],input,select,textarea,[tabindex='0']");
+  const infoAction="button,a[href],input,select,textarea,[tabindex='0']";
+  const hasInfoActions=pane=>pane.querySelector(infoAction);
   function fitInfoReader(pane){
     const scroll=pane.clientHeight&&pane.scrollHeight>pane.clientHeight&&!hasInfoActions(pane);
     if(scroll||document.activeElement===pane){
@@ -1417,7 +1422,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
     this.page=pages.length;
     const restoreHeading=()=>{
-      if((focusedPager||focusedHeading||focusedHeadControl)&&[activeBefore,document.body].includes(document.activeElement)&&!activeBefore.isConnected){
+      // A retained heading can grow around the focused Back button.
+      // Only follow focus if the reader left it fully in view.
+      if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore)){
+        restoreRowFocus(activeBefore,true);
+      }else if((focusedPager||focusedHeading||focusedHeadControl)&&[activeBefore,document.body].includes(document.activeElement)&&!activeBefore.isConnected){
         const title=el.querySelector(focusedHeadControl?".ph-head > button":".ph-heading h2");
         if(!focusedHeadControl)title.tabIndex=-1;
         restoreRowFocus(title,revealHeading);
@@ -1467,45 +1476,59 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Each detail owns its panel. Keep the browser's selection and scroll
     // position in unchanged text when only the header needs replacing.
     const nextPager=paged?taskPager():null;
-    if(previousContent&&!hasInfoActions(previousContent)&&(nextPager?nextPager.isEqualNode(pager):!pager)&&
-       previousContent.childNodes.length===content.childNodes.length&&
-       [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
-      const priorHead=el.firstElementChild;
-      const caption=type==="person"&&person&&priorHead.querySelector(".ph-heading small");
-      const nextCaption=head.querySelector(".ph-heading small");
-      let keepHead=false;
-      if(caption&&nextCaption){
-        // This panel owns one fixed member identity. Keep its unchanged
-        // heading text only when the caption is the sole rendered change.
-        const comparable=priorHead.cloneNode(true);
-        comparable.querySelector(".ph-heading small").textContent=nextCaption.textContent;
-        const title=comparable.querySelector(".ph-heading h2"),nextTitle=head.querySelector(".ph-heading h2");
-        if(title?.getAttribute("tabindex")==="-1"&&!nextTitle?.hasAttribute("tabindex"))title.removeAttribute("tabindex");
-        keepHead=comparable.isEqualNode(head);
-        if(keepHead&&caption.textContent!==nextCaption.textContent)updateChannelHeadingCaption(caption,nextCaption.textContent);
-      }
-      if(!keepHead)priorHead.replaceWith(head);
-      else if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore))restoreRowFocus(activeBefore,true);
+    const samePager=nextPager?nextPager.isEqualNode(pager):!pager;
+    const priorHead=el.firstElementChild;
+    const caption=type==="person"&&person&&priorHead?.querySelector(".ph-heading small");
+    const nextCaption=caption&&head.querySelector(".ph-heading small");
+    // The panel owns one member. Patch its fields in place, keeping
+    // native task actions only when the full member identity is unchanged.
+    const keepHead=caption&&nextCaption;
+    const title=keepHead&&priorHead.querySelector(".ph-heading h2"),nextTitle=keepHead&&head.querySelector(".ph-heading h2");
+    const portrait=keepHead&&priorHead.querySelector(".ph-face"),nextPortrait=keepHead&&head.querySelector(".ph-face");
+    const sameFace=portrait===nextPortrait||portrait?.isEqualNode(nextPortrait);
+    const sameTitle=keepHead&&title.textContent===nextTitle.textContent;
+    const samePerson=sameTitle&&sameFace&&samePager&&caption.textContent===nextCaption.textContent;
+    const updateCaption=()=>{
+      if(keepHead&&caption.textContent!==nextCaption.textContent)updateChannelHeadingCaption(caption,nextCaption.textContent);
+    };
+    const sameBody=previousContent&&!hasInfoActions(previousContent)&&samePager&&
+      previousContent.childNodes.length===content.childNodes.length&&
+      [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]));
+    // With no structural or action changes, only splice the role text.
+    if(sameBody&&sameTitle&&sameFace){
+      updateCaption();
       if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
       restoreHeading();watchInfoReaders();
       return;
     }
     const rows=[...content.children];
-    let priorPerson=type==="person"&&person?el.firstElementChild:null;
-    if(priorPerson?.querySelector(".ph-heading h2")?.getAttribute("tabindex")==="-1"&&!head.querySelector(".ph-heading h2")?.hasAttribute("tabindex")){
-      priorPerson=priorPerson.cloneNode(true);
-      priorPerson.querySelector(".ph-heading h2").removeAttribute("tabindex");
-    }
-    const samePerson=priorPerson?.isEqualNode(head)&&(nextPager?nextPager.isEqualNode(pager):!pager);
     const currentRows=previousContent&&(type==="people"||type==="task"||samePerson)?retainActions(previousContent,rows):rows;
+    // Selection can span the heading and the first lines of detail. Keep
+    // unchanged text in place independently of pressed action identities.
+    if(sameBody||keepHead&&samePager&&previousContent){
+      for(const [i,row] of currentRows.entries()){
+        const prior=previousContent.children[i];
+        if(!row.matches(infoAction)&&!hasInfoActions(row)&&prior?.isEqualNode(row))currentRows[i]=prior;
+      }
+    }
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
+    // Measure the old row positions before a longer role can wrap.
+    updateCaption();
+    // Capture the actual post-splice offsets before any node can move.
+    // A changed selection already cleared by the splice stays cleared.
+    const restoreSelection=preserveTaskSelection(el);
+    if(keepHead){
+      if(!sameTitle)title.replaceWith(nextTitle);
+      if(!sameFace)portrait.replaceWith(nextPortrait);
+      head=priorHead;
+    }
     if(currentRows.some(row=>row.parentElement===previousContent)){
-      if(!samePerson)el.firstElementChild.replaceWith(head);
+      if(!keepHead)priorHead.replaceWith(head);
       updateRows(previousContent,currentRows);
       content=previousContent;
     }else if(nextPager)updateRows(el,[head,content,retainPager(pager,nextPager)]);
-    else el.replaceChildren(head,content);
+    else updateRows(el,[head,content]);
     content.scrollTop=offset||0;
     restoreTaskAnchor(content,anchors);
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
@@ -1521,6 +1544,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       else restoreRowFocus(target,revealRow);
     }else restoreHeading();
     watchInfoReaders();
+    restoreSelection?.();
   }
   function portrait(id,room){
     if(id==="owner")return overview.owner_portrait;

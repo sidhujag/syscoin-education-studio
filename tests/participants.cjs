@@ -5798,6 +5798,220 @@ test("Public directory · native navigation target footprint "+[width,height,sca
  if(touch)assert.ok(rows.every(r=>r.width>=44&&r.height>=44&&r.edgeHits.every(Boolean)),JSON.stringify(rows));
  else assert.ok(rows[0].height<44,JSON.stringify(rows));
 });
+for(const parked of [false,true])
+test("Public member detail · Back focus as the role wraps "+(parked?"parked":"visible"),async t=>{
+ const p=await mount(t,320,"UTC",{height:180}),side=p.locator(".ph-side");
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task").first().waitFor();
+ await p.evaluate(()=>document.styleSheets[0].insertRule(
+   "#participant-home .ph-side .ph-heading small{font-size:36px!important;line-height:1.3!important}",0));
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ await back.focus();
+ const state=()=>back.evaluate(async button=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+   return {active:button===document.activeElement,visible:r.top>=0&&r.bottom<=innerHeight&&button.contains(hit),
+     page:scrollY,panel:button.closest(".ph-panel").scrollTop};
+ });
+ assert.ok((await state()).visible);
+ if(parked)await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+ const before=await state();
+ assert.ok(before.active&&before.visible===!parked,JSON.stringify(before));
+ await p.evaluate(async()=>{
+   fixture.info.members.find(m=>m.id==="ana").role="International product development and accessibility integration lead for community support services";
+   await home.refresh();
+ });
+ const after=await state();
+ if(parked)assert.deepEqual(after,before);
+ else assert.ok(after.active&&after.visible,JSON.stringify(after));
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · role selection with active tasks "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ const caption=side.locator(".ph-heading small"),task=side.locator(".ph-task").first();
+ await task.waitFor();
+ assert.equal(await caption.textContent(),"Agent · Product engineer");
+ for(const [selected,role,unchanged] of [
+   ["Agent","Platform engineer",true],
+   ["engineer","Systems integration engineer",true],
+   ["Systems","Test engineer",false]
+ ]){
+   const prior=await task.elementHandle();
+   const result=await caption.evaluate(async(label,{selected,role})=>{
+     const node=label.firstChild,from=node.data.indexOf(selected),range=getSelection();
+     range.setBaseAndExtent(node,from+selected.length,node,from);
+     const before=String(range);
+     fixture.info.members.find(m=>m.id==="ana").role=role;
+     await home.refresh();
+     return {before,after:String(range),same:node.isConnected&&node===label.firstChild,
+       backward:range.anchorNode===node&&range.focusNode===node&&range.anchorOffset>range.focusOffset};
+   },{selected,role});
+   assert.deepEqual(result,{before:selected,after:unchanged?selected:"",same:true,backward:unchanged});
+   assert.equal(await caption.textContent(),"Agent · "+role);
+   assert.equal(await prior.evaluate(row=>row.isConnected),false);
+   await task.waitFor();
+ }
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · selection crosses into the task list "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task").first().waitFor();
+ const passages=await side.evaluate(async panel=>{
+   const role=panel.querySelector(".ph-heading small").firstChild;
+   const label=panel.querySelector(".ph-content .ph-label").firstChild;
+   const selection=getSelection(),read=()=>String(selection).replace(/\s+/g," ");
+   selection.setBaseAndExtent(label,6,role,role.data.indexOf("engineer"));
+   const before=read();
+   fixture.info.members.find(m=>m.id==="ana").role="Platform quality engineer";
+   await home.refresh();
+   const changedRole=read();
+   fixture.info.tasks[0].title="Updated checks";
+   await home.refresh();
+   return [before,changedRole,read(),selection.anchorNode===label&&selection.focusNode===role];
+ });
+ assert.deepEqual(passages,["engineer Public","engineer Public","engineer Public",true]);
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · idle portrait and a first task while focus is elsewhere "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(async dir=>{
+   document.documentElement.dir=dir;
+   fixture.savedTasks=fixture.info.tasks;fixture.info.tasks=[];await home.refresh();
+ },dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-empty").waitFor();
+ const result=await side.evaluate(async panel=>{
+   const role=panel.querySelector(".ph-heading small").firstChild;
+   const empty=panel.querySelector(".ph-empty").firstChild;
+   const outside=document.body.appendChild(document.createElement("button"));
+   outside.textContent="Other reader";outside.focus({preventScroll:true});
+   const s=getSelection();
+   s.setBaseAndExtent(empty,6,role,role.data.indexOf("engineer"));
+   const before=String(s);
+   fixture.info.members.find(m=>m.id==="ana").portrait="p04";
+   await home.refresh();
+   const portrait=panel.querySelector(".ph-face").dataset.portrait;
+   const kept=String(s)===before&&s.anchorNode===empty&&s.focusNode===role;
+   fixture.info.tasks=fixture.savedTasks;
+   await home.refresh();
+   return {before:before.replace(/\s+/g," "),portrait,kept,after:String(s),outside:document.activeElement===outside};
+ });
+ assert.deepEqual(result,{before:"engineer Public tasks No pub",portrait:"p04",kept:true,after:"",outside:true});
+ await side.locator(".ph-task").first().waitFor();
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · role insertion at a selected boundary and retired task "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task strong").first().waitFor();
+ const result=await side.evaluate(async panel=>{
+   const s=getSelection(),role=panel.querySelector(".ph-heading small").firstChild;
+   const title=panel.querySelector(".ph-task strong").firstChild;
+   s.setBaseAndExtent(role,role.data.indexOf("engineer"),title,5);
+   const before=String(s);
+   fixture.info.members.find(m=>m.id==="ana").role="Product senior engineer";
+   await home.refresh();
+   return {before,after:String(s),retired:!title.isConnected};
+ });
+ assert.ok(result.before.startsWith("engineer")&&result.before.endsWith("Check"));
+ assert.equal(result.retired,true);
+ assert.equal(result.after,"");
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · exact selection survives reordered tasks and focus repair "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(async dir=>{
+   document.documentElement.dir=dir;fixture.info.tasks[1].workers=["ana"];await home.refresh();
+ },dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task strong").nth(1).waitFor();
+ await button(side,"Back").focus();
+ for(const backward of [false,true]){
+   const result=await side.evaluate(async(panel,backward)=>{
+     const s=getSelection(),item=panel.querySelectorAll(".ph-task strong")[1].firstChild;
+     const a=backward?4:0,f=backward?0:4;
+     s.setBaseAndExtent(item,a,item,f);
+     const before=String(s);
+     fixture.info.tasks.reverse();await home.refresh();
+     return {before,sameText:String(s)===before,first:panel.querySelector(".ph-task strong").firstChild===item,
+       exact:s.anchorNode===item&&s.focusNode===item&&s.anchorOffset===a&&s.focusOffset===f};
+   },backward);
+   assert.deepEqual(result,{before:backward?"Chec":"Test",sameText:true,first:true,exact:true});
+ }
+ await side.locator(".ph-task").first().focus();
+ const result=await side.evaluate(async panel=>{
+   const s=getSelection(),role=panel.querySelector(".ph-heading small").firstChild;
+   const label=panel.querySelector(".ph-label").firstChild;
+   const member=fixture.info.members.find(m=>m.id==="ana");
+   s.setBaseAndExtent(label,4,role,role.data.indexOf("engineer"));
+   const before=String(s);
+   member.role="Platform quality engineer";await home.refresh();
+   const kept=String(s)===before&&s.anchorNode===label&&s.focusNode===role;
+   member.role="Reviewer Reviewer";await home.refresh();
+   s.setBaseAndExtent(role,role.data.lastIndexOf("Reviewer"),role,role.length);
+   const selected=String(s);
+   member.role="Reviewer";await home.refresh();
+   return {before:before.replace(/\s+/g," "),kept,selected,after:String(s)};
+ });
+ assert.deepEqual(result,{before:"engineer Publ",kept:true,selected:"Reviewer",after:""});
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · a refreshed passage is exact or cleared "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task").first().waitFor();
+ for(const mode of ["rename","newer","withdraw"]){
+   const before=await side.evaluate((panel,mode)=>{
+     const role=panel.querySelector(".ph-heading small").firstChild;
+     const title=panel.querySelector(".ph-task strong").firstChild;
+     const s=getSelection();
+     if(mode==="withdraw")s.setBaseAndExtent(role,role.data.indexOf("engineer"),title,5);
+     else s.setBaseAndExtent(title,5,role,role.data.indexOf("engineer"));
+     if(mode==="withdraw")fixture.info.tasks=[];
+     else fixture.info.tasks[0].title=mode==="rename"?"Updated instructions":"Second review";
+     fixture.releaseDirectory=null;fixture.holdDirectory=true;fixture.pending=home.refresh();
+     return String(s);
+   },mode);
+   assert.ok(before.includes("engineer")&&before.includes("Public tasks"));
+   await p.waitForFunction(()=>fixture.releaseDirectory);
+   const after=await side.evaluate(async(panel,mode)=>{
+     if(mode==="newer"){
+       const label=panel.querySelector(".ph-content .ph-label").firstChild;
+       getSelection().setBaseAndExtent(label,6,label,0);
+     }
+     fixture.releaseDirectory();await fixture.pending;
+     return String(getSelection());
+   },mode);
+   assert.equal(after,mode==="newer"?"Public":"");
+ }
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const focus of ["back","heading"])
 test("Exact caption-only selection 793 "+width+" "+dir+" "+focus,async t=>{
  const p=await mount(t,width,undefined,{height:600,passiveDirectory:["Shared Reading Member","Peer Reviewer"]});

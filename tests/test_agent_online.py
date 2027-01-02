@@ -427,7 +427,10 @@ class Wake(TestCase):
                 self.assertIsNone(options.get("schema"))
                 functions = actual_functions(options)
                 if source == "cli":
-                    self.assertEqual(functions, {})
+                    # Local file work is private and independent of the
+                    # explicit --decide group listening authority.
+                    self.assertEqual(set(functions), {"local_file"})
+                    self.assertNotIn("listen",functions)
                 else:
                     self.assertIn("listen", functions)
                     self.assertEqual(functions["listen"]["properties"], {})

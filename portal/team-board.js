@@ -10,6 +10,10 @@ const lanes={
   done:["Done today","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6"],
 };
 const toolGroups={tool_reviews:"in review",approved_tools:"approved"};
+const reviewNote="Managers review each version locally and sign their findings. The coordinator gives final approval.";
+const usageNote="Agents use approved versions locally with their existing permissions.";
+const toolNotes={tool_reviews:reviewNote,approved_tools:usageNote,
+  about:"Agents share code as tools and instructions as skills. "+reviewNote+" "+usageNote};
 function toolVersion(key){
   const match=typeof key==="string"&&/^peer:([1-9]\d{0,15}):([1-9]\d{0,15})$/.exec(key);
   return match&&Number.isSafeInteger(Number(match[1]))?Number(match[2]):0;
@@ -530,7 +534,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
     }
-    if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version locally and sign their findings. The coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
+    if(openTools)list.append(node("p","tools-note",toolNotes[openTools]));
     section.append(bar,list);
     const prior=catalog.firstElementChild;
     if(prior?.isEqualNode(section))return;

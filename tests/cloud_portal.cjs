@@ -6463,6 +6463,40 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   return fixture;
 }
 
+for(const [width,height] of [[320,760],[390,760],[568,300],[1180,820]])
+test("Live call · steady End call and header actions across connection and recovery "+width,async t=>{
+  const f=await portal(t,{width}),{p}=f;
+  await p.setViewportSize({width,height});
+  await liveCall(t,width,true,true,{keyboardCall:true},f);
+  await p.waitForSelector("#hangup:focus");
+  const shared=()=>p.locator("#open-shared").boundingBox();
+  const header=await shared(),end=await composerTarget(p,"#hangup");
+  assert.ok(header&&await p.isHidden("#call"));
+  assert.match(await p.textContent("#call-status"),/Waiting for microphone access.*min before sign-in expires/);
+  await p.evaluate(()=>allowMic());
+  await p.waitForSelector("#mute");
+  async function steady(hasText){
+    const status=p.locator("#call-status").filter({hasText});
+    await status.waitFor();
+    assert.deepEqual(await composerTarget(p,"#hangup"),end);
+    assert.deepEqual(await shared(),header);
+    const box=await status.boundingBox();
+    assert.ok(box.y<=end.y&&box.y+box.height>=end.y);
+  }
+  await steady("On the call");
+  for(const state of ["disconnected","connected"]){
+    await p.evaluate(state=>{
+      const peer=audioTrace.peer;
+      peer.connectionState=peer.iceConnectionState=state;peer.onconnectionstatechange();
+    },state);
+    await steady(state==="connected"?"On the call":"Reconnecting");
+  }
+  await p.keyboard.press("Enter");
+  await p.evaluate(()=>emitLive({type:"session.closed",reason:"close_requested",usage:{seconds:2}}));
+  await p.waitForSelector("#call:focus");
+  assert.deepEqual(await shared(),header);
+});
+
 for(const [width,height] of [[320,180],[1180,760]])for(const control of ["Call","Cancel"])
 test("Live call keyboard · held Enter on "+control+" cannot activate the next control at "+width,async t=>{
   const f=await portal(t,{width}),{p,posts,user}=f;user.conversations=true;
@@ -40901,6 +40935,36 @@ async function teamToolsDesk(t,width){
   return {...f,tools,action,row,reviews,published,pending,checked,approved,author,details,lookups,releases,inspect,back};
 }
 
+for(const [width,height] of [[320,760],[390,844],[568,300],[1180,820]])
+test("Team tools & skills · active list and next reviewer at "+width,async t=>{
+  const {p,ready,tools,published,reviews,approved,pending,row,details,lookups}=await teamToolsDesk(t,width);
+  await p.setViewportSize({width,height});await ready();await reviews.waitFor();
+  const gap=await tools.evaluate(el=>el.getBoundingClientRect().top-el.previousElementSibling.getBoundingClientRect().bottom);
+  assert.ok(gap>=12,"Separate the tools controls from the last task");
+  const note=tools.locator(".tools-note");
+  for(const [open,other,entry,hint] of [[published,reviews,approved,/locally with their existing permissions/],
+      [reviews,published,pending,/sign their findings.*coordinator gives final approval/]]){
+    await open.press("Enter");await row(entry).waitFor();
+    await other.focus();
+    for(const toggle of [open,other]){
+      const mark=await toggle.evaluate(el=>({expanded:el.ariaExpanded,bar:getComputedStyle(el).boxShadow,
+        size:Math.min(el.offsetWidth,el.offsetHeight)}));
+      assert.equal(mark.expanded,String(toggle===open));
+      assert.equal(mark.bar.includes("inset"),toggle===open);
+      assert.ok(mark.size>=44);
+    }
+    assert.match(await note.innerText(),hint);
+    assert.ok(await note.evaluate(el=>el.offsetHeight<=4*parseFloat(getComputedStyle(el).lineHeight)+1));
+  }
+  await details(pending).press("Enter");
+  const detail=p.locator("#knowledge-detail"),next=detail.getByText("Next review by Sam · 2 approvals left",{exact:true});
+  const message=detail.getByRole("button",{name:/^Message /});
+  await next.waitFor();await message.waitFor();
+  const [a,b]=await Promise.all([next.boundingBox(),message.boundingBox()]);
+  assert.ok(a.y+a.height<=b.y,"Show the next reviewer before the author contact action");
+  assert.deepEqual(lookups,[pending.key]);
+});
+
 for(const [width,scheme] of [[320,"light"],[320,"dark"],[1180,"light"],[1180,"dark"]])
 test("Team tools & skills · keyboard focus stays distinct from expansion at "+width+" "+scheme,async t=>{
   const {p,ready,reviews,published,row,pending}=await teamToolsDesk(t,width);
@@ -41466,6 +41530,17 @@ test("Team Work · task and decision keep the same readable department through r
   assert.ok(!reads.includes("messages")&&posts.every(post=>post.op==="apps"));
 });
 
+async function assertTaskTitleClearance(title){
+  const gap=await title.evaluate(el=>{
+    const rect=el.getBoundingClientRect(),style=getComputedStyle(el);
+    const ring=parseFloat(style.outlineWidth)+parseFloat(style.outlineOffset);
+    return {focused:el.matches(":focus-visible"),ring,
+      above:rect.top-ring-el.previousElementSibling.getBoundingClientRect().bottom,
+      below:el.nextElementSibling.getBoundingClientRect().top-rect.bottom-ring};
+  });
+  assert.ok(gap.focused&&gap.ring>0&&gap.above>=4&&gap.below>=4,JSON.stringify(gap));
+}
+
 for(const [width,height] of [[320,640],[390,844],[568,300],[860,760],[1024,768],[1180,800],[1440,900]])
 test("Team Work · decision, blocker, ownership and task in the first view at "+width,async t=>{
   const {p,board,ready,posts,reads,cards,question}=await boardDesk(t,width);
@@ -41509,6 +41584,14 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.ok(!reads.some(op=>["worklog","messages","conversation","briefing"].includes(op)));
   await issue.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
   assert.equal(await p.innerText("#team-task .task-title"),cards[1].title);
+  await assertTaskTitleClearance(p.locator("#team-task .task-title"));
+  const badge=await p.locator("#team-task .task-context .task-state").evaluate(el=>{
+    const rect=el.getBoundingClientRect(),time=el.previousElementSibling.getBoundingClientRect();
+    const line=el.parentElement;
+    return {left:rect.left,expected:rect.top>=time.bottom?line.getBoundingClientRect().left:
+      time.right+parseFloat(getComputedStyle(line).columnGap)};
+  });
+  assert.ok(Math.abs(badge.left-badge.expected)<1,JSON.stringify(badge));
   assert.equal(await p.innerText("#team-task-list"),"All tasks");
   assert.equal(await p.getAttribute("#team-task-list","aria-label"),"All tasks");
   const report=p.locator("#team-task .task-report");
@@ -41534,6 +41617,46 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.equal(await board.locator(".board-decision").evaluate(el=>el===document.activeElement),true);
   assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));
   assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const dir of ["ltr","rtl"])test("Team Work · phone separates the Ready shortcut and keeps both owners in view "+dir,async t=>{
+  const {p,board,ready}=await boardDesk(t,320);
+  await p.setViewportSize({width:320,height:760});await ready();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const jump=board.getByRole("button",{name:"Jump to 2 ready tasks"});
+  assert.ok(await jump.evaluate(b=>{
+    const arrow=b.querySelector("svg").getBoundingClientRect(),range=new Range();
+    range.selectNodeContents(b.firstChild);
+    const label=range.getBoundingClientRect();
+    return b.matches(":dir(rtl)")?arrow.left>=label.right:arrow.right<=label.left;
+  }));
+  const first=board.locator('[data-lane="working"] .team-card').first();
+  const owners=await first.locator(".team-owner bdi").evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
+  assert.equal(owners.length,2);
+  assert.ok(Math.abs(owners[0].top-owners[1].top)<1&&owners.every(r=>r.height>0&&r.bottom<=760),JSON.stringify(owners));
+  await jump.press("Enter");await board.locator('[data-lane="ready"] .team-card:focus').waitFor();
+});
+
+test("Team Work · phone wraps the exact department, task reference and both clocks below their context",async t=>{
+  const {p,board,ready,cards,members}=await boardDesk(t,320);
+  const key="peer:9007199254740989",department="Client Infrastructure and Accessibility Engineering";
+  members.find(m=>m.id==="com1").sector=department;
+  Object.assign(cards[3],{key,reported_at:now-3600});
+  await ready();
+  const card=board.locator('[data-task-key="'+key+'"]');
+  await card.scrollIntoViewIfNeeded();
+  assert.equal(await card.locator(".team-task-identity").textContent(),key);
+  assert.equal(await card.locator(".team-place").textContent(),department);
+  assert.match(await card.locator(".team-reported").innerText(),/^Reported /);
+  assert.match(await card.locator(".team-updated").innerText(),/^Updated /);
+  assert.ok(await card.evaluate(el=>{
+    const owner=el.querySelector(".team-owner").getBoundingClientRect();
+    return [...el.querySelectorAll(".team-place,.team-stamp>*")].every(n=>{
+      const r=n.getBoundingClientRect();
+      return r.top>=owner.bottom&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&
+        n.scrollHeight<=n.clientHeight+1&&n.scrollWidth<=n.clientWidth+1&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    });
+  }));
 });
 
 for(const dir of ["ltr","rtl"])test("Team Work · first owners and task references with a wide font "+dir,async t=>{
@@ -46677,6 +46800,7 @@ test("Private profile · resize keeps "+(linked?"the linked discussion":"a recov
   const panel=p.locator("#side-work"),title=panel.locator(".task-title:focus-visible");
   if(!linked)await panel.getByRole("button",{name:"Retry",exact:true}).press("Enter");
   await title.waitFor();
+  await assertTaskTitleClearance(title);
   if(linked)await nextAction(p);
   else{
     // Refresh the title before resizing. Its old element is gone.
@@ -76338,6 +76462,32 @@ test("Chat files · sent document preview · "+(shared?"Shared":"DM")+" "+mode+"
   assert.ok(posts.every(r=>r.op==="media"&&r.body.id===file.id&&r.body.event_id===item.id&&r.body.part===0));
 });
 
+for(const width of [320,1180,1440])test("Chat files · mixed attachment access stays visible after withdrawal at "+width,async t=>{
+  const {p,page,posts}=await previewDM(t,width);
+  await p.setViewportSize({width,height:900});
+  await p.fill("#draft","Keep the caption");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.setInputFiles("#files",{name:"review.txt",mimeType:"text/plain",buffer:Buffer.from("Review")});
+  const height=()=>p.locator("#draft").evaluate(el=>el.clientHeight);
+  const initial=await height();
+  for(const allowed of [true,false,true]){
+    if(page.media_previews!==allowed){
+      page.media_previews=allowed;await p.clock.fastForward(4100);
+    }
+    await p.waitForSelector(allowed?"#post:enabled":"#post:disabled");
+    assert.equal(await p.innerText("#file-count"),"2 files");
+    await chatTargets(p,["#file-count","#preview-access"]);
+    if(width>320){
+      await chatTargets(p,["#preview-scope"]);
+      assert.match(await p.innerText("#preview-scope"),allowed?/Files are shared.*agent can receive/:/Files are shared.*Previews unavailable/);
+    }else if(!allowed){
+      await chatTargets(p,["#preview-access span"]);
+      assert.equal(await p.innerText("#preview-access span"),"No access");
+    }
+    assert.equal(await height(),initial);assert.equal(await p.inputValue("#draft"),"Keep the caption");
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chat files · group mixed document and visual retains preview consent at "+width,async t=>{
   const {p,user,enter,handlers,posts}=await channelFixture(t,width);user.channel_previews=true;await enter();
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
@@ -76450,6 +76600,55 @@ async function threadFileFixture(t,width){
  await f.p.waitForSelector("#side-discussion .document-add:enabled");
  return {...f,draft:f.p.locator("#discussion-draft"),send:f.p.locator("#discussion-send"),picker:f.p.locator("#side-discussion .document-picker"),chip:f.p.locator("#side-discussion .document-thumb")};
 }
+for(const width of [320,1180])for(const thread of [false,true])
+test((thread?"Thread":"Chat")+" files · reveal only newly added attachments at "+width,async t=>{
+  const {p,posts}=thread?await threadFileFixture(t,width):await previewDM(t,width,false);
+  const selector=thread?"#discussion-draft":"#draft",draft=p.locator(selector);
+  const picker=p.locator(thread?"#side-discussion .document-picker":"#files");
+  const strip=p.locator(thread?"#side-discussion .document-draft-files":"#file-previews");
+  const file=name=>({name,mimeType:"text/plain",buffer:Buffer.from("Project notes")});
+  const selection=()=>draft.evaluate(e=>[e===document.activeElement,e.value,e.selectionStart,e.selectionEnd]);
+  async function visibleFile(count,index=count-1){
+    const {visible,...layout}=await strip.evaluate((el,index)=>{
+      const item=el.children[index],chip=item.getBoundingClientRect(),box=el.getBoundingClientRect();
+      const remove=item.querySelector(".remove"),r=remove.getBoundingClientRect();
+      const name=item.querySelector(".document-name").getBoundingClientRect();
+      return {count:el.childElementCount,full:chip.left>=box.left-1&&chip.right<=box.right+1,
+        named:name.width>0&&name.left>=box.left-1&&name.right<=r.left+1,
+        visible:[...el.children].filter(e=>{
+          const rect=e.getBoundingClientRect();return rect.left<box.right-1&&rect.right>box.left+1;
+        }).length,
+        hit:r.width>=44&&r.height>=44&&remove.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    },index);
+    if(width===320)assert.equal(visible,1,"No orphaned Remove for the neighbouring file");
+    assert.deepEqual(layout,{count,full:true,named:true,hit:true});
+    assert.deepEqual(await selection(),[true,"Keep my draft",2,6]);
+    if(!thread){
+      assert.ok(await p.isVisible("#file-count"));
+      assert.equal(await p.innerText("#file-count"),count+" files");
+      assert.ok(await p.locator("#preview-access").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    }
+  }
+  await draft.fill("Keep my draft");await draft.evaluate(e=>e.setSelectionRange(2,6));
+  await picker.setInputFiles(["Project notes for Thursday.txt","Review checklist for next week.txt","Release schedule.txt"].map(file));
+  await visibleFile(3);
+  if(width===320){
+    await strip.evaluate(row=>row.scrollLeft=row.clientWidth*1.2);
+    await visibleFile(3,1);
+  }
+  await strip.evaluate(row=>row.scrollLeft=0);await p.clock.fastForward(5200);
+  assert.ok(await strip.evaluate(row=>Math.abs(row.scrollLeft)<1));
+  await nativeComposerPaste(p,"Meeting notes\n".repeat(150),selector);
+  await visibleFile(4);
+  await picker.setInputFiles(file("Fifth.txt"));await visibleFile(4);
+  if(!thread){
+    await p.locator("#preview-access").press("Enter");
+    assert.match(await p.innerText("#preview-description"),/Files are shared.*downloaded/);
+    await p.keyboard.press("Escape");
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Thread files · file-only exact upload and unknown reply retry at "+width,async t=>{
  const {p,handlers,posts,picker,chip,send}=await threadFileFixture(t,width),bytes=Buffer.alloc(256*1024+7,73);
  await picker.setInputFiles({name:"report.pdf",mimeType:"application/pdf",buffer:bytes});await chip.waitFor();
@@ -78346,4 +78545,47 @@ test("Team Work held two clocks · "+width+" "+driver+" "+mode,async t=>{
  await p.locator("#team-task[open]").waitFor();
  assert.deepEqual(exact.slice(before.length),[{op:"worklog",key:"peer:31"}]);
  assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+});
+for(const [width,height,scale] of [[568,320,3],[1180,900,2],[1600,900,2],[1920,900,2]])for(const dir of ["ltr","rtl"])
+test("Chat files · enlarged mixed attachment controls "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,page,posts}=await previewDM(t,width);
+  await p.setViewportSize({width,height});
+  await p.fill("#draft","Keep the caption");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.setInputFiles("#files",{name:"review.json",mimeType:"application/json",buffer:Buffer.from("{}")});
+  await p.waitForSelector(".document-thumb");
+  await p.evaluate(({scale,dir})=>{
+    document.documentElement.dir=dir;
+    const strip=document.querySelector("#attachments"),nodes=[strip,...strip.querySelectorAll("*")];
+    const fonts=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",fonts[i]*scale+"px","important"));
+  },{scale,dir});
+  for(const allowed of [true,false,true]){
+    if(page.media_previews!==allowed){page.media_previews=allowed;await p.clock.fastForward(4100);}
+    await p.waitForSelector(allowed?"#post:enabled":"#post:disabled");
+    assert.equal(await p.innerText("#file-count"),"2 files");
+    const strip=p.locator("#file-previews");
+    assert.equal(await strip.locator(".remove").count(),2);
+    // A 44px box can pass the center check while clipping the label above or below it.
+    const view=await p.evaluate(()=>{
+      const byId=id=>document.getElementById(id),access=byId("preview-access"),
+        button=access.getBoundingClientRect(),files=byId("file-previews");
+      const hit=(el,r=el.getBoundingClientRect())=>el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+      const labels=[...access.querySelectorAll("span,b")].filter(n=>n.getClientRects().length).map(n=>{
+        const range=document.createRange();range.selectNodeContents(n);
+        const r=range.getBoundingClientRect();
+        return [n.textContent,r.top>=button.top-1&&r.bottom<=button.bottom+1&&hit(access,r)];
+      });
+      return {width:files.clientWidth,remove:[...files.querySelectorAll(".remove")].map(n=>hit(n)),
+        name:hit(files.querySelector(".document-name")),access:hit(access),labels};
+    });
+    assert.ok(view.width>=88&&view.remove.every(Boolean)&&view.name&&view.access,JSON.stringify(view));
+    assert.ok(view.labels.length&&view.labels.every(([,visible])=>visible),JSON.stringify(view));
+    assert.equal(await p.inputValue("#draft"),"Keep the caption");
+    if(!allowed){
+      await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
+      assert.match(await p.innerText("#preview-description"),/Previews unavailable/);
+      await p.locator("#preview-details button").first().click();
+    }
+  }
+  assert.deepEqual(posts,[]);
 });

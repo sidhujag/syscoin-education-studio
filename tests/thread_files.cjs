@@ -9,6 +9,11 @@ const page=(items,category="media",before=0,thread="dm:ren")=>({items,category,t
 class Element extends EventTarget{
   constructor(tag){super();Object.assign(this,{tag,children:[],dataset:{},className:"",scrollTop:0,scrollLeft:0,classList:{
     add:token=>{this.className+=" "+token;},
+    toggle:(token,force=!this.classList.contains(token))=>{
+      if(!force)this.classList.remove(token);
+      else if(!this.classList.contains(token))this.classList.add(token);
+      return !!force;
+    },
     contains:token=>this.className.split(/\s+/).includes(token),
     remove:(...tokens)=>{this.className=this.className.split(/\s+/).filter(c=>c&&!tokens.includes(c)).join(" ");}
   }});}

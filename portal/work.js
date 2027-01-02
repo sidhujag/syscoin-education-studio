@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace, authoredDisplayName } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace, authoredDisplayName, spliceSelectedText } from "./ui.js";
 
 const labels={
   needs_decision:"Your decision needed",
@@ -269,10 +269,19 @@ export function expandedWork(){
 }
 // A stable briefing can age without replacing its cards or open details.
 export function refreshWorkTimes(elapsed){
-  for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]")){
-    const label=elapsed(Number(clock.dataset.initiativeUpdated));
-    if(clock.textContent!==label)clock.textContent=label;
-  }
+  let sampled=false,selection;
+  const sample=()=>{
+    if(!sampled){sampled=true;selection=document.getSelection();}
+    return selection;
+  };
+  for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]"))
+    updateInitiativeClock(clock,elapsed(Number(clock.dataset.initiativeUpdated)),sample);
+}
+function updateInitiativeClock(clock,label,sample){
+  if(clock.textContent===label)return;
+  const text=clock.firstChild;
+  if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){clock.textContent=label;return;}
+  spliceSelectedText(text,label,sample());
 }
 export function visibleWorkRead(control){
   const r=control.getBoundingClientRect();
@@ -313,7 +322,25 @@ export function drawWork(items,actions,previous=expandedWork()){
   const uniquePrior=prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
   const moved=carriedActionMotion.has(active)||tracked&&initiativeReader.focused()===active;
   const reveal=prior&&visibleWorkRead(active)&&!moved;
-  const selection=document.getSelection(),reader=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+  const selection=document.getSelection();
+  // A current closed-card reading passage need not own keyboard focus.
+  // Keep only an exact contiguous sequence of unique current plain cards.
+  const selectedRange=selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&selection.getRangeAt(0);
+  const priorRows=selectedRange&&root.contains(selectedRange.startContainer)&&root.contains(selectedRange.endContainer)?[...root.children]:[];
+  const selectionStart=selectedRange?priorRows.findIndex(row=>row.contains(selectedRange.startContainer)):-1;
+  const selectionEnd=selectedRange?priorRows.findIndex(row=>row.contains(selectedRange.endContainer)):-1;
+  const passage=selectionStart>=0&&selectionEnd>=selectionStart?priorRows.slice(selectionStart,selectionEnd+1):[];
+  const keyCounts=(rows,keyFor)=>{
+    const counts=new Map();
+    for(const row of rows){const key=keyFor(row);counts.set(key,(counts.get(key)||0)+1);}
+    return counts;
+  };
+  const closedPassage=passage.length&&passage.every(row=>directAskSources.has(row)&&row.querySelector(":scope > details:not([open])"));
+  const priorCounts=closedPassage&&keyCounts(priorRows,row=>row.dataset.key);
+  const selectedClosedCards=closedPassage&&passage.every(row=>priorCounts.get(row.dataset.key)===1)?passage:[];
+  const selectedSet=selectedClosedCards.length?new Set(selectedClosedCards):null;
+  const currentCounts=selectedSet&&keyCounts(items,item=>item.category+"-"+item.id);
+  const reader=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
     root.contains(selection.anchorNode)&&root.contains(selection.focusNode)&&[...root.children].find(row=>{
       const detail=row.querySelector(":scope > details[open]");
       return detail&&detail.contains(selection.anchorNode)&&detail.contains(selection.focusNode)&&
@@ -328,32 +355,58 @@ export function drawWork(items,actions,previous=expandedWork()){
   const decisionMarks=identitySuffixes(items.filter(item=>item.category==="Decision"),item=>item.title,item=>"Decision #"+item.id,{
     labels:(item,mark)=>[line(workStatus(item),line(item.title,mark),actions.memberName(item.lead_id))]
   });
-  const cards=items.map((item,index)=>{
+  function prepare(item){
     const old=previous.get(item.category+"-"+item.id);
     const card=initiative(item,actions,item.category==="Decision"?decisionMarks.get(item.id):undefined),detail=card.querySelector("details");
+    const key=detail&&JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.held_fields]);
+    if(detail)detail.dataset.version=key;
+    return {item,old,card,detail,key};
+  }
+  const prepared=selectedSet?items.map(prepare):null;
+  function retainedCard(held,{old,card,detail,key}){
+    const askKey=directAskSources.get(card),attached=held?.querySelector?.(":scope > details");
+    if(!held||!askKey||directAskSources.get(held)!==askKey||
+       (currentCounts?currentCounts.get(held.dataset.key):items.filter(item=>item.category+"-"+item.id===held.dataset.key).length)!==1||
+       attached?.dataset.version!==key||old&&old!==attached)return null;
+    const oldClock=held.querySelector("[data-initiative-updated]"),clock=card.querySelector("[data-initiative-updated]"),label=clock.textContent;
+    clock.textContent=oldClock.textContent;
+    const before=[...held.children].filter(child=>child!==attached),after=[...card.children].filter(child=>child!==detail);
+    const exactActions=[...held.querySelectorAll(":scope > .buttons > button")],freshActions=[...card.querySelectorAll(":scope > .buttons > button")];
+    const exact=before.length===after.length&&before.every((child,i)=>child.isEqualNode(after[i]))&&
+      exactActions.length===freshActions.length&&exactActions.every((button,i)=>initiativeActions.get(button)===initiativeActions.get(freshActions[i]));
+    clock.textContent=label;
+    return exact?{held,attached,oldClock,label}:null;
+  }
+  // Preflight the entire selected block before changing attached children.
+  // Unrelated cards may shift the exact block, but never change its order.
+  const selectedAt=selectedClosedCards.length?prepared.findIndex(({card})=>card.dataset.key===selectedClosedCards[0].dataset.key):-1;
+  const selectedPlans=selectedAt>=0?selectedClosedCards.map((row,i)=>{
+    const fresh=prepared[selectedAt+i];
+    if(!fresh||fresh.card.dataset.key!==row.dataset.key)return null;
+    const plan=retainedCard(row,fresh);
+    if(!plan)return null;
+    const summary=plan.attached.querySelector(":scope > summary"),nextSummary=fresh.detail.querySelector(":scope > summary");
+    return summary&&selectedRange.intersectsNode(summary)&&(!nextSummary||!summary.isEqualNode(nextSummary))?null:plan;
+  }):[];
+  const retainPassage=selectedClosedCards.length&&selectedPlans.length===selectedClosedCards.length&&selectedPlans.every(Boolean);
+  if(selectedClosedCards.length&&!retainPassage)selection.removeAllRanges();
+  const closedReplacements=[];
+  const cards=items.map((item,index)=>{
+    const {old,card,detail,key}=prepared?prepared[index]:prepare(item);
     if(detail){
-      const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.held_fields]);
-      detail.dataset.version=key;
       // Keep a native press on the exact unchanged direct Ask launcher.
       // An unrelated card update must not interrupt that local draft choice.
-      const askKey=directAskSources.get(card),attached=prior?.querySelector?.(":scope > details");
-      if(action?.parentElement===prior?.querySelector?.(":scope > .buttons")&&uniquePrior&&
-         prior===root.children[index]&&askKey&&directAskSources.get(prior)===askKey&&
-         items.filter(item=>item.category+"-"+item.id===prior.dataset.key).length===1&&
-         attached?.dataset.version===key&&(!old||old===attached)){
-        const oldClock=prior.querySelector("[data-initiative-updated]"),clock=card.querySelector("[data-initiative-updated]"),label=clock.textContent;
-        clock.textContent=oldClock.textContent;
-        const before=[...prior.children].filter(child=>child!==attached),after=[...card.children].filter(child=>child!==detail);
-        const exactActions=[...prior.querySelectorAll(":scope > .buttons > button")],freshActions=[...card.querySelectorAll(":scope > .buttons > button")];
-        if(before.length===after.length&&before.every((child,i)=>child.isEqualNode(after[i]))&&
-           exactActions.length===freshActions.length&&exactActions.every((button,i)=>initiativeActions.get(button)===initiativeActions.get(freshActions[i]))){
-          if(oldClock.textContent!==label)oldClock.textContent=label;
-          // Keep only an already-open current brief, as the normal redraw does.
-          // Closed details receive a fresh reader and no previous controls.
-          if(old)reconcileWorkContacts(actions.available,old);else attached.replaceWith(detail);
-          return prior;
-        }
-        clock.textContent=label;
+      const focusedPrior=action?.parentElement===prior?.querySelector?.(":scope > .buttons")&&uniquePrior&&
+        prior===root.children[index]?prior:null;
+      const retained=retainPassage&&selectedPlans[index-selectedAt]||focusedPrior&&retainedCard(focusedPrior,{old,card,detail,key});
+      if(retained){
+        const {held,attached,oldClock,label}=retained;
+        updateInitiativeClock(oldClock,label,()=>selection);
+        // Only an open brief keeps its previous controls. Closed details
+        // always get a fresh reader; selected plain summary text is below.
+        if(old)reconcileWorkContacts(actions.available,old);
+        else closedReplacements.push({held,attached,detail});
+        return held;
       }
       if(old&&old.dataset.version===key){
         // Returning Work can retain the exact historical detail off-DOM.
@@ -378,6 +431,64 @@ export function drawWork(items,actions,previous=expandedWork()){
     }
     return card;
   });
+  // Clock splices have already adjusted exact unchanged endpoints or
+  // retired changed contributions. Never reconstruct a cleared passage.
+  let settlePassage;
+  const remaining=retainPassage&&selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
+    selectedClosedCards.some(row=>row.contains(selection.anchorNode))&&selectedClosedCards.some(row=>row.contains(selection.focusNode))&&selection.getRangeAt(0);
+  if(remaining){
+    const {anchorNode,anchorOffset,focusNode,focusOffset}=selection,copy=selection.toString();
+    const forward=anchorNode===remaining.startContainer&&anchorOffset===remaining.startOffset;
+    const parts=r=>{
+      const contributions=[];
+      for(const row of selectedClosedCards){
+        const closed=row.querySelector(":scope > details:not([open])"),summary=closed?.querySelector(":scope > summary");
+        const walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);
+        for(let text;(text=walker.nextNode());){
+          // A recently closed body can still await its toggle cleanup.
+          // Only the static direct summary contributes visible text.
+          if(closed?.contains(text)&&!summary?.contains(text)||!r.intersectsNode(text))continue;
+          const from=text===r.startContainer?r.startOffset:0,to=text===r.endContainer?r.endOffset:text.length;
+          if(to>from)contributions.push([text,from,to,text.data.slice(from,to)]);
+        }
+      }
+      return contributions;
+    };
+    const before=parts(remaining),live=remaining.cloneRange();
+    // Retain the exact static selected summary, not a stale detail body or
+    // handler. Plan every summary before moving the first one.
+    for(const entry of closedReplacements){
+      if(!selectedSet.has(entry.held))continue;
+      const summary=entry.attached.querySelector(":scope > summary"),fresh=entry.detail.querySelector(":scope > summary");
+      if(summary&&fresh&&summary.isEqualNode(fresh)&&remaining.intersectsNode(summary))Object.assign(entry,{summary,fresh});
+    }
+    settlePassage=()=>{
+      const activeNow=document.activeElement;
+      if(activeNow!==active&&activeNow!==document.body&&!root.contains(activeNow)&&activeNow!==$("initiatives-title"))return;
+      const current=selection.rangeCount===1&&selection.getRangeAt(0);
+      const sameMove=current&&current.startContainer===live.startContainer&&current.startOffset===live.startOffset&&
+        current.endContainer===live.endContainer&&current.endOffset===live.endOffset;
+      // Native focus repair can also collapse the old range. Never replace a
+      // distinct newer nonempty selection, including one outside this view.
+      if(selection.toString()&&!sameMove)return;
+      if(!root.contains(anchorNode)||!root.contains(focusNode)){selection.removeAllRanges();return;}
+      const restored=document.createRange();
+      restored.setStart(forward?anchorNode:focusNode,forward?anchorOffset:focusOffset);
+      restored.setEnd(forward?focusNode:anchorNode,forward?focusOffset:anchorOffset);
+      const after=parts(restored);
+      if(!before.length||before.length!==after.length||!before.every((part,i)=>part.every((value,j)=>value===after[i][j]))){
+        selection.removeAllRanges();return;
+      }
+      const exact=()=>selection.anchorNode===anchorNode&&selection.anchorOffset===anchorOffset&&
+         selection.focusNode===focusNode&&selection.focusOffset===focusOffset&&selection.toString()===copy;
+      if(!exact())selection.setBaseAndExtent(anchorNode,anchorOffset,focusNode,focusOffset);
+      if(!exact())selection.removeAllRanges();
+    };
+  }
+  for(const {attached,detail,summary,fresh} of closedReplacements){
+    if(summary)fresh.replaceWith(summary);
+    attached.replaceWith(detail);
+  }
   if(anchor){
     for(const child of [...root.children])if(child!==anchor)child.remove();
     const at=cards.indexOf(anchor);
@@ -397,7 +508,21 @@ export function drawWork(items,actions,previous=expandedWork()){
       if(previous.isEqualNode(card)){cards[i]=previous;retained=true;}
       else clock.textContent=label;
     }
-    if(retained){
+    if(retainPassage){
+      // The selected block remains attached even when unrelated earlier
+      // cards enter or leave. Reconcile only its surrounding siblings.
+      const retainedRows=new Set(cards);
+      for(const row of old)if(!retainedRows.has(row))row.remove();
+      let before=selectedClosedCards[0];
+      for(let i=selectedAt-1;i>=0;i--){
+        const row=cards[i];if(row.nextElementSibling!==before)root.insertBefore(row,before);before=row;
+      }
+      let after=selectedClosedCards[selectedClosedCards.length-1].nextElementSibling;
+      for(let i=selectedAt+selectedClosedCards.length;i<cards.length;i++){
+        const row=cards[i];if(row!==after)root.insertBefore(row,after);
+        after=row.nextElementSibling;
+      }
+    }else if(retained){
       for(const [i,card] of cards.entries()){
         if(old[i]===card)continue;
         if(old[i])old[i].replaceWith(card);else root.append(card);
@@ -426,6 +551,7 @@ export function drawWork(items,actions,previous=expandedWork()){
       current.addEventListener("blur",()=>carriedActionMotion.delete(current),{once:true});
     }
   }
+  settlePassage?.();
 }
 
 // Inbox and Work open the same question. No ordinary chat or read receipt

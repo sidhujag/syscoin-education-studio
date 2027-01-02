@@ -248,6 +248,45 @@ class ReadFailure(IsolatedAsyncioTestCase):
 
 
 class Native(IsolatedAsyncioTestCase):
+    async def test_untagged_read_cannot_dispatch_after_cancellation(self):
+        for reason in ("replacement", "response.failed", "response.incomplete"):
+            with self.subTest(reason=reason):
+                entered, release = Event(), Event()
+                admitted = []
+
+                def choose(choice, call, selection):
+                    current = relay._admit_tool(lambda: True, call_id=call, current=lambda db: True)
+                    if call == "old":
+                        entered.set()
+                        if not release.wait(5):
+                            raise TimeoutError("Read not released")
+                    if current and current():
+                        admitted.append(call)
+
+                grant = NS(context="private", api_key="fixture", current=lambda: True,
+                           settle=lambda *a, **kw: None)
+                relay = agent_live_sdk._Relay(grant, Socket(), None, {"studio_native"}, "sid",
+                                              worker=object(), native=NS(choose=choose, close=lambda: None))
+                args = {"choice":"catalog", "arguments":""}
+
+                async def events():
+                    yield command("studio_native", args, "old")
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    if reason != "replacement":
+                        yield NS(type="response.event", event=dict(type=reason, response=dict(id="first")))
+                        self.assertNotIn("old", relay.pending)
+                    yield command("studio_native", args, "fresh")
+                    self.assertNotIn("old", relay.pending)
+                    release.set()
+
+                try:
+                    await relay._read(events(), None)
+                    await asyncio.wait_for(relay._native_task, 3)
+                finally:
+                    release.set()
+                self.assertEqual(admitted, ["fresh"])
+                self.assertFalse(relay.pending)
+
     async def test_cancelled_native_read_finishes_before_next_signed_tool(self):
         await self.cancelled_read(hangup=False)
 
@@ -280,8 +319,12 @@ class Native(IsolatedAsyncioTestCase):
         try:
             socket.events.put_nowait(command("studio_native", {"choice":"catalog","arguments":""}))
             self.assertTrue(await asyncio.to_thread(reading.wait, 2))
+            first = relay._native_task
             socket.events.put_nowait(command(call="two"))
-            await asyncio.wait_for(stopped.wait(), 2)
+            done, _ = await asyncio.wait({first}, timeout=2)
+            self.assertIn(first, done)
+            self.assertNotIn("one", relay.pending)
+            self.assertFalse(stopped.is_set())
             self.assertFalse(await asyncio.to_thread(called.wait,.2))
             if hangup:
                 socket.end("remote_hangup")
@@ -295,6 +338,7 @@ class Native(IsolatedAsyncioTestCase):
             if not reader.done():
                 socket.end()
             await asyncio.wait_for(reader, 3)
+        self.assertTrue(stopped.is_set())
         if hangup:
             # Join the admitted thread even though its reader has already ended.
             async with asyncio.timeout(2), relay._serial:

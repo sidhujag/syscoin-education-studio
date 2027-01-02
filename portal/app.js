@@ -1,4 +1,4 @@
-import { parseChatLink, clearChatCopy, selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { parseChatLink, clearChatCopy, selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, spliceSelectedText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -1944,19 +1944,19 @@ function restoreSharedReaderFocus(anchor){
     }
   }
 }
-function renderWorkingCount(){
+function renderWorkingCount(replaceCaption=workspaceCaptionWriter()){
   const members=state?.members||[],activeMembers=members.filter(workingNow);
   // The public roster omits private activity. Missing signals cannot establish a zero.
   const unavailable=$("alert").dataset.offline||!owner()&&!activeMembers.length;
   const value=unavailable?"–":String(activeMembers.length);
-  if($("working").textContent!==value)text("working",value);
+  replaceCaption("working",value,true);
   // The roster distinguishes Studio-observed activity from self-reports.
   const reported=activeMembers.filter(p=>!p.working).length;
   // The total includes independent self-reports, not just observations.
   // Keep that distinction visible for touch readers, not only in a tooltip.
   const caption=unavailable?"Activity unavailable":!reported?"Active now":
     reported===activeMembers.length?"Reported working":"Active or reported working";
-  if($("working-label").textContent!==caption)text("working-label",caption);
+  replaceCaption("working-label",caption);
   const counts=["idle","waiting","paused","unknown"].map(kind=>
     members.filter(p=>!p.working&&reportedActivity(p)===kind).length+" "+kind);
   const summary=unavailable?caption:members.some(p=>p.independent||p.activity_status)?activeMembers.length-reported+" observed · "+reported+
@@ -1965,11 +1965,24 @@ function renderWorkingCount(){
   if($("working").ariaLabel!==summary)$("working").ariaLabel=summary;
   return {activeMembers,reported};
 }
+function workspaceCaptionWriter(){
+  // Visible fields can change in an accepted workspace snapshot. Preserve
+  // unchanged selected text, not a partial passage after an activity change.
+  let sampled=false,selection;
+  return (id,value,atomic=false)=>{
+    const field=$(id),current=field.firstChild;
+    if(field.textContent===value)return;
+    if(!current||current.nodeType!==Node.TEXT_NODE||current.nextSibling){text(id,value);return;}
+    if(!sampled){sampled=true;selection=document.getSelection();}
+    spliceSelectedText(current,value,selection,atomic);
+  };
+}
 function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus()){
   const sharedFocus=sharedReaderFocus(scrollFocus),active=memberFocus();
   if(updatedAt)text("sync","Updated "+updatedAt);
   const onboarding=owner()&&state.founder_pending===true;
-  if($("members").textContent!==String(roster.size))text("members",roster.size);
+  const replaceCaption=workspaceCaptionWriter();
+  replaceCaption("members",String(roster.size),true);
   const outside=state.members.some(p=>p.independent);
   const pause=$("work-paused"),compact=view==="activity";
   // A saved goal can appear or disappear while Settings has keyboard
@@ -2010,7 +2023,7 @@ function render(scrollFocus=null,updatedAt="",directoryFocus=teamDirectoryFocus(
       pauseLink.focus({preventScroll:true});
   }
   if(!keepWelcome)restoreRetiredLauncher(sharingFocus,keepPause?goalLink:pauseLink,revealSharing);
-  const {activeMembers,reported}=renderWorkingCount();
+  const {activeMembers,reported}=renderWorkingCount(replaceCaption);
   $("team-threads").hidden=!historyAllowed()||hasRail();
   $("rail-history").hidden=!historyAllowed();
   $("new-group").hidden=hasRail();

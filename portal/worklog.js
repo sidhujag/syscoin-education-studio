@@ -1971,7 +1971,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     // Close or the current reviewed task can retain focus while that passage
     // is selected. Keep only its exact unique current rows, never changed,
     // reordered or newly intervening text.
-    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+    const selection=document.getSelection(),range=selection?.rangeCount===1&&!selection.isCollapsed&&
       ([targets.profile,document.body,modal,close].includes(active)||(reviewRows.length===1&&active===review))?selection.getRangeAt(0):null;
     const start=range?previous.findIndex(row=>row.contains(range.startContainer)):-1;
     const end=range?previous.findIndex(row=>row.contains(range.endContainer)):-1;

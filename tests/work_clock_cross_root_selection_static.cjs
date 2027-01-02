@@ -38,7 +38,7 @@ for(const [width,height,scale,dir,locale] of [[390,760,1,'rtl','ar-EG'],[1180,76
    assert.ok(coords.age.textHit&&coords.title.textHit&&!coords.age.hit&&(layout==='directory'&&backward?!coords.title.hit:coords.title.hit),JSON.stringify({width,clockMode,coords}));
    const a=backward?coords.title:coords.age,b=backward?coords.age:coords.title;await p.mouse.move(a.x,a.y);await p.mouse.down();await p.mouse.move(b.x,b.y,{steps:10});await p.mouse.up();const selected=await sample();assert.ok(!selected.collapsed&&selected.text&&selected.text.includes(selected.age)&&selected.direction===(backward?'backward':'forward'),JSON.stringify({selected,coords}));assert.ok(selected.clicks.length===1&&selected.clicks.every(c=>!c.control&&c.trusted),JSON.stringify(selected));assert.ok(await p.evaluate(()=>{const s=getSelection();held.active=document.activeElement;return !held.root.contains(s.anchorNode)||!held.root.contains(s.focusNode)}),'Native selection really crosses reader root');
    await p.keyboard.press('ControlOrMeta+c');await p.waitForFunction(()=>copyRecords.length>=1);assert.deepEqual(await p.evaluate(()=>copyRecords),[{trusted:true,text:selected.text}]);
-   
+
    await p.evaluate(clockMode=>refresh(held.observed+(clockMode==='insertion'?600:2)),clockMode);const after=await sample();
    if(!after.collapsed&&after.text){await p.keyboard.press('ControlOrMeta+c');await p.waitForFunction(()=>copyRecords.length>=2);assert.deepEqual(await p.evaluate(()=>copyRecords),[{trusted:true,text:selected.text},{trusted:true,text:after.text}]);}
    console.log('WORK_CARD_TRUSTED_CROSS',JSON.stringify({width,layout,clockMode,backward,coords,selected,after}));assert.equal(selected.active,after.active);assert.ok(await p.evaluate(()=>held.active===document.activeElement));assert.equal(after.text,'','Changed selected age must not silently change a trusted copied passage');assert.deepEqual(req,[]);assert.deepEqual(errors,[]);return;
@@ -48,7 +48,7 @@ for(const [width,height,scale,dir,locale] of [[390,760,1,'rtl','ar-EG'],[1180,76
   if(backward)s.setBaseAndExtent(b,to,a,from);else s.setBaseAndExtent(a,from,b,to);window.savedSelection={a:s.anchorNode,f:s.focusNode,ao:s.anchorOffset,fo:s.focusOffset,direction:s.direction,text:s.toString()};return s.toString();},{mode,backward,clockMode});
  assert.ok(initial);const before=await sample();assert.ok(before.cardFocus&&before.cardSame&&!before.collapsed);
  await p.keyboard.press('ControlOrMeta+c');await p.waitForFunction(()=>copyRecords.length>=1);assert.deepEqual(await p.evaluate(()=>copyRecords),[{trusted:true,text:initial}]);
- 
+
  const writes=await p.evaluate(clockMode=>{const h=held,watch=new MutationObserver(()=>{});watch.observe(h.root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['title']});selectionQueries=0;refresh(h.observed+(clockMode==='insertion'?600:2));const entries=watch.takeRecords();watch.disconnect();return {queries:selectionQueries,text:entries.filter(e=>e.type==='characterData'||e.type==='childList').length,attributes:entries.filter(e=>e.type==='attributes').length};},clockMode);
  const after=await sample(),unchanged=['title','zero-before','zero-insertion','suffix','outside'].includes(mode);
  const identities=await p.evaluate(()=>{const s=getSelection(),q=savedSelection;return {anchor:s.anchorNode===q.a,focus:s.focusNode===q.f};});

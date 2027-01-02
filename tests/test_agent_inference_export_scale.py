@@ -18,7 +18,9 @@ class ExportProjection(TestCase):
         tables = inference._PORTABLE + (agent_outcomes.TABLES if agent_outcomes.installed(db) else ())
         if agent_outcomes.has_awards(db):
             tables += (agent_outcomes.AWARDS,)
-        return {table: [{k: row[k] for k in row.keys() if k != "id"} for row in db.execute(
+        # Private local observation ordering is not part of the portable receipt.
+        return {table: [{k: row[k] for k in row.keys() if k != "id"
+                        and (table!="agent_model_runs" or k!="position")} for row in db.execute(
             f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in tables}
 
     def _portable(self, hosted=False, *, minimal=False):

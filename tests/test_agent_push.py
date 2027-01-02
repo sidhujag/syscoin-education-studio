@@ -14,6 +14,7 @@ from studio import agent_cloud, agent_inference, agent_models, agent_online, age
 from studio import cloud_worker_stream as server, org_chat, org_store, organization
 from tests import test_agent_stream as links
 from tests.test_agent_hiring import NOW, PARENT
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 class VoicePeer(links.Peer):
@@ -291,7 +292,8 @@ class Push(TestCase):
         # Coarse owner-only presence has its own independent signed transport.
         # This fixture still forbids every ordinary inbox HTTP fallback.
         self.enterContext(patch.object(wire, "report_activity"))
-        model = self.enterContext(patch.object(agent_models, "complete", return_value=("Build seven.", (9, 4))))
+        model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                                               return_value=("Build seven.", (9, 4))))
         inbox.sync(self.f.fleet, args, names, host)
         self.assertTrue(inbox.event.wait(3))
         self.assertEqual(inbox.respond(argv, inbox.take()), ["idle"])

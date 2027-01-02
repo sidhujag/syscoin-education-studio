@@ -1453,6 +1453,32 @@ class Reminders(TestCase):
             self.assertEqual(self.provider.call_count,2)
             print("ORDINARY_RELATIVE_REMINDER",timer["at"],now+420,flush=True)
 
+    def test_relative_reminder_recall_keeps_the_result_without_replay_metadata(self):
+        from studio import agent_recall, agent_store
+        self.approve()
+        self.a.memory(enabled=True)
+        self.enterContext(patch.object(agent_local,"now",return_value=1800000000))
+        args=dict(after_seconds=300,reason="Check the test runner.")
+        self.local_then_answer(dict(id="relative",name="schedule_reminder",arguments=args),"Scheduled.")
+        goal=self.a.goal("Plan a follow-up.")
+        self.assertEqual(self.a.run(goal=goal)["state"],"completed")
+        timer,=self.pending()
+        packet=json.loads(self.provider.call_args.args[1])
+        self.assertEqual(packet["previous_local_results"]["schedule_reminder"]["result"],timer)
+        effect,=[r for r in packet["your_memory"]["recent_observations"] if r.get("tool")=="schedule_reminder"]
+        self.assertEqual(json.loads(effect["text"]),timer)
+        cold=Agent(self.path)
+        row,=cold.history("schedule_reminder")["personal"]["items"]
+        self.assertEqual(row["id"],effect["id"])
+        self.assertIn(agent_store.encode(timer),row["text"])
+        with cold.store() as db:
+            selector=dict(query="",cursor="",open=[row["id"]])
+            self.assertEqual(agent_recall.model_page(db,cold,selector)["items"],[row])
+            request,index=agent_recall.effect_observation_key(row["id"])
+            saved=db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0]
+            proof=json.loads(saved)["own_effects"][index]["result"]["_request"]
+            self.assertEqual(proof,agent_store.digest([args["after_seconds"],args["reason"]]))
+
     def test_absolute_and_relative_choices_are_exclusive_with_independent_results(self):
         self.approve()
         now=1800000000

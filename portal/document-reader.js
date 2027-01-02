@@ -139,7 +139,10 @@ export function openDocumentReader({source,filename,mime,blob,valid=()=>true,pas
       if(!active())return;
       const value=decoder.decode(bytes,{stream:partial});
       if(/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(value))throw Error();
-      text.append(document.createTextNode(value));
+      // Keep a single text run across page boundaries. Reflowing adjacent
+      // pieces of one long line can stall WebKit on the next page.
+      if(text.firstChild)text.firstChild.appendData(value);
+      else text.append(document.createTextNode(value));
       offset=end;
       status.textContent=partial?"Showing the first "+(end/1024).toLocaleString("en")+" KiB.":text.textContent?"":"This file is empty.";
       more.hidden=!partial;

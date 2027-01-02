@@ -1,7 +1,7 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
 import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments,attachmentCaption} from "./media.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -1196,37 +1196,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       taskAnchorFractions.set(pane,{active:target,scroll:actual,aperture:after,residual:remaining});
   }
   // Only the surrounding channel identities changed. Splice the generated
-  // marker without retiring unchanged selected text in the People heading.
-  function updatePeopleHeadingCaption(caption,label){
+  // marker without retiring unchanged selected text in either channel heading.
+  function updateChannelHeadingCaption(caption,label){
     const text=caption.firstChild;
     if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){caption.textContent=label;return;}
-    const old=text.data;
-    let start=0,end=old.length,nextEnd=label.length;
-    while(start<end&&start<nextEnd&&old[start]===label[start])start++;
-    while(end>start&&nextEnd>start&&old[end-1]===label[nextEnd-1]){end--;nextEnd--;}
-    const selection=document.getSelection();
-    let restore;
-    if(document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
-       selection.getRangeAt(0).intersectsNode(text)){
-      const range=selection.getRangeAt(0),point=document.createRange();
-      point.setStart(text,start);point.collapse(true);
-      const from=range.compareBoundaryPoints(Range.START_TO_START,point),
-        to=range.compareBoundaryPoints(Range.END_TO_END,point),inserting=start===end;
-      point.setStart(text,end);point.collapse(true);
-      if(range.compareBoundaryPoints(Range.START_TO_START,point)<0&&to>0)
-        selection.removeAllRanges();
-      else{
-        const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection,
-          offset=(n,i)=>n===text&&(i>end||i===end&&(!inserting||from===0&&to>0))?i+nextEnd-end:i,
-          a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
-        restore=()=>{
-          if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
-            selection.setBaseAndExtent(anchor,a,focus,f);
-        };
-      }
-    }
-    text.replaceData(start,end-start,label.slice(start,nextEnd));
-    restore?.();
+    if(text.data===label)return;
+    spliceSelectedText(text,label,document.getSelection());
   }
   function renderInfo(){
     const {el,type,id,key}=this;
@@ -1257,7 +1232,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(caption.textContent!==label){
           const pane=el.querySelector(".ph-content"),active=document.activeElement;
           const reveal=pane.contains(active)&&fullyVisible(active,pane);
-          updatePeopleHeadingCaption(caption,label);
+          updateChannelHeadingCaption(caption,label);
           if(reveal)restoreRowFocus(active,true,pane);
         }
       }
@@ -1488,7 +1463,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const label=[identity,members].filter(Boolean).join(" · ");
         if(!label)caption?.remove();
         else if(!caption)title.after(node("small","",label));
-        else if(caption.textContent!==label)caption.textContent=label;
+        else if(caption.textContent!==label)updateChannelHeadingCaption(caption,label);
       }
       const headingIdentity=line(identity,thread&&entry.root?"Message #"+entry.root:"");
       if(headingIdentity)title.ariaLabel=line(authoredDisplayName(title.textContent),headingIdentity);

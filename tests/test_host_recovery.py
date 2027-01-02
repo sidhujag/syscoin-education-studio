@@ -104,7 +104,10 @@ class Recovery(TestCase):
         child = Agent(h.fleet.slot(self.original[0]["slot"]))
         agent_arrival_mail.post(h.f.agent, agent_arrival.receipt(child)["member"], "Which build passed?",
                                 h.send, operation="check", needs_reply=True)
-        with patch.object(agent_models, "complete", return_value=("Build 17 passed.", (8, 2))) as model:
+        def complete(route,prompt,**options):
+            self.assertTrue(options.get("functions"),"Current private reply offers native functions.")
+            return agent_models.NativeTurn("Build 17 passed."), (8, 2)
+        with patch.object(agent_models, "complete", side_effect=complete) as model:
             self.assertEqual(team(), ["completed","idle"])
             self.assertEqual(team(), ["idle","idle"])
             model.assert_called_once()

@@ -9942,7 +9942,12 @@ for(const mode of ["terminal","temporary"])test("Participant People · same-revi
    assert.equal(await p.evaluate(()=>getSelection().toString()),old);
  }
  await p.evaluate(async()=>{fixture.channelError=null;await home.refresh();});
- await people.waitFor();await side.locator('[data-anchor="member:ana"]').waitFor();
+ await people.waitFor();
+ if(mode==="terminal"){
+   assert.equal(await side.locator('[data-anchor="member:ana"]').count(),0);
+   await people.press("Enter");
+ }
+ await side.locator('[data-anchor="member:ana"]').waitFor();
  assert.equal(await side.locator("h2").innerText(),"People");
  assert.equal(await caption.textContent(),old);
  await side.getByRole("button",{name:"Back",exact:true}).press("Enter");

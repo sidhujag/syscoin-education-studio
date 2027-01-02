@@ -1977,7 +1977,14 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
-    const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
+    const placement=focus&&elementPlacement(focus),top=targets.profile.scrollTop;
+    // A wrapped review on a short screen cannot fit the reader. Its
+    // midpoint can still be in view when Tab or a pointer selects it.
+    const centered=placement?.visible&&focus.matches("button[data-key]")&&
+      placement.rect.height>placement.clip.bottom-placement.clip.top&&
+      placement.rect.top+placement.rect.height/2>=placement.clip.top&&
+      placement.rect.top+placement.rect.height/2<placement.clip.bottom;
+    const reveal=placement?.full||centered;
     const previous=[...standing.children],fresh=[...next.children];
     // The same absolute receipt time can age between polls. Compare
     // every attribute and other visible field, with only that label current.
@@ -2080,7 +2087,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       if(document.activeElement!==restored)restored.focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
-    if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
+    if(reveal&&(!centered||restored!==focus)&&restored===document.activeElement&&!elementPlacement(restored)?.full)
       restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     if(restored&&restored!==focus&&restored===document.activeElement)repairSelection?.();
   }

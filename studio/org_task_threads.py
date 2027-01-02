@@ -299,20 +299,23 @@ def _anchors(db, tables, key, ids):
     attachment is not an assignment to that conversation.
     """
     project=int(key[8:]) if key and key.startswith("project:") else None
+    work=int(key[5:]) if key and key.startswith("work:") else None
+    # A selected work cannot have a project anchor. Seek its exact source IDs.
     parts = []
-    if "org_projects" in tables:
+    if work is None and "org_projects" in tables:
         parts.append("SELECT 'project:'||id,assignment_id,NULL::bigint FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=%(project)s" if project is not None else ""))
     # Owner decision replies confirm a specific work revision independently
     # of the report that originally raised the question.
     attachments = ["""SELECT d.id event,d.work_id work FROM org_events d
         JOIN org_events q ON q.id=d.reply_to AND q.work_id=d.work_id AND q.member_id=d.peer_id
         JOIN org_work w ON w.id=d.work_id
-        WHERE d.member_id='owner' AND d.kind='decision' AND q.kind IN ('owner','delegate')"""]
+        WHERE d.member_id='owner' AND d.kind='decision' AND q.kind IN ('owner','delegate')"""
+        +(" AND d.work_id=%(work)s" if work is not None else "")]
     if "org_attachment_pins" in tables:
         attachments.append("""SELECT a.ref event,a.work_id work FROM org_attachment_pins a
             JOIN org_work w ON w.id=a.work_id AND w.version=a.version
             JOIN org_events e ON e.id=a.ref AND e.kind='handoff' AND e.work_id=a.work_id
-            WHERE a.kind='handoff'""")
+            WHERE a.kind='handoff'"""+(" AND a.work_id=%(work)s" if work is not None else ""))
     source = " UNION ALL ".join(attachments)
     if project is None:
         parts.append(f"SELECT 'work:'||work,event,work FROM ({source})")
@@ -324,7 +327,7 @@ def _anchors(db, tables, key, ids):
         return f"CROSS JOIN LATERAL (SELECT * FROM ({source}) r WHERE r.work {match} OFFSET 0) m"
 
     ordinary = " WHERE u.project_id=%(project)s" if project is not None else ""
-    if {"org_attachment_pins","org_project_updates"}<=tables:
+    if work is None and {"org_attachment_pins","org_project_updates"}<=tables:
         parts.append(f"""SELECT 'project:'||u.project_id,m.event,m.work FROM org_project_updates u
             JOIN org_attachment_pins p ON p.kind='update' AND p.ref=u.id AND p.work_id=u.work_id
             JOIN org_work w ON w.id=p.work_id AND w.version=p.version
@@ -335,7 +338,7 @@ def _anchors(db, tables, key, ids):
                                        OR e.reply_to = ANY(%(ref)s::bigint[])"""
     return list(db.execute(f"""WITH anchors(task,origin,work) AS ({" UNION ALL ".join(parts)})
         SELECT task,origin,work,e.reply_to FROM anchors a JOIN org_events e ON e.id=a.origin
-        WHERE {where}""",dict(ref=key or list(ids),project=project)))
+        WHERE {where}""",dict(ref=key or list(ids),project=project,work=work)))
 
 
 def _adjacent(db, tables, ids, *, page=False):

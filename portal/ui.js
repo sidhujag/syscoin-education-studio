@@ -451,7 +451,7 @@ export function followFocus(prior,wheel=false){
 
 // A native thumb drag can move a focused scrollport without moving focus.
 // Count only measured travel on the same geometry, not a passive clamp.
-function watchReaderThumb(port,guard,moved){
+function watchReaderThumb(port,guard,moved,input){
   let press=null;
   const options={passive:true,signal:guard.signal};
   port.addEventListener("pointerdown",e=>{
@@ -468,7 +468,11 @@ function watchReaderThumb(port,guard,moved){
   // pointer input. Only actual vertical travel of that held thumb counts.
   const pointer=e=>{
     if(!e.isTrusted||e.pointerId!==press?.id||!(e.buttons&1))return;
-    if(e.clientY!==press.pointerY){press.dir=Math.sign(e.clientY-press.pointerY);press.pointerY=e.clientY;}
+    if(e.clientY!==press.pointerY){
+      press.dir=Math.sign(e.clientY-press.pointerY);press.pointerY=e.clientY;
+      // A held thumb can receive fresh input without a new pointerdown.
+      input?.();
+    }
     else if(press.dir===null)press.dir=0;
   };
   for(const type of ["pointerrawupdate","pointermove"])document.addEventListener(type,pointer,{...options,capture:true});
@@ -490,7 +494,7 @@ function watchReaderThumb(port,guard,moved){
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
-export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,thumbPort=null,horizontal=false}){
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,thumbPort=null,thumbInput,horizontal=false}){
   let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null,parking=null,parkedRestore=null;
   function stopParkRestore(){
     if(!parkedRestore)return;
@@ -580,7 +584,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   const sampleThumb=thumbPort?watchReaderThumb(thumbPort,guard,()=>{
     if(focused()===thumbPort)motion=thumbPort;
-  }):null;
+  },thumbInput):null;
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
     events.addEventListener(type,fn,options);

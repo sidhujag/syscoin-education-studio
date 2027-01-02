@@ -564,6 +564,43 @@ class SpokenTurn(PrivateTurn):
                     with self.subTest(kind=kind,stage=stage,answer=answer):
                         asyncio.run(exercise(self.opening(f.grant,kind),stage,answer))
 
+    def test_retired_read_leaves_one_slot_for_next_visit(self):
+        from studio import agent_studio_turn as studio
+        f=setup_fixture(self,meet.Recall())
+        for kind in ("private","meet"):
+            for stage in ("started","observing"):
+                with self.subTest(kind=kind,stage=stage):
+                    grant=replace(f.grant,context=kind,_media_json=json.dumps(MEDIA))
+                    def renew():
+                        relay._check_visit(lambda:False)
+                        relay._check_visit(lambda:True)
+                    def observe():
+                        if stage=="observing" and "fresh" not in relay.seen:
+                            renew()
+                        return True
+                    reader=studio.NativeReader(f.agent,None,dict(steps=3),current=lambda db:True,
+                        observer=observe,snapshot=grant.source_snapshot,ticket=grant.ticket)
+                    relay=agent_live_sdk._Relay(grant,SimpleNamespace(),None,{"studio_native"},"fixture",native=reader)
+                    def read(call):
+                        entry=agent_live_sdk._Reservation(None,relay._visit_check)
+                        relay.seen[call]=entry
+                        def choose():
+                            if stage=="started" and call=="pending":
+                                renew()
+                            return reader.choose("catalog",call)
+                        return relay._run_current(call,entry,choose)
+                    with (patch.object(reader,"_menu",return_value={"catalog":dict(studio="catalog")}),
+                          patch("studio.agent_apps.Client") as client,
+                          patch.object(studio,"recheck")):
+                        fetch=client.return_value.catalog
+                        fetch.return_value={"items":[]}
+                        read("pending")
+                        fetch.assert_not_called()
+                        self.assertEqual(reader.records,[])
+                        self.assertEqual(read("fresh")["state"],"read")
+                        fetch.assert_called_once()
+                        self.assertEqual([r["call_id"] for r in reader.records],["fresh"])
+
     def test_native_observer_and_snapshot_refusals_stop_pending_speech(self):
         from studio.agent_studio_turn import NativeReader
         f=setup_fixture(self,meet.Recall())

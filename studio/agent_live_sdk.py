@@ -12,7 +12,7 @@ import os
 import re
 import secrets
 import time
-from threading import Condition, Lock
+from threading import Condition, Lock, local
 from types import SimpleNamespace
 from typing import NamedTuple
 from weakref import WeakSet
@@ -346,6 +346,7 @@ class _Relay:
         # Bind each session-wide request ID to its admitting turn.
         self.seen = {}
         self._admission = Lock()
+        self._executing = local()
         self.draining = False
         self._close_write = None
         self._read_deadline = None
@@ -373,11 +374,13 @@ class _Relay:
         self._visit=True  # Current, refused (False), or awaiting proof (None).
         self._visit_epoch=object()  # A refusal retires all earlier checks and prepared turns.
         self._visit_check=self._visit_epoch
-        self.grant=self._tool_grant()
+        if bind:=getattr(grant,"for_relay",None):
+            self.grant=bind(self._admit_tool)
         if native is not None:
             from functools import partial
             from .agent_studio_turn import NativeReader
             if isinstance(native,NativeReader):
+                native.authorized=partial(self._read_current,native.authorized)
                 native.observer=partial(self._check_visit,native.observer)
                 native.snapshot=partial(self._check_visit,native.snapshot)
         self._pending_sources=WeakSet()
@@ -896,7 +899,13 @@ class _Relay:
 
     def _run_current(self,call,reservation,operation,*args):
         if self._begin_tool(call,reservation):
-            result=operation(*args)
+            # The worker, its observer and its dispatch callbacks all belong
+            # to one reservation. Concurrent reads can run on other workers.
+            self._executing.visit=reservation.visit if reservation else None
+            try:
+                result=operation(*args)
+            finally:
+                del self._executing.visit
             # A result can sit in the executor queue, await a permission
             # check or wait on delivery. The operation itself is finished.
             if reservation is not None:
@@ -1206,8 +1215,7 @@ class _Relay:
                                   dict(type="input_image",image_url="data:image/jpeg;base64,"+picture,detail="high")]
                                   if picture else "No current shared view."}
                         else:
-                            grant=self._tool_grant(self.seen[call])
-                            action=(grant.live_tool,item["name"],call,item["arguments"])
+                            action=(self.grant.live_tool,item["name"],call,item["arguments"])
                             if item["name"]=="local_recall":
                                 result=await self._while_open(
                                     asyncio.to_thread(self._run_current,call,self.seen[call],*action),replayable_read=True)
@@ -1242,7 +1250,7 @@ class _Relay:
                         if item["name"]=="local_recall" and isinstance(value,dict) and value.get("items"):
                             from . import agent_observation_turn as attention
                             value=await self._while_open(
-                                asyncio.to_thread(grant.current_recall,value,result["pins"],result["shared"]),replayable_read=True)
+                                asyncio.to_thread(self.grant.current_recall,value,result["pins"],result["shared"]),replayable_read=True)
                             if not self._keep_tool(call,value is not None):
                                 continue
                         private_items=local_recall and isinstance(value,dict) and bool(value.get("items"))
@@ -1439,23 +1447,24 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _tool_grant(self,reservation=None):
-        # Carry the request's original visit across the executor boundary.
-        if bind:=getattr(self.grant,"for_relay",None):
-            return bind(lambda verify:self._admit_tool(verify,reservation))
-        return self.grant
+    def _visit_current(self,check):
+        with self._probes:
+            return check is self._visit_check and self._visit is True and not self.authority_lost
 
-    def _admit_tool(self,verify,reservation):
+    def _read_current(self,authorized,db):
+        if not authorized(db):
+            return False
+        check=getattr(self._executing,"visit",None)
+        return check is None or self._visit_current(check)
+
+    def _admit_tool(self,verify):
         # A newer approval can admit a new tool, never one still waiting
         # for its answer or for the local writer.
-        check=reservation.visit if reservation else self._visit_check
+        check=getattr(self._executing,"visit",None) or self._visit_check
         if check is not self._visit_check:
             return None
-        def valid():
-            with self._probes:
-                return check is self._visit_check and self._visit is True and not self.authority_lost
-        if self._check_visit(verify) and valid():
-            return lambda db:self.grant.current(db) and valid()
+        if self._check_visit(verify) and self._visit_current(check):
+            return lambda db:self.grant.current(db) and self._visit_current(check)
 
     def _check_visit(self,read,*args,turn=False):
         """Publish the signed result on its worker, before the event loop resumes."""

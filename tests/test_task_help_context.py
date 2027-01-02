@@ -1160,3 +1160,115 @@ class SignedSiblingReplies(ConcurrentHelpBase):
         for ident in checks:
             self.assertFalse(initiative._ordinary_reply(parents[ident],parents,actor))
         self.wake(t.bob,expect="waiting")
+
+"""Signed ordinary discussion on an author's own need vs a follow-up comment."""
+class OriginalRequestReplies(ConcurrentHelpBase):
+    def exercise(self, count, nested=False, mode="reply", standing=False):
+        t=self.launch(False)
+        own=t.key
+        if nested:
+            own=t.post(t.bob,dict(kind="record",target=own,title="Packaging",body="Which archive format?"))
+        self.join(t.bob,calls=24,standing=standing)
+        t.key=t.post(t.ada,dict(board.need(),title="Check the separate Linux build."))
+        t.act(t.ada,"offer",t.bob)
+        self.wake(t.bob,"accept",text="I can take this build.")
+        self.ask("Need a runner")
+        self.wake(t.bob)
+        self.wake(t.bob,expect="waiting")
+        request=t.worker(t.bob)["own_help_id"]
+        for i in range(count):
+            t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body=f"Use runner {i}.",reply_to_help=request))
+        first=t.post(t.ada,dict(kind="record",target=own,title="Package",body="Use the tar archive. Can you confirm?"))
+        self.wake(t.bob,"submit",text="The separate build passed.")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        def inspect():
+            packet,menu=self.prompts[-1]
+            ids={r['id'] for r in packet['records']}
+            self.assertLessEqual(len(ids),9)
+            print("cards",len(ids),"question",own in ids,"reply",first in ids,"option",f"reply_{first}" in menu,flush=True)
+            return ids,menu
+        inspect()
+        target=first
+        if mode in ("withdraw","replace"):
+            t.ada.withdraw(first,grant=t.ada.sync()["grant"],operation="update-format",reason="Changing format.")
+        if mode=="replace":
+            target=t.post(t.ada,dict(kind="record",target=own,title="Format",body="Use zip instead."))
+        states=[]
+        for turn in range(3):
+            cmd=(f"reply_{target}" if turn==0 and mode in ("reply","replace") else "skip")
+            states.append(self.wake(t.bob,cmd,title="Packaging" if cmd!="skip" else "",text="Confirmed." if cmd!="skip" else "",expect=None))
+            if states[-1]=="ready":
+                ids,menu=inspect()
+                if mode in ("withdraw","replace"): self.assertNotIn(first,ids)
+                if cmd!="skip":
+                    self.assertIn(own,ids)
+                    self.assertIn(target,ids)
+                    self.assertIn(f"reply_{target}",menu)
+        page=t.bob.sync()
+        posted=[c["id"] for c in page["records"] if c["actor"]==page["actor"] and c.get("target")==target]
+        print("help",count,"nested",nested,"action",mode,"standing",standing,"polls",states,"signed replies",len(posted),flush=True)
+        self.assertEqual(states[-1],"waiting")
+        self.assertEqual(len(posted),int(mode in ("reply","replace")))
+        if mode in ("reply","replace","pass"): self.assertEqual(states,["ready","waiting","waiting"])
+    def test_eight(self):self.exercise(8)
+    def test_seven(self):self.exercise(7)
+    def test_one(self):self.exercise(1)
+    def test_nested(self):self.exercise(8,nested=True)
+    def test_nested_replaced(self):self.exercise(8,nested=True,mode="replace")
+    def test_nested_withdrawn(self):self.exercise(8,nested=True,mode="withdraw")
+    def test_replaced(self):self.exercise(8,mode="replace")
+    def test_withdrawn(self):self.exercise(8,mode="withdraw")
+    def test_standing(self):self.exercise(8,standing=True)
+    def test_explicit_pass(self):self.exercise(8,mode="pass")
+
+    def test_authors_own_commitment_keeps_existing_work_lifecycle(self):
+        t=self.launch(False)
+        parent=t.key
+        t.act(t.bob,"volunteer",body="I will handle this request myself.")
+        self.assertEqual(t.worker(t.bob)["state"],"working")
+        reply=t.post(t.ada,dict(kind="record",target=parent,title="Current evidence",body="The work is ready to review."))
+        page=t.bob.sync()
+        actor=page["actor"]
+        rows={row["id"]:row for row in page["records"]}
+        self.assertEqual(rows[parent]["actor"],actor)
+        self.assertTrue(any(c["member"]==actor for c in rows[parent]["task"]["commitments"]))
+        self.assertFalse(initiative._ordinary_reply(rows[reply],rows,actor))
+        from studio import peer_participation
+        shown=dict(rows[parent],task=peer_participation.card(rows[parent],actor,decide=True))
+        self.assertFalse(initiative._ordinary_reply(rows[reply],{parent:shown},actor))
+
+
+"""Check if independent choices survive on two original messages and a longer build queue."""
+class MultipleOriginalRequestReplies(ConcurrentHelpBase):
+    def run_board(self,n,same=False):
+        t=self.launch(False)
+        original=t.key
+        other=original if same else t.post(t.bob,dict(board.need(),title="Set the delivery schedule."))
+        self.join(t.bob,calls=24)
+        t.key=t.post(t.ada,dict(board.need(),title="Check the separate Linux build."))
+        t.act(t.ada,"offer",t.bob)
+        self.wake(t.bob,"accept",text="I can take this build.")
+        self.ask("Need a runner")
+        self.wake(t.bob)
+        self.wake(t.bob,expect="waiting")
+        event=t.worker(t.bob)["own_help_id"]
+        help_ids={t.post(t.ada,dict(kind="record",target=t.key,title="Runner",body=f"Try runner {i}.",reply_to_help=event)) for i in range(n)}
+        one=t.post(t.ada,dict(kind="record",target=original,title="Archive",body="Use tar. Confirm?"))
+        two=t.post(t.ada,dict(kind="record",target=other,title="Schedule",body="Publish Friday. Confirm?"))
+        self.wake(t.bob,"submit",text="Build passed.")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        visible=lambda:{c["id"] for c in self.prompts[-1][0]["records"]}
+        print("answers",n,"before submit",len(visible()&help_ids),"same parent",same,flush=True)
+        for target,parent in ((two,other),(one,original)):
+            state=self.wake(t.bob,f"reply_{target}",title="Acknowledged",text=f"Confirmed item {target}.",expect=None)
+            print("selected",target,"state",state,"parent",parent,"cards",sorted(visible()),flush=True)
+            self.assertEqual(state,"ready")
+            self.assertLessEqual(len(visible()),9)
+            self.assertTrue({target,parent}<=visible())
+        for _ in range(2):self.wake(t.bob,expect="waiting")
+        result=t.bob.sync()
+        own=[r["target"] for r in result["records"] if r.get("target") in (one,two) and r["actor"]==result["actor"]]
+        self.assertCountEqual(own,[one,two])
+    def test_separate(self): self.run_board(8)
+    def test_same(self): self.run_board(8,True)
+    def test_long_queue(self): self.run_board(12)

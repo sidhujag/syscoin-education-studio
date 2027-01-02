@@ -946,3 +946,47 @@ class NativeAcquisition(TestCase):
 
     def test_meet_known_release(self):
         self.exercise("Meet",True)
+
+    
+class RelativeReminderClock(Live):
+    """Real current signed voice callback uses relative or exact absolute time."""
+    def check_relative(self,channel):
+        import json
+        from studio import agent_reminders
+        route="llama:private-reminder-clock"
+        with self.agent.store(write=True) as db:
+            ai.grant(db,self.agent.actor,route=route,private=True,payer="own",calls=12)
+        self.agent.continuation(dict(route=route,effort="low",steps=3,budget_micros=0))
+        call=self.open(channel)
+        self.outside(call.ticket,state="live",seconds=0,channel=channel)
+        opening=self.now
+        self.now+=120
+        with patch.object(wire,"https",return_value=self.f.send):
+            self.assertTrue(call.current());self.assertTrue(call.observer_current())
+            tool=next(t for t in call.reminder_tools() if t["name"]=="schedule_reminder")
+            self.assertIn(f"offer {opening}",tool["description"])
+            args=dict(at=None,after_seconds=300,reason="Check the test runner in five minutes.")
+            expected=self.now+300
+            result=call.local_reminder("schedule_reminder","relative",json.dumps(args))["result"]
+            self.assertEqual(result["at"],expected)
+            print("SIGNED_RELATIVE_REMINDER",channel,opening,self.now,result["at"],expected,flush=True)
+            self.now+=60
+            self.assertEqual(call.local_reminder("schedule_reminder","relative",json.dumps(args))["result"],result)
+            for changed in (dict(args,after_seconds=301),dict(at=expected,reason=args["reason"])):
+                self.assertIn("error",call.local_reminder("schedule_reminder","relative",json.dumps(changed))["result"])
+            absolute=self.now+600
+            fixed=call.local_reminder("schedule_reminder","absolute",json.dumps(dict(at=absolute,reason="Exact deadline")))["result"]
+            self.assertEqual(fixed["at"],absolute)
+            for i,bad in enumerate((dict(at=absolute,after_seconds=1,reason="Ambiguous"),
+                                    dict(after_seconds=0,reason="No delay"),dict(reason="Neither"))):
+                self.assertIn("error",call.local_reminder("schedule_reminder",f"invalid-{i}",json.dumps(bad))["result"])
+            with self.agent.store() as db:
+                self.assertEqual([item["at"] for item in agent_reminders.pending(db)],[expected,absolute])
+            canceled=call.local_reminder("cancel_reminder","cancel-relative",json.dumps(dict(id=result["id"])))["result"]
+            self.assertEqual(canceled,dict(canceled=result["id"]))
+            self.assertEqual(call.local_reminder("schedule_reminder","relative",json.dumps(args))["result"],result)
+            with self.agent.store() as db:
+                self.assertEqual([item["at"] for item in agent_reminders.pending(db)],[absolute])
+
+    def test_relative_private(self): self.check_relative("Studio call")
+    def test_relative_meet(self): self.check_relative("Meet")

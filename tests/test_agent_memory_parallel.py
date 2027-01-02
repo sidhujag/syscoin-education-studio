@@ -26,7 +26,7 @@ def answer():
              name="remember_reflection",arguments=json.dumps(lesson))]))
 
 
-def bound(packet,names=("write_notepad","remember_reflection")):
+def bound(packet,names=("write_notepad","local_file","remember_reflection")):
     functions=packet.get("tools")
     assert [f["name"] for f in functions or ()]==list(names)
     return len(ai._json([packet["input"],packet.get("instructions",""),functions]).encode())+512
@@ -199,7 +199,7 @@ class ParallelMemory(TestCase):
         packet = json.loads(self.client.request.call_args.kwargs["body"])
         self.assertEqual(packet["input"],PROMPT+"\n"+BRIEF)
         self.assertNotIn("text",packet)
-        size=bound(packet,())
+        size=bound(packet,("local_file",) if context=="private" else ())
         with self.a.store() as db:
             rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(MODEL,)).fetchone()
             self.assertEqual(option["reserve_micros"],ai._price(rates,size,packet["max_output_tokens"]))
@@ -213,6 +213,8 @@ class ParallelMemory(TestCase):
     def test_disabled_private_quote_replans_at_the_actual_budget_edge(self):
         self.a.memory(enabled=False)
         self.grant()
+        # Quote the full actual private menu before testing its exact edge.
+        self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=500)
         _,full=self.offer()
         price=full["reserve_micros"]
         self.assertEqual(full["route"],MODEL)
@@ -234,7 +236,7 @@ class ParallelMemory(TestCase):
         self.assertEqual(packet["input"],PROMPT+"\n"+BRIEF)
         with self.a.store() as db:
             rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
-            reserve=ai._price(rates,bound(packet,()),packet["max_output_tokens"])
+            reserve=ai._price(rates,bound(packet,("local_file",)),packet["max_output_tokens"])
         self.assertEqual((option["reserve_micros"],self.runs()[0]["reserve"]),(reserve,reserve))
         self.assertEqual(self.runs()[0]["dispatches"],1)
         self.client.request.assert_called_once()
@@ -267,7 +269,7 @@ class ParallelMemory(TestCase):
         self.assertEqual(NOTE in packet["input"],enabled)
         with self.a.store() as db:
             rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
-            reserve=ai._price(rates,bound(packet,("write_notepad","remember_reflection") if enabled else ()),packet["max_output_tokens"])
+            reserve=ai._price(rates,bound(packet,("write_notepad","local_file","remember_reflection") if enabled else ("local_file",)),packet["max_output_tokens"])
         self.assertEqual((option["reserve_micros"],self.runs()[0]["reserve"]),(reserve,reserve))
         self.assertLessEqual(reserve,18)
 
@@ -311,7 +313,8 @@ class ParallelMemory(TestCase):
         self.assertEqual(body["price_rank"],{MODEL:2,OTHER:1})
         self.assertEqual(NOTE in packet["input"],enabled)
         names=("prefer_next_model","request_input","stop_goal")
-        if enabled:names+=("write_notepad","remember_reflection")
+        if enabled:names+=("write_notepad","local_file","remember_reflection")
+        else:names+=("local_file",)
         with self.a.store() as db:
             rates=db.execute("SELECT * FROM agent_model_grants WHERE route=?",(OTHER,)).fetchone()
             reserve=ai._price(rates,bound(packet,names),packet["max_output_tokens"])
@@ -352,7 +355,7 @@ class ParallelMemory(TestCase):
             self.client.getresponse.return_value=answer()
             self.assertEqual(offered.run(),"completed")
         packet=json.loads(self.client.request.call_args.kwargs["body"])
-        size=bound(packet,("schedule_reminder","cancel_reminder","write_notepad","remember_reflection"))
+        size=bound(packet,("schedule_reminder","cancel_reminder","write_notepad","local_file","remember_reflection"))
         cancellation=next(f for f in packet["tools"] if f["name"]=="cancel_reminder")
         self.assertIn(timer,cancellation["description"])
         self.assertIn('"active_objectives":[{"text":"Unrelated active verification"}]',packet["instructions"])

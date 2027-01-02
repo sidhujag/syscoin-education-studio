@@ -1445,10 +1445,12 @@ class Iterative(agent_local.Personal):
             prompt["previous_decision"] = previous
         if not public and row["step"]:
             from . import agent_local_effects
-            last=db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND phase='iterate'
-                ORDER BY step DESC LIMIT 1""",(self.goal,)).fetchone()
-            if last and (results:=agent_local_effects.for_step(db,json.loads(last[0]).get("usage_ref"))):
-                prompt["previous_local_results"]=results
+            from . import agent_memory
+            recent=list(db.execute("""SELECT receipt FROM checkpoints WHERE goal=? AND phase='iterate'
+                AND NOT(step>=? AND step<=?) ORDER BY step DESC LIMIT ?""",
+                (self.goal,*excluded,agent_memory.RECENT_OBSERVATIONS)))
+            usage=[json.loads(item[0]).get("usage_ref") for item in reversed(recent)]
+            ai.local_result_context(prompt,((key,agent_local_effects.for_step(db,key)) for key in usage))
         if local_pin:
             bodies=[i["body"] for i in local_page["items"]] if local_page else []
             # A possible external reply still uses the isolated original

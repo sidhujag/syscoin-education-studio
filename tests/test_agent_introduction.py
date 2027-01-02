@@ -476,3 +476,69 @@ class Operator(TestCase):
             self.assertEqual(tuple(row)[:2],("unknown",None))
             self.assertGreater(row[2],0)
         self.assertIsNone(wire.receipt(self.worker))
+
+class IntroductionLocalOutcome(Introduction):
+    def test_selected_local_file_list_has_exact_next_turn_context(self):
+        name="Private prejoin inventory IVORY-3170683.txt"
+        words="Private exact prejoin passage OCEAN-968231."
+        item=self.worker.file("create",name=name,text=words)
+        seen=[]
+        def model(route,prompt,**options):
+            body=json.loads(prompt)
+            functions=actual_functions(options)
+            self.assertIsNone(options.get("schema"))
+            seen.append(body)
+            if len(seen)==1:
+                self.assertNotIn(item["id"],prompt)
+                self.assertNotIn(words,prompt)
+                self.assertIn("list",functions["local_file"]["properties"]["action"]["enum"])
+                value=dict(action="list",id="",name="",sha256="",offset=0,text="")
+                if "source" in functions["local_file"]["properties"]:
+                    value["source"]=None
+                return agent_models.NativeTurn("",dict(id="inventory",name="local_file",arguments=value)),(34,18)
+            if len(seen)==2:
+                visible=item["id"] in prompt and item["sha256"] in prompt and name in prompt
+                self.assertNotIn(words,prompt)
+                print("INTRO_LOCAL_OUTCOME",visible,"calls",len(seen),flush=True)
+                if not visible:
+                    return agent_models.NativeTurn("",dict(id="decline-unavailable",name="decline_invitation",arguments={})),(34,18)
+                value=dict(action="read",id=item["id"],name="",sha256=item["sha256"],offset=0,text="")
+                if "source" in functions["local_file"]["properties"]:
+                    value["source"]=None
+                return agent_models.NativeTurn("",dict(id="selected-file",name="local_file",arguments=value)),(34,18)
+            self.assertEqual(len(seen),3)
+            self.assertIn(words,prompt)
+            self.assertIn(item["sha256"],prompt)
+            return agent_models.NativeTurn("",dict(id="join",name="join_studio",
+                arguments=dict(introduction=PUBLIC))),(34,18)
+        self.model.side_effect=model
+        self.assertEqual(self.step(memory=False),"waiting")
+        self.assertEqual(self.counts(),1)
+        self.assertIsNone(wire.receipt(self.worker))
+        with self.worker.store() as db:
+            row=db.execute("SELECT request_id FROM agent_model_runs WHERE kind='ordinary' AND state='completed'").fetchone()
+            receipt=ai.receipt(db,self.worker.actor,row[0])
+            self.assertEqual(receipt["proposal"]["action"],"reconsider")
+            self.assertEqual(receipt["local_results"]["local_file"]["result"]["files"],[item])
+        state=self.step(memory=False)
+        visible=item["id"] in str(seen[-1]) and item["sha256"] in str(seen[-1]) and name in str(seen[-1])
+        self.assertTrue(visible)
+        self.assertEqual(state,"waiting")
+        self.assertEqual(self.counts(),2)
+        with self.worker.store() as db:
+            rows=db.execute("SELECT request_id FROM agent_model_runs WHERE kind='ordinary' AND state='completed' ORDER BY rowid").fetchall()
+            self.assertEqual(len(rows),2)
+            receipt=ai.receipt(db,self.worker.actor,rows[-1][0])
+            selected=receipt["local_results"]["local_file"]["result"]
+            self.assertEqual((selected["id"],selected["sha256"],selected["text"]),(item["id"],item["sha256"],words))
+        self.assertEqual(self.step(memory=False),"submitted")
+        self.assertEqual(self.step(memory=False),"submitted")
+        self.assertEqual(self.counts(),3)
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual([p["action"] for p in self.sent].count("join"),1)
+        self.assertNotIn(name,str(self.sent))
+        self.assertNotIn(words,str(self.sent))
+        self.assertNotIn(item["id"],str(self.sent))
+        self.assertNotIn(item["sha256"],str(self.sent))
+        self.assertEqual(wire.receipt(self.worker)["state"],"submitted")
+        self.assertFalse(self.worker.memory()["enabled"])

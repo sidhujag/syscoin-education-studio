@@ -442,3 +442,89 @@ class FileLive(Files):
                     with patch.object(agent_live.Grant,"observer_current",return_value=False):
                         self.assertIsNone(grant.live_tool(agent_files.NAME,"denied",json.dumps(args("create",name="denied.txt",text="Denied"))))
         self.assertEqual(len(self.a.file("list")["files"]),2)
+
+class IterativeLocalOutcome(FileWork):
+    def test_selected_local_result_survives_a_later_decision_without_a_local_effect(self):
+        self.a.memory(enabled=False)
+        marker="Private two-step inventory IVORY-813527.txt"
+        words="Private contents must not be injected OCEAN-325978."
+        item=self.a.file("create",name=marker,text=words)
+        goal=self.goal(steps=4)
+        observed=[]
+        def model(route,prompt,**kw):
+            packet=json.loads(prompt)
+            n=self.provider.call_count
+            self.assertNotIn(words,prompt)
+            if n==1:
+                self.assertNotIn(item["id"],prompt)
+                call=dict(id="list-once",name=agent_files.NAME,arguments=args("list"))
+                return agent_models.native_turn("",call,kw["functions"]),(30,8)
+            visible=all(part in prompt for part in (marker,item["id"],item["sha256"]))
+            observed.append(visible)
+            if n==2:
+                self.assertEqual(packet["previous_local_results"][agent_files.NAME]["result"]["files"],[item])
+                self.assertTrue(visible)
+                return native_reply("reconsider","Consider the next step without making another local call.")
+            self.assertEqual(n,3)
+            print("ITERATIVE_LOCAL_OUTCOME",observed,"bytes",len(prompt.encode()),flush=True)
+            self.assertLessEqual(len(prompt.encode()),64000)
+            return native_reply("answer","Inventory available." if visible else "Inventory unavailable.")
+        self.provider.side_effect=model
+        self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+        self.assertEqual(Agent(self.path).run(goal=goal,steps=1)["state"],"ready")
+        result=Agent(self.path).run(goal=goal,steps=1)
+        self.assertEqual(observed,[True,True])
+        self.assertEqual((result["state"],result["text"]),("completed","Inventory available."))
+        self.assertEqual(self.provider.call_count,3)
+        self.assertEqual(Agent(self.path).run(goal=goal),result)
+        self.assertEqual(self.provider.call_count,3)
+        with self.a.store() as db:
+            from studio import agent_inference,agent_local_effects
+            keys=[r[0] for r in db.execute("SELECT request_id FROM agent_model_runs WHERE state='completed' AND kind='ordinary' ORDER BY rowid")]
+            self.assertEqual(len(keys),3)
+            first=agent_inference.receipt(db,self.a.actor,keys[0])
+            self.assertEqual(first["local_results"]["local_file"]["result"]["files"],[item])
+            self.assertLessEqual(len(agent_store.encode(first["local_results"]["local_file"]["result"]).encode()),agent_files.READ_BYTES)
+            self.assertFalse(agent_inference.receipt(db,self.a.actor,keys[1]).get("local_results"))
+        self.assertEqual(self.a.file("list")["files"],[item])
+
+
+class IterativePublicLocalOutcome(TestCase):
+    def test_public_scope_does_not_receive_previous_private_selected_file(self):
+        from tests.test_agent_public_scope import PublicScope
+        f=PublicScope("test_model_originates_and_submits_exact_public_asset_without_private_context")
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        # The extra local list is a real additional decision, not a free
+        # checkpoint. Keep the existing public scope flow's remaining room.
+        f.goal=f.new_goal(steps=8)
+        marker="Private scope inventory IVORY-615098.txt"
+        words="Private selected file contents OCEAN-927158."
+        item=f.staff.file("create",name=marker,text=words)
+        prior=[]
+        def choose(route,prompt,**kw):
+            packet=json.loads(prompt)
+            if not prior:
+                prior.append(True)
+                self.assertNotIn(item["id"],prompt)
+                call=dict(id="private-list",name=agent_files.NAME,arguments=args("list"))
+                return agent_models.native_turn("",call,kw["functions"]),(30,8)
+            if not f.seen:
+                self.assertEqual(packet["previous_local_results"][agent_files.NAME]["result"]["files"],[item])
+            # Precisely the original two public turns; neither private metadata
+            # nor selected file contents may enter their input or tool contract.
+            if len(f.seen) in (1,2):
+                material=prompt+kw["instructions"]+json.dumps(kw["functions"])
+                for private in (marker,item["id"],item["sha256"],words):
+                    self.assertNotIn(private,material)
+                self.assertNotIn("local_file",{tool["name"] for tool in kw["functions"]})
+            return f.choose(route,prompt,**kw)
+        f.model.side_effect=choose
+        result=f.staff.run(goal=f.goal)
+        self.assertEqual(result["state"],"completed",result)
+        self.assertEqual(result.get("text"),"Original private objective answered; public draft submitted for founder review.")
+        self.assertEqual(f.model.call_count,5)
+        f.provider.assert_called_once()
+        self.assertEqual(f.client.status()["candidate"]["state"],"pending")
+        self.assertEqual(f.staff.file("list")["files"],[item])
+        print("ITERATIVE_PUBLIC_LOCAL_OUTCOME","private_list_preserved","public_turns",2,"calls",f.model.call_count,flush=True)

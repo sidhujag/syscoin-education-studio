@@ -35,6 +35,32 @@ class Lessons(TestCase):
         return client.lessons(topic,grant=client.catalog()["resources"]["knowledge"],
                               purpose=PURPOSE,operation=operation,before=before)
 
+    def test_explicit_public_report_accepts_ordinary_technical_discourse_not_codes(self):
+        text = "Current dense verification notes. Authentication architecture comparison."
+        item = self.append("public-technical", text)
+        self.assertEqual(item["state"], "active")
+        self.assertEqual(self.append("public-technical", text), item)
+        for operation, body in (
+            ("private", "Keep the verification result confidential."),
+            ("credential-code", "Authentication code 123456."),
+            ("assigned-code", "Verification: AB12CD."),
+            ("opaque-value", "Proof verification abcdefghijklmnopqrstuvwxy."),
+        ):
+            self.assertEqual(self.append(operation, body), {"state": "held"})
+        with self.f.db() as db:
+            report, = db.execute("SELECT id,body FROM org_field_reports")
+            self.assertEqual((report["id"],report["body"]),(item["id"],text))
+        for operation, topic in (("browse",""),("search","verification")):
+            result = self.page(operation,topic)["cards"]
+            self.assertEqual([(row["id"],row["body"]) for row in result],[(item["id"],text)])
+        def cite(operation):
+            return self.manager.guides(f"report:{item['id']}",purpose=PURPOSE,operation=operation,
+                                       grant=self.manager.catalog()["resources"]["knowledge"])["cards"]
+        self.assertEqual([(row["id"],row["body"]) for row in cite("exact")],[(item["id"],text)])
+        self.reader.withdraw(item["id"],grant=self.author["grant"],operation="withdraw-technical")
+        self.assertFalse(cite("withdrawn"))
+        self.assertFalse(self.page("after-withdrawal","verification")["cards"])
+
     def test_same_and_different_signers_restart_and_independent_evidence(self):
         original = self.append("first")
         cold = Client(Agent(self.f.root/"lin"),self.f.send)

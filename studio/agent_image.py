@@ -516,11 +516,13 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             else:
                 db.execute("INSERT INTO agent_image_assets VALUES(?,?,?)",(ref,handle,asset))
         inputs,outputs=counts[:2] if counts else (None,None)
+        # A confirmed refusal before dispatch carries no reserved spend.
+        # Keep the original operation ID and charge uncertain attempts.
         saved=db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,elapsed_ms=?,inputs=?,outputs=?,
-            estimate=?,reserve=max(reserve,?),cost=? WHERE actor=? AND request_id=? AND state='unknown' AND ended IS NULL""",
+            estimate=?,reserve=CASE WHEN ? THEN 0 ELSE max(reserve,?) END,cost=? WHERE actor=? AND request_id=? AND state='unknown' AND ended IS NULL""",
             (start+elapsed//1000,state,reason,handle,elapsed,inputs,outputs,
              min(estimate,client_expenses.MAX) if estimate is not None else None,
-             min(estimate,client_expenses.MAX) if estimate is not None else 0,
+             not valid, min(estimate,client_expenses.MAX) if estimate is not None else 0,
              0 if counts==(0,0) and not valid else None,agent.actor,operation))
         if not saved.rowcount and asset is not None:
             db.execute("DELETE FROM agent_image_assets WHERE usage_ref=?",(ref,))

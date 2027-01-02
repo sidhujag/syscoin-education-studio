@@ -484,9 +484,15 @@ class Choice(agent_decisions.Choices):
             return ("This is an isolated releasable context. Only the listed public source and scoped observations are available; no private history is included. "
                     "Ordinary text ends this public consideration without submitting anything. Use publish_reviewed_asset only to submit the exact offered reviewed image. "
                     "It authorizes no other effect and no ordinary text is published. If the result is not shown, do not claim to have seen it. Respect the remaining allowance.")
-        guide=(super().native_instructions() if not self.local_ids else
-               "Consider observations privately. Natural text stays local; functions perform actual chosen effects. "
-               "Use only disclosed evidence; external replies use exact offered audience, never private notes or credentials.")
+        if not self.local_ids:
+            guide=super().native_instructions()
+        elif not self.local_reply_ids and not self.methods:
+            # No outbound option here. Keep private attention affordable by
+            # omitting instructions for replies the model cannot send.
+            guide="Use disclosed evidence only. Text stays private. Use functions for actions."
+        else:
+            guide=("Consider observations privately. Natural text stays local; functions perform actual chosen effects. "
+                   "Use only disclosed evidence; external replies use exact offered audience, never private notes or credentials.")
         from . import agent_context
         return agent_context.with_history_hint(guide,self.local_results_incomplete)
 
@@ -1707,6 +1713,8 @@ class Iterative(agent_local.Personal):
                 now=agent_local.now()
                 saved=policy(db,self.goal)
                 route,effort=saved["route"],saved["effort"]
+                from . import agent_memory
+                pad=agent_memory.note_revision(db)
                 if review_quote is None:
                     projection=agent_owned_actions.review_observation(plan,number+1)
                     original=json.loads(saved["offer"])
@@ -1716,7 +1724,15 @@ class Iterative(agent_local.Personal):
                     quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
                         effort=effort,goal=self.goal,objective=self.objective,after=projection["usage"],
                         preview_count=max(len(visuals),1+projection["previews"]) if choices.public_release else len(visuals))
-                    review_quote=(route,effort,quote)
+                    review_quote=(route,effort,quote,pad,packet,choices)
+                elif review_quote[3]!=pad and not review_quote[5].public_release:
+                    # The mutable working note can change without withdrawing
+                    # an earlier choice. Reprice the same proposed review with
+                    # the current private context before dispatching an edit.
+                    packet,choices=review_quote[4:]
+                    quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
+                        effort=effort,goal=self.goal,objective=self.objective,after=(0,0))
+                    review_quote=(*review_quote[:2],quote,pad,packet,choices)
                 # The same invocation keeps its prospective quote. Its own
                 # unresolved reservation is not tomorrow's review context.
                 # Recheck actual call/spend room after the asset is counted.

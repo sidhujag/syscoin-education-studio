@@ -245,7 +245,16 @@ _REFERENCE_CODE = re.compile(
     r"|\bcodigo (?:de )?(?:verificacion|autenticacion)\b")
 _REFERENCE_VALUE = re.compile(
     r"\b(?:authentication|verification|verificaci[oó]n|autenticaci[oó]n)\b"
-    r"\s*(?:[:=]|\bis\b|\bes\b)\s*[\"\']?(?=[\w-]*\d)[\w-]+\b", re.I)
+    r"[\s\"\']*(?:[:=]|\bis\b|\bes\b)[\s\"\']*(?=[\w-]*\d)[\w-]+\b", re.I)
+
+
+def _assigned_reference_value(text):
+    # Preserve the authored text; normalize only the screening projection.
+    # Unicode quote and bracket categories also cover non-Latin wrappers.
+    if not text.isascii():
+        text = "".join("'" if unicodedata.category(c) in ("Pi","Pf","Ps","Pe") else c
+                       for c in unicodedata.normalize("NFKC", text))
+    return bool(_REFERENCE_VALUE.search(text))
 
 
 def _words(text):
@@ -271,7 +280,7 @@ def technical_topic(text):
 
 def reference_confidential(text, *, published=False):
     """Screen a reference; only an already published source may use the narrower screen."""
-    if published and (_REFERENCE_CODE.search(_words(text)) or _REFERENCE_VALUE.search(text)):
+    if published and (_REFERENCE_CODE.search(_words(text)) or _assigned_reference_value(text)):
         return True
     def screened(value):
         return bool((_PUBLISHED_PRIVATE if published else _PRIVATE).search(_words(value)))

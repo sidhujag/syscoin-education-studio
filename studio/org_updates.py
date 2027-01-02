@@ -638,8 +638,8 @@ def collect(db, watched):
         from . import org_coord_events, org_peer_services
         actors = {row["actor"] for row in service_rows} & placed.keys()
         if actors:
-            members = org_roster.active_lineages(db,actors)
-            scope = org_peer_access.Scope(db,now,None,owner=True,_lineage=members.values())
+            lineage = org_roster.active_lineages(db,actors)
+            scope = org_peer_access.Scope(db,now,None,owner=True,_lineage=lineage.values())
             current = org_coord_events.placements(db,actors,scope)
             for row in service_rows:
                 actor = row["actor"]

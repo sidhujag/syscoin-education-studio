@@ -2,7 +2,7 @@
 import asyncio
 import json
 from functools import partial
-from threading import Event
+from threading import Event, Lock
 from types import SimpleNamespace as NS
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -210,6 +210,296 @@ class Signed(IsolatedAsyncioTestCase):
         self.assertNotIn("tool",[k for k,_ in self.signed])
         self.assertEqual(self.socket.sent, [*opening, dict(type="session.close")])
 
+
+    async def status_overlap(self,mode):
+        self.hold="voice"
+        original=agent_arrival.https(self.fixture.cfg.origin)
+        tool_return,tool_release=Event(),Event()
+        final_enter,final_release=Event(),Event()
+        voice_count=0
+        guard=Lock()
+        def exchange(packet):
+            nonlocal voice_count
+            action="tool" if "tool" in packet["data"] else packet["action"]
+            nth=0
+            if action=="voice":
+                with guard:
+                    voice_count+=1
+                    nth=voice_count
+            reply=original(packet)
+            if action=="tool":
+                tool_return.set()
+                if not tool_release.wait(5):raise TimeoutError("Tool reply not released")
+            elif action=="voice" and nth==2:
+                final_enter.set()
+                if not final_release.wait(5):raise TimeoutError("Current status reply not released")
+            return reply
+        exchange.studio_origin=original.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
+        entered_send=asyncio.Event()
+        send=self.relay._send_tool
+        async def observe_send(*args,**kw):
+            entered_send.set()
+            return await send(*args,**kw)
+        self.enterContext(patch.object(self.relay,"_send_tool",side_effect=observe_send))
+        marker=self.relay._visit_check
+        now=asyncio.get_running_loop().time()
+        refresh=asyncio.Event()
+        watcher=asyncio.create_task(self.relay._remote_authority(now+30,refresh))
+        self.relay._authority=watcher
+        try:
+            self.assertTrue(await asyncio.to_thread(self.entered.wait,3))
+            # The real old signed observer response is retained on its worker.
+            self.socket.events.put_nowait(command())
+            self.assertTrue(await asyncio.to_thread(tool_return.wait,3))
+            with self.fixture.f.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM org_voice_tools").fetchone()[0],1)
+                if mode=="refused":
+                    db.execute("UPDATE org_calls SET status='ended',live_seconds=7 WHERE ticket=%s",(self.grant.ticket,))
+            self.assertEqual(self.browser,[])
+            self.hold=None
+            self.release.set()
+            self.assertTrue(await asyncio.to_thread(final_enter.wait,3))
+            self.assertIs(self.relay._visit_check,marker)
+            tool_release.set()
+            await asyncio.wait_for(entered_send.wait(),3)
+            # The actual command committed, but the retry's real signed
+            # status response is still held. No output may overtake it.
+            self.assertEqual(self.browser,[])
+            self.assertFalse(self.socket.continued.is_set())
+            if mode=="terminal":
+                self.socket.end("remote_hangup")
+                await asyncio.wait_for(self.terminal.wait(),3)
+                self.assertEqual([e["type"] for e in self.browser],["session.closed"])
+                self.assertFalse(self.socket.continued.is_set())
+            final_release.set()
+            if mode=="current":
+                await asyncio.wait_for(self.socket.continued.wait(),3)
+                self.assertEqual(self.browser[0],dict(type="studio.display",agent_camera=False,agent_camera_id="one"))
+                self.assertEqual([e["type"] for e in self.socket.sent],["response.item.create","response.create"])
+                self.assertIs(self.relay._visit_check,marker)
+            elif mode=="refused":
+                # A genuine refusal closes the relay and cancels its watchdog.
+                # Wait for the actual terminal and worker ownership, not an
+                # artificial successful return from that cancelled task.
+                await asyncio.wait_for(self.terminal.wait(),3)
+                done,_=await asyncio.wait({watcher},timeout=3)
+                self.assertIn(watcher,done)
+                if not watcher.cancelled():self.assertIsNone(watcher.exception())
+                self.assertTrue(self.relay.authority_lost)
+                self.assertIs(self.relay._visit,False)
+                self.assertNotEqual(self.relay._visit_check,marker)
+                self.assertFalse(self.socket.continued.is_set())
+                self.assertFalse(any(e["type"]=="studio.display" for e in self.browser))
+            else:
+                self.assertFalse(self.socket.continued.is_set())
+            self.assertEqual(sum(k=="tool" for k,_ in self.signed),1)
+            with self.fixture.f.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM org_voice_tools").fetchone()[0],1)
+            self.assertEqual([k for k,_ in self.signed],["voice","tool","voice"])
+            first=self.signed[0][1]
+            self.assertEqual([serial for _,serial in self.signed],[first,first+1,first+1])
+        finally:
+            self.release.set();tool_release.set();final_release.set()
+            watcher.cancel()
+            await asyncio.gather(watcher,return_exceptions=True)
+            if not self.reader.done():self.socket.end()
+            await asyncio.gather(self.reader,return_exceptions=True)
+        self.assertEqual(sum(e["type"]=="studio.display" for e in self.browser),int(mode=="current"))
+        self.assertEqual(self.socket.continued.is_set(),mode=="current")
+
+    async def test_status_conflict_current_result(self):await self.status_overlap("current")
+    async def test_status_conflict_refused_result(self):await self.status_overlap("refused")
+    async def test_status_conflict_terminal_result(self):await self.status_overlap("terminal")
+
+    async def recall_overlap(self,mode):
+        from studio import agent_call_memory,agent_notepad
+        OLD="Synthetic amber note, never a spoken or forwarded message."
+        NEW="Synthetic copper note, revised after the selected read."
+        agent=self.fixture.agent
+        with agent.store(write=True) as db:
+            agent_notepad.write(db,agent.actor,dict(text=OLD),now=100)
+        self.relay.names.add("local_recall")
+        self.hold="voice"
+        entered=asyncio.Event()
+        send=self.relay._send_recall
+        async def arrive(sender,event,call,value,result):
+            self.assertEqual(call,"one")
+            self.assertIn(OLD,str(value))
+            self.assertIn(OLD,str(event))
+            entered.set()
+            return await send(sender,event,call,value,result)
+        self.enterContext(patch.object(self.relay,"_send_recall",side_effect=arrive))
+        marker=self.relay._visit_check
+        now=asyncio.get_running_loop().time()
+        watcher=asyncio.create_task(self.relay._remote_authority(now+30,asyncio.Event()))
+        self.relay._authority=watcher
+        try:
+            self.assertTrue(await asyncio.to_thread(self.entered.wait,3))
+            # The first actual signed read is in flight. Other exact voice
+            # reads for the selected recall are free to finish independently.
+            self.hold=None
+            self.socket.events.put_nowait(command("local_recall",dict(query="",cursor="",open=[agent_notepad.ID])))
+            await asyncio.wait_for(entered.wait(),3)
+            self.assertIs(self.relay._visit_check,marker)
+            self.assertEqual(self.socket.sent,[])
+            self.assertEqual(self.browser,[])
+            if mode=="revised":
+                with agent.store(write=True) as db:
+                    agent_notepad.write(db,agent.actor,dict(text=NEW),now=101)
+            elif mode=="withdrawn":
+                with agent.store(write=True) as db:
+                    agent_notepad.write(db,agent.actor,dict(text=""),now=101)
+            self.release.set()
+            await asyncio.wait_for(self.socket.continued.wait(),3)
+            self.assertEqual([e["type"] for e in self.socket.sent],["response.item.create","response.create"])
+            hit=self.socket.sent[0]["item"]["output"]
+            expected_old=mode=="current"
+            self.assertEqual(OLD in hit,expected_old)
+            self.assertNotIn(NEW,hit)
+            if not expected_old:
+                self.assertIn(agent_call_memory.RECALL_UNAVAILABLE,hit)
+            self.assertEqual(self.browser,[])
+            self.assertIs(self.relay._visit_check,marker)
+            self.assertEqual([k for k,_ in self.signed],["voice","voice","voice"])
+            self.assertEqual(len({serial for _,serial in self.signed}),1)
+        finally:
+            self.release.set()
+            watcher.cancel()
+            await asyncio.gather(watcher,return_exceptions=True)
+            if not self.reader.done():self.socket.end()
+            await asyncio.gather(self.reader,return_exceptions=True)
+
+    async def test_recall_observer_current(self):await self.recall_overlap("current")
+    async def test_recall_observer_revised(self):await self.recall_overlap("revised")
+    async def test_recall_observer_withdrawn(self):await self.recall_overlap("withdrawn")
+
+    async def catchup_overlap(self,count,mode="current"):
+        pages=(count+19)//20
+        self.hold=None
+        actor=self.grant._record["member"]
+        with self.fixture.f.db() as db:
+            after=db.execute("SELECT max(id) FROM org_events").fetchone()[0] or 0
+            ids=[org_store.event(db,self.fixture.now,"owner","message","Current context",
+                    f"Synthetic incoming source {i}.",peer=actor,notify=True) for i in range(count)]
+        entered=[Event() for _ in range(pages+1)]
+        release=[Event() for _ in range(pages+1)]
+        lock=Lock()
+        voice_count=0
+        original=agent_arrival.https(self.fixture.cfg.origin)
+        def transport(packet):
+            nonlocal voice_count
+            action="tool" if "tool" in packet["data"] else packet["action"]
+            index=None
+            if action=="voice":
+                with lock:
+                    index=voice_count
+                    voice_count+=1
+            result=original(packet)
+            if index is not None and index<=pages:
+                entered[index].set()
+                if not release[index].wait(10):raise TimeoutError("Signed status response not released.")
+            return result
+        transport.studio_origin=original.studio_origin
+        self.enterContext(patch.object(agent_arrival,"https",return_value=transport))
+        sending=asyncio.Event()
+        send=self.relay._send_tool
+        async def observe_send(*args,**kwargs):
+            sending.set()
+            return await send(*args,**kwargs)
+        self.enterContext(patch.object(self.relay,"_send_tool",side_effect=observe_send))
+        marker=self.relay._visit_check
+        now=asyncio.get_running_loop().time()
+        watcher=asyncio.create_task(self.relay._remote_authority(now+30,asyncio.Event()))
+        self.relay._authority=watcher
+        try:
+            self.assertTrue(await asyncio.to_thread(entered[0].wait,3))
+            self.socket.events.put_nowait(command())
+            await asyncio.wait_for(sending.wait(),3)
+            self.assertEqual(self.browser,[])
+            cursor=None
+            seen=[]
+            lengths=[]
+            for i in range(pages):
+                self.assertTrue(await asyncio.to_thread(entered[i].wait,3))
+                page=await asyncio.to_thread(agent_messages.events,self.fixture.agent,transport,
+                    **(dict(cursor=cursor) if cursor else dict(after=after)))
+                seen.extend(e["id"] for e in page["events"])
+                lengths.append(len(page["events"]))
+                self.assertEqual(page["more"],i+1<pages)
+                cursor=page["cursor"]
+                self.assertEqual(self.browser,[])
+                self.assertFalse(self.socket.continued.is_set())
+                if mode=="refused" and i+1==pages:
+                    with self.fixture.f.db() as db:
+                        db.execute("UPDATE org_calls SET status='ended',live_seconds=7 WHERE ticket=%s",(self.grant.ticket,))
+                release[i].set()
+            self.assertEqual(lengths,[min(20,count-i*20) for i in range(pages)])
+            self.assertEqual(seen,ids)
+            self.assertTrue(await asyncio.to_thread(entered[pages].wait,8))
+            self.assertEqual(self.browser,[])
+            self.assertFalse(self.socket.continued.is_set())
+            release[pages].set()
+            if mode=="refused":
+                await asyncio.wait_for(self.terminal.wait(),3)
+                self.assertTrue(self.relay.authority_lost)
+                self.assertIs(self.relay._visit,False)
+                self.assertNotEqual(self.relay._visit_check,marker)
+                self.assertFalse(self.socket.continued.is_set())
+                self.assertFalse(any(e["type"]=="studio.display" for e in self.browser))
+            else:
+                await asyncio.wait_for(self.socket.continued.wait(),3)
+                self.assertIs(self.relay._visit_check,marker)
+                self.assertEqual(self.browser[0],dict(type="studio.display",agent_camera=False,agent_camera_id="one"))
+                self.assertEqual([e["type"] for e in self.socket.sent],["response.item.create","response.create"])
+            self.assertEqual(sum(k=="tool" for k,_ in self.signed),1)
+            self.assertEqual(sum(k=="events" for k,_ in self.signed),pages)
+            with self.fixture.f.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM org_voice_tools").fetchone()[0],1)
+            first=self.signed[0][1]
+            expected=[("voice",first),("tool",first+1)]
+            for i in range(pages):expected.extend([("events",first+i+2),("voice",first+i+2)])
+            self.assertEqual(self.signed,expected)
+        finally:
+            for flag in release:flag.set()
+            watcher.cancel()
+            await asyncio.gather(watcher,return_exceptions=True)
+            if not self.reader.done():self.socket.end()
+            await asyncio.gather(self.reader,return_exceptions=True)
+        self.assertEqual(sum(e["type"]=="studio.display" for e in self.browser),int(mode=="current"))
+        self.assertEqual(self.socket.continued.is_set(),mode=="current")
+
+    async def test_three_event_pages_during_committed_tool(self):await self.catchup_overlap(41)
+    async def test_six_event_pages_during_committed_tool(self):await self.catchup_overlap(101)
+    async def test_catchup_then_genuine_refusal(self):await self.catchup_overlap(41,"refused")
+
+    async def test_same_local_sequence_rejection_is_not_progress(self):
+        # A real signed page reaches Studio. Restore the original local
+        # sequence to model a stale local copy of the same exact placement.
+        self.hold=None
+        agent=self.fixture.agent
+        with agent.store() as db:
+            old=db.execute("SELECT serial FROM arrival_link").fetchone()[0]
+        await asyncio.to_thread(agent_messages.events,agent,agent_arrival.https(self.fixture.cfg.origin))
+        with agent.store(write=True) as db:
+            self.assertEqual(db.execute("SELECT serial FROM arrival_link").fetchone()[0],old+1)
+            db.execute("UPDATE arrival_link SET serial=?",(old,))
+        self.signed.clear()
+        marker=self.relay._visit_check
+        now=asyncio.get_running_loop().time()
+        watcher=asyncio.create_task(self.relay._remote_authority(now+30,asyncio.Event()))
+        self.relay._authority=watcher
+        try:
+            async with asyncio.timeout(3):
+                while self.relay._visit_check is marker:await asyncio.sleep(0)
+            self.assertEqual(self.signed,[("voice",old)])
+            self.assertFalse(self.socket.continued.is_set())
+            self.assertEqual(self.browser,[])
+        finally:
+            watcher.cancel()
+            await asyncio.gather(watcher,return_exceptions=True)
+            if not self.reader.done():self.socket.end()
+            await asyncio.gather(self.reader,return_exceptions=True)
 
 class ReadFailure(IsolatedAsyncioTestCase):
     async def test_only_abandoned_sequence_conflicts_can_be_discarded(self):

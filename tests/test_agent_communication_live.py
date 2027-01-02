@@ -9,7 +9,7 @@ from tests import test_agent_live as fixture
 
 
 class LiveCommunication(TestCase):
-    def check(self,channel):
+    def start(self,channel):
         live=setup_fixture(self,fixture.Live())
         agent=live.agent
         child=live.f.invite(live.cfg)
@@ -29,6 +29,10 @@ class LiveCommunication(TestCase):
         call.dispatch()
         call.settle({"session_id":"a"*40},final=False)
         live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        return live,agent,child,call,recipient
+
+    def check(self,channel):
+        live,agent,child,call,recipient=self.start(channel)
         text="A deliberate current colleague message from "+channel
         args=json.dumps(dict(operation=dict(action="direct",member=recipient,body=text)))
         with patch.object(wire,"https",return_value=live.f.send),patch.object(
@@ -50,6 +54,35 @@ class LiveCommunication(TestCase):
             one,=raw["own_effects"]
             self.assertEqual(one["source"],"meet" if channel=="Meet" else "private_call")
             self.assertEqual(one["result"]["state"],"sent")
+        call.settle({"seconds":1},final=True)
+
+    def test_same_live_group_call_recovers_only_original_receipt(self):
+        from studio import agent_chat,agent_local_effects
+        live,agent,child,call,recipient=self.start("Studio call")
+        a=agent_chat.Client(agent,live.f.send)
+        b=agent_chat.Client(child,live.f.send)
+        room=a.create("Live original group",operation="live-room")
+        view=a.get(room["group_id"])
+        contact=a.contacts(ids=[recipient])["items"][0]
+        a.invite(view,contact,operation="live-invite")
+        b.accept(b.invitations()["items"][0],operation="live-accept")
+        view=a.get(room["group_id"])
+        body="Original signed live group message."
+        args=json.dumps(dict(operation=dict(action="post",body=body,
+            **{k:view[k] for k in ("group_id","revision","audience")})))
+        with patch.object(wire,"https",return_value=live.f.send),patch.object(
+                agent_studio_turn,"transport",return_value=live.f.send):
+            with patch.object(agent_local_effects,"finish_file",side_effect=SystemExit("Interrupted settlement")):
+                with self.assertRaises(SystemExit):
+                    call.live_tool(agent_communication.NAME,"same-live-group",args)
+            with live.f.db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE body=%s",(body,)).fetchone()[0],1)
+            before=len([r for r in live.f.sent if r["action"]=="chat" and r["data"].get("action")=="post"])
+            self.assertEqual(before,1)
+            result=call.live_tool(agent_communication.NAME,"same-live-group",args)
+            self.assertEqual(result["result"]["state"],"sent",result)
+            self.assertEqual(len([r for r in live.f.sent if r["action"]=="chat" and r["data"].get("action")=="post"]),1)
+            self.assertEqual(len([r for r in live.f.sent if r["action"]=="chat" and r["data"].get("action")=="receipt"]),1)
         call.settle({"seconds":1},final=True)
 
     def test_private_call_distinct_current_voice_route(self):

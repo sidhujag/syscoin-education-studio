@@ -836,7 +836,7 @@ class Grant:
                 result=agent_communication.settle(db,self._agent.actor,call["request"],call_id,args,
                     at=int(time.time()),source=source,approved=approved)
                 request=call["request"]
-            if result["state"]=="requested":
+            if result["state"] in ("requested","unconfirmed"):
                 def validate(db,value):
                     keys_now=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
                     return not contains_key(value,(*keys,*keys_now))

@@ -447,6 +447,70 @@ class ReplayScaleCases:
         self.assertEqual(actual["events"][0]["name"],coordinator["name"])
         self.assertTrue(all(call.kwargs.get("ids") is not None for call in names.call_args_list))
 
+    def test_sparse_backward_history_scopes_current_and_former_authors(self):
+        from studio import org_chat, org_roster
+        from tests.native_pg_metrics import measure_reads
+        f=self.fixture()
+        actor=f.member
+        direct=f.dm("Historic owner question.")
+        incoming=f.lead.post(actor,"Historic peer report.",operation="backward-peer")["result"]["event"]
+        with f.team.db() as db:
+            db.execute(org_roster._INSERT,("former-history","coordinator","studio","staff",
+                "Former History","Reviewer","Global","","",f.team.now))
+        room=f.act("create_group",title="Former report",members=[actor,"former-history"])["group_id"]
+        with f.team.db() as db:
+            former=org_chat.post(db,f.team.now,dict(group_id=room,revision=1,body="Historic former report."),
+                actor="former-history",passive=True)["event_id"]
+        f.act("remove_group",group_id=room,revision=1,members=["former-history"])
+        with f.team.db() as db:
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='former-history'",(f.team.now,))
+        hidden=f.dm("Historic hidden question.",actor="coordinator")
+        edge=f.dm("Current newer question.")
+        options=({"before":edge},{"before":edge,"query":"Historic"})
+        expected=[f.client.history(**opts) for opts in options]
+        for page in expected:
+            self.assertEqual([r["id"] for r in page["items"]],[former,incoming,direct])
+            self.assertEqual(page["items"][0]["name"],"Former History")
+        with f.team.db() as db:
+            db.execute("SELECT set_config('studio.watch','off',true)")
+            actors=[f"backward-worker-{i:05d}" for i in range(100)]
+            db.executemany(org_roster._INSERT,((key,"coordinator" if i==0 else actors[(i-1)//16],
+                "studio","manager" if i*16+1<len(actors) else "staff",
+                f"Unrelated worker {i}","Reviewer","Global","","",f.team.now)
+                for i,key in enumerate(actors)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((f.team.batch,key,f"{i+10000:064x}",f"{i+20000:064x}",f"{i+30000:032x}",
+                  f.team.now+3600,f.team.now) for i,key in enumerate(actors)))
+        for opts,prior in zip(options,expected):
+            with patch.object(org_agent_history,"_forward_pairs",return_value=None),measure_reads() as old:
+                broad=f.client.history(**opts)
+            with patch.object(org_agent_history,"_names",wraps=org_agent_history._names) as names,measure_reads() as scoped:
+                actual=f.client.history(**opts)
+            self.assertEqual((actual,broad),(prior,prior))
+            self.assertTrue(names.call_args_list)
+            self.assertTrue(all(call.kwargs.get("ids") is not None for call in names.call_args_list))
+            self.assertLess(scoped.blocks,old.blocks)
+        # Dense later history must still reach all older authorized sources;
+        # the completed endpoint proof is only a discovery optimization.
+        recent=[f.dm(f"Current later question {i}.") for i in range(24)]
+        late=f.lead.post(actor,"Current late peer.",operation="backward-dense")["result"]["event"]
+        def drain():
+            pages=[]
+            options=dict(limit=8)
+            while True:
+                page=f.client.history(**options)
+                pages.extend(row["id"] for row in page["items"])
+                if not page["before"]:
+                    return pages
+                self.assertLess(len(pages),100)
+                options["before"]=page["before"]
+        with patch.object(org_agent_history,"_forward_pairs",return_value=None):
+            broad=drain()
+        self.assertEqual(drain(),broad)
+        self.assertEqual(broad,[late,*recent[::-1],edge,former,incoming,direct])
+        self.assertNotIn(hidden,broad)
+
     def test_pair_streams_seek_only_nonempty_current_event_intervals(self):
         from studio import org_chat, org_roster, org_store
         from tests.native_signed_checks import measured, schema, relations

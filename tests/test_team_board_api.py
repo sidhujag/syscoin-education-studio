@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from tests import shared_receipt_fixture as archived, test_cloud_people as people
 from tests.borrowed_fixture import setup_fixture
+from tests import historical_work_receipts
 from studio import cloud, org_projects, org_store, org_work
 
 
@@ -66,14 +67,14 @@ class TeamBoardAPI(TestCase):
             manager = org_store.member(db, "coordinator")
 
             def project(title, at, state="active"):
-                key = org_projects.apply(db, manager, at-1, dict(action="create", id=0, title=title,
+                key = historical_work_receipts.seed_project_update(db, manager, at-1, dict(action="create", id=0, title=title,
                     body="Private project body", status="active", lead_id=self.web.engineering))
                 work = None
                 if state == "done":
                     spec = org_work.prepare(dict(kind="brief", title=title, body="Checked.",
                                                  revision_of=0, code=""), None)
                     work = org_work.save(db, at, manager, spec, [])
-                org_projects.apply(db, manager, at, dict(action="update", id=key, title="",
+                historical_work_receipts.seed_project_update(db, manager, at, dict(action="update", id=key, title="",
                     body="Review update", status=state, lead_id=""), work)
                 return f"project:{key}"
 

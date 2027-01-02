@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import cloud_briefing, org_projects, org_store as store, org_work
 from tests import seeded_roster
 from tests.native_signed_checks import assert_read_only
@@ -17,7 +18,7 @@ class BriefingProjectPage(TestCase):
         current = []
         with store.database(path, write=True) as db:
             for i in range(5):
-                current.append(org_projects.apply(db, store.member(db, "protocol"), now+i,
+                current.append(historical_work_receipts.seed_project_update(db, store.member(db, "protocol"), now+i,
                     dict(action="create", id=0, title=f"Current build {i}", body="Compare the sample.",
                          status="active", lead_id="auxpow")))
             # Synthetic retained completed projects, in the ordinary project
@@ -97,7 +98,7 @@ class BriefingProjectPage(TestCase):
             spec = dict(kind="brief", title="Current brief", body="Synthetic local work.",
                         revision_of=0, code="", fixture="")
             attached = org_work.save(db, now, manager, org_work.prepare(spec, {}), [])
-            current = [org_projects.apply(db, manager, now+i, dict(action="create", id=0,
+            current = [historical_work_receipts.seed_project_update(db, manager, now+i, dict(action="create", id=0,
                 title=f"Current project {i}", body="Compare the sample.", status=status,
                 lead_id="auxpow"), attached if i==0 else None)
                 for i,status in enumerate(("active","active","blocked","proposed","paused"))]
@@ -157,6 +158,6 @@ class BriefingProjectPage(TestCase):
             self.assertLessEqual(blocks, dense[0]+300, page)
         print("Briefing selected attachments native blocks",dict(zip(pages,dense)), flush=True)
         with store.database(path, write=True) as db:
-            org_projects.apply(db,store.member(db,"protocol"),now+10,dict(action="update",id=current[1],
+            historical_work_receipts.seed_project_update(db,store.member(db,"protocol"),now+10,dict(action="update",id=current[1],
                 title="",body="Current blocker.",status="blocked",lead_id=""))
         check((1,2,201,202))

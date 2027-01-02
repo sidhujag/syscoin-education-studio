@@ -4,6 +4,7 @@ from collections import Counter
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import org_activity, org_cases, org_decisions, org_knowledge
 from studio import org_peer_access, org_peers, org_tool_review
 from studio import org_peer_tasks, org_projects, org_store as store, org_team_board, org_worklog
@@ -686,7 +687,7 @@ class Assignments(TestCase):
         with trace_statements() as baseline:
             board(p.db, p.now)
         for index in range(35):
-            org_projects.apply(p.db, p.person("protocol"), p.now,
+            historical_work_receipts.seed_project_update(p.db, p.person("protocol"), p.now,
                 dict(action="create", id=0, title=f"Guide {index}", body="Private initial brief.",
                      status="active", lead_id="zk-research"))
         p.checkpoint(write=False)

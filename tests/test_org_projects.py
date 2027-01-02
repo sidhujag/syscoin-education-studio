@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import org_delivery, org_projects as projects, org_readers, org_store as store, org_work
 from tests import seeded_roster
 
@@ -53,7 +54,7 @@ class OrganizationProjects(TestCase):
     def decide(self, actor, key=0, *, title="", body="Measure the two examples.", lead="", status="", work=None):
         self.now += 1
         proposal = dict(action="update" if key else "create",id=key,title=title,body=body,status=status,lead_id=lead)
-        return projects.apply(self.db,self.person(actor),self.now,proposal,work)
+        return historical_work_receipts.seed_project_update(self.db,self.person(actor),self.now,proposal,work)
 
     def board(self, key="protocol"):
         return projects.board(self.db,key)["items"]
@@ -400,14 +401,14 @@ class OrganizationProjects(TestCase):
     def test_malformed_decisions_and_rollback_leave_no_project_or_message(self):
         who = self.person("protocol")
         blank = dict(action="",id=0,title="",body="",status="",lead_id="")
-        self.assertIsNone(projects.apply(self.db,who,self.now,blank))
+        self.assertIsNone(historical_work_receipts.seed_project_update(self.db,who,self.now,blank))
         decision = {**blank,"action":"create","title":"Check proof","body":"Explain the result.","lead_id":"auxpow"}
         for bad in (dict(title=""), dict(id=True), dict(lead_id=3), dict(action="delete"), dict(status="sent"),
                     dict(body="x"*1201), dict(title="x"*126), dict(unexpected=True)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                projects.apply(self.db,who,self.now,{**decision,**bad})
+                historical_work_receipts.seed_project_update(self.db,who,self.now,{**decision,**bad})
         self.assertEqual(self.board(),[])
-        projects.apply(self.db,who,self.now,decision)
+        historical_work_receipts.seed_project_update(self.db,who,self.now,decision)
         self.rollback()
         self.assertEqual(self.board(),[])
         self.assertFalse(self.db.execute("SELECT 1 FROM org_events").fetchall())

@@ -5,6 +5,7 @@ from hashlib import sha256
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import org_activity as activity, org_cases, org_chat
 from studio import org_knowledge, org_projects, org_store as store
 from tests import test_org_cases as cases
@@ -138,7 +139,7 @@ class Activity(TestCase):
 
     def test_tied_pages_and_current_lead_after_handoff(self):
         for i in range(14):
-            org_projects.apply(self.db, self.p.person("protocol"), self.p.now,
+            historical_work_receipts.seed_project_update(self.db, self.p.person("protocol"), self.p.now,
                 dict(action="create", id=0, title=f"Scope {i}", body="Read both.", status="active", lead_id="auxpow"))
         complete = self.keys()
         self.assertEqual(complete, sorted(complete, reverse=True))
@@ -162,7 +163,7 @@ class Activity(TestCase):
         projects=[]
         for i in range(24):
             p.now+=1
-            projects.append(org_projects.apply(self.db,p.person("protocol"),p.now,
+            projects.append(historical_work_receipts.seed_project_update(self.db,p.person("protocol"),p.now,
                 dict(action="create",id=0,title=f"Scope project {i} – café",body="Read both.",
                      status="active",lead_id="auxpow" if i%2 else "zk-research")))
             if i%2==0:
@@ -173,7 +174,7 @@ class Activity(TestCase):
         p.decide("engineering",title="Earlier submission",work=retired)
         current=p.work("engineering",previous=retired)
         p.decide("engineering",title="Current submission",work=current)
-        hidden=org_projects.apply(self.db,p.person("community"),p.now,
+        hidden=historical_work_receipts.seed_project_update(self.db,p.person("community"),p.now,
             dict(action="create",id=0,title="Private exercise café",body="Private.",
                  status="active",lead_id="community"))
         self.db.execute("INSERT INTO org_reading VALUES(%s,%s)",("community",hidden))
@@ -266,7 +267,7 @@ class Activity(TestCase):
                 self.keys(**kwargs)
 
     def test_private_simulation_stays_out(self):
-        key=org_projects.apply(self.db,self.p.person("protocol"),self.p.now,
+        key=historical_work_receipts.seed_project_update(self.db,self.p.person("protocol"),self.p.now,
             dict(action="create",id=0,title="Reading",body="What caught your attention?",
                  status="active",lead_id="auxpow"))
         self.db.execute("INSERT INTO org_reading VALUES(%s,%s)",("auxpow",key))

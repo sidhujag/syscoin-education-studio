@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import cloud_view, org_cases, org_projects, org_store, org_work
 from studio.pg_org import Database
 from tests import seeded_roster
@@ -72,7 +73,7 @@ class CloudView(TestCase):
     def test_private_project_fields_and_local_cases_stay_off_the_board(self):
         with org_store.database(self.path, write=True) as db:
             def project(title):
-                return org_projects.apply(db, org_store.member(db,"engineering"), NOW,
+                return historical_work_receipts.seed_project_update(db, org_store.member(db,"engineering"), NOW,
                     dict(action="create", id=0, title=title, body=PRIVATE, status="active", lead_id="protocol"))
             shared = project(PRIVATE)
             child = project("Another " + PRIVATE)

@@ -1,6 +1,7 @@
 """Offline lifecycle checks using fresh Studio workspaces, synthetic clocks and roles."""
 from unittest import TestCase
 
+from tests import historical_work_receipts
 from studio import org_experiments as experiments, org_learning as studies
 from studio import org_projects, org_store as store, org_work, org_study_evidence as pins
 from tests import test_org_learning as fixtures
@@ -16,11 +17,11 @@ def brief(f,title,previous=0):
 def approve(f,work):
     manager=store.member(f.db,"engineering-team")
     lead=store.member(f.db,"rpc")
-    project=org_projects.apply(f.db,manager,f.now,dict(action="create",id=0,title=f"Study report {work}",
+    project=historical_work_receipts.seed_project_update(f.db,manager,f.now,dict(action="create",id=0,title=f"Study report {work}",
         body="Review the sample counts.",status="active",lead_id=lead["id"]))
     update=dict(action="update",id=project,title="",lead_id="",status="active",body="For review.")
-    org_projects.apply(f.db,lead,f.now,update,work)
-    org_projects.apply(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
+    historical_work_receipts.seed_project_update(f.db,lead,f.now,update,work)
+    historical_work_receipts.seed_project_update(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
     return project
 
 
@@ -147,16 +148,16 @@ class Controls(TestCase):
         work=brief(f,"Compare retained samples")
         manager=store.member(f.db,"engineering-team")
         lead=store.member(f.db,"rpc")
-        project=org_projects.apply(f.db,manager,f.now,dict(action="create",id=0,title="Local study evidence",
+        project=historical_work_receipts.seed_project_update(f.db,manager,f.now,dict(action="create",id=0,title="Local study evidence",
             body="Review exact sample counts.",status="active",lead_id=lead["id"]))
         update=dict(action="update",id=project,title="",lead_id="",status="active",body="For review.")
-        org_projects.apply(f.db,lead,f.now,update,work)
+        historical_work_receipts.seed_project_update(f.db,lead,f.now,update,work)
         ref=f"project:{project}/work:{work}/v:1"
         data=dict(fixtures.DESIGN,action="propose",artifact=ref)
         for actor in ("rpc","marketing"):
             with self.assertRaises(store.Conflict):
                 studies.act(f.db,f.now,actor,data)
-        org_projects.apply(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
+        historical_work_receipts.seed_project_update(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
         with self.assertRaises(store.Conflict):
             studies.act(f.db,f.now,"marketing",data)
         row=studies.act(f.db,f.now,"rpc",data)
@@ -164,9 +165,9 @@ class Controls(TestCase):
         self.assertNotIn("Internal fixture",str(row))
         # Reopen the accepted project, then independently accept it again.
         # The new approval is a new exact pin, even for unchanged work bytes.
-        org_projects.apply(f.db,manager,f.now+1,dict(update,status="active",body="Recheck the report."))
+        historical_work_receipts.seed_project_update(f.db,manager,f.now+1,dict(update,status="active",body="Recheck the report."))
         self.assertEqual(studies.get(f.db,f.now+1,row["id"])["status"],"withdrawn")
-        org_projects.apply(f.db,manager,f.now+2,dict(update,status="done",body="Accepted after recheck."))
+        historical_work_receipts.seed_project_update(f.db,manager,f.now+2,dict(update,status="done",body="Accepted after recheck."))
         self.assertEqual(studies.get(f.db,f.now+2,row["id"])["status"],"withdrawn")
         new=studies.act(f.db,f.now+2,"rpc",data)
         self.assertNotEqual(new["work_pin"],row["work_pin"])

@@ -3,6 +3,7 @@ from tests import historical_delivery_fixture as historical_delivery
 import json
 from unittest import TestCase
 
+from tests import historical_work_receipts
 from studio import cloud_briefing, org_delivery, org_projects, org_store, org_work
 from tests import historical_workspace_fixture as historical
 
@@ -18,7 +19,7 @@ class ProjectVisibility(TestCase):
     def assign(self, db, i, work=None):
         turn = dict(action="create", id=0, title=f"Course {i}", body=f"Check release {i}.",
                     lead_id=self.lead, status="active")
-        return org_projects.apply(db, org_store.member(db,self.manager), self.f.now, turn, work)
+        return historical_work_receipts.seed_project_update(db, org_store.member(db,self.manager), self.f.now, turn, work)
 
     def test_routine_turns_cycle_without_notices_and_keep_pinned_evidence(self):
         f = self.f
@@ -57,7 +58,7 @@ class ProjectVisibility(TestCase):
         f = self.f
         with org_store.database(f.path,write=True) as db:
             manager = org_store.member(db,self.manager)
-            own = org_projects.apply(db,org_store.member(db,manager["parent_id"]),f.now,
+            own = historical_work_receipts.seed_project_update(db,org_store.member(db,manager["parent_id"]),f.now,
                 dict(action="create",id=0,title="Supervise",body="Review all exercises.",
                      lead_id=self.manager,status="active"))
             keys = [self.assign(db,i) for i in range(7)]
@@ -88,7 +89,7 @@ class ProjectVisibility(TestCase):
             cards = org_projects.context(db,who)
             self.assertEqual(cards[0]["id"],6)
             with self.assertRaises(ValueError):
-                org_projects.apply(db,who,f.now,dict(action="update",id=999,title="",
+                historical_work_receipts.seed_project_update(db,who,f.now,dict(action="update",id=999,title="",
                     body="Unavailable.",status="",lead_id=""))
             self.assertEqual(org_projects.context(db,who)[0]["id"],6)
             org_projects.presented(db,self.lead,org_projects.offered(db,self.lead,cards))
@@ -101,7 +102,7 @@ class ProjectVisibility(TestCase):
         with org_store.database(f.path,write=True) as db:
             who=org_store.member(db,self.manager)
             def personal(n):
-                return org_projects.apply(db,who,f.now,dict(action="create",id=0,title=f"Module {n}",
+                return historical_work_receipts.seed_project_update(db,who,f.now,dict(action="create",id=0,title=f"Module {n}",
                     body="Write a lesson.",lead_id=self.manager,status="active"))
             for i in range(1,7):
                 personal(i)

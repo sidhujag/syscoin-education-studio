@@ -3,6 +3,7 @@
 import os
 from unittest import TestCase, skipUnless
 
+from tests import historical_work_receipts
 from studio import org_projects, org_store, pg_workspace
 from tests import seeded_roster
 
@@ -41,7 +42,7 @@ class PostgresWorkspaceTest(TestCase):
         decision = dict(action="create", id=0, title="One reader exercise", body="Read one example.",
                         lead_id=actor, status="active")
         with self.workspace().org_database(write=True) as db:
-            project = org_projects.apply(db, org_store.member(db, manager), NOW, decision)
+            project = historical_work_receipts.seed_project_update(db, org_store.member(db, manager), NOW, decision)
             # Explicit retained reader assignment, not a new hosted workflow.
             db.execute("INSERT INTO org_reading(member_id,project) VALUES(%s,%s)", (actor,project))
             old = org_store.event(db, NOW+1, actor, "handoff", "Prior reading", "Keep this old sample.")
@@ -50,7 +51,7 @@ class PostgresWorkspaceTest(TestCase):
             self.assertTrue(db.execute("SELECT 1 FROM org_simulated_events WHERE id=%s",(old,)).fetchone())
             # Current project lifecycle clears the assignment without changing
             # the immutable classification of the previous reader's history.
-            org_projects.apply(db, org_store.member(db,manager), NOW+2,
+            historical_work_receipts.seed_project_update(db, org_store.member(db,manager), NOW+2,
                                dict(decision, action="update", id=project, status="paused"))
             self.assertIsNone(org_store.member(db,actor)["reading_project"])
             new = org_store.event(db, NOW+3, actor, "handoff", "New work", "Return to the community.")

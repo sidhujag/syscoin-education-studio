@@ -924,3 +924,239 @@ class ConcurrentLargePublicHelp(ConcurrentHelpBase):
         self.assertEqual(seen,set(answers))
         self.assertEqual(state,"waiting")
         self.wake(t.bob,expect="waiting")
+
+
+class ConcurrentOrdinaryReplies(ConcurrentHelpBase):
+    """Current public replies survive unrelated work and bounded decisions."""
+    def crowded(self, *, calls=25, count=8):
+        t=self.launch(False)
+        self.join(t.bob,calls=calls)
+        questions=[t.post(t.bob,dict(kind="record",title=f"Question {i}",body=f"Check packaging decision {i}."))
+                   for i in range(3)]
+        t.key=t.post(t.ada,dict(board.need(),title="Linux build"))
+        t.act(t.ada,"offer",t.bob,body="Please check the build.")
+        self.wake(t.bob,"accept",text="I will inspect the build.")
+        self.ask("Need a runner")
+        help_id=t.worker(t.bob)["own_help_id"]
+        self.wake(t.bob)
+        self.wake(t.bob,expect="waiting")
+        for i in range(count):
+            t.post(t.ada,dict(kind="record",target=t.key,reply_to_help=help_id,
+                             title=f"Runner {i}",body=f"Current build answer {i}."))
+        directed={t.post(t.ada,dict(kind="record",target=key,title=f"Packaging answer {i}",
+                                   body=f"Current packaging evidence {i}.")):key
+                  for i,key in enumerate(questions)}
+        return t,directed
+
+    def paired(self, packet, menu, directed, retired=()):
+        rows=packet["records"]
+        visible={r["id"] for r in rows}
+        self.assertLessEqual(len(rows),9)
+        self.assertLessEqual(len(initiative.encode(packet).encode()),64000)
+        self.assertFalse(visible.intersection(retired),"Withdrawn reply became current again")
+        for ident in visible.intersection(directed):
+            self.assertIn(directed[ident],visible,"A directed reply was shown without its exact parent")
+            self.assertIn(f"reply_{ident}",menu)
+        return visible.intersection(directed)
+
+    def check(self, *, count=8, pass_only=False, replace=False):
+        t,directed=self.crowded(count=count)
+        self.wake(t.bob,"submit",text="Linux build passed.")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        self.paired(*self.prompts[-1],directed)
+        retired=set()
+        if replace:
+            old=next(iter(directed))
+            parent=directed.pop(old);retired.add(old)
+            t.ada.withdraw(old,grant=t.ada.sync()["grant"],operation="withdraw-direct",reason="Evidence changed.")
+            replacement=t.post(t.ada,dict(kind="record",target=parent,title="Replacement answer",body="New current packaging evidence."))
+            directed[replacement]=parent
+        seen=set();answered=set();turns=[]
+        def choose(route,prompt,**kwargs):
+            packet=json.loads(prompt)
+            menu=actual_functions(kwargs)["board_action"]["properties"]["choice"]["enum"]
+            try:
+                available=self.paired(packet,menu,directed,retired)
+            except Exception as exc:
+                print("DIRECT_PAIR_CALLBACK",str(exc),[(r["id"],r.get("target")) for r in packet["records"]],menu,flush=True)
+                raise
+            seen.update(available)
+            fresh=sorted(available-answered)
+            action="skip" if pass_only or not fresh else f"reply_{fresh[0]}"
+            if action!="skip":answered.add(fresh[0])
+            turns.append((action,sorted(available)))
+            return json.dumps(dict(action=action,title="Follow-up" if fresh and not pass_only else "",
+                text=f"Checked exact evidence {fresh[0]}." if fresh and not pass_only else "")),(22,31)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
+            for _ in range(10):
+                state=initiative.idle(Agent(t.bob.agent.path),t.p.exchange)
+                if state=="waiting":break
+                self.assertEqual(state,"ready")
+            self.assertEqual(state,"waiting")
+            self.assertEqual(initiative.idle(Agent(t.bob.agent.path),t.p.exchange),"waiting")
+        actor=t.bob.sync()["actor"]
+        posted=[r["target"] for p in t.bob.pages() for r in p["records"]
+                if r["actor"]==actor and r.get("target") in directed]
+        print("ORDINARY_DIRECT_WINDOW",count,pass_only,replace,turns,posted,flush=True)
+        self.assertEqual(seen,set(directed),"Unrelated submission consumed an unseen direct reply")
+        self.assertEqual(sorted(posted),[] if pass_only else sorted(directed))
+        self.assertEqual(answered,set() if pass_only else set(directed))
+
+    def test_dense_unrelated_submission(self):self.check(count=8)
+    def test_parent_at_card_boundary(self):self.check(count=7)
+    def test_explicit_pass_only_shown_pairs(self):self.check(pass_only=True)
+    def test_withdrawn_and_replacement_reply(self):self.check(replace=True)
+
+    def test_last_call_does_not_consume_direct_replies(self):
+        t,directed=self.crowded(calls=4)
+        self.wake(t.bob,"submit",text="Linux build passed.",expect="completed")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        actor=t.bob.sync()["actor"]
+        rows=[r for page in t.bob.pages() for r in page["records"] if r["id"] in directed]
+        keys=("id","actor","name","kind","title","body","target","state","exclusive","expected",
+              "source","format","result","checks","uses","reason","reply_to_help")
+        with t.bob.agent.store() as db:
+            marks={r[0] for r in db.execute("SELECT stamp FROM peer_supervision WHERE operation='participate'")}
+            for row in rows:
+                self.assertNotIn(initiative.digest(["discussion",{k:row[k] for k in keys if row.get(k)}]),marks)
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No extra paid decision")) as model:
+            self.assertEqual(initiative.idle(Agent(t.bob.agent.path),t.p.exchange),"idle")
+            model.assert_not_called()
+
+
+class SignedSiblingReplies(ConcurrentHelpBase):
+    def check_siblings(self, count):
+        t = self.launch(False)
+        t.bob.close(t.key, grant=t.bob.sync()["grant"], operation="close-initial")
+        self.join(t.bob, calls=8)
+        actor = t.bob.sync()["actor"]
+        parent = t.post(t.bob, dict(kind="record", title="Build checks",
+                                    body="Please report each packaging check."))
+        siblings = [t.post(t.ada, dict(kind="record", target=parent, title=f"Check {i}",
+                                      body=f"Packaging check {i} passed.")) for i in range(count)]
+
+        def board():
+            return sorted((r for page in t.bob.pages() for r in page["records"]),
+                          key=lambda r: r["id"])
+
+        # Compute the expected marks from the original signed records, independently
+        # of the candidate's selection and settlement helpers.
+        stamps = {r["id"]: initiative.digest(["discussion", {k: r[k] for k in
+                  ("id", "actor", "name", "kind", "title", "body", "target", "state")}])
+                  for r in board() if r["id"] in siblings}
+        self.assertEqual(set(stamps), set(siblings))
+
+        def marks():
+            with t.bob.agent.store() as db:
+                return {r[0] for r in db.execute(
+                    "SELECT stamp FROM peer_supervision WHERE operation='participate'")}
+
+        def posts():
+            return [(r["target"], r["title"], r["body"]) for r in board()
+                    if r["actor"] == actor and r.get("target") in siblings]
+
+        initial = marks()
+        self.assertTrue(initial.isdisjoint(stamps.values()))
+        title, text = "Packaging review", "I checked this result. Thank you."
+        turns = []
+
+        def choose(route, prompt, **kwargs):
+            # Only the current prompt and menu inform the choice. No access to
+            # sibling IDs, saved marks, board history or prior decisions.
+            page = json.loads(prompt)
+            rows, me = page["records"], page["member"]
+            menu = actual_functions(kwargs)["board_action"]["properties"]["choice"]["enum"]
+            mine = {r["id"] for r in rows if r["actor"] == me}
+            answered = {r["target"] for r in rows if r["actor"] == me and r.get("target")}
+            available = [r["id"] for r in rows if r["actor"] != me and r.get("target") in mine
+                         and r["id"] not in answered and f"reply_{r['id']}" in menu]
+            selected = min(available)
+            turns.append(([r["id"] for r in rows], sorted(answered), selected))
+            return json.dumps(dict(action=f"reply_{selected}", title=title, text=text)), (22, 31)
+
+        for step in (1, 2):
+            with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                              side_effect=choose) as model:
+                self.assertEqual(initiative.idle(Agent(t.bob.agent.path), t.p.exchange), "ready")
+                model.assert_called_once()
+            visible, answered, selected = turns[-1]
+            self.assertIn(parent, visible)
+            self.assertLessEqual(len(visible), 9)
+            signed = posts()
+            targets = [r[0] for r in signed]
+            status = self.status(t.bob)
+            print("SIGNED_SIBLINGS", count, step, "visible", visible, "answered", answered,
+                  "selected", selected, "posted", targets, "decision", status["last"], flush=True)
+            self.assertEqual(status["calls"], step)
+            self.assertEqual(marks(), initial | {stamps[i] for i in targets})
+            if step == 1:
+                self.assertEqual(signed, [(siblings[0], title, text)])
+            elif count == 7:
+                self.assertEqual(answered, [siblings[0]])
+                self.assertEqual(signed, [(i, title, text) for i in siblings[:2]])
+            elif selected != siblings[0]:
+                self.assertEqual(signed, [(i, title, text) for i in (siblings[0], selected)])
+            self.assertEqual(len(signed), len(set(signed)),
+                             f"Repeated identical publication on the same target: {turns!r}")
+
+        # A deliberate pass covers only the remaining visible pairs. Neither
+        # previous posts nor the next fresh worker should start another duty.
+        before = posts()
+        self.wake(t.bob)
+        shown = {r["id"] for r in self.prompts[-1][0]["records"]}
+        self.assertIn(parent, shown)
+        self.assertTrue((set(siblings) - {i for i, _, _ in before}) <= shown)
+        self.assertEqual(marks(), initial | set(stamps.values()))
+        with patch.object(agent_models, "complete", side_effect=AssertionError("Unexpected inference")) as model:
+            self.assertEqual(initiative.idle(Agent(t.bob.agent.path), t.p.exchange), "waiting")
+            model.assert_not_called()
+        self.assertEqual(self.status(t.bob)["calls"], 3)
+        self.assertEqual(posts(), before)
+
+    def test_seven_visible_prior_answer(self):
+        self.check_siblings(7)
+
+    def test_eight_clipped_prior_answer(self):
+        self.check_siblings(8)
+
+    def test_exact_prior_choice_not_in_prompt_and_distinct_choices(self):
+        t=self.launch(False)
+        t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-initial")
+        self.join(t.bob,calls=12)
+        parent=t.post(t.bob,dict(kind="record",title="Question",body="Individual checks."))
+        siblings=[t.post(t.ada,dict(kind="record",target=parent,title=f"Check {i}",body=f"Result {i}.")) for i in range(8)]
+        title,text="Reviewed","Same exact observation."
+        original=t.post(t.bob,dict(kind="record",target=siblings[0],title=title,body=text))
+        # Another actor's otherwise identical publication must not suppress ours.
+        other=t.post(t.ada,dict(kind="record",target=siblings[1],title=title,body=text))
+        actor=t.bob.sync()["actor"]
+        def posts():
+            return [(r["target"],r["title"],r["body"]) for page in t.bob.pages() for r in page["records"]
+                    if r["actor"]==actor and r.get("target") in siblings]
+        self.wake(t.bob,f"reply_{siblings[0]}",title=title,text=text)
+        visible={r["id"] for r in self.prompts[-1][0]["records"]}
+        self.assertNotIn(original,visible,"The previous answer must really be outside the bounded page")
+        self.assertEqual(posts(),[(siblings[0],title,text)])
+        self.wake(t.bob,f"reply_{siblings[0]}",title=title,text="A distinct observation.")
+        self.assertCountEqual(posts(),[(siblings[0],title,text),(siblings[0],title,"A distinct observation.")])
+        self.wake(t.bob,f"reply_{siblings[1]}",title=title,text=text)
+        self.assertIn((siblings[1],title,text),posts())
+        self.wake(t.bob,f"reply_{siblings[2]}",title=title,text=text)
+        self.assertIn((siblings[2],title,text),posts())
+        self.assertEqual(len(posts()),4)
+
+    def test_validation_evidence_keeps_existing_lifecycle(self):
+        t=self.launch(False)
+        self.join(t.bob,calls=12)
+        contribution=t.post(t.bob,board.recipe(t.key))
+        self.wake(t.bob)
+        self.wake(t.bob,expect="waiting")
+        checks=[t.post(t.ada,board.evidence(contribution,"pass",f"Independent check {i}")) for i in range(8)]
+        self.wake(t.bob)
+        rows=[r for page in t.bob.pages() for r in page["records"]]
+        parents={r["id"]:r for r in rows}
+        actor=t.bob.sync()["actor"]
+        self.assertTrue(set(checks)<=parents.keys())
+        for ident in checks:
+            self.assertFalse(initiative._ordinary_reply(parents[ident],parents,actor))
+        self.wake(t.bob,expect="waiting")

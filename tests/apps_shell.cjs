@@ -279,15 +279,17 @@ test("Shared card · returning after rotation keeps a visible launcher in reach"
 
   // A reader can scroll to an earlier post without changing focus.
   const b=await pane.boundingBox();
+  await pane.evaluate(el=>{
+    window.rotationWheel={trusted:false,end:false,start:el.scrollTop};
+    el.addEventListener("wheel",e=>{if(e.isTrusted)rotationWheel.trusted=true;},{once:true,passive:true});
+    el.addEventListener("scrollend",e=>{
+      if(e.isTrusted&&e.target===el&&rotationWheel.trusted&&el.scrollTop!==rotationWheel.start)rotationWheel.end=true;
+    },{passive:true});
+  });
   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-320);
+  await p.waitForFunction(()=>rotationWheel.trusted&&rotationWheel.end);
   await p.waitForFunction(sel=>document.querySelector(sel).getBoundingClientRect().top>innerHeight,open);
-  const series=[];
-  for(let i=0;i<12;i++){
-    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(r)));
-    series.push(await pane.evaluate(el=>el.scrollTop));
-  }
-  const top=series.at(-1);
-  assert.ok(series.slice(-4).every(value=>value===top),"Reader wheel did not settle");
+  const top=await pane.evaluate(el=>el.scrollTop);
   await view();await close();
   assert.equal(await pane.evaluate(el=>el.scrollTop),top);
   assert.deepEqual(requests.filter(r=>r.action==="shared").map(r=>r.events),[[39],[39]]);

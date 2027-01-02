@@ -215,3 +215,68 @@ test("A correction ignores unrelated scroll events and yields on the first frame
    b.dispatch("scrollend");assert.equal(m.position(),850,type);
  }
 });
+
+for(const order of ["resize first","scroll first","scrollend first"])
+test("An upward read after End may cross the new limit while the pane grows, "+order,()=>{
+ for(const mode of ["crossing","clamp only","settled","newer direction","selection gesture","focus lost","untrusted scroll"]){
+   const m=model(740),b=m.box;
+   b.dispatch("keydown",{key:"End"});m.native(887);b.dispatch("scroll");b.dispatch("scrollend");
+   b.dispatch("scroll");b.dispatch("scrollend");assert.equal(m.position(),1000);
+   // The scroll has started but its first measured step is smaller than the pending growth.
+   b.dispatch("keydown",{key:"PageUp"});m.native(996);b.dispatch("scroll",{isTrusted:mode!=="untrusted scroll"});
+   assert.equal(m.position(),996);
+   if(mode==="settled")b.dispatch("scrollend");
+   if(mode==="newer direction")b.dispatch("wheel",{deltaY:80});
+   if(mode==="selection gesture")b.dispatch("pointerdown",{target:b.children[9]});
+   if(mode==="focus lost")b.dispatch("focusout");
+   b.clientHeight=400;m.native(mode==="clamp only"?900:834);
+   if(order!=="resize first")b.dispatch("scroll");
+   if(order==="scrollend first")b.dispatch("scrollend");
+   m.resize();assert.equal(m.position(),mode==="crossing"?834:900,mode);
+   if(order==="resize first")b.dispatch("scroll");
+   if(order!=="scrollend first")b.dispatch("scrollend");
+   m.shrink();assert.equal(m.position(),mode==="crossing"?834:996,mode);
+ }
+});
+
+for(const order of ["scroll first","observer first","scrollend first"])
+for(const fresh of [false,true])test("Measured travel survives repeated pane heights, "+order+" fresh key "+fresh,()=>{
+ const m=model(704),b=m.box;
+ b.dispatch("keydown",{key:"PageUp"});b.dispatch("keydown",{key:"ArrowUp"});
+ m.native(700);b.dispatch("scroll");
+ for(const [i,[h,y]] of [[250,650],[200,610],[220,587],[248,587],[265,562],[230,542]].entries()){
+   if(fresh&&i===1)b.dispatch("keydown",{key:"ArrowUp"});
+   b.clientHeight=h;m.native(y);
+   if(order!=="observer first")b.dispatch("scroll");
+   if(i===5&&order==="scrollend first")b.dispatch("scrollend");
+   m.resize();
+   if(order==="observer first")b.dispatch("scroll");
+   assert.equal(m.position(),y,"step "+i);
+ }
+ if(order!=="scrollend first")b.dispatch("scrollend");
+ b.clientHeight=251;m.native(520);b.dispatch("scroll");m.resize();
+ assert.equal(m.position(),542,"a later passive displacement does not belong to this gesture");
+ m.shrink();assert.equal(m.position(),542);
+});
+test("A clamped intermediate height can be followed by further measured movement",()=>{
+ const m=model(1000),b=m.box;
+ b.dispatch("wheel",{deltaY:-200});m.native(995);b.dispatch("scroll");
+ b.clientHeight=400;m.native(900);m.resize();b.dispatch("scroll");
+ b.clientHeight=450;m.native(820);m.resize();b.dispatch("scroll");
+ assert.equal(m.position(),820);b.dispatch("scrollend");m.shrink();assert.equal(m.position(),820);
+});
+test("A wheel delivered after its own corrected scroll can reclaim just that movement",()=>{
+ for(const mode of ["delayed","older","later","different direction","acknowledged","settled","prevented","zoom","another log","resized"]){
+   const m=model(740),b=m.box;
+   b.dispatch("keydown",{key:"End",timeStamp:1});m.native(904);b.dispatch("scroll");b.dispatch("scrollend");
+   b.dispatch("scroll");b.dispatch("scrollend");
+   m.native(968);b.dispatch("scroll",{timeStamp:10});assert.equal(m.position(),1000);
+   if(mode==="acknowledged")b.dispatch("scroll");
+   if(mode==="settled")b.dispatch("scrollend");
+   if(mode==="another log")b.children=b.children.map(row=>({...row}));
+   if(mode==="resized")b.clientHeight=280;
+   b.dispatch("wheel",{deltaY:mode==="different direction"?32:-32,timeStamp:mode==="later"?11:mode==="older"?0:9,
+     defaultPrevented:mode==="prevented",ctrlKey:mode==="zoom"});
+   assert.equal(m.position(),mode==="delayed"?968:1000,mode);
+ }
+});

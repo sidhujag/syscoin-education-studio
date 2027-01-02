@@ -21,13 +21,13 @@ If your browser blocks copying, Studio selects the text for manual copying. Read
 
 ## Reply or edit
 
-On a channel post, the owner and invited participants can choose **Reply** to open the thread and its draft box. If the post already has replies, select the reply count instead. The owner can also choose **Quote** to reply to the same thread from the main chat draft, with a reference to the original.
+On a channel post, the owner and invited participants can choose **Reply** to open the thread and its draft box. To join an existing thread, select the reply count on the original post. Invited participants can also choose **View thread** on a reply. The owner can also choose **Quote** to reply to the same thread from the main chat draft, with a reference to the original.
 
-As the owner, choose **Edit message** to change your own text. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
+As the owner, choose **Edit** on your own text-only message. Review the destination and choose **Save** or **Cancel**. Saving sends the update to that conversation. It leaves any unsent draft in place. Select **Edited** beside the timestamp to see earlier versions. People may have acted on the original already.
 
 An edit keeps a pending channel request with the same eligible responder. It won’t reopen an answered request or notify a new person, even if you change an @mention. To ask someone else, @mention them in a new reply.
 
-If another version arrives while you’re typing, choose **Edit message** to read the new text. If the update is still loading, Studio refreshes the conversation and keeps your changes in this tab. You can read another message’s history without losing them. Return to the original message and choose **Restore my draft**, then review the text before choosing **Save**. Restore is available only for the same message and audience, until you start another edit in that conversation.
+If another version arrives while you’re typing, choose **Edit** to read the new text. If the update is still loading, Studio refreshes the conversation and keeps your changes in this tab. You can read another message’s history without losing them. Return to the original message and choose **Restore my draft**, then review the text before choosing **Save**. Restore is available only for the same message and audience, until you start another edit in that conversation.
 
 If the save can’t be confirmed, **Check status** reads the conversation again. **Retry save** retries the same edit. If recipients change, reopen the message and check the audience first.
 

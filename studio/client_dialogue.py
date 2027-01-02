@@ -222,18 +222,39 @@ def account_label(value, limit):
     return label
 
 
-_PRIVATE = re.compile(
+_PRIVATE_MARKERS = (
     r"\b(?:private|privately|confidential|in confidence|secrets?|sensitive|off the record|between us|"
     r"(?:don t|dont|do not|never) (?:share|repeat|mention|tell|disclose|save|remember)|"
     r"keep (?:it |this )?to yourself|only for you|for your eyes|between you and me|not for sharing|"
     r"privad[oa]s?|confidencial\w*|secret[oa]s?|"
     r"entre nosotros|no (?:lo )?(?:compart\w*|digas|divulg\w*|repit\w*|guard\w*)|"
-    r"password\w*|passcode|passphrase|login|sign in|authentication|verification|"
+    r"password\w*|passcode|passphrase|login|sign in|"
     r"credentials?|access code|tokens?|api key|seed|pin|otp|sms|ssn|passport|password reset|account number|"
     r"social security|phone|mobile number|telephone|address|email|birthday|birth|"
     r"bank account|credit card|card number|cvv|contrase\w*|claves?|cuenta bancaria|"
-    r"tarjeta|semilla|telefono|direccion|correo|acceso|verificacion|autenticacion|"
-    r"inicio de sesion|pasaporte|recuperacion|nacimiento)\b")
+    r"tarjeta|semilla|telefono|direccion|correo|acceso|"
+    r"inicio de sesion|pasaporte|recuperacion|nacimiento")
+
+# A private input can mention a confidential topic without containing a value.
+# Already published text still screens explicit confidentiality and credential data,
+# but ordinary descriptions of a process are not themselves credentials.
+_PRIVATE = re.compile(_PRIVATE_MARKERS + r"|authentication|verification|verificacion|autenticacion)\b")
+_PUBLISHED_PRIVATE = re.compile(_PRIVATE_MARKERS + r")\b")
+_REFERENCE_CODE = re.compile(
+    r"\b(?:authentication|verification|verificacion|autenticacion) (?:code|codigo|(?:is |es )?\d\w*)\b"
+    r"|\bcodigo (?:de )?(?:verificacion|autenticacion)\b")
+_REFERENCE_VALUE = re.compile(
+    r"\b(?:authentication|verification|verificaci[oó]n|autenticaci[oó]n)\b"
+    r"[\s\"\'()\[\]{}]*(?:[:=]|\bis\b|\bes\b)[\s\"\'()\[\]{}]*(?=[\w-]*\d)[\w-]+\b", re.I)
+
+
+def _assigned_reference_value(text):
+    # Preserve the authored text; normalize only the screening projection.
+    # Unicode quote and bracket categories also cover non-Latin wrappers.
+    if not text.isascii():
+        text = "".join("'" if unicodedata.category(c) in ("Pi","Pf","Ps","Pe") else c
+                       for c in unicodedata.normalize("NFKC", text))
+    return bool(_REFERENCE_VALUE.search(text))
 
 
 def _words(text):
@@ -257,14 +278,21 @@ def technical_topic(text):
     return subjects[0] if len(subjects) == 1 else None
 
 
-def reference_confidential(text):
-    """Disambiguate technical terms only on a member's own requested reference page."""
-    if not confidential(text):
-        return False
+def reference_confidential(text, *, published=False):
+    """Screen a reference; only an already published source may use the narrower screen."""
+    if published and (_REFERENCE_CODE.search(_words(text)) or _assigned_reference_value(text)):
+        return True
+    def screened(value):
+        return bool((_PUBLISHED_PRIVATE if published else _PRIVATE).search(_words(value)))
+    if not screened(text):
+        # Preserve the old technical-reference value screen even when a
+        # published process description no longer needs disambiguation.
+        return (published and confidential(text) and
+                bool(_LABEL_PRIVATE.search(unicodedata.normalize("NFKC", _TECHNICAL.sub("subject", text)))))
     # An unqualified token, a verification code, a credential assignment or
     # any other private material in the same record still excludes the record.
     rest, count = _TECHNICAL.subn("subject", text)
-    return (not count or confidential(rest)
+    return (not count or screened(rest)
             or bool(_LABEL_PRIVATE.search(unicodedata.normalize("NFKC", rest)))
             or bool(re.search(r"\b(?:api|auth|access|refresh|session|bearer|login|reset|one[ -]time)[ _-]+tokens?\b"
                               r"|\bverification\b[\s:=-]*(?:is\s+)?\d", text, re.I)))

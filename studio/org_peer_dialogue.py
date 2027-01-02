@@ -28,9 +28,9 @@ def _safe(text):
             and not org_conversation.confidential(text))
 
 
-def reference_safe(text):
+def reference_safe(text, *, published=False):
     return (org_meet_history._safe(text) and not org_delivery.REFERENCE.search(text)
-            and not reference_confidential(text))
+            and not reference_confidential(text, published=published))
 
 
 def _key(text):

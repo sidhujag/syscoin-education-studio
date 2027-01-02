@@ -35,6 +35,67 @@ class Lessons(TestCase):
         return client.lessons(topic,grant=client.catalog()["resources"]["knowledge"],
                               purpose=PURPOSE,operation=operation,before=before)
 
+    def test_explicit_public_report_accepts_ordinary_technical_discourse_not_codes(self):
+        text = "Current dense verification notes. Authentication architecture comparison. Verification: a comparison of methods. Autenticación：«métodos revisados». Verification: a comparison (methods). Authentication architecture [comparison]."
+        item = self.append("public-technical", text)
+        self.assertEqual(item["state"], "active")
+        self.assertEqual(self.append("public-technical", text), item)
+        for operation, body in (
+            ("private", "Keep the verification result confidential."),
+            ("credential-code", "Authentication code 123456."),
+            ("assigned-code", "Verification: AB12CD."),
+            ("quoted-code", "Verification: “AB12CD”."),
+            ("wide-colon", 'Verification："AB12CD".'),
+            ("localized-code", "Autenticación：«CD34EF»."),
+            ("quoted-authentication", "Authentication = ‘EF56GH’."),
+            ("wrapped-wide-code", "“Verification” : 「AB１２CD」."),
+            ("parentheses-code", "Verification: (AB12CD)."),
+            ("square-code", "Authentication: [CD34EF]."),
+            ("braces-code", "Verification: {EF56GH}."),
+            ("opaque-value", "Proof verification abcdefghijklmnopqrstuvwxy."),
+        ):
+            self.assertEqual(self.append(operation, body), {"state": "held"})
+        with self.f.db() as db:
+            report, = db.execute("SELECT id,body FROM org_field_reports")
+            self.assertEqual((report["id"],report["body"]),(item["id"],text))
+        for operation, topic in (("browse",""),("search","verification")):
+            result = self.page(operation,topic)["cards"]
+            self.assertEqual([(row["id"],row["body"]) for row in result],[(item["id"],text)])
+        def cite(operation):
+            return self.manager.guides(f"report:{item['id']}",purpose=PURPOSE,operation=operation,
+                                       grant=self.manager.catalog()["resources"]["knowledge"])["cards"]
+        self.assertEqual([(row["id"],row["body"]) for row in cite("exact")],[(item["id"],text)])
+        self.reader.withdraw(item["id"],grant=self.author["grant"],operation="withdraw-technical")
+        self.assertFalse(cite("withdrawn"))
+        self.assertFalse(self.page("after-withdrawal","verification")["cards"])
+
+    def test_public_report_keeps_prior_signed_query_private(self):
+        original = self.append("public-original","Current dense verification notes.")
+        self.assertEqual(original["state"],"active")
+        direct = self.reader.lesson("Authentication architecture comparison","Compare the verified build.",
+            operation="explicit-title",grant=self.author["grant"],knowledge=self.author["resources"]["knowledge"])
+        self.assertEqual(direct["state"],"active")
+        def reference(query, operation):
+            seen = self.reader.guides(query,purpose=PURPOSE,operation=operation,
+                                      grant=self.author["resources"]["knowledge"])
+            self.assertIn(original["id"],{row.get("id") for row in seen["cards"]})
+            return seen["reference"]
+        title = "Independent authentication architecture"
+        body = "Current verification comparison."
+        held = self.reader.lesson(title,body,reference=reference("verification","private-topic"),
+                                  operation="held-topic",grant=self.author["grant"])
+        self.assertEqual(held,{"state":"held"})
+        allowed = self.reader.lesson(title,body,reference=reference("Compiler","public-topic"),
+                                     operation="allowed-topic",grant=self.author["grant"])
+        self.assertEqual(allowed["state"],"active")
+        with self.f.db() as db:
+            rows = {row["id"]:tuple(row[k] for k in ("topic","title","body"))
+                    for row in db.execute("SELECT id,topic,title,body FROM org_field_reports")}
+        self.assertEqual(set(rows),{original["id"],direct["id"],allowed["id"]})
+        self.assertEqual(rows[direct["id"]],("Authentication architecture comparison",
+                                            "Authentication architecture comparison","Compare the verified build."))
+        self.assertEqual(rows[allowed["id"]],("Compiler",title,body))
+
     def test_same_and_different_signers_restart_and_independent_evidence(self):
         original = self.append("first")
         cold = Client(Agent(self.f.root/"lin"),self.f.send)

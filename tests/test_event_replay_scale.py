@@ -383,15 +383,20 @@ class ReplayScaleCases:
         with f.team.db() as db:
             db.executemany(org_roster._INSERT,((f"unrelated-{i:05d}","coordinator","studio","staff",
                 f"Unrelated {i:05d}","Reviewer","Global","","",f.team.now) for i in range(1000)))
-            db.execute("ANALYZE org_members,org_reading,org_chat_log")
-        for position,expected in ((outgoing,idle),(outgoing-1,before)):
-            with patch.object(org_agent_history,"_forward_pairs",return_value=None),measure_reads() as old:
-                previous=f.client.events(after=position)
-            with measure_reads() as current:
-                actual=f.client.events(after=position)
-            self.assertEqual((actual,previous),(expected,expected))
-            self.assertLess(current.blocks,old.blocks)  # same complete signed packet
-            print(f"Sparse pair replay {position}: {old.blocks} -> {current.blocks} native blocks")
+        for analyzed in (False,True):
+            if analyzed:
+                with f.team.db() as db:
+                    db.execute("ANALYZE org_members,org_reading,org_chat_log")
+            for position,expected in ((outgoing,idle),(outgoing-1,before)):
+                with patch.object(org_agent_history,"_forward_pairs",return_value=None),measure_reads() as old:
+                    previous=f.client.events(after=position)
+                with patch.object(org_agent_history,"_names",wraps=org_agent_history._names) as names,measure_reads() as current:
+                    actual=f.client.events(after=position)
+                self.assertEqual((actual,previous),(expected,expected))
+                self.assertTrue(names.call_args_list)
+                self.assertTrue(all(call.kwargs.get("ids") is not None for call in names.call_args_list))
+                self.assertLess(current.blocks,old.blocks)  # same complete signed packet
+                print(f"Sparse pair replay {position}, analyzed={analyzed}: {old.blocks} -> {current.blocks} native blocks")
         self.assertEqual([i["id"] for i in f.client.events(after=group-1)["events"]],
                          [group,dm,incoming,outgoing])
 
@@ -424,6 +429,23 @@ class ReplayScaleCases:
         self.assertEqual(ids,[*recent,late])
         self.assertFalse({hidden,stale}&set(ids))
         self.assertEqual([i["id"] for i in f.client.events(after=recent[-1],limit=20)["events"]],[late])
+        # Group-only replay cannot rely on a pair endpoint for its author.
+        native=f.client.chat.create("Native report",operation="scope-room")["group_id"]
+        coordinator,=f.client.chat.contacts(ids=["coordinator"])["items"]
+        invitation=f.client.chat.invite(f.client.chat.get(native),coordinator,operation="scope-invite")["invitation"]
+        offer=next(i for i in f.lead.chat.invitations()["items"] if i["id"]==invitation)
+        f.lead.chat.accept(offer,operation="scope-accept")
+        with f.team.db() as db:
+            floor=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+        group_only=f.lead.chat.post(f.lead.chat.get(native),"Current named author.",operation="scope-group")["event_id"]
+        with patch.object(org_agent_history,"_forward_pairs",return_value=None):
+            expected=f.client.events(after=floor)
+        with patch.object(org_agent_history,"_names",wraps=org_agent_history._names) as names:
+            actual=f.client.events(after=floor)
+        self.assertEqual(actual,expected)
+        self.assertEqual([i["id"] for i in actual["events"]],[group_only])
+        self.assertEqual(actual["events"][0]["name"],coordinator["name"])
+        self.assertTrue(all(call.kwargs.get("ids") is not None for call in names.call_args_list))
 
     def test_pair_streams_seek_only_nonempty_current_event_intervals(self):
         from studio import org_chat, org_roster, org_store
@@ -463,7 +485,7 @@ class ReplayScaleCases:
                     return value,len(queries)
                 values=[]
                 for read in checks:
-                    with patch.object(org_agent_history,"_pair_threads",all_pairs):
+                    with patch.object(org_agent_history,"_pair_threads",all_pairs), patch.object(org_agent_history,"_forward_pairs",return_value=None):
                         expected,old_queries=capture(read)
                     actual,new_queries=capture(read)
                     self.assertEqual(actual,expected)

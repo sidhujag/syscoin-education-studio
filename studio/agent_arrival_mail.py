@@ -392,8 +392,11 @@ def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_
     if previous:
         prompt,guide,prior=agent_inference._previous_context(db,actor,agent_store.encode(dict(message=prompt)),guide,previous,ordinary=True)
     guide+=agent_memory.reply_instructions(db,now)
-    from . import agent_shared_files
-    reply=(agent_shared_files.reply_function(),) if agent_store.has_table(db,"actor_files") else ()
+    from . import agent_files
+    reply=()
+    if agent_files.shared_scope(db) and agent_store.has_table(db,"actor_files"):
+        from . import agent_shared_files
+        reply=(agent_shared_files.reply_function(),)
 
     @cache
     def quote(target, anchor):

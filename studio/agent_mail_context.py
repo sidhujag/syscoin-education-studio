@@ -612,9 +612,10 @@ def _claim(db,actor,key,request,proposal):
             binding=json.loads(row["binding"])
             kind=binding.pop("kind")
             if kind in ("host","service"):
-                # A report can fail or be superseded after a verified result.
-                if not row["receipt"] and agent_resource_turn.report_step(db,actor,selection).saved:
-                    return
+                # A settled report can still describe an unconfirmed job.
+                if not row["receipt"] and (report := agent_resource_turn.report_step(db,actor,selection).saved):
+                    if report["state"] not in ("failed", "completed") or type(row["job"]) is not int or row["job"] < 1:
+                        return
                 if row["receipt"] is not None and (row["receipt"] not in CALL_BLOCKS
                         or type(row["job"]) is not int or row["job"] < 1):
                     return
@@ -763,9 +764,9 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         row = db.execute("""SELECT workspace,reference,member,p.epoch,g.generation FROM arrival_link
             JOIN arrival_incoming USING(reference) JOIN arrival_reads USING(reference,event),
             person p, agent_model_grants g WHERE reference=? AND event=? AND stamp=? AND evidence=?
-            AND NOT blocked AND state='placed' AND source=? AND started=source AND reply_style IS ? AND NOT p.paused
+            AND blocked=? AND state='placed' AND source=? AND started=source AND reply_style IS ? AND NOT p.paused
             AND p.identity=? AND g.actor=p.actor AND g.route=?""",
-            (*selector,source,memory.room_stamp(db, msg),agent.identity,selected["route"])).fetchone()
+            (*selector,turn["blocked"] if receipt_only else 0,source,memory.room_stamp(db, msg),agent.identity,selected["route"])).fetchone()
         stamp = row and _stamp(row,msg,row["epoch"],selected,row["generation"])
         if not (row and (stamp == key or ai.full_answer(db,agent.actor,"mail-choose:"+stamp)==key)
                 and (not channel or "media" not in msg or ai.media_allowed(db,agent.actor,selected["route"]))):
@@ -828,10 +829,22 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                     state="waiting"
                 except (KeyError,TypeError,ValueError):
                     state=None
+                if turn["blocked"]:
+                    # The report stays blocked. Only journal the disposition
+                    # of its original job, without reopening or sending the draft.
+                    from . import agent_shared
+                    held = dict(state="held", event=event, receipt_only=True)
+                    if state in CALL_BLOCKS and claim.job:
+                        with agent.store(write=True) as db:
+                            if pending(db)==claim and agent_shared.pin_job(db,claim.operation,claim.job,receipt=state):
+                                held["inactive"] = True
+                    return held
                 if state in ("waiting","confirmed_wait"):
                     return dict(result("waiting"),confirmed_wait=state=="confirmed_wait",receipt_only=True)
                 if state:
                     return result("held",block=True,disposition=state,claim=claim)
+        if turn["blocked"]:
+            return dict(state="held", event=event, receipt_only=True)
         return result("held",block=True)
 
     def handoff(answer,*,dispatched):

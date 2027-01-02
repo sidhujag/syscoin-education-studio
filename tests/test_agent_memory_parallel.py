@@ -184,14 +184,15 @@ class ParallelMemory(TestCase):
         self.assertFalse(self.runs())
 
     def test_minimal_context_does_not_pay_for_a_reflection(self):
+        self.grant()
         self.check_plain("minimal")
 
     def test_disabled_memory_keeps_the_original_private_prompt_and_price(self):
         self.a.memory(enabled=False)
+        self.grant(budget=50)  # The private menu still includes local_file.
         self.check_plain("private")
 
     def check_plain(self, context):
-        self.grant()
         offered,option = self.offer(context=context)
         self.assertEqual(option["route"],MODEL)
         self.client.getresponse.return_value = accounts.success()
@@ -218,8 +219,8 @@ class ParallelMemory(TestCase):
         _,full=self.offer()
         price=full["reserve_micros"]
         self.assertEqual(full["route"],MODEL)
-        self.assertGreater(price,20)  # the old plain quote was only 16
-        for cap in (16,17,20,price,price-1):
+        self.assertGreater(price,25)  # The former private budget now requires fallback.
+        for cap in (16,17,20,25,price,price-1):
             self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=cap)
             with self.a.store() as db:
                 row=db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
@@ -386,17 +387,25 @@ class ParallelMemory(TestCase):
         self.assertFalse(self.runs())
 
     def test_changed_memory_at_dispatch_cannot_quietly_switch_models(self):
-        self.grant()
-        self.goal = self.a.goal(PROMPT,text=BRIEF)
+        # The preferred route must fit only after memory is withdrawn.
+        self.grant(budget=50)
+        offered,option = self.offer()
+        self.assertEqual(option["route"],OTHER)
         old, = agent_parallel.choose(self.a,2)
+        self.assertEqual(old,offered)
         infer = ai.infer
 
         def withdraw(*args,**kwargs):
             self.a.memory(enabled=False)
+            with self.a.store() as db:
+                row = db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+                _,current = agent_parallel._offer(db,self.a,row,recheck=True)
+                self.assertEqual(current["route"],MODEL)
             return infer(*args,**kwargs)
 
-        with patch.object(ai,"infer",side_effect=withdraw):
+        with patch.object(ai,"infer",side_effect=withdraw) as dispatch:
             self.assertEqual(old.run(),"held")
+        dispatch.assert_called_once()
         self.client.request.assert_not_called()
         self.assertFalse(self.runs())
 

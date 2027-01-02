@@ -1622,7 +1622,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
-        def admit(bound, minimum_output=None):
+        def admit(bound, minimum_output=None, remaining_micros=None):
             if file_input is not None:
                 bound=1 if _file_quote is None else _file_quote[0].tokens
             elif _embedding_cache is not None:
@@ -1631,8 +1631,10 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 bound=_embedding_cache.bound()
             return choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply, input_bound=bound, output_limit=requested_output,
-                          minimum_output=minimum_output, steering=owner_control, _payer_windows=payer_windows)
+                          minimum_output=minimum_output, remaining_micros=remaining_micros,
+                          steering=owner_control, _payer_windows=payer_windows)
 
+        projected_file=None
         preview_count = len(previews) + len(public_visuals)
         if route_pricing:
             size,selected_payload=_route_pricing(db,actor,now,prepared,personal=personal,
@@ -1654,11 +1656,16 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                     and (not decision["available"] or remaining is not None and decision["reserve_micros"]>remaining)):
                 compact=agent_files.compact_result_prompt(db,actor,prompt)
                 if compact:
-                    fit,view=_fit_mail(admit,(compact,instructions,schema,functions,frame),memory,
-                                      preview_count=preview_count,prior=prior,minimum_output=minimum_output)
-                    if fit["available"] and (remaining is None or fit["reserve_micros"]<=remaining):
-                        decision=fit
-                        prompt,instructions,schema,functions,frame=view
+                    # Keep full text when a shorter reply fits the goal's remaining allowance.
+                    views=((prompt,None),compact) if remaining is not None else (compact,)
+                    floor=minimum_output or (16 if remaining is not None else None)
+                    for text,revision in views:
+                        size=_bound(text,instructions,functions or schema,preview_count=preview_count,
+                                    frame=frame,prior=prior)
+                        fit=admit(size,floor,remaining)
+                        if fit["available"]:
+                            decision,prompt,projected_file=fit,text,revision
+                            break
         output_limit = decision.get("output_limit", requested_output)
         target = decision["route"]
         if not decision["available"]:
@@ -1723,6 +1730,12 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 return hold
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
+            if projected_file:
+                try:
+                    # A zero-length read still verifies the exact revision on disk.
+                    agent_files.read_bytes(tx,actor,*projected_file,0,0)
+                except (OSError,ValueError):
+                    return False
             if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id,peer_reply=peer_reply):
                 return False
             if sponsored is not None and not sponsored(tx, row):

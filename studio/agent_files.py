@@ -421,7 +421,7 @@ def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,
 
 
 def compact_result_prompt(db,actor,prompt):
-    """Fit recoverable file excerpts without changing their committed result."""
+    """Return the shortened prompt and the exact file revision needed to reopen it."""
     try:
         packet=json.loads(prompt)
         entry=packet["previous_local_results"][NAME]
@@ -454,7 +454,7 @@ def compact_result_prompt(db,actor,prompt):
     if not changed:
         return None
     result["text_omitted"]="Read the exact file at a selected byte offset if needed."
-    return encode(packet)
+    return encode(packet),(result["id"],result["sha256"])
 
 
 def inspection(results):

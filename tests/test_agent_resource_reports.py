@@ -286,6 +286,38 @@ class ServiceReceipts(_Fixture):
                 state="placed",member=f.scope[2],result=result))
         return send
 
+    def test_verified_service_yields_only_after_report_charge_settles(self):
+        self.enterContext(patch.dict(os.environ,REPORT_KEY="synthetic-local-fixture-only"))
+        self.enterContext(patch.object(owner,"ROUTE","openai:fixture"))
+        read=self.service(dict(id=7,state="queued"),dict(id=7,state="succeeded",
+            response=dict(body=self.f.provider_body)),calls=4,key_env="REPORT_KEY",
+            input_rate=100,output_rate=200,budget_micros=90000)
+        self.assertEqual(self.wake(read),"waiting")
+        self.f.model.side_effect=TimeoutError()
+        self.assertEqual(self.wake(read),"unknown")
+        self.clock.return_value+=86400
+        self.assertEqual([self.wake(read),self.wake(read)],["held","held"])
+        with self.f.agent.store(write=True) as db:
+            job,=db.execute("SELECT job,receipt FROM agent_shared_calls")
+            self.assertEqual(tuple(job),(7,"succeeded"))
+            key,=db.execute("SELECT request_id FROM agent_model_runs WHERE state='unknown'").fetchone()
+            ai.reconcile(db,self.f.agent.actor,key,now=self.clock.return_value,evidence="report-bill",spent_micros=10)
+        self.assertEqual(self.wake(read),"inactive")
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(3,[]))
+
+    def test_unconfirmed_service_with_failed_full_report_cannot_yield(self):
+        from studio import cloud_usage, model
+        self.enterContext(patch.dict(os.environ,REPORT_KEY="synthetic-local-fixture-only"))
+        self.enterContext(patch.object(owner,"ROUTE","openai:fixture"))
+        read=self.service(dict(id=7,state="queued"),dict(id=7,state="unknown"),
+            calls=4,key_env="REPORT_KEY",input_rate=100,output_rate=200,budget_micros=90000)
+        self.assertEqual(self.wake(read),"waiting")
+        self.f.model.side_effect=model.StepError("cutoff",usage=cloud_usage.Usage((10,3),{},
+            cost_micros=10),output_limited=True)
+        self.assertEqual(self.wake(read),"failed")
+        self.assertEqual([self.wake(read),self.wake(read)],["held","held"])
+        self.assertEqual((self.f.model.call_count,self.f.delivered),(3,[]))
+
     def test_poll_timeout_cannot_confirm_an_unknown_charge(self):
         send=self.service(dict(id=7,state="queued"),dict(id=7,state="unknown"),None,dict(id=7,state="withheld"))
         self.assertEqual([self.wake(send) for _ in range(4)],["waiting","held","waiting","inactive"])

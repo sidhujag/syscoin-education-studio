@@ -186,14 +186,14 @@ def _peer_prompt(msg, sender, pending):
 
 
 def _retired_failure(receipt, *, retry=False):
-    # A terminal cutoff or a definitively failed replacement cannot send
-    # another request. Keep ordinary failures and unknown receipts held.
+    # A shortened first attempt may still run automatically. A settled
+    # failure remains visible without reserving every later poll.
     if receipt["state"] != "failed":
         return False
     if retry or receipt["reason"] == model.FULL_OUTPUT_LIMIT_REACHED:
         return True
-    return (receipt["reason"]==agent_inference.SOURCE_REFUSED
-            and receipt["cost_micros"]==0 and receipt["tokens"]==dict(input_tokens=0,output_tokens=0)
+    return (receipt["reason"] != model.OUTPUT_LIMIT_REACHED
+            and receipt["cost_micros"] is not None
             and receipt["proposal"] is None and not receipt["text"])
 
 
@@ -239,6 +239,11 @@ def _may_yield(db, turn, *, unspent=False, blocked_message=None):
         # a settled receipt even when its report could not be reserved.
         report=agent_resource_turn.report_step(db,actor,selection).saved
         if report:
+            # A failed report says nothing about an outstanding operation.
+            if report["state"] == "failed" and answer["proposal"]["entry"]["kind"] in ("host", "service"):
+                claim = agent_mail_context._claim(db, actor, stamp, selection.request, answer["proposal"])
+                if not claim or not claim.status:
+                    return False
             return report["state"] == "completed" or _retired_failure(report)
         if unspent or blocked_message is None:
             return unspent
@@ -247,6 +252,26 @@ def _may_yield(db, turn, *, unspent=False, blocked_message=None):
         link = db.execute("SELECT workspace,reference,member,epoch FROM arrival_link,person").fetchone()
         return agent_mail_context.original(db, actor, link, blocked_message, link["epoch"]) is None
     return True
+
+
+def _plain_may_yield(db, goal):
+    """A reply that cannot proceed only needs its slot while a request is outstanding."""
+    if not goal:
+        return True
+    if goal["deadline"] > agent_local.now():
+        return False
+    if goal["state"] == "completed":
+        return True
+    if goal["phase"] != "answer":
+        return False
+    # Reconciliation can settle the charge after the source or grant changed.
+    # In that case the normal runner cannot advance the old goal checkpoint.
+    actor,identity = db.execute("SELECT actor,identity FROM person").fetchone()
+    receipt = agent_inference.receipt(db, actor, agent_local._step(identity, goal).key)
+    if not receipt:
+        return goal["state"] == "ready"
+    return (receipt["state"] == "completed"
+            or receipt["state"] == "failed" and receipt["cost_micros"] is not None)
 
 
 def _short_reply(db, actor, identity, goal):
@@ -338,8 +363,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
             WHERE reference=? AND event=? AND source=? AND (started IS NULL OR
             (started=source AND reply_style IS ?))""",
             (style, reference, msg["id"], msg["source"], style)).rowcount:
-            skipped = hold(msg["id"], (goal and goal["state"] == "completed")
-                           or (prior and _may_yield(db, prior)))
+            skipped = hold(msg["id"], _may_yield(db, prior) if prior else _plain_may_yield(db, goal))
             continue
         return msg, skipped, mode, goal, first_pin
     return None, skipped, None, None, False
@@ -522,8 +546,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         # while it waits for the same eligible route and enough allowance.
         if retry:
             result["goal"] = pending["id"]
-        if (automatic and (pending is None or retry and pending["deadline"] <= agent_local.now())
-                and mode != "resume" and not lost
+        if (automatic and mode != "resume" and not lost and _plain_may_yield(db, pending)
                 and (skipped["state"] == "idle" or skipped.get("inactive") or skipped.get("confirmed_wait"))
                 and not (agent_mail_outbox._has(db, "arrival_outgoing") and db.execute(
                     "SELECT 1 FROM arrival_outgoing WHERE reference=? AND reply IS NULL",

@@ -9,7 +9,11 @@ const start=source.indexOf("if(mark===signature&&previous===page){");
 const end=source.indexOf("let box=node(",start);
 assert.ok(start>=0&&end>start&&relative.includes("toLocaleDateString"));
 const loop=source.slice(start,end);
-const build=Intl=>Function("Intl",options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl);
+// The same formatting oracle also exercises the shared passive Text splice
+// when present. Extract only that exact helper; no UI startup is evaluated.
+const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
+const shared=ui.match(/^export function spliceSelectedText\([\s\S]*?^}/m)?.[0].replace(/^export /,"")||"";
+const build=(Intl,focused=true)=>{let selectionQueries=0;const result=Function("Intl","document","Node",shared+"\n"+options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl,{hasFocus:()=>focused,getSelection(){selectionQueries++;return null;}},{TEXT_NODE:3});return {...result,selectionQueries:()=>selectionQueries};};
 const expected=(at,now)=>{
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -19,7 +23,7 @@ function fixture(values,now){
   let writes=0,queries=0,titleWrites=0;
   const rows=values.map(at=>{
     let label=expected(Number(at),now),title=new Date(Number(at)*1000).toLocaleString();
-    return {dataset:{taskTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;},
+    return {dataset:{taskTime:String(at)},firstChild:{nodeType:3,get data(){return label;},replaceData(start,count,value){writes++;label=label.slice(0,start)+value+label.slice(start+count);}},get textContent(){return label;},set textContent(value){writes++;label=value;},
       get title(){return title;},set title(value){titleWrites++;title=value;}};
   });
   return {rows,get writes(){return writes;},get queries(){return queries;},get titleWrites(){return titleWrites;},
@@ -41,6 +45,7 @@ test("Quiet task clock batches old date formatting, without rewriting current la
     helpers.refresh(stamps.root,NaN);assert.equal(constructions,5);assert.equal(stamps.queries,2);
     assert.equal(recent.writes,0);assert.equal(stamps.writes,0);
     assert.equal(recent.titleWrites,0);assert.equal(stamps.titleWrites,0);
+    assert.equal(helpers.selectionQueries(),0);
   }finally{Date.prototype.toLocaleDateString=nativeDate;}
   assert.deepEqual(stamps.rows.map(row=>row.textContent),old.map(at=>expected(at,now)));
 });
@@ -83,35 +88,64 @@ test("A Work clock-only refresh keeps visible dates and precise tooltip times in
     assert.notDeepEqual(stamps.rows.map(row=>row.title),original);
     assert.equal(stamps.writes,1,"Only the historical calendar date changes");
     assert.equal(stamps.titleWrites,2,"Both exact timestamps change");
+    assert.equal(helpers.selectionQueries(),1);
     helpers.refresh(stamps.root,now);
-    assert.equal(stamps.writes,1);assert.equal(stamps.titleWrites,2);
+    assert.equal(stamps.writes,1);assert.equal(stamps.titleWrites,2);assert.equal(helpers.selectionQueries(),1);
     process.env.TZ="UTC";helpers.refresh(stamps.root,now);
     assert.deepEqual(stamps.rows.map(row=>row.title),original);
-    assert.equal(stamps.writes,2);assert.equal(stamps.titleWrites,4);
+    assert.equal(stamps.writes,2);assert.equal(stamps.titleWrites,4);assert.equal(helpers.selectionQueries(),2);
+    // Absolute tooltip-only formatting does not sample native selection.
+    const recent=fixture([now-120],now);
+    process.env.TZ="Asia/Kathmandu";helpers.refresh(recent.root,now);
+    assert.equal(recent.writes,0);assert.equal(recent.titleWrites,1);assert.equal(helpers.selectionQueries(),2);
+    helpers.refresh(recent.root,now);assert.equal(recent.writes,0);assert.equal(recent.titleWrites,1);assert.equal(helpers.selectionQueries(),2);
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });
 
 test("A linked discussion refresh without an observed clock updates absolute message stamps only on a local format change",()=>{
   const prior=process.env.TZ,helpers=build(Intl);
   const values=[Date.UTC(2026,11,3,1,15)/1000,Date.UTC(2026,11,3,7,20)/1000];
-  let writes=0,queries=0;
+  let writes=0,queries=0,partialWrites=0,wholeWrites=0;
   try{
     process.env.TZ="UTC";helpers.captureFormat();
     const rows=values.map(at=>{
       let label=new Date(at*1000).toLocaleString();
-      return {dataset:{discussionTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;}};
+      return {dataset:{discussionTime:String(at)},firstChild:{nodeType:3,get data(){return label;},replaceData(start,count,value){writes++;partialWrites++;label=label.slice(0,start)+value+label.slice(start+count);}},get textContent(){return label;},set textContent(value){writes++;wholeWrites++;label=value;}};
     });
     const root={querySelectorAll(selector){assert.equal(selector,"[data-discussion-time]");queries++;return rows;}};
-    const original=rows.map(row=>row.textContent);
+    const original=rows.map(row=>row.textContent),oldText=rows.map(row=>row.firstChild);
     helpers.refresh(root,undefined,true);
-    assert.equal(queries,0);assert.equal(writes,0);
+    assert.equal(queries,0);assert.equal(writes,0);assert.equal(helpers.selectionQueries(),0);
     process.env.TZ="America/New_York";helpers.refresh(root,undefined,true);
     assert.deepEqual(rows.map(row=>row.textContent),values.map(at=>new Date(at*1000).toLocaleString()));
-    assert.equal(queries,1);assert.equal(writes,2);
+    assert.equal(queries,1);assert.equal(writes,2);assert.equal(helpers.selectionQueries(),1);assert.equal(partialWrites,2);assert.equal(wholeWrites,0);
     helpers.refresh(root,undefined,true);
-    assert.equal(queries,1);assert.equal(writes,2);
+    assert.equal(queries,1);assert.equal(writes,2);assert.equal(helpers.selectionQueries(),1);assert.equal(partialWrites,2);assert.equal(wholeWrites,0);
     process.env.TZ="UTC";helpers.refresh(root,undefined,true);
     assert.deepEqual(rows.map(row=>row.textContent),original);
-    assert.equal(queries,2);assert.equal(writes,4);
+    assert.equal(queries,2);assert.equal(writes,4);assert.equal(helpers.selectionQueries(),2);assert.equal(partialWrites,4);assert.equal(wholeWrites,0);
+    assert.deepEqual(rows.map(row=>row.firstChild),oldText);
+    helpers.refresh(root,undefined,true);assert.equal(queries,2);assert.equal(writes,4);assert.equal(helpers.selectionQueries(),2);
+    console.log("LINKED_CLOCK_QUERY_COST",JSON.stringify({stamps:2,changedTextWrites:2,partialWrites,wholeWrites,selectionQueries:2,equalQueries:0,equalWrites:0}));
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
+});
+
+test("A visible-unfocused Work clock batch samples selection once for genuine visible Text changes",()=>{
+ const h=build(Intl,false),now=Date.UTC(2026,11,30,1,5)/1000,r=fixture([now-59,now-3599],now),old=r.rows.map(t=>t.firstChild);
+ h.captureFormat();h.refresh(r.root,now);assert.equal(h.selectionQueries(),0);assert.equal(r.writes,0);
+ h.refresh(r.root,now+1);assert.equal(r.writes,2);assert.equal(h.selectionQueries(),1);assert.deepEqual(r.rows.map(t=>t.firstChild),old);
+ for(let i=0;i<20;i++)h.refresh(r.root,now+1);assert.equal(r.writes,2);assert.equal(h.selectionQueries(),1);
+});
+test("A visible-unfocused linked absolute clock refresh samples selection once and equal local format stays quiet",()=>{
+ const prior=process.env.TZ,h=build(Intl,false),stamps=[Date.UTC(2026,11,3,1,15)/1000,Date.UTC(2026,11,3,7,20)/1000];
+ let writes=0;
+ try{
+  process.env.TZ="UTC";h.captureFormat();
+  const rows=stamps.map(at=>{let label=new Date(at*1000).toLocaleString();return {dataset:{discussionTime:String(at)},firstChild:{nodeType:3,get data(){return label},replaceData(start,n,value){writes++;label=label.slice(0,start)+value+label.slice(start+n);}},get textContent(){return label},set textContent(v){throw Error("Mounted clock must retain exact Text");}}});
+  const old=rows.map(r=>r.firstChild),root={querySelectorAll(q){assert.equal(q,"[data-discussion-time]");return rows}};
+  h.refresh(root,undefined,true);assert.equal(writes,0);assert.equal(h.selectionQueries(),0);
+  process.env.TZ="Asia/Kathmandu";h.refresh(root,undefined,true);assert.equal(writes,2);assert.equal(h.selectionQueries(),1);assert.deepEqual(rows.map(r=>r.firstChild),old);
+  assert.deepEqual(rows.map(r=>r.textContent),stamps.map(at=>new Date(at*1000).toLocaleString()));
+  for(let i=0;i<20;i++)h.refresh(root,undefined,true);assert.equal(writes,2);assert.equal(h.selectionQueries(),1);
+ }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });

@@ -296,3 +296,34 @@ class TaskThreads(TestCase):
         self.assertEqual(self.keys([event],"auxpow",DM),{event:[TASK]})
         with self.assertRaises(store.Conflict):
             self.bind(event,"auxpow",DM,key="peer:24")
+
+    def test_owner_submission_links_seek_only_the_selected_work(self):
+        from studio import org_worklog
+        from tests.native_pg_metrics import trace_statements
+
+        work = self.work()
+        self.project(work)
+        other = self.work()
+        org_projects.apply(self.db,store.member(self.db,"protocol"),NOW,
+            dict(action="create",id=0,title="Unrelated evidence",body="Review separate work.",status="active",lead_id="auxpow"),
+            work_id=other)
+        def evidence(ident):
+            question = store.event(self.db,NOW,"protocol","owner","Review","Approve this draft?",
+                                   attention=True,work_id=ident)
+            answer = store.event(self.db,NOW,"owner","decision","Direction","Proceed with review.",
+                                 peer="protocol",reply_to=question,work_id=ident)
+            handoff = self.send(work_id=ident)
+            return [handoff,answer,question]
+        expected = evidence(work)
+        evidence(other)
+        selector = dict(item=f"work:{work}")
+        with trace_statements() as queries:
+            page = org_worklog.View(self.db,NOW,"owner").read(selector)["links"]
+        self.assertEqual([m["id"] for m in page["items"]],expected)
+        self.assertEqual(page["before"],0)
+        anchor, = [q for q in queries if "WITH anchors(task,origin,work)" in q]
+        self.assertIn("d.work_id=%(work)s",anchor)
+        self.assertIn("a.work_id=%(work)s",anchor)
+        self.assertNotIn("org_project_updates",anchor)
+        with self.assertRaises(store.Conflict):
+            org_worklog.View(self.db,NOW,"protocol").read(selector)

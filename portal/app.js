@@ -3536,7 +3536,13 @@ function drawBriefing(next){
   const at=previous.indexOf(focused),focusIndex=reordered&&at>=0?
     presented.findIndex(({row},i)=>priorRow(row,i)===focused):at;
   const sameFocus=at<0||focusIndex>=0&&historyRowMarks.get(focused)===marks[focusIndex];
-  const retainRows=prior&&keep&&sameFocus;
+  // An exact focused thread that leaves this visible slice has no current
+  // row to replace. Keep other unchanged rows while the existing neutral
+  // focus handoff runs. Changed or ambiguous same-key rows still rebuild.
+  const retiredFocus=prior&&keep&&!sameFocus&&at>=0&&focused.dataset.thread&&
+    previous.filter(row=>row.dataset.thread===focused.dataset.thread).length===1&&
+    !presented.some(({row})=>row.thread===focused.dataset.thread);
+  const retainRows=prior&&keep&&(sameFocus||retiredFocus);
   const rows=presented.map(({row,identity,title},i)=>{
     const old=priorRow(row,i);
     if(retainRows&&old&&historyRowMarks.get(old)===marks[i]){

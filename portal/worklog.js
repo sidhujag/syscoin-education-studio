@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName, spliceSelectedText } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -49,6 +49,12 @@ const taskClockText=(clock,at)=>{
   const date=new Date(at*1000);
   return Number.isFinite(date.getTime())?clock.format(date):date.toLocaleString();
 };
+// An accepted clock-only read changes the date label, not its whole row.
+function updateTaskTime(t,label,selection){
+  const text=t.firstChild;
+  if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){t.textContent=label;return;}
+  spliceSelectedText(text,label,selection);
+}
 function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -1113,19 +1119,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         // A clock-only read has new labels, not a new page or focus target.
         if(m||Number.isFinite(observed)){
           const clock=taskClockFormatter(),key=JSON.stringify(clock.resolvedOptions()),changed=key!==clockFormat;
+          let sampled=false,selection;
+          const replaceLabel=(t,label)=>{
+            if(t.textContent===label)return;
+            if(!sampled){sampled=true;selection=document.getSelection();}
+            updateTaskTime(t,label,selection);
+          };
           // Linked discussions have absolute message times, but no observed
           // clock in their response. Refresh only when the local format changes.
           if(m){
-            if(changed)for(const t of root.querySelectorAll("[data-discussion-time]")){
-              const label=taskClockText(clock,Number(t.dataset.discussionTime));
-              if(t.textContent!==label)t.textContent=label;
-            }
+            if(changed)for(const t of root.querySelectorAll("[data-discussion-time]"))
+              replaceLabel(t,taskClockText(clock,Number(t.dataset.discussionTime)));
           }else{
             let format;
             const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
             for(const t of root.querySelectorAll("time[data-task-time]")){
               const at=Number(t.dataset.taskTime),label=relativeTime(at,observed,day);
-              if(t.textContent!==label)t.textContent=label;
+              replaceLabel(t,label);
               if(changed){
                 const title=taskClockText(clock,at);
                 if(t.title!==title)t.title=title;

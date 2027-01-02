@@ -10258,3 +10258,50 @@ for(const width of [320,1180])test("Participant files · compact list, persisten
  assert.deepEqual((await requests()).map(r=>[r.slot,r.part]),[[0,0],[0,1],[2,0],[2,1]]);
  assert.equal(await p.locator("#document-reader").isVisible(),false);
 });
+
+for(const mode of ["terminal","temporary"])test("Participant People · same-revision read refusal "+mode,async t=>{
+ const p=await mount(t,1180,undefined,{height:640});
+ const side=p.locator(".ph-side"),people=p.locator(".ph-main .ph-people"),caption=side.locator(".ph-heading small");
+ await people.press("Enter");
+ await side.locator('[data-anchor="member:ana"]').waitFor();
+ const old=await caption.textContent();
+ await caption.evaluate(e=>getSelection().setBaseAndExtent(e.firstChild,0,e.firstChild,e.textContent.length));
+ assert.equal(await p.evaluate(()=>getSelection().toString()),old);
+ const before=await p.evaluate(()=>fixture.info.channels[0].revision);
+ await p.evaluate(async mode=>{
+   fixture.calls.length=0;
+   fixture.channelError=mode==="terminal"?403:503;
+   fixture.add(1,43,"ana","A current same-revision update");
+   await home.refresh();
+ },mode);
+ assert.equal(await p.evaluate(()=>fixture.info.channels[0].revision),before);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.query])),[
+   ["channel-list",""],["channel-read","&member=group:1"]]);
+ if(mode==="terminal"){
+   await p.getByText("This conversation is no longer available.",{exact:true}).waitFor();
+   assert.equal(await people.count(),0);
+   assert.equal(await side.locator("h2").innerText(),"Details");
+   assert.equal(await side.locator(".ph-member").count(),0);
+   assert.ok(!(await side.innerText()).includes(old));
+   assert.equal(await p.evaluate(()=>getSelection().toString()),"");
+ }else{
+   await p.getByText("Messages couldn’t load.",{exact:false}).waitFor();
+   assert.equal(await side.locator("h2").innerText(),"People");
+   assert.equal(await caption.textContent(),old);
+   assert.equal(await side.locator('[data-anchor="member:ana"]').count(),1);
+   assert.equal(await p.evaluate(()=>getSelection().toString()),old);
+ }
+ await p.evaluate(async()=>{fixture.channelError=null;await home.refresh();});
+ await people.waitFor();
+ if(mode==="terminal"){
+   assert.equal(await side.locator('[data-anchor="member:ana"]').count(),0);
+   await people.press("Enter");
+ }
+ await side.locator('[data-anchor="member:ana"]').waitFor();
+ assert.equal(await side.locator("h2").innerText(),"People");
+ assert.equal(await caption.textContent(),old);
+ await side.getByRole("button",{name:"Back",exact:true}).press("Enter");
+ await p.locator('.ph-nav[data-anchor="channel:2"]').press("Enter");
+ await p.getByRole("textbox",{name:"Message #Design",exact:true}).waitFor();
+ await noParticipantWrites(p);
+});

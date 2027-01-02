@@ -112,6 +112,46 @@ export function statusText(el,value){
   if(value&&label instanceof Text&&!label.nextSibling)label.data=value;
   else el.textContent=value;
 }
+// Splice one validated current Text node; callers own the selection sample
+// and determine whether an entire semantic field is atomic. Preserve its
+// unchanged selected contributions and retire changed positive passages.
+export function spliceSelectedText(text,value,selection=null,atomic=false){
+  const old=text.data;
+  if(old===value)return;
+  let start=0,end=old.length,nextEnd=value.length;
+  if(!atomic){
+    while(start<end&&start<nextEnd&&old[start]===value[start])start++;
+    while(end>start&&nextEnd>start&&old[end-1]===value[nextEnd-1]){end--;nextEnd--;}
+  }
+  let boundary;
+  // The selected passage may start outside the field's immediate reader.
+  // Only the exact changed Text determines whether its contribution changed.
+  if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
+     selection.getRangeAt(0).intersectsNode(text)){
+    const range=selection.getRangeAt(0);
+    const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
+    const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
+    const inserting=start===end&&nextEnd>start;
+    let insertionStart,insertionEnd;
+    if(inserting){
+      const point=text.ownerDocument.createRange();point.setStart(text,start);point.collapse(true);
+      insertionStart=range.compareBoundaryPoints(Range.START_TO_START,point);
+      insertionEnd=range.compareBoundaryPoints(Range.END_TO_END,point);
+    }
+    if(inserting?insertionStart<0&&insertionEnd>0:from<end&&to>start)selection.removeAllRanges();
+    else{
+      const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection;
+      const offset=(n,i)=>n===text&&(i>end||i===end&&(inserting?insertionStart===0&&insertionEnd>0:end>start||from>=start))?i+nextEnd-end:i;
+      const a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
+      boundary=()=>{
+        if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+          selection.setBaseAndExtent(anchor,a,focus,f);
+      };
+    }
+  }
+  text.replaceData(start,end-start,value.slice(start,nextEnd));
+  boundary?.();
+}
 // A nonmodal side panel can close while the user is typing elsewhere.
 // Some browsers move focus back to its old launcher even in that case.
 // Keep the current selection, which may have changed since the panel opened.
@@ -451,7 +491,7 @@ export function followFocus(prior,wheel=false){
 
 // A native thumb drag can move a focused scrollport without moving focus.
 // Count only measured travel on the same geometry, not a passive clamp.
-function watchReaderThumb(port,guard,moved){
+function watchReaderThumb(port,guard,moved,input){
   let press=null;
   const options={passive:true,signal:guard.signal};
   port.addEventListener("pointerdown",e=>{
@@ -468,7 +508,11 @@ function watchReaderThumb(port,guard,moved){
   // pointer input. Only actual vertical travel of that held thumb counts.
   const pointer=e=>{
     if(!e.isTrusted||e.pointerId!==press?.id||!(e.buttons&1))return;
-    if(e.clientY!==press.pointerY){press.dir=Math.sign(e.clientY-press.pointerY);press.pointerY=e.clientY;}
+    if(e.clientY!==press.pointerY){
+      press.dir=Math.sign(e.clientY-press.pointerY);press.pointerY=e.clientY;
+      // A held thumb can receive fresh input without a new pointerdown.
+      input?.();
+    }
     else if(press.dir===null)press.dir=0;
   };
   for(const type of ["pointerrawupdate","pointermove"])document.addEventListener(type,pointer,{...options,capture:true});
@@ -490,7 +534,7 @@ function watchReaderThumb(port,guard,moved){
 // Actual trusted reader motion, scoped to the currently focused control.
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
-export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,thumbPort=null,horizontal=false}){
+export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,thumbPort=null,thumbInput,horizontal=false}){
   let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null,parking=null,parkedRestore=null;
   function stopParkRestore(){
     if(!parkedRestore)return;
@@ -580,7 +624,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   const sampleThumb=thumbPort?watchReaderThumb(thumbPort,guard,()=>{
     if(focused()===thumbPort)motion=thumbPort;
-  }):null;
+  },thumbInput):null;
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
     events.addEventListener(type,fn,options);

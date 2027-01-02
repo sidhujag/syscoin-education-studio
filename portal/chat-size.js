@@ -5,7 +5,7 @@ import {$,node,elementPlacement,focusChatReader,watchReaderScroll,readablePosts,
 function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
+  let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed,pendingEnd;
   const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file,.photo-preview)");
   function focusedControl(){
     const target=document.activeElement;
@@ -13,7 +13,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   }
   const focusedLog=()=>!mediaOnly&&!navigation&&document.activeElement===box?box:null;
   const motion=watchReaderScroll({events:box,focused:()=>focusedControl()||focusedLog(),
-    thumbPort:!mediaOnly&&!navigation?box:null,position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
+    thumbPort:!mediaOnly&&!navigation?box:null,thumbInput:()=>{pendingEnd=null;},
+    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
   const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
@@ -136,7 +137,6 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   // Leave its default action alone. Only the same focused reader can
   // finish that request, and any newer gesture or focus change wins.
   if(!mediaOnly&&!navigation){
-    let pendingEnd;
     const cancel=e=>{if(e.isTrusted)pendingEnd=null;};
     for(const type of ["wheel","pointerdown","touchstart","touchmove","focusout","keydown"])
       box.addEventListener(type,cancel,{capture:true,passive:true});
@@ -145,16 +145,24 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
          e.isComposing||e.keyCode===229||e.repeat||e.shiftKey||e.altKey)return;
       // A fresh End at a physical clamp can have no scroll event.
       if(atEnd())save();
-      if(!e.ctrlKey&&!e.metaKey&&box.scrollHeight-box.clientHeight-box.scrollTop>=1)pendingEnd=e;
+      if(!e.ctrlKey&&!e.metaKey&&box.scrollHeight-box.clientHeight-box.scrollTop>=1){
+        const row=box.querySelector("[data-message],[data-thread-root]");
+        if(row)pendingEnd={input:e,row,corrected:false};
+      }
     });
     box.addEventListener("scrollend",e=>{
       if(e.target!==box||!e.isTrusted||!pendingEnd)return;
-      // Each overlapping gesture may emit its own scrollend. Only a
-      // settled bottom confirms End, not the first intermediate stop.
-      if(pendingEnd.defaultPrevented||!focusedLog()||box.scrollHeight-box.clientHeight-box.scrollTop<1){
+      if(pendingEnd.input.defaultPrevented||!focusedLog()||!box.contains(pendingEnd.row)){
         pendingEnd=null;
         return;
       }
+      // Our correction emits its own scrollend before older native motion
+      // can resume. A normal native arrival needs no further correction.
+      if(box.scrollHeight-box.clientHeight-box.scrollTop<1){
+        if(!pendingEnd.corrected)pendingEnd=null;
+        return;
+      }
+      pendingEnd.corrected=true;
       box.scrollTop=box.scrollHeight;
       save();
     });

@@ -83,9 +83,34 @@ for(const first of ["scrollend","resize"])test("End survives a prior upward scro
  m.native(830);m.box.dispatch("scroll");m.box.dispatch("scrollend");
  m.native(642);m.box.dispatch("scroll");m.box.dispatch("scrollend");
  assert.equal(m.position(),1100);
+ // An application correction triggers its own scrollend at the bottom.
+ // Older native motion can then resume even when no new input arrived.
  m.box.dispatch("scroll");m.box.dispatch("scrollend");
  m.native(875);m.box.dispatch("scroll");m.box.dispatch("scrollend");
- assert.equal(m.position(),875,"A later scroll cannot reuse the earlier request");
+ assert.equal(m.position(),1100,"A correction does not finish older native movement");
+ m.box.dispatch("wheel",{deltaY:-225});
+ m.native(875);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),875,"A newer wheel scroll owns the same position");
+});
+test("New travel on a held thumb supersedes an interrupted End",()=>{
+ const m=model(740);m.press();
+ m.box.dispatch("keydown",{key:"End"});
+ m.move("pointerrawupdate",200);
+ m.native(650);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),1000);
+ m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ m.move("pointerrawupdate",170);
+ m.native(805);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),805);m.release();
+});
+test("An interrupted End cannot follow a replacement conversation",()=>{
+ const m=model(740);
+ m.box.dispatch("keydown",{key:"End"});
+ m.native(655);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),1000);
+ m.box.children=m.box.children.map(row=>({...row}));
+ m.native(530);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),530);
 });
 test("End yields to newer input, focus changes and cancellation",()=>{
  for(const [type,args] of [["wheel",{deltaY:-44}],["pointerdown",{}],["touchstart",{touches:[]}],

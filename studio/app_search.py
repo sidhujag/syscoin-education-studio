@@ -162,7 +162,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
                     fields=row.get("_search",{})
                     yield _rank_projection(_contribution(card,row),fields), None, row, fields
     elif ctx.agent:
-        scope, grants = access if access is not None else library._access(db, now, actor)
+        scope, grants = access if access is not None else library._access(db, now, actor, scoped=True)
         board_search, note_search={},{}
         with ExitStack() as stack:
             if key:
@@ -197,7 +197,7 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
     key = library.citation(query)
     find_people = "person" in kinds and not key and not author and not ctx.human
     refs = kinds & (_BOARD if author else _REFERENCES)
-    access = library._access(ctx.db, ctx.now, ctx.actor) if ctx.agent and (refs or find_people) else None
+    access = library._access(ctx.db, ctx.now, ctx.actor, scoped=not find_people) if ctx.agent and (refs or find_people) else None
     rows = [] if key or author else list(_directory(ctx, listings, kinds, scope=access[0] if access else None))
     empty_standing = dict(publications=0, checked=0, used=0, contested=0, adopters=0)
     if ctx.agent and find_people and query == ctx.actor and access and access[0]:

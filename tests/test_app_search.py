@@ -306,6 +306,86 @@ class Search(TestCase):
         restored,_,_=compare("Compiler",["tool"],True)
         self.assertEqual(restored,ordinary[True][0])
 
+    def test_reference_discovery_only_hydrates_selected_roster(self):
+        from studio import org_peer_access, org_guides
+        from tests.independent_fixtures import CARD
+        f,p=self.f,self.p
+        with p.db() as db:
+            note=f.note(db,"Compiler public release instructions.",title="Compiler instructions")
+            private=f.note(db,"Compiler private source.",title="Compiler hidden",shared=False)
+            who=store.member(db,"coordinator")
+            fields=dict(CARD,title="Compiler local guide",id=0,revision=0,source_note=0,
+                        action="share_studio",example="Check both sizes.")
+            self.assertIn("Shared",org_guides.apply(db,who,{},dict(guide=fields),p.now))
+        method=f.t.post(f.f.ada,dict(recipe(f.t.key),title="Compiler method"))
+        f.t.post(f.t.cam,evidence(method,"pass","find-scope-check"))
+        tool=f.tool(title="Compiler helper")
+        writer=f.f.ada
+        auth=writer.catalog()
+        report=writer.lesson("Compiler field report","Build one archive.",operation="find-scope-report",
+            grant=auth["grant"],knowledge=auth["resources"]["knowledge"])["id"]
+        def add(start,end):
+            with p.db() as db:
+                batch=db.execute("SELECT batch FROM org_arrivals WHERE member=%s AND state='placed' ORDER BY id DESC LIMIT 1",(f.actor,)).fetchone()[0]
+                root=db.execute("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'").fetchone()[0]
+                db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at)
+                    SELECT 'find-scope-'||i,%s,'studio','staff','Unrelated '||i,
+                        'Unrelated','Global','','',1,1 FROM generate_series(%s::integer,%s::integer) i""",(root,start,end))
+                db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires,identity,public_key)
+                    SELECT %s,'placed','find-scope-'||i,'find-scope-'||i,'old',1,
+                        'find-scope-'||i,'key-'||i FROM generate_series(%s::integer,%s::integer) i""",(batch,start,end))
+                db.execute("ANALYZE org_members,org_arrivals")
+        def sample():
+            full=[]; scoped=[]
+            projection=org_peer_access._roster_projection
+            def observed(db,actors=None):
+                result=projection(db,actors)
+                if actors is None: full.append(len(result[0]))
+                else: scoped.append(len(result[0]))
+                return result
+            with patch.object(org_peer_access,"_roster_projection",side_effect=observed):
+                out={}
+                for name,query,kinds,opts in (
+                    ("note",f"knowledge:{note}",["note"],{}),
+                    ("method",f"method:{method}",["method"],{}),
+                    ("tool",f"tool:{tool}",["tool"],{}),
+                    ("field",f"report:{report}",["solution"],{}),
+                    ("guide","Compiler local guide",["guide"],{}),
+                    ("mixed","Compiler",["note","method","tool","guide","solution"],{}),
+                    ("author","Compiler",["method","tool"],{"author":f.ada}),
+                    ("semantic","Parcel",["note","method","tool","guide","solution"],{"index":org_semantic.Index(Encoder())}),
+                    ("citation_default",f"method:{method}",["person","note","method","tool","guide","solution"],{}),
+                ):
+                    out[name]=self.search(query,agent=True,kinds=kinds,**opts)
+            with p.db() as db:
+                receipts=sorted(tuple(r) for r in db.execute("SELECT resource,result_digest FROM org_peer_use WHERE actor=%s ORDER BY id",(f.actor,)))
+            self.assertEqual(full,[])
+            return out,receipts,sum(scoped)
+        sparse,receipts0,selected0=sample()
+        for name,ident in (("note",f"knowledge:{note}"),("method",f"method:{method}"),
+                           ("tool",f"tool:{tool}"),("field",f"report:{report}"),
+                           ("citation_default",f"method:{method}")):
+            self.assertEqual([r["id"] for r in sparse[name]["items"]],[ident],name)
+        self.assertEqual(sparse["guide"]["items"][0]["title"],"Compiler local guide")
+        self.assertNotIn(f"knowledge:{private}",{r["id"] for page in sparse.values() for r in page["items"]})
+        self.assertTrue(receipts0)
+        add(1,1000)
+        medium,receipts1,selected1=sample()
+        add(1001,4096)
+        dense,receipts2,selected2=sample()
+        self.assertEqual(medium,sparse)
+        self.assertEqual(dense,sparse)
+        self.assertEqual(receipts1,receipts0)
+        self.assertEqual(receipts2,receipts0)
+        self.assertGreater(selected0,0)
+        self.assertEqual((selected1,selected2),(selected0,selected0))
+        # Source withdrawal remains current even for an exact saved citation.
+        with p.db() as db:
+            org_knowledge.withdraw(db,note,now=p.now)
+        self.assertFalse(self.search(f"knowledge:{note}",agent=True,kinds=["note"])["items"])
+
+
     def test_eligible_roles_only_and_identifiers_before_titles(self):
         for agent in (True, False):
             page = self.search("coordinator", agent=agent, kinds=["person"])

@@ -820,7 +820,11 @@ export function createApps(host){
     const refusal=main.querySelector(":scope>.ap-preference-refusal");
     const refusalClips=refusal&&Math.ceil(refusal.getBoundingClientRect().bottom-
       body.getBoundingClientRect().top+body.scrollTop)>room;
-    const pane=box?.open||footerClips||refusalClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    // A plain reference must retain room for a whole line, not just a
+    // scrollable sliver between the header and a fitting footer button.
+    const referenceClips=reading&&!box&&!controls.length&&body.role==="region"&&
+      room<Math.ceil(parseFloat(getComputedStyle(reading).lineHeight));
+    const pane=box?.open||footerClips||refusalClips||referenceClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     const active=document.activeElement,focused=bar.contains(active);
     // Do not reparent controls on a normal press or while reading the
     // footer. A previously fully visible keyboard action that is clipped
@@ -2548,12 +2552,12 @@ export function createApps(host){
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
+      body.role="region";body.ariaLabel=line(referenceTitle(item),v.referenceIdentity);
       if(host.openReference){
         action("Open in Knowledge",(opening,open,position)=>host.openReference(id,findReturn(open,position),open),"open-reference");
         placeFormActions();
         for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
       }
-      body.role="region";body.ariaLabel=line(referenceTitle(item),v.referenceIdentity);
       fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
     }

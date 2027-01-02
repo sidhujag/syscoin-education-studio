@@ -46,7 +46,6 @@ class ChatScale(TestCase):
             # Count actual native executor rows independent of CPU contention.
             work=[]
             with measured(db,work=work):
-                self.assertEqual(chat.unseen(db), 1)
                 self.assertEqual(chat.inbox(db, self.now)["unread"], 1)
                 item, = chat.index(db, self.now)["items"]
                 self.assertEqual((item["last"], item["unread"]), (newest, 1))
@@ -65,12 +64,12 @@ class ChatScale(TestCase):
             reply=chat.post(db,self.now,dict(data,body="Reviewed.",reply_to=root),actor="marketing",answer=True)["event_id"]
         def attention():
             with store.database(self.path) as db,measure_reads() as work:
-                result=chat.inbox(db,self.now),chat.unseen(db)
+                result=chat.inbox(db,self.now)
             return result,work.blocks
         before,small=attention()
-        self.assertEqual(before,(dict(unread=3,latest=[
+        self.assertEqual(before,dict(unread=3,latest=[
             dict(thread=f"group:{room}",id=reply,sender="marketing",count=2,kind="reply",title="Review"),
-            dict(thread="dm:engineering",id=direct,sender="engineering",count=1,kind="dm")]),3))
+            dict(thread="dm:engineering",id=direct,sender="engineering",count=1,kind="dm")]))
         with store.database(self.path,write=True) as db:
             # Synthetic former members and their distinct historical pair
             # threads, half of which have been moved to Trash.
@@ -102,16 +101,14 @@ class ChatScale(TestCase):
             chat.seen(db,dict(thread=f"group:{room}",through=mention))
             current=chat.inbox(db,self.now)
             self.assertEqual(current["unread"],2)
-            self.assertEqual(current["latest"][0],dict(before[0]["latest"][0],count=1))
-            self.assertEqual(chat.unseen(db),2)
+            self.assertEqual(current["latest"][0],dict(before["latest"][0],count=1))
         current,_=attention()
-        self.assertEqual(current[0]["unread"],2)
+        self.assertEqual(current["unread"],2)
 
     def test_independent_cursors_and_inferred_rows(self):
         with store.database(self.path, write=True) as db:
             self.assertFalse(chat.index(db, self.now)["items"])
-            self.assertFalse(chat.inbox(db, self.now)["latest"])
-            self.assertEqual(chat.unseen(db), 0)
+            self.assertEqual(chat.inbox(db, self.now),dict(unread=0,latest=[]))
             old = store.event(db, self.now, "engineering", "owner", "", "Read")
             first = store.event(db, self.now, "marketing", "owner", "", "Private")
             latest = store.event(db, self.now, "engineering", "owner", "", "Current reply")
@@ -119,11 +116,14 @@ class ChatScale(TestCase):
             inferred = store.event(db, self.now, "marketing", "progress", "", "Earlier work")
             db.execute("INSERT INTO org_chat_log VALUES(%s, 'dm:marketing', 1)", (inferred,))
             pair = store.event(db, self.now, "marketing", "handoff", "", "Plan", peer="engineering")
-            self.assertEqual(chat.unseen(db),3)
-            self.assertEqual([r["id"] for r in chat.inbox(db, self.now)["latest"]], [latest, first])
+            inbox=chat.inbox(db,self.now)
+            self.assertEqual(inbox["unread"],2)
+            self.assertEqual([r["id"] for r in inbox["latest"]], [latest, first])
             items=chat.index(db,self.now)["items"]
             self.assertEqual([(r["last"], r["unread"]) for r in items],
                              [(pair,1),(inferred,2),(latest,1)])
+            # Thread counters include the inferred DM row; owner attention does not.
+            self.assertEqual(sum(r["unread"] for r in items if r["thread"].startswith("dm:")),3)
             self.assertEqual(items[-1]["preview"],"Current reply")
             chat.seen(db,dict(thread="dm:engineering",through=latest))
             items=chat.index(db,self.now)["items"]
@@ -149,10 +149,11 @@ class ChatScale(TestCase):
             self.assertEqual(chat.index(db, self.now)["items"], [])
             archived, = chat.index(db, self.now, kind="archived")["items"]
             self.assertEqual((archived["last"], archived["unread"]), (reply, 4))
-            activity, = chat.inbox(db, self.now)["latest"]
+            inbox=chat.inbox(db,self.now)
+            self.assertEqual(inbox["unread"],2)
+            activity, = inbox["latest"]
             self.assertEqual(activity["title"], "Review")
             self.assertEqual((activity["id"], activity["kind"], activity["count"]), (reply, "reply", 2))
-            self.assertEqual(chat.unseen(db), 4)
 
     def test_inbox_and_thread_pages_keep_order_when_clocks_tie(self):
         with store.database(self.path, write=True) as db:
@@ -174,7 +175,9 @@ class ChatScale(TestCase):
             pair = store.event(db, self.now, "engineering", "handoff", "", "Done", peer="marketing")
             chat.seen(db, dict(thread=chat.pair("engineering", "marketing"), through=pair))
             self.assertEqual(chat.inbox(db, self.now), inbox)
-            self.assertEqual(chat.unseen(db), 130)
+            # The retained Direct index counts all unread thread rows across both pages.
+            direct_rows=[row for page in (1,2) for row in chat.index(db,self.now,kind="dm",page=page)["items"]]
+            self.assertEqual(sum(row["unread"] for row in direct_rows),130)
 
         # That same-time handoff displaces the last DM onto the next page
         # of All, while the Direct filter still places it on the first page.

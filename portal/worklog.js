@@ -303,7 +303,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     let selected=linked?[]:selectedChildRange(old,row=>keyFor(row)!==undefined);
     // Clicking passive prose in the Team modal focuses the dialog itself.
     // Its exact linked target is still this reader's native selection.
-    if(linked&&[dialog,document.body].includes(document.activeElement)&&document.hasFocus()){
+    if(linked&&[dialog,document.body].includes(document.activeElement)){
       const selection=document.getSelection(),target=old.querySelector(":scope > .task-target");
       if(target&&keyFor(target)!==undefined&&selection?.rangeCount===1&&!selection.isCollapsed&&
          target.contains(selection.anchorNode)&&target.contains(selection.focusNode))selected=[target];
@@ -1971,28 +1971,29 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     // Close or the current reviewed task can retain focus while that passage
     // is selected. Keep only its exact unique current rows, never changed,
     // reordered or newly intervening text.
-    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+    const selection=document.getSelection(),range=selection?.rangeCount===1&&!selection.isCollapsed&&
       ([targets.profile,document.body,modal,close].includes(active)||(reviewRows.length===1&&active===review))?selection.getRangeAt(0):null;
     const start=range?previous.findIndex(row=>row.contains(range.startContainer)):-1;
     const end=range?previous.findIndex(row=>row.contains(range.endContainer)):-1;
     const selected=start>=0&&end>=start?previous.slice(start,end+1):[];
     const passive=row=>row.matches("div")&&row.children.length===1&&row.firstElementChild.matches("small");
+    // The exact same reviewed receipt can also be part of a contiguous
+    // passive passage, if its changing relative clock contributes no text.
+    const selectedReview=sameReview&&selected.includes(review);
+    const retainedClock=sameReview?review.querySelector("time"):null,clockText=retainedClock?.firstChild;
+    const changedClock=retainedClock&&retainedClock.textContent!==currentClock.textContent;
+    const clockContributes=selectedReview&&changedClock&&clockText&&range.intersectsNode(clockText)&&
+      (range.endContainer===clockText?range.endOffset:clockText.length)>(range.startContainer===clockText?range.startOffset:0);
     const matches=selected.map(row=>{
+      if(row===review&&selectedReview&&!clockContributes)return fresh.indexOf(currentReview);
       if(!passive(row)||previous.filter(other=>other.isEqualNode(row)).length!==1)return -1;
       const same=fresh.filter(other=>other.isEqualNode(row));
       return same.length===1?fresh.indexOf(same[0]):-1;
     });
     const keep=new Map();
-    // A selected passage wholly inside the same reviewed receipt also
-    // remains current. Its only mutable text is the relative clock label.
-    const ownReview=selected.length===1&&selected[0]===review&&sameReview;
-    const retainedClock=sameReview?review.querySelector("time"):null,clockText=retainedClock?.firstChild;
-    const changedClock=retainedClock&&retainedClock.textContent!==currentClock.textContent;
-    const clockContributes=ownReview&&changedClock&&clockText&&range.intersectsNode(clockText)&&
-      (range.endContainer===clockText?range.endOffset:clockText.length)>(range.startContainer===clockText?range.startOffset:0);
     if(matches.length&&matches[0]>=0&&matches.every((at,i)=>at===matches[0]+i)){
       selected.forEach((row,i)=>keep.set(matches[i],row));
-    }else if(start>=0&&end>=start&&(!ownReview||clockContributes)){
+    }else if(start>=0&&end>=start){
       // A native Range can otherwise migrate onto different replacement
       // facts. Retire only the invalid passage wholly owned by this report.
       selection.removeAllRanges();
@@ -2035,10 +2036,14 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     }
     // Keep the exact reviewed task connected as well as the selected
     // passive passage, including while it owns the current focus.
-    if(sameReview&&(!keep.size||active===review)){
-      const index=fresh.indexOf(currentReview);
-      if(changedClock)retainedClock.textContent=currentClock.textContent;
-      keep.set(index,review);
+    const reviewIndex=fresh.indexOf(currentReview);
+    if(sameReview&&(!keep.size||active===review||keep.get(reviewIndex)===review)){
+      if(changedClock){
+        if(keep.get(reviewIndex)===review&&clockText?.nodeType===Node.TEXT_NODE&&!clockText.nextSibling)
+          spliceSelectedText(clockText,currentClock.textContent,selection,true);
+        else retainedClock.textContent=currentClock.textContent;
+      }
+      keep.set(reviewIndex,review);
     }
     if(keep.size){
       const retained=[...keep.entries()].sort((a,b)=>a[0]-b[0]);

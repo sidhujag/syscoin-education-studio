@@ -112,6 +112,46 @@ export function statusText(el,value){
   if(value&&label instanceof Text&&!label.nextSibling)label.data=value;
   else el.textContent=value;
 }
+// Splice one validated current Text node; callers own the selection sample
+// and determine whether an entire semantic field is atomic. Preserve its
+// unchanged selected contributions and retire changed positive passages.
+export function spliceSelectedText(text,value,selection=null,atomic=false){
+  const old=text.data;
+  if(old===value)return;
+  let start=0,end=old.length,nextEnd=value.length;
+  if(!atomic){
+    while(start<end&&start<nextEnd&&old[start]===value[start])start++;
+    while(end>start&&nextEnd>start&&old[end-1]===value[nextEnd-1]){end--;nextEnd--;}
+  }
+  let boundary;
+  // The selected passage may start outside the field's immediate reader.
+  // Only the exact changed Text determines whether its contribution changed.
+  if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
+     selection.getRangeAt(0).intersectsNode(text)){
+    const range=selection.getRangeAt(0);
+    const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
+    const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
+    const inserting=start===end&&nextEnd>start;
+    let insertionStart,insertionEnd;
+    if(inserting){
+      const point=text.ownerDocument.createRange();point.setStart(text,start);point.collapse(true);
+      insertionStart=range.compareBoundaryPoints(Range.START_TO_START,point);
+      insertionEnd=range.compareBoundaryPoints(Range.END_TO_END,point);
+    }
+    if(inserting?insertionStart<0&&insertionEnd>0:from<end&&to>start)selection.removeAllRanges();
+    else{
+      const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection;
+      const offset=(n,i)=>n===text&&(i>end||i===end&&(inserting?insertionStart===0&&insertionEnd>0:end>start||from>=start))?i+nextEnd-end:i;
+      const a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
+      boundary=()=>{
+        if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+          selection.setBaseAndExtent(anchor,a,focus,f);
+      };
+    }
+  }
+  text.replaceData(start,end-start,value.slice(start,nextEnd));
+  boundary?.();
+}
 // A nonmodal side panel can close while the user is typing elsewhere.
 // Some browsers move focus back to its old launcher even in that case.
 // Keep the current selection, which may have changed since the panel opened.

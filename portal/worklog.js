@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName, spliceSelectedText } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -50,42 +50,10 @@ const taskClockText=(clock,at)=>{
   return Number.isFinite(date.getTime())?clock.format(date):date.toLocaleString();
 };
 // An accepted clock-only read changes the date label, not its whole row.
-// Preserve exact unchanged copied text, including zero-width boundaries.
 function updateTaskTime(t,label,selection){
   const text=t.firstChild;
-  if(text?.nodeType!==Node.TEXT_NODE){t.textContent=label;return;}
-  const old=text.data;
-  let start=0,end=old.length,nextEnd=label.length;
-  while(start<end&&start<nextEnd&&old[start]===label[start])start++;
-  while(end>start&&nextEnd>start&&old[end-1]===label[nextEnd-1]){end--;nextEnd--;}
-  let boundary;
-  // A real selection may start at the outer Tasks/Back heading. Only
-  // the exact changed clock Text, not the pane boundary, determines impact.
-  if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
-     selection.getRangeAt(0).intersectsNode(text)){
-    const range=selection.getRangeAt(0);
-    const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
-    const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
-    const inserting=start===end&&nextEnd>start;
-    let insertionStart,insertionEnd;
-    if(inserting){
-      const point=t.ownerDocument.createRange();point.setStart(text,start);point.collapse(true);
-      insertionStart=range.compareBoundaryPoints(Range.START_TO_START,point);
-      insertionEnd=range.compareBoundaryPoints(Range.END_TO_END,point);
-    }
-    if(inserting?insertionStart<0&&insertionEnd>0:from<end&&to>start)selection.removeAllRanges();
-    else{
-      const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection;
-      const offset=(n,i)=>n===text&&(i>end||i===end&&(inserting?insertionStart===0&&insertionEnd>0:end>start||from>=start))?i+nextEnd-end:i;
-      const a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
-      boundary=()=>{
-        if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
-          selection.setBaseAndExtent(anchor,a,focus,f);
-      };
-    }
-  }
-  text.replaceData(start,end-start,label.slice(start,nextEnd));
-  boundary?.();
+  if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){t.textContent=label;return;}
+  spliceSelectedText(text,label,selection);
 }
 function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);

@@ -230,7 +230,52 @@ class SpokenTurn(PrivateTurn):
             self.assertEqual(set(proof.call_args.args[0]),{first,second})
             poll.assert_not_called()
 
+    def test_failed_check_stops_pending_response_before_the_loop_resumes(self):
+        from threading import Event
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+        f=setup_fixture(self,meet.Recall())
+        seed_messages(f.agent)
+
+        async def busy(relay,admit):
+            checked,release=Event(),Event()
+            read=agent_call_memory.live_context
+            def hold(*args):
+                view=read(*args)
+                checked.set()
+                self.assertTrue(release.wait(4))
+                return view
+            with patch.object(agent_call_memory,"live_context",new=hold):
+                task=asyncio.create_task(relay.refresh_context())
+                try:
+                    self.assertTrue(await asyncio.to_thread(checked.wait,2))
+                    with self.assertRaisesRegex(ValueError,"current call authority"):
+                        admit()
+                finally:
+                    release.set()
+                    await task
+
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up"),
+              patch.object(type(f.grant),"source_snapshot") as proof):
+            for kind in ("private","meet"):
+                for outcome in (ValueError,TimeoutError):
+                    for sweep in (True,False):
+                        with self.subTest(kind=kind,outcome=outcome,sweep=sweep):
+                            proof.side_effect=lambda pins,checks:(pins,set())
+                            relay=self.opening(f.grant,kind)
+                            _,_,admit=relay.current_renderer_context("",set())
+                            proof.side_effect=outcome
+                            if sweep:
+                                asyncio.run(busy(relay,admit))
+                            else:
+                                with self.assertRaises(outcome):
+                                    relay.current_renderer_context("",set())
+                                with self.assertRaisesRegex(ValueError,"current call authority"):
+                                    admit()
+
     def test_newer_proof_retires_only_the_checked_source_for_a_pending_turn(self):
+        from itertools import product
         from studio import agent_arrival,agent_messages
         from tests.test_agent_practice_history_provenance import seed_messages
         from tests.received_speech_fixture import received,SPEECH
@@ -243,15 +288,18 @@ class SpokenTurn(PrivateTurn):
             relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
             received(Agent(f.agent.path))
             for relay in relays:
-                for change in ("omitted","corrected"):
-                    with self.subTest(kind=relay.grant.context,change=change):
+                for change,sweep in product(("omitted","corrected"),(True,False)):
+                    with self.subTest(kind=relay.grant.context,change=change,sweep=sweep):
                         view,_,admit=relay.current_renderer_context("Anything new?",set())
                         self.assertIn(first,view)
                         self.assertIn(second,view)
                         self.assertIn(SPEECH,view)
                         proof.side_effect=lambda pins,checks:(
                             {second:pins[second],**({first:"revised"} if change=="corrected" else {})},set())
-                        asyncio.run(relay.refresh_context())
+                        if sweep:
+                            asyncio.run(relay.refresh_context())
+                        else:
+                            relay.current_renderer_context("",set())
                         # A later approval permits fresh turns, never a stale selection.
                         proof.side_effect=allow
                         asyncio.run(relay.refresh_context())

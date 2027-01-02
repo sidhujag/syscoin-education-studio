@@ -404,7 +404,7 @@ class ContextPins(dict):
     omitted=False
     bodies=()
     authority=None
-    checked_sources=None
+    check_visit=None
     visit=None  # No conclusive signed answer in this sweep.
     needs_snapshot=False
 
@@ -544,7 +544,7 @@ def live_context(grant,query="",seen=None):
         seen.authority=None
         seen.needs_snapshot=True
         try:
-            result=read(*args)
+            result=seen.check_visit(read,*args) if seen.check_visit else read(*args)
         except (OSError,ValueError,KeyError,TypeError) as error:
             if wire.temporary_read_failure(error):
                 seen.authority=allowed
@@ -623,8 +623,6 @@ def live_context(grant,query="",seen=None):
                                      if not item.get("body",{}).get("withheld")
                                      and not attention.stale(item.get("body",{}))})
         visible,_=checked(grant.source_snapshot,shared,[]) if shared else ({},set())
-        if renderer and shared and seen.checked_sources:
-            seen.checked_sources(shared,visible)
         eligible=[]
         for item in rows.values():
             body=item.get("body",{})

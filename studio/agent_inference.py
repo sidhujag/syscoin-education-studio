@@ -630,6 +630,19 @@ def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=N
     return result
 
 
+def continuation_room(db,actor,parent,now,extra,*,peer_reply=False,route="",goal_room=None):
+    """Check known paid work plus one equivalent prior quote, not a reservation."""
+    route=route or parent["route"]
+    terms=own_allowance(db,actor,now,route=route,peer_reply=peer_reply).get(route,{})
+    if "remaining_micros" not in terms:
+        return False
+    room=call_ceiling(terms["remaining_micros"],goal_room)
+    # A different explicitly chosen model has no comparable previous quote.
+    # Its current ceiling still has to cover the selected action.
+    quote=(parent["reserve"] or 0) if route==parent["route"] else 0
+    return room is None or room>=extra+quote
+
+
 def inspect_grants(db, actor, now):
     """Local operator view only. Never add payer balances to a signed reply."""
     grants = discover(db, actor)
@@ -1677,7 +1690,9 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 or file_input is not None and any(k.encode() in file_input.content for k in protected_keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
-        if _embedding_goal and not agent_semantic.goal_allowed(db,actor,_embedding_goal,_embedding_parent,target,reserve,request_id):
+        if _embedding_parent and not _embedding_goal and not agent_semantic.answer_reserve(db,actor,_embedding_parent,now,reserve,peer_reply):
+            return _hold(target,"Leave enough allowance on the original model for a reply.")
+        if _embedding_goal and not agent_semantic.goal_allowed(db,actor,_embedding_goal,_embedding_parent,target,reserve,request_id,peer_reply=peer_reply):
             return _hold(target,"The original goal's embedding allowance is unavailable.")
         if goal:
             from . import agent_iterative
@@ -1692,7 +1707,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 return hold
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
-            if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id):
+            if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id,peer_reply=peer_reply):
                 return False
             if sponsored is not None and not sponsored(tx, row):
                 return False
@@ -2120,11 +2135,15 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             # This is an actually committed local operation, not a reflection
             # derived from all prior ambient material. Its durable occurrence
             # remains factual after unrelated note edits or context aging.
+            from . import agent_local
+            # A completed response can wait for the local receipt writer.
+            # Use the current worker clock without changing provider latency.
+            reminder_now=max(now+elapsed//1000,agent_local.now())
             for call in reminder_calls:
                 db.execute("SAVEPOINT local_reminder")
                 try:
                     agent_reminders.settle(db,actor,reminder_generation,[request_id,call["id"]],request_id,call["id"],
-                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={},offered_at=now)
+                        call["name"],call["arguments"],now=reminder_now,source=local_effect_source,origins={},offered_at=now)
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:

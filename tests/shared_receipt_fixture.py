@@ -7,9 +7,11 @@ def direct(db,now,ident):
 
 def queued(db,now,ident):
     """Seed a prior unanswered coordinator request, not a current operation."""
-    assert db.execute("""INSERT INTO org_decision_queue(event_id,queued_at) VALUES(%s,%s)
+    changed=db.execute("""INSERT INTO org_decision_queue(event_id,queued_at) VALUES(%s,%s)
         ON CONFLICT(event_id) DO UPDATE SET queued_at=excluded.queued_at,action=NULL
-        WHERE org_decision_queue.action='direct'""",(ident,now)).rowcount==1
+        WHERE org_decision_queue.action='direct'""",(ident,now)).rowcount
+    if changed!=1:
+        raise AssertionError("Expected exactly one historical queue row.")
 
 
 def recommendation(db,now,ident,body,*,action="escalate"):
@@ -28,6 +30,8 @@ def recommendation(db,now,ident,body,*,action="escalate"):
         f"{prefix} · {row['title']}"[:125],store.clean(body,1200,"team decision"),
         peer="owner" if action=="escalate" else peer,notify=bool(peer),reply_to=ident,
         work_id=row["work_id"] if action=="escalate" else None)
-    assert db.execute("UPDATE org_decision_queue SET action=%s,answer_id=%s WHERE event_id=%s",
-        (action,answer,ident)).rowcount==1
+    changed=db.execute("UPDATE org_decision_queue SET action=%s,answer_id=%s WHERE event_id=%s",
+        (action,answer,ident)).rowcount
+    if changed!=1:
+        raise AssertionError("Expected exactly one historical queue row.")
     return answer

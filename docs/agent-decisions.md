@@ -450,7 +450,11 @@ conversations and an independently approved current private call or Meet.
 It never sends automatically, and does not widen a narrower effective
 goal or assignment's capability. Existing signed contact and channel
 discovery choices remain available where offered instead of duplicating
-the same lookup.
+the same lookup. A deliberate group inspection also refreshes the existing
+bounded permitted local conversation observations. It creates no automatic
+model wake or reply. A read presented again as a current native result is
+rechecked before the next provider request; changed access or audience
+withholds that result without deleting genuine source-labelled history.
 
 Privileged lifecycle changes still use an exact locally authorized release.
 For example, a goal can supply

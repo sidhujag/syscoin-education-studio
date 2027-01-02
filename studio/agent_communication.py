@@ -277,9 +277,15 @@ def _projected(prompt):
         return {},[]
     if not isinstance(body,dict):
         return {},[]
-    values=[body.get("previous_local_results",{}),*body.get("earlier_local_results",[])]
-    return body,[value[NAME] for value in values if isinstance(value,dict) and NAME in value
-                 and value[NAME].get("result",{}).get("state")=="read"]
+    earlier=body.get("earlier_local_results",[])
+    values=[body.get("previous_local_results",{}),*(earlier if isinstance(earlier,list) else [])]
+    selected=[]
+    for value in values:
+        entry=value.get(NAME) if isinstance(value,dict) else None
+        result=entry.get("result") if isinstance(entry,dict) else None
+        if isinstance(result,dict) and result.get("state")=="read":
+            selected.append(entry)
+    return body,selected
 
 
 def projected(db,actor,prompt,*,goal="",previous=()):

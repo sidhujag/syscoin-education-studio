@@ -1634,8 +1634,7 @@ class _Relay:
                             del unresolved[event]
         recall=self.recall_results.copy()
         communication=getattr(self.grant,"communication_records",lambda _:{})(ids)
-        communication_valid=self.grant.communication_recheck(communication,
-            current=lambda db:self._current(self.grant.current,db)) if communication else set()
+        communication_valid=set()
         native=ids-recall.keys()-communication.keys()
         # Identical ordered pages and exact source/body pins share checks
         # only within this actual renderer request, not across model turns.
@@ -1688,6 +1687,10 @@ class _Relay:
                         raise
                     required.pop()
                     limited=True
+        if communication:
+            require_visit(self._current())
+            communication_valid=self.grant.communication_recheck(communication,
+                current=lambda db:self._current(self.grant.current,db))
         if pending_sources.pins:
             proof=agent_call_memory.ContextPins(visible)
             proof.denied=set(getattr(visible,"denied",()))

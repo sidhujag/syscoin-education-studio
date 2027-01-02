@@ -612,9 +612,9 @@ def _claim(db,actor,key,request,proposal):
             binding=json.loads(row["binding"])
             kind=binding.pop("kind")
             if kind in ("host","service"):
-                # A report can fail or be superseded after a verified result.
+                # A settled report can still describe an unconfirmed job.
                 if not row["receipt"] and (report := agent_resource_turn.report_step(db,actor,selection).saved):
-                    if report["state"] != "failed" or type(row["job"]) is not int or row["job"] < 1:
+                    if report["state"] not in ("failed", "completed") or type(row["job"]) is not int or row["job"] < 1:
                         return
                 if row["receipt"] is not None and (row["receipt"] not in CALL_BLOCKS
                         or type(row["job"]) is not int or row["job"] < 1):
@@ -830,7 +830,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 except (KeyError,TypeError,ValueError):
                     state=None
                 if turn["blocked"]:
-                    # A failed report stays blocked. Only journal the disposition
+                    # The report stays blocked. Only journal the disposition
                     # of its original job, without reopening or sending the draft.
                     from . import agent_shared
                     held = dict(state="held", event=event, receipt_only=True)

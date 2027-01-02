@@ -239,11 +239,9 @@ def _may_yield(db, turn, *, unspent=False, blocked_message=None):
         # a settled receipt even when its report could not be reserved.
         report=agent_resource_turn.report_step(db,actor,selection).saved
         if report:
-            if report["state"] == "completed":
-                return True
-            if not _retired_failure(report):
+            if report["state"] != "completed" and not _retired_failure(report):
                 return False
-            # A failed report says nothing about an outstanding operation.
+            # Settling the model report cannot confirm the underlying operation.
             if answer["proposal"]["entry"]["kind"] not in ("host", "service"):
                 return True
             claim = agent_mail_context._claim(db, actor, stamp, selection.request, answer["proposal"])

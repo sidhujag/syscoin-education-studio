@@ -355,6 +355,16 @@ class ServiceReceipts(_Fixture):
         self.assertEqual((reply["result"]["state"],self.wake(read)),("delivered","idle"))
         self.assertEqual((f.model.call_count,len(f.delivered)),(3,1))
 
+    def test_recovered_report_text_still_needs_the_service_receipt(self):
+        read,_=self.failed_report(unknown=True)
+        f=self.f
+        with f.agent.store(write=True) as db:
+            key,=db.execute("SELECT request_id FROM agent_model_runs WHERE state='unknown'").fetchone()
+            ai.reconcile(db,f.agent.actor,key,now=self.clock.return_value,evidence="report-bill",
+                         spent_micros=10,text="The operation was unconfirmed.")
+        self.assertEqual([self.wake(read),self.wake(read)],["inactive","inactive"])
+        self.check_late(read,receipt="succeeded")
+
     def test_late_report_keeps_original_grant_across_budget_window(self):
         read,_=self.failed_report()
         self.clock.return_value+=86401

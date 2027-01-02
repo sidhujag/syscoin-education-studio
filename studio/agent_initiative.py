@@ -472,10 +472,27 @@ def _delivery(item, team):
         return digest(["team" if team else "public",("delivery",item["output"])])
 
 
+def _public(row):
+    return {k:row[k] for k in ("id","actor","name","kind","title","body","target","state",
+            "exclusive","expected","source","format","result","checks","uses","reason","reply_to_help") if row.get(k)}
+
+
+def _discussion_mark(row):
+    return digest(["discussion",_public(row)])
+
+
+def _ordinary_reply(row, parents, actor):
+    # Work-item discussion retains its existing current assignment/help lifecycle.
+    # An ordinary conversation reply addresses the author of its exact non-work parent.
+    return (row["kind"]=="record" and row.get("actor")!=actor and not row.get("reply_to_help")
+            and row.get("target") in parents and parents[row["target"]].get("actor")==actor
+            and parents[row["target"]]["kind"]!="opportunity")
+
+
 def _handled(packet, cfg, offered, proposal, decision):
     """A skip covers the displayed page. A write only answers its own notices."""
     action=proposal.get("action","")
-    if action=="skip":
+    if action=="skip" and decision=="skip":
         return offered
     step,_,target=action.rpartition("_")
     team=bool(packet.get("team_only"))
@@ -487,13 +504,17 @@ def _handled(packet, cfg, offered, proposal, decision):
     own_help={i["own_help_id"] for r in packet["records"]
               for i in r.get("task",{}).get("commitments",())
               if i.get("own_help_id") and i["member"]==cfg["member"]}
+    parents={r["id"]:r for r in packet["records"]}
     for card in packet["records"]:
-        if not team and card.get("reply_to_help") in own_help:
-            # Reviewing another assignee on the same task is separate.
-            addressed=(step in _WORK and target==str(card["target"])
-                       or step=="reply" and target==str(card["id"]))
+        if not team and (card.get("reply_to_help") in own_help or
+                         _ordinary_reply(card,parents,cfg["member"])):
+            # A different work submission or reply is not a decision on
+            # this directed conversation. Help for this task keeps its
+            # existing assignment-specific settlement.
+            addressed=(step=="reply" and target==str(card["id"]) or
+                       card.get("reply_to_help") in own_help and step in _WORK and target==str(card["target"]))
             if decision!="posted" or not addressed:
-                remaining.add(digest(["discussion",card]))
+                remaining.add(_discussion_mark(card))
         replies=_help_replies(card,team,offered)
         # Read only the exact bounded card reserved for this decision.
         for event,steps,recipient in _notice_actions(card,cfg["member"],settled=None,
@@ -591,7 +612,8 @@ def _window(rows, actor, mine, recent, unseen, direct):
                 r["kind"]=="opportunity" and r["state"]=="open")
 
     ranked = sorted(rows,key=priority,reverse=True)
-    if not recent or (len(ranked)<=9 and not direct):
+    parents={r["id"]:r for r in rows}
+    if not recent or (len(ranked)<=9 and not direct and not any(_ordinary_reply(r,parents,actor) for r in ranked)):
         return ranked[:9]
 
     # Public pages are newest first and every parent predates its replies.
@@ -632,19 +654,31 @@ def _window(rows, actor, mine, recent, unseen, direct):
             if remaining.get(r["kind"]) and roots.get(r["id"])==need["id"]:
                 selected[r["id"]] = r
                 remaining[r["kind"]] -= 1
-    parents = {r.get("target") for r in selected.values()}
-    selected.update((r["id"],r) for r in rows if r["id"] in parents)
+    parent_ids = {r.get("target") for r in selected.values()}
+    selected.update((r["id"],r) for r in rows if r["id"] in parent_ids)
     selected.update((r["id"],r) for r in ranked)
-    # An answer alone cannot offer the assignee the task actions.
-    # Keep the parent ahead of each pending answer under both page limits.
+    # Keep a directed reply's current parent ahead of it under both page
+    # limits, including ordinary replies beside assignment help.
+    # A considered conversation remains useful context, but should not
+    # displace its own existing response or look like an unanswered duty.
+    responses={}
+    for row in rows:
+        if row["actor"]==actor and row["kind"]=="record" and row.get("target"):
+            responses.setdefault(row["target"],row)
     window={}
     for row in selected.values():
-        if row["id"] in pending and row.get("reply_to_help") and row["target"] in selected:
-            window[row["target"]]=selected[row["target"]]
-        window[row["id"]]=row
+        bundle={}
+        ordinary=_ordinary_reply(row,parents,actor)
+        if (row["id"] in pending and row.get("reply_to_help") or ordinary) and row["target"] in selected:
+            bundle[row["target"]]=selected[row["target"]]
+        if ordinary and row["id"] not in pending and (response:=responses.get(row["id"])):
+            bundle[response["id"]]=response
+        bundle[row["id"]]=row
+        if len(window.keys() | bundle.keys())<=9:
+            window.update(bundle)
         if len(window)>=9:
             break
-    return list(window.values())[:9]
+    return list(window.values())
 
 
 def _granted(db, actor, run):
@@ -654,9 +688,9 @@ def _granted(db, actor, run):
 
 
 def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None, isolate_work=False,
-              pinned_discussion=None):
+              pinned_discussion=None, observe=None):
     rows, people, addressed, reviews = [], {}, [], []
-    replies, reply_bytes, public_help = {}, {}, {}
+    replies, reply_bytes, public_help, direct_replies = {}, {}, {}, {}
     actor = spec["member"]
     with client.agent.store() as db:
         # A guide check belongs to one model approval. Retire it like a
@@ -677,8 +711,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     def unseen(card, *, actionable=False):
         pending = set(_activity_keys(card,actor,reviewed,team=False,after=seen,actionable=actionable,
                                      oversee=spec.get("oversee",False)))
-        if card["id"] in public_help:
-            pending.add(discussion_mark(card))
+        if card["id"] in public_help or card["id"] in direct_replies:
+            pending.add(_discussion_mark(card))
         task = card.get("task",{})
         options = task.get("offers",{})
         reviewers = _reviewable(options)
@@ -687,13 +721,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                            and i["member"] in reviewers and (key:=_delivery(i,False)))
         return pending - reviewed
 
-    def public(r):
-        return {k:r[k] for k in ("id","actor","name","kind","title","body","target","state",
-                "exclusive","expected","source","format","result","checks","uses","reason","reply_to_help") if r.get(k)}
-
-
-    def discussion_mark(r):
-        return digest(["discussion",public(r)])
+    public,discussion_mark = _public,_discussion_mark
 
     def discussion_detail(r):
         return {k:r[k] for k in ("id","actor","name","title","body")}
@@ -725,6 +753,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         for r in page["records"]:
             if r["state"] not in ("open","active","claimed"):
                 continue
+            if observe:
+                observe(r)
             task = r.get("task",{})
             if r["kind"]=="record" and r.get("target") and r["actor"]!=actor:
                 # Signed pages already apply the reader's current audience.
@@ -783,6 +813,12 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
     other.sort(key=lambda r:r.get("target") in mine,reverse=True)
     watch = other[:7]
     changed = digest([public(r) for r in watch + [r for r in recent if r not in watch]])
+    # Exact directed replies have their own existing decision marks. A
+    # coarse public watch cursor must never consume a reply that was not
+    # shown with its current parent.
+    parents={r["id"]:r for r in rows}
+    direct_replies.update((r["id"],r) for r in other
+                          if _ordinary_reply(r,parents,actor) and discussion_mark(r) not in reviewed)
     visible, stamps = [], {}
     prompt = dict(objective=spec["objective"],member=actor,records=visible)
     if addressed:
@@ -809,17 +845,17 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         prompt["your_evidence"] = spec["focus"]
         if guidance:
             prompt["onboarding_context"] = guidance
-        # An incoming reply can predate a full page of unrelated offers.
-        # Reserve its context once, without displacing notices for an
-        # already seen reply when only the offers change.
-        direct = None
-        if public_help:
-            direct=public_help[min(public_help)]
-            discussion=discussion_mark(direct)
-        elif changed!=prior and watch and watch[0].get("target") in mine:
-            discussion = digest(["discussion",public(watch[0])])
-            if discussion not in reviewed:
-                direct = watch[0]
+        # Keep the oldest outstanding exact context available even after
+        # the ordinary watch cursor has advanced. Existing help priority
+        # remains, and all displayed complete pairs are considered below.
+        direct = public_help[min(public_help)] if public_help else (
+            direct_replies[min(direct_replies)] if direct_replies else None)
+        discussion=None
+        if direct is None and changed!=prior and watch and watch[0].get("target") in mine:
+            # Preserve the existing bounded work discussion notice.
+            mark=discussion_mark(watch[0])
+            if mark not in reviewed:
+                direct,discussion=watch[0],mark
         cards = _window(rows,actor,mine,recent,unseen,direct)
         if reminder and ("reference" in reminder or reminder.get("service_result") or
                          changed==prior and reminder["purpose"].strip()
@@ -908,11 +944,18 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             if not prompt.get("team_only"):
                 # Only settle notices that made it through the card and
                 # prompt limits. Other offers remain available next turn.
-                pending = sorted({s for card in visible for s in unseen(card)})
-                if direct and discussion not in pending and any(card["id"]==direct["id"] for card in visible):
-                    pending.append(discussion)
+                present={card["id"] for card in visible}
+                pending={s for card in visible for s in unseen(card)}
+                # Never mark a directed reply considered without its
+                # exact current parent, even after the final byte cutoff.
+                for card in visible:
+                    if card["id"] in public_help or card["id"] in direct_replies:
+                        if card.get("target") not in present:
+                            pending.discard(discussion_mark(card))
+                if discussion and any(card["id"]==direct["id"] for card in visible):
+                    pending.add(discussion)
                 if pending:
-                    stamps["reviews"] = pending
+                    stamps["reviews"] = sorted(pending)
             return changed,payload,stamps
         stamps.pop(str(visible.pop()["id"]),None)
 
@@ -987,6 +1030,12 @@ def _use(client, cfg, run, proposal, unchanged, authorized, ready):
                             before_submit=ready if fresh else lambda db:False)
 
 
+def _same_choice(record, actor, item):
+    return (record.get("actor")==actor and record.get("target",0)==item.get("target",0)
+            and not record.get("exclusive") and record.get("reply_to_help")==item.get("reply_to_help")
+            and all(record.get(k)==v for k,v in item.items()))
+
+
 def _item(proposal, prompt, stamps, *, reminder=None):
     action = proposal["action"]
     if action=="skip":
@@ -1057,11 +1106,7 @@ def _item(proposal, prompt, stamps, *, reminder=None):
             out["reply_to_help"]=event
     # Preserve a literal repeat of our own same typed public choice. A
     # different actor, target or wording is not an idempotency key.
-    if page.get("member") and any(record.get("actor")==page["member"]
-            and record.get("target",0)==out.get("target",0)
-            and not record.get("exclusive")
-            and record.get("reply_to_help")==out.get("reply_to_help")
-            and all(record.get(k)==v for k,v in out.items()) for record in page["records"]):
+    if page.get("member") and any(_same_choice(record,page["member"],out) for record in page["records"]):
         return None
     return out
 
@@ -1259,7 +1304,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     def ready(db):
         return authorized(db) and agent_memory.revision(db)==run.get("memory") and context_current(db)
 
-    def unchanged(*,retry=False):
+    def unchanged(*,retry=False,observe=None):
         # A saved receipt survives a pause. An unsubmitted proposal cannot.
         # Include own targets here even though they do not trigger new turns.
         with agent.store() as db:
@@ -1271,6 +1316,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         changes,prompt,stamps = _snapshot(client,cfg,row["previous"],operation,
                                          recheck=target,reminder=run.get("reminder"),
                                          pinned_discussion=packet["records"][0].get("discussion",[]) if target else None,
+                                         observe=observe,
                                          **({"isolate_work":True} if run.get("isolate_work") else {}))
         if "services" in packet:
             if not receipt:
@@ -1400,7 +1446,14 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             result = client.reconcile(key) if pending else None
             if not result and item.get("kind")=="lesson" and not resources:
                 return "held"
-            if not result and unchanged(retry=bool(pending)):
+            already_posted=False
+            def observe(record):
+                nonlocal already_posted
+                if ("step" not in item and (record["audience"]=="studio")==public
+                        and _same_choice(record,cfg["member"],item)):
+                    already_posted=True
+            same_current=not result and unchanged(retry=bool(pending),observe=observe)
+            if same_current and not already_posted:
                 with agent.store() as db:
                     if not ready(db):
                         return "held"
@@ -1413,7 +1466,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     result = client.task(**item,**submission)
                 else:
                     result = client.publish(item,**submission)
-            decision = "posted" if result else "stale"
+            decision = "posted" if result else "skip" if same_current and already_posted else "stale"
             if item.get("kind")=="lesson":
                 # A library entry is absent from the ordinary board. A separate
                 # personal reminder still depends on the original board sources.

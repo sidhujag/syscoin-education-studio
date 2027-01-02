@@ -1446,7 +1446,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
     if previous_requests:
         # Existing earlier receipt identities, not a saved or projected prompt.
         # A replay keeps the same request even if local memory has since changed.
-        if not isinstance(previous_requests,(tuple,list)) or personal is None or context!="private":
+        if (not isinstance(previous_requests,(tuple,list)) or context!="private"
+                or personal is None and not (dialogue and goal)):
             raise ValueError("Choose the original private continuation.")
         previous_requests=tuple(_id(key) for key in previous_requests)
         request.append(["previous-requests",previous_requests])
@@ -1511,6 +1512,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                     or release and not isinstance(personal,agent_iterative.Choice)):
                 raise ValueError("Use only the original releasable scope and its authorized decision.")
             task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
+            if previous_requests and personal is None:
+                _ordinary_previous(db,actor,goal,previous_requests)
             from . import agent_store
             if agent_store.local_only(db, goal):
                 # Check the durable restriction in the reservation transaction,
@@ -1571,6 +1574,10 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             plan_digest=plan_digest,kind=kind,task=task,allow_external=allow_external,release=release,
             payer_windows=payer_windows,peer_reply=peer_reply,semantic_offer=semantic_offer)
 
+        if dialogue and memory_route and agent_store.has_table(db,"actor_files"):
+            from . import agent_shared_files
+            base_functions=(*base_functions,agent_shared_files.reply_function())
+            base_native=True
         route_pricing=bool(memory_route and (personal is None or replan and personal.preferences and not release))
         def compose(byte_limit=PROMPT_BYTES, *, refresh=False):
             return _compose_context(db,actor,now,plain,base_functions,base_native,
@@ -2028,7 +2035,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 if not continuation:
                     preamble=answer.text if answer.text.strip() else ""
                     answer=answer._replace(text="")
-            native_effect = native_effect or bool(continuation)
+            native_effect = native_effect or bool(continuation) or bool(dialogue and local_attempts)
             if personal is not None:
                 answer,selection,reflection=continuation or personal.native_unpack(answer)
                 proposal=_json(selection)
@@ -2041,6 +2048,9 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                         selection=dict(action="tool",name=args["name"],argument=args["argument"])
                     elif call["name"]=="delegate_work" and delegate:
                         selection=dict(action="delegate",name="",argument=args["argument"])
+                    elif call["name"]=="reply_file" and dialogue:
+                        from . import agent_shared_files
+                        answer,selection=agent_shared_files.reply_selection(args)
                     else:
                         raise ValueError("Choose an offered native function.")
                     proposal=_json(selection)
@@ -2157,6 +2167,11 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                  AND state='unknown' AND ended IS NULL""",
                  (now+elapsed//1000, state, reason, text, proposal, elapsed, inputs, outputs, cost,
                   estimate, estimate or 0, actor, request_id))
+        # An ordinary mail turn can actually choose a local action. Its
+        # existing source/grant selection must still be current in this writer
+        # before the effect and its next checkpoint are allowed to settle.
+        if updated.rowcount and dialogue and requested and not input_retired and not authorized(db):
+            input_retired=True
         if updated.rowcount and reminder_ready and not input_retired:
             # Settle the private one-shot intent atomically with the exact
             # terminal provider receipt. An invalid optional timer cannot
@@ -2259,10 +2274,23 @@ def _finish_semantic(db,actor,result,options,*,current=None):
         return receipt(tx,actor,request) or result
 
 
+def _ordinary_previous(db,actor,goal,previous):
+    from . import agent_local
+    active=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+    identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()
+    if not active or not identity or tuple(previous)!=agent_local.local_parent(db,actor,identity[0],active):
+        raise ValueError("Choose the original ordinary reply continuation.")
+
+
 def infer(db,actor,prompt,_semantic_current=None,**options):
     """Ordinary paid inference; explicit local file choices settle separately."""
     previous=options.get("previous_requests",())
     route=options.get("route","")
+    if previous and options.get("dialogue") and options.get("personal") is None:
+        if not isinstance(previous,(tuple,list)) or not all(isinstance(key,str) for key in previous):
+            raise ValueError("Choose the original ordinary reply continuation.")
+        with _write(db) as tx:
+            _ordinary_previous(tx,actor,options.get("goal",""),previous)
     if (options.get("context")=="private" and options.get("kind","ordinary")=="ordinary"
             and not getattr(options.get("personal"),"public_release",False)
             and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):

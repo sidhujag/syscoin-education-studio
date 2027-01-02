@@ -1,7 +1,7 @@
 """Historical private question projections and exact owner receipt transactions.
 
 No hosted agent turn is executed. Seed prior question/recommendation records
-through their ledger APIs; exercise only today's read and owner-answer paths.
+through explicit historical fixtures; exercise only today's read and owner-answer paths.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -9,7 +9,7 @@ from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_briefing, cloud_view, org_chat, org_decisions
+from studio import cloud_briefing, cloud_view, org_chat
 from studio import org_store as store, org_work, organization
 from tests.historical_workspace_fixture import History, BRIEF
 
@@ -23,8 +23,6 @@ class Decisions(TestCase):
         self.f=f=History()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        with store.database(f.path,write=True) as db:
-            org_decisions.configure(db,f.now,{"enabled":True})
 
     def inbox(self):
         with store.database(self.f.path) as db:
@@ -45,19 +43,14 @@ class Decisions(TestCase):
             if direct:
                 archived.direct(db,f.now,event)
             else:
-                org_decisions.queue(db,f.now,event)
+                archived.queued(db,f.now,event)
             return event
 
     def recommend(self,event,body=RECOMMEND,*,action="escalate"):
         f=self.f
         f.now+=5
         with store.database(f.path,write=True) as db:
-            context={"messages":[],"projects":[]}
-            schema={"properties":{"signal":{"enum":[]}},"required":[]}
-            org_decisions.attach(db,store.member(db,"coordinator"),context,schema,f.now)
-            self.assertEqual(context["decision_request"]["event_id"],event)
-            org_decisions.answer(db,f.now,context,dict(team_decision=dict(action=action,body=body)))
-            return db.execute("SELECT answer_id FROM org_decision_queue WHERE event_id=%s",(event,)).fetchone()[0]
+            return archived.recommendation(db,f.now,event,body,action=action)
 
     def escalate(self,actor="engineering",**options):
         event=self.request(actor,**options)

@@ -1,7 +1,7 @@
 """Current decision routing and independent owner approval receipts."""
 from unittest import TestCase
 from studio import cloud_briefing, org_chat, org_decisions, org_store as store, org_work
-from tests import test_org_decisions as route
+from tests import shared_receipt_fixture as archived, test_org_decisions as route
 from tests.historical_workspace_fixture import BRIEF
 
 QUESTION="Should I prepare a client comparison?"
@@ -89,16 +89,17 @@ class DecisionReview(TestCase):
         answer=self.recommend(ident,action="resolve")
         self.assertFalse(self.work())
         with store.database(self.f.path) as db:
-            self.assertEqual(org_decisions.snapshot(db,[],self.f.now)["history"][0]["body"],RECOMMEND)
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=%s",(answer,)).fetchone()[0],RECOMMEND)
+            self.assertEqual(org_decisions.owner_board(db,self.f.now)[1]["history"],[])
         self.f.update("INSERT INTO org_simulated_events VALUES(%s)",answer)
         with store.database(self.f.path) as db:
-            self.assertFalse(org_decisions.snapshot(db,[],self.f.now)["history"])
+            self.assertEqual(org_decisions.owner_board(db,self.f.now)[1]["history"],[])
 
-    def test_owner_approval_forced_to_escalate_remains_owner_decision(self):
+    def test_historical_owner_recommendation_remains_owner_decision(self):
         ident=self.route.request("marketing",direct=True,body=QUESTION)
         with store.database(self.f.path,write=True) as db:
-            org_decisions.queue(db,self.f.now,ident)
-        answer=self.recommend(ident,action="resolve")
+            archived.queued(db,self.f.now,ident)
+        answer=self.recommend(ident,action="escalate")
         item,=self.work()
         self.assertEqual((item["id"],item["revision"]),(ident,answer))
         self.assertEqual(item["route"],"escalate")

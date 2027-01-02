@@ -506,7 +506,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(infoReaders.has(pane))fitInfoReader(pane);
     }
   });
-  const hasInfoActions=pane=>pane.querySelector("button,a[href],input,select,textarea,[tabindex='0']");
+  const infoAction="button,a[href],input,select,textarea,[tabindex='0']";
+  const hasInfoActions=pane=>pane.querySelector(infoAction);
   function fitInfoReader(pane){
     const scroll=pane.clientHeight&&pane.scrollHeight>pane.clientHeight&&!hasInfoActions(pane);
     if(scroll||document.activeElement===pane){
@@ -1500,6 +1501,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     const rows=[...content.children];
     const currentRows=previousContent&&(type==="people"||type==="task"||samePerson)?retainActions(previousContent,rows):rows;
+    // Selection can span the heading and the first lines of detail. Keep
+    // unchanged text in place independently of pressed action identities.
+    if(keepHead&&samePager&&previousContent){
+      for(const [i,row] of currentRows.entries()){
+        const prior=previousContent.children[i];
+        if(!row.matches(infoAction)&&!hasInfoActions(row)&&prior?.isEqualNode(row))currentRows[i]=prior;
+      }
+    }
     const anchors=captureTaskAnchor(previousContent,focusedRow&&((type==="task"||type==="people")&&activeBefore.matches(".ph-member")||
       type==="person"&&activeBefore.matches(".ph-task"))?activeBefore:null,currentRows,offset,revealRow);
     // Measure the old row positions before a longer role can wrap.

@@ -5860,6 +5860,30 @@ test("Public member detail · role selection with active tasks "+width+" "+dir,a
  await noParticipantWrites(p);
 });
 
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · selection crosses into the task list "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task").first().waitFor();
+ const passages=await side.evaluate(async panel=>{
+   const role=panel.querySelector(".ph-heading small").firstChild;
+   const label=panel.querySelector(".ph-content .ph-label").firstChild;
+   const selection=getSelection(),read=()=>String(selection).replace(/\s+/g," ");
+   selection.setBaseAndExtent(label,6,role,role.data.indexOf("engineer"));
+   const before=read();
+   fixture.info.members.find(m=>m.id==="ana").role="Platform quality engineer";
+   await home.refresh();
+   const changedRole=read();
+   fixture.info.tasks[0].title="Updated checks";
+   await home.refresh();
+   return [before,changedRole,read(),selection.anchorNode===label&&selection.focusNode===role];
+ });
+ assert.deepEqual(passages,["engineer Public","engineer Public","engineer Public",true]);
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const focus of ["back","heading"])
 test("Exact caption-only selection 793 "+width+" "+dir+" "+focus,async t=>{
  const p=await mount(t,width,undefined,{height:600,passiveDirectory:["Shared Reading Member","Peer Reviewer"]});

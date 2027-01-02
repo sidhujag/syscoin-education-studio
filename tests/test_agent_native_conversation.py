@@ -370,6 +370,73 @@ class Conversations(TestCase):
     def test_plain_rejected_local_action_continues(self):self.plain_file_receipts(rejected=True)
     def test_plain_local_action_unknown_next_receipt_not_repeated(self):self.plain_file_receipts(unknown=True)
 
+    def test_plain_preferred_route_prices_its_file_menu_before_choosing_mail(self):
+        self.plain_file_budget(continuation=False)
+
+    def test_plain_file_result_yields_to_a_later_affordable_message(self):
+        self.plain_file_budget(continuation=True)
+
+    def plain_file_budget(self, *, continuation):
+        from studio import agent_inference as ai, cloud_usage
+        route="openai:mail-budget"
+        self.enterContext(patch.dict("os.environ",TEST_MAIL_MODEL="synthetic-local-fixture-only"))
+        usage=cloud_usage.Usage((11,3),{},cost_micros=25)
+        answer=agent_models.NativeTurn("Confirmed."),usage
+        report="Neutral details "*72
+        later="Can you confirm?"
+
+        def setup(cap):
+            f=self.fresh(memory=False)
+            f.msg["body"]=f.rows[-1]["text"]="Review the calibration file and confirm the result."
+            with f.agent.store(write=True) as db:
+                ai.grant(db,f.agent.actor,route=route,payer="demo",key_env="TEST_MAIL_MODEL",
+                         private=True,calls=10,input_rate=1000,output_rate=1,budget_micros=cap)
+            f.agent.prefer(route)
+            return f,f.agent.file("create",name="Example.txt",text=report)
+
+        # Measure a real explicit-route reservation. One input byte costs one
+        # micro here. Leave room for only half the added file or question text.
+        sample,_=setup(100000)
+        sample.model.side_effect=[answer]
+        result=agent_arrival_mail.run_one(sample.agent,sample.send,automatic=True,route=route)
+        self.assertEqual(result["state"],"delivered")
+        with sample.agent.store() as db:
+            reserve,=db.execute("SELECT reserve FROM agent_model_runs").fetchone()
+        gap=len(sample.msg["body"].encode())-len(later.encode())
+        cap=reserve+len(report.encode())//2 if continuation else reserve-gap//2
+        f,ref=setup(cap)
+        read=dict(action="read",name="",id=ref["id"],sha256=ref["sha256"],offset=0,text="")
+        action=agent_models.NativeTurn("",dict(id="call",name="local_file",arguments=read)),usage
+        f.model.side_effect=[action,answer] if continuation else [answer]
+        second=dict(f.msg,id=26,body=later,source="c"*64,observation=dict(f.msg["observation"],at=1800000026))
+        pending=[f.msg]
+
+        def send(packet):
+            request=wire._verify(packet["public_key"],b"request",packet)
+            data=request["data"]
+            if request["action"]=="deliver":
+                with patch.object(f,"msg",second):
+                    return f.send(packet)
+            if request["action"]!="poll":
+                return f.send(packet)
+            items=[] if "groups_after" in data else [m for m in pending if data.get("event",m["id"])==m["id"]]
+            result=dict(enabled=True,messages=items,contacts=[],private_text=[m["id"] for m in items])
+            return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                state="placed",member=f.scope[2],result=result))
+
+        def wake():
+            result=agent_arrival_mail.run_one(Agent(f.agent.path),send,automatic=True)
+            return result["event"],result["state"]
+        if continuation:
+            self.assertEqual(wake(),(25,"ready"))
+            self.assertFalse(f.delivered)
+        pending.append(second)
+        self.assertEqual(wake(),(26,"delivered"))
+        pending.remove(second)
+        self.assertEqual(wake(),(25,"held"))
+        self.assertEqual(f.model.call_count,2 if continuation else 1)
+        self.assertEqual([post["reply_to"] for post in f.delivered],[26])
+
     def plain_named_file_chain(self, *, repeat=False, lost=False, stale=False):
         from base64 import b64decode
         from studio import agent_inference as ai

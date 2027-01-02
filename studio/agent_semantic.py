@@ -347,21 +347,8 @@ def descriptor(db,actor,value,allowed,*,validate=lambda value:True):
 
 
 def _pending(db,actor,request,key=None):
-    from . import agent_local_effects,agent_files
-    row=db.execute("""SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?
-        AND scope='private' AND kind IN ('ordinary','live')""",(actor,request)).fetchone()
-    if not row or row["kind"]=="ordinary" and row["state"]!="completed":
-        return None
-    proposal=json.loads(row["proposed"] or "{}")
-    if not isinstance(proposal,dict):
-        return None
-    for effect in proposal.get(agent_local_effects.FIELD,()):
-        result=effect.get("result",{})
-        if (effect.get("name")==agent_files.NAME and result.get("state")=="requested" and "_semantic" in result
-                and (key is None or effect.get("key")==key)):
-            selected=result["_semantic"]
-            if result.get("_request")==agent_store.digest(selected):
-                return row,proposal,effect,selected
+    from . import agent_local_effects
+    return agent_local_effects.pending_file(db,actor,request,"_semantic",key)
 
 
 def parent_for_goal(db,actor,goal):
@@ -447,22 +434,7 @@ def fulfill(agent,parent,*,current,goal="",peer_reply=False,verify_source=None,v
             # or replace a newly completed helper with the stale observation.
             if not helper or helper["state"]!="unknown" or helper["ended"] is None:
                 return result
-        original=_pending(db,agent.actor,parent,key)
-        if not original or original[2]["key"]!=key or original[3]!=value:
-            return None
-        _,proposal,found,_=original
-        # Settle the existing local request, retaining the original immutable
-        # arguments privately for exact replay. No new action or history store.
-        at=agent_local.now()
-        position=agent_store.observation_position(db)
-        found.update(result=dict(result,_request=found["result"]["_request"],_semantic=value,
-                                 _semantic_generation=approved),at=at,position=position)
-        for attempt in proposal.get("own_requests",()):
-            if attempt["key"]==key:
-                attempt.update(at=at,position=position)
-        db.execute("UPDATE agent_model_runs SET proposed=? WHERE actor=? AND request_id=?",
-                   (encode(proposal),agent.actor,parent))
-    return result
+        return agent_local_effects.finish_file(db,agent.actor,parent,"_semantic",key,value,result,agent_local.now())
 
 
 class Tools:

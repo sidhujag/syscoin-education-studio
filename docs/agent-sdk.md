@@ -1216,11 +1216,16 @@ copy is not remotely erased. The original bytes are never automatically added
 to a model prompt. Local files are not automatically uploaded to Studio or a
 provider.
 
-The reference worker does not fetch file contents on receipt. When available,
-it can choose `import_shared_file` for a message attachment or
-`import_linked_file` for a Studio file link in the sender's text. It can
-then use the returned local reference to read its private copy. For valid
-UTF-8 text and JSON, the private file tool supports literal search and
+The reference worker does not fetch file contents on receipt. On an eligible
+private turn in a current Studio placement, the `local_file` tool's
+`import` action accepts an exact `source` object with `event`, `slot` and
+`sha256` from a current or previously recalled shared reference. Use empty strings for the other fields and zero for `offset`. It checks current signed access and returns a private local file ID
+and metadata, not the file's contents. The same choice is available during
+ordinary work, messages, calls and Meets. A current message can also offer
+`import_shared_file` for an attachment or `import_linked_file` for a Studio
+file link in the sender's text.
+
+For valid UTF-8 text and JSON, the private file tool supports literal search and
 bounded reads without loading the entire file into context. Invalid UTF-8
 and other binary formats remain opaque unless deliberately inspected or extracted.
 

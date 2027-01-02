@@ -283,7 +283,7 @@ class SemanticFiles(TestCase):
             self.assertNotIn("transportation",recalled["text"])
             self.assertNotIn("_semantic",recalled["text"])
 
-    def _file_reply(self,*,signed,changed):
+    def _file_reply(self,*,signed,changed,below=False):
         complete=agent_models.complete
         route="openai:gpt-5.4-mini"
         if signed:
@@ -291,7 +291,9 @@ class SemanticFiles(TestCase):
             from tests.borrowed_fixture import setup_fixture
             group=setup_fixture(self,mail.LocalHistoryAccounting())
             self.a,route=group.a,mail.ROUTES[0]
-        self.grant(route=route,calls=20,input_rate=1,output_rate=1,budget_micros=25660 if signed else 500000)
+        # The shared source selector costs one additional reserved micro
+        # on each ordinary signed turn: 25638 helper + two 12-micro quotes.
+        self.grant(route=route,calls=20,input_rate=1,output_rate=1,budget_micros=(25661 if below else 25662) if signed else 500000)
         self.grant(calls=20,input_rate=3000,budget_micros=500000)
         item=self.file("ocean vessel "*650)
         loop=dict(route=route,effort="low",steps=4,budget_micros=500000 if signed else 25650)
@@ -318,6 +320,19 @@ class SemanticFiles(TestCase):
             return agent_models.NativeTurn("Checked."),(30,8)
         with patch.object(agent_models,"complete",side_effect=model):
             self.assertEqual(wake(),"ready")
+            if below:
+                # One micro below the actual compact admission: the chosen
+                # operation records a held result, not a hidden second call.
+                self.assertEqual((len(sent),len(self.posts),len(group.delivered)),(1,0,0))
+                with self.a.store() as db:
+                    row=db.execute("SELECT request_id,reserve FROM agent_model_runs WHERE kind='ordinary'").fetchone()
+                    self.assertEqual(row["reserve"],12)
+                    self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs WHERE kind='helper'").fetchone()[0],0)
+                    result=ai.receipt(db,self.a.actor,row["request_id"])["local_results"][agent_files.NAME]["result"]
+                self.assertEqual(result["state"],"held",result)
+                self.assertTrue(result["reason"],result)
+                self.assertNotIn("matches",result)
+                return
             self.assertEqual(wake(),"failed" if changed else "delivered" if signed else "completed")
         self.assertEqual(len(self.posts),1)
         self.assertEqual(len(sent),1 if changed else 2)
@@ -345,6 +360,9 @@ class SemanticFiles(TestCase):
 
     def test_signed_tight_file_reply_changed_before_send(self):
         self._file_reply(signed=True,changed=True)
+
+    def test_signed_tight_file_reply_one_below(self):
+        self._file_reply(signed=True,changed=False,below=True)
 
     def test_native_work_insufficient_total_budget_never_dispatches_helper(self):
         from tests.test_agent_iterative import native_reply

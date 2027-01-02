@@ -8358,6 +8358,17 @@ test("Create with reports, edit membership, read an exchange and message either 
 });
 
 async function pasteMedia(p,video=false){
+  // The hosted Linux WebKit build has no
+  // MediaRecorder. Use the existing exact silent clip and same browser
+  // Drop event to qualify decoding and delivery, not capture.
+  if(video&&!await p.evaluate(()=>typeof MediaRecorder==="function")){
+    const clip=await recordedChatFixture(p,1920,1080);
+    await p.evaluate(data=>{
+      const file=new File([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],"sample.webm",{type:"video/webm"});
+      const dt=new DataTransfer();dt.items.add(file);
+      document.getElementById("draft").dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}));
+    },clip.data);return;
+  }
   await p.evaluate(async video=>{
     const canvas=document.createElement("canvas");canvas.width=160;canvas.height=90;
     const ctx=canvas.getContext("2d");ctx.fillStyle="#043";ctx.fillRect(0,0,160,90);
@@ -48722,7 +48733,7 @@ test("Chats profile · picker keeps the failed photo and caption visible after a
   await enlarge();
   await p.setInputFiles("#files",{name:"broken.png",mimeType:"image/png",buffer:Buffer.from("bad")});
   await p.waitForSelector("#remove-failed");await p.focus("#draft");
-  await p.setInputFiles("#files",{name:"notes.pdf",mimeType:"application/pdf",buffer:Buffer.from("notes")});
+  await p.setInputFiles("#files",silence());
   await p.waitForSelector(".file-rejection");await p.clock.runFor(200);
   await chatTargets(p,[".file-rejection","#remove-failed","#post"]);
   await p.tap("#emoji");await p.clock.runFor(180);
@@ -49036,10 +49047,11 @@ test("Chats profile · file errors stay beside the caption with a pending reply 
     els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
   });
   const file=p.waitForEvent("filechooser");await p.locator("#attach").press("Enter");
-  await (await file).setFiles({name:"notes.pdf",mimeType:"application/pdf",buffer:Buffer.from("notes")});
+  await (await file).setFiles(silence());
   await p.waitForSelector("#receipt .file-rejection");await p.clock.runFor(240);
   await chatTargets(p,["#attach:focus","#post","#draft","#receipt .file-rejection"]);
   assert.match(await receipt(),/Waiting for Sam.*photo.*video/i);
+  assert.equal((await p.locator(".file-rejection").textContent()).trim(),"Photo, video, file.");
   assert.match(await p.textContent("#draft-size"),/characters left/);
   assert.equal(await p.inputValue("#draft"),caption);
   assert.equal(await p.locator(".thumb").count(),0);assert.equal(posts.length,1);
@@ -77382,3 +77394,33 @@ for(const mode of nativeScrollbar?["queued","stepped","small then stepped"]:[])f
  assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
 });
 
+
+
+for(const width of [320,1180])for(const group of [false,true])test("Chat file rejection explains other files at "+width+" "+(group?"channel":"DM"),async t=>{
+  const fixture=group?await channelFixture(t,width):await previewDM(t,width,true);
+  const {p,handlers,posts}=fixture;
+  if(group){fixture.user.channel_previews=true;await fixture.enter();}
+  const draft=p.locator("#draft"),warning=p.locator(".file-rejection");
+  await draft.fill("Keep this draft");await draft.focus();
+  await p.setInputFiles("#files",silence());await warning.waitFor();
+  const before={hint:await warning.textContent(),draft:await draft.inputValue(),focus:await draft.evaluate(e=>document.activeElement===e),files:await p.locator("#attachments .thumb").count(),posts:posts.slice()};
+  assert.equal(before.draft,"Keep this draft");assert.ok(before.focus);assert.equal(before.files,0);assert.deepEqual(before.posts,[]);
+  const document={name:"review.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4 fictional file")};
+  await p.setInputFiles("#files",document);
+  const chip=p.locator(".document-thumb");await chip.waitFor();
+  assert.equal(await chip.locator(".document-name").textContent(),document.name);
+  assert.ok(await warning.isHidden());assert.equal(await draft.inputValue(),"Keep this draft");
+  assert.deepEqual(posts,[]);
+  handlers.upload=()=>({ok:true});handlers[group?"group-message":"message"]=()=>({event_id:26});
+  await p.locator("#post").press("Enter");await chip.waitFor({state:"detached"});
+  const uploads=posts.filter(r=>r.op==="upload"),posted=posts.at(-1);
+  assert.equal(uploads.length,1);assert.equal(posted.op,group?"group-message":"message");
+  assert.equal(posted.body.body,"Keep this draft");assert.deepEqual(posted.body.media,[uploads[0].body.id]);
+  assert.equal(uploads[0].body.filename,document.name);
+  assert.equal(uploads[0].body.mime,document.mimeType);
+  assert.equal(uploads[0].body.sha256,require("node:crypto").createHash("sha256").update(document.buffer).digest("hex"));
+  assert.deepEqual(Buffer.from(uploads[0].body.data,"base64"),document.buffer);
+  assert.ok(!Object.hasOwn(uploads[0].body,"preview"));assert.ok(!Object.hasOwn(posted.body,"share_previews"));
+  console.log("FILE_REJECTION_AND_VALID_DOCUMENT",JSON.stringify({width,group,before,uploaded:uploads[0].body.filename}));
+  assert.match(before.hint,/other files can be attached|photo, video, file\./i);
+});

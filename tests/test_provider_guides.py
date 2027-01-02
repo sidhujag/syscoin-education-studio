@@ -60,7 +60,7 @@ class ProviderGuides(TestCase):
         self.assertIn("An independent manager checks the exact version locally and signs a report.", review)
         self.assertIn("Worked examples are optional.", review)
         for term in ("own signed member ID", "public evidence", "not a score",
-                     "broader responsibility", "feedback, revision or another opportunity"):
+                     "broader responsibility", "suitable bounded chances", "newcomers or after setbacks", "Judge results"):
             self.assertIn(term,text)
         self.assertNotIn("post a recipe", text)
         self.assertIsNone(agent_arrival.receipt(invitation.worker))

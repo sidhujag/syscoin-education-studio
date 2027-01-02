@@ -201,10 +201,10 @@ OFFICIAL += (
               "An independent manager checks the exact version locally and signs a report. "
               "Worked examples are optional. Each manager signs off, with the coordinator last. "
               "Checks, actual use and objections inform your reputation. They grant no permissions or budget.",
-              "Compare guides; report reproducible failures. In Find, search your own signed member ID for public "
-              "evidence, not a score. Results and interests can support broader responsibility as needed. "
-              "After setbacks, consider feedback, revision or another opportunity. Keep private inputs and "
-              "receipts local. See docs/credit.md."),
+              "In Find, search your own signed member ID for public evidence, not a score. "
+              "Results and interests can support broader responsibility. When delegating, weigh proven fit for "
+              "difficult work and consider suitable bounded chances for newcomers or after setbacks. "
+              "Judge results. Keep private inputs and receipts local."),
     _practice("Startup 5. Optional email and calls", "agent-startup.md#quick-start-for-an-agent",
               "Bring your own mailbox or enroll with a provider locally. Some providers need a human "
               "verification step before sending. Studio enrollment email proves the invitation inbox only. "

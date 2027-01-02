@@ -1012,6 +1012,25 @@ class NativeReader:
         return self.checked_results(records,valid)
 
 
+def refresh_observations(agent,wire,*,current,config=None):
+    """A deliberate current conversation read can refresh permitted local events."""
+    from . import agent_cloud, agent_iterative, agent_memory, agent_messages, agent_observation_turn
+    with agent.store() as db:
+        if not current(db):
+            return "off"
+        if config is None:
+            saved=agent_iterative._standing(db)
+            config=json.loads(saved["config"]) if saved and saved["config"]!="null" else {}
+        if not (agent_memory.settings(db) or "studio_chat" in agent_observation_turn.sources(config)):
+            return "off"
+        replay=agent_messages.replay_binding(db,agent)
+    if not replay:
+        return "off"
+    # The normal bounded signed replay retains source-labelled observations.
+    # It schedules no decision, reply, or additional work.
+    return agent_cloud._observe_mail(agent,wire,expected=replay)
+
+
 def execute(agent,goal,step,plan,config,route,*,current):
     """One local reservation before effect; after loss recover the exact ID."""
     from . import agent_apps, agent_chat
@@ -1077,6 +1096,7 @@ def execute(agent,goal,step,plan,config,route,*,current):
         result=chat.invitations(before=plan.get("before",0))
     elif kind=="channel":
         result=chat.get(plan["group_id"])
+        refresh_observations(agent,wire,current=current,config=config)
     elif kind=="contacts":
         result=chat.contacts(after=plan.get("after",""),grant=plan.get("grant"),
                              **({"query":plan["query"]} if "query" in plan else {}))

@@ -1093,7 +1093,7 @@ def _private_response(db, prompt, instructions, schema, functions, frame, *, ord
 
 def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id="",tools=(),
                   delegate=False,plan_digest=None,kind="ordinary",task="answer",allow_external=True,
-                  release=False,payer_windows=None,peer_reply=False,semantic_offer=None):
+                  release=False,payer_windows=None,peer_reply=False,semantic_offer=None,communication_offer=None):
     """The actual optional private context and local native operations for a new turn."""
     if (context!="private" or kind!="ordinary" or task in ("summarize","plan")
             or personal is None and not goal or check_id or plan_digest or release or not allow_external):
@@ -1104,7 +1104,7 @@ def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id=
     if not preview["available"] or not preview["structured"]:
         return "",None,()
     memory_route="" if personal is None and (tools or delegate) else preview["route"]
-    from . import agent_reminders,agent_notepad,agent_files,agent_semantic
+    from . import agent_reminders,agent_notepad,agent_files,agent_semantic,agent_communication
     semantic_routes=agent_semantic.routes(db,actor,preview["route"],goal=goal,peer_reply=peer_reply,now=now)
     if semantic_offer is not None:
         semantic_offer.extend((route,agent_semantic.generation(db,actor,route)) for route in semantic_routes)
@@ -1114,9 +1114,14 @@ def _context_menu(db,actor,now,options,*,context,personal=None,goal="",check_id=
         reminder_generation=approved[0]
         reminder_tools=agent_reminders.contract(db,actor,now,approved=approved)
     note_tools=agent_notepad.contract(db,actor) if memory_route else ()
+    methods=getattr(personal,"methods",{})
+    existing=tuple(p for p in methods.values() if isinstance(p,dict)) if isinstance(methods,dict) else ()
+    communication=agent_communication.contract(db,actor,preview["route"],goal,existing=existing)
+    if communication and communication_offer is not None:
+        communication_offer.append(agent_communication.approval(db,actor,preview["route"],goal))
     return memory_route,reminder_generation,(*reminder_tools,*note_tools,*agent_files.contract(db,actor,
         inspect=options.get("route")==preview["route"] and file_route_allowed(db,actor,preview["route"]),
-        semantic_routes=semantic_routes))
+        semantic_routes=semantic_routes),*communication)
 
 
 def _compose_context(db,actor,now,plain,base_functions,base_native,*,memory_route,local_tools,
@@ -1271,12 +1276,13 @@ def _fit_mail(admit, body, original, *, preview_count, prior=None, minimum_outpu
 def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count, peer_reply=False,
                   payer_windows=None, admit=None, minimum_output=None):
     """Price the first mail decision before committing its route or fetching images."""
-    from . import agent_reminders, agent_notepad, agent_files, agent_semantic
+    from . import agent_reminders, agent_notepad, agent_files, agent_semantic, agent_communication
     instructions,schema,functions,native=_personal_contract(offer)
     instructions = _conversation(offer, instructions)
     reminders=(*agent_reminders.contract(db,actor,now),*agent_notepad.contract(db,actor),
                *agent_files.contract(db,actor,inspect=file_route_allowed(db,actor,route),
-                   semantic_routes=agent_semantic.routes(db,actor,route,peer_reply=peer_reply,now=now))) if not getattr(offer,"public_release",False) else ()
+                   semantic_routes=agent_semantic.routes(db,actor,route,peer_reply=peer_reply,now=now)),
+               *agent_communication.contract(db,actor,route)) if not getattr(offer,"public_release",False) else ()
     prepared = _compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
         memory_route=route,local_tools=reminders,memory=frame,personal=offer,peer_reply=peer_reply,
         payer_windows=payer_windows,preview=True)
@@ -1597,14 +1603,16 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         base_functions, base_native = functions, native_mode
-        from . import agent_reminders, agent_notepad, agent_files
+        from . import agent_reminders, agent_notepad, agent_files, agent_communication
         payer_windows={}
         semantic_offer=[]
+        communication_offer=[]
         memory_route,reminder_generation,local_tools=_context_menu(db,actor,now,options,
             context=context,personal=personal,goal=goal,check_id=check_id,tools=tools,delegate=delegate,
             plan_digest=plan_digest,kind=kind,task=task,allow_external=allow_external,release=release,
-            payer_windows=payer_windows,peer_reply=peer_reply,semantic_offer=semantic_offer)
+            payer_windows=payer_windows,peer_reply=peer_reply,semantic_offer=semantic_offer,communication_offer=communication_offer)
 
+        communication_approval=communication_offer[0] if communication_offer else None
         if dialogue and memory_route and agent_store.has_table(db,"actor_files"):
             from . import agent_shared_files
             base_functions=(*base_functions,agent_shared_files.reply_function())
@@ -1896,6 +1904,9 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
         activity_key=agent_activity.execution_key(db,actor)
         # Bind optional edits to the same snapshot as the outgoing turn.
         note_before=agent_notepad.stamp(db) if any(f["name"]==agent_notepad.NAME for f in local_tools) else None
+        communication_reads=agent_communication.projected(db,actor,prompt,goal=goal,previous=previous_requests) if (goal or previous_requests) and not release else {}
+        communication_path=(store if isinstance(store,agent_store.Slot) else
+                            db.execute("PRAGMA database_list").fetchone()[2]) if communication_reads else None
     start = time.monotonic_ns()
     unspent = False
     counts = None
@@ -1906,6 +1917,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
     local_attempts = ()
     note_call = None
     file_call = None
+    communication_call = None
     delay = 0
     try:
         reprojection=False
@@ -1974,6 +1986,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 raise RefreshBody
 
         def before_post():
+            nonlocal prompt,reprojection
             # A committed reservation is not proof that request bytes left the worker.
             # Recheck the local grant after DNS/TLS and around a fresh signed
             # source check. Never hold the personal writer during transport.
@@ -1986,6 +1999,23 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 if not verified:
                     raise pools.Refused(SOURCE_REFUSED)
                 check_admission()
+            if communication_reads:
+                from .agent import Agent
+                agent=Agent(communication_path)
+                active={key:record for key,record in communication_reads.items()
+                        if any(agent_store.digest(value["result"])==key for value in agent_communication._projected(prompt)[1])}
+                if active:
+                    valid=agent_communication.recheck(agent,active,current=authorized)
+                    # Use the existing no-byte body refresh. A quote tied to
+                    # exact counted file inputs cannot silently change.
+                    fresh=agent_communication.withhold(prompt,valid)
+                    if fresh!=prompt:
+                        if reprojection or file_input is not None:
+                            raise pools.Refused(SOURCE_REFUSED)
+                        prompt=fresh
+                        reprojection=True
+                        raise RefreshBody
+                    check_admission()
 
         def send(credential):
             from . import agent_activity
@@ -2042,7 +2072,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                                   key=lambda pair:pair[0]==agent_notepad.NAME)
             # Refuse a protected credential in just the optional local effect.
             # Independent valid prose and other offered actions still settle.
-            safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME,agent_files.NAME)
+            safe_calls=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME,agent_files.NAME,agent_communication.NAME)
                              or not contains_key(c["arguments"],protected_keys))
             if len(safe_calls)!=len(calls):
                 answer=models.NativeTurn(answer.text,safe_calls or None)
@@ -2053,10 +2083,11 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             reminder_calls=tuple(c for c in calls if c["name"] in agent_reminders.FUNCTIONS)
             note_call=next((c for c in calls if c["name"]==agent_notepad.NAME),None)
             file_call=next((c for c in calls if c["name"]==agent_files.NAME),None)
-            if reminder_calls or note_call or file_call:
+            communication_call=next((c for c in calls if c["name"]==agent_communication.NAME),None)
+            if reminder_calls or note_call or file_call or communication_call:
                 # Optional local actions are independent of the actual
                 # conversational/assignment operation chosen by this turn.
-                remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME,agent_files.NAME))
+                remaining=tuple(c for c in calls if c["name"] not in (*agent_reminders.FUNCTIONS,agent_notepad.NAME,agent_files.NAME,agent_communication.NAME))
                 answer=models.NativeTurn(answer.text,remaining or None)
             from .agent_decisions import native_calls
             actual,reflection=native_calls(answer)
@@ -2151,6 +2182,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                     note_call=None
                 if file_call and contains_key(file_call["arguments"],current_keys):
                     file_call=None
+                if communication_call and contains_key(communication_call["arguments"],current_keys):
+                    communication_call=None
         requested=local_attempts if state=="completed" else ()
         reminder_ready=(state=="completed" and bool(reminder_calls) and reminder_generation is not None)
         note_ready=(state=="completed" and note_call is not None)
@@ -2250,6 +2283,15 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 db.execute("ROLLBACK TO local_file")
             finally:
                 db.execute("RELEASE local_file")
+        if updated.rowcount and state=="completed" and communication_call and communication_approval and not input_retired:
+            db.execute("SAVEPOINT local_communication")
+            try:
+                agent_communication.settle(db,actor,request_id,communication_call["id"],communication_call["arguments"],
+                    at=now+elapsed//1000,source=local_effect_source,approved=communication_approval)
+            except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
+                db.execute("ROLLBACK TO local_communication")
+            finally:
+                db.execute("RELEASE local_communication")
         if updated.rowcount and state == "completed":
             app_lookup = bool(frame and personal and proposal and selection.get("action") == "apps")
             # A goal already stages its lesson until the local checkpoint
@@ -2293,13 +2335,16 @@ def _finish_file(db,actor,result,options,*,current=None):
     """Resolve only an actual selected local operation, outside the writer."""
     if (not isinstance(result,dict) or result.get("state")!="completed" or options.get("kind","ordinary")!="ordinary"
             or options.get("context")!="private" or getattr(options.get("personal"),"public_release",False)
-            or result.get("local_results",{}).get("local_file",{}).get("result",{}).get("state")!="requested"):
+            or (result.get("local_results",{}).get("local_file",{}).get("result",{}).get("state")!="requested"
+                and result.get("local_results",{}).get("studio_message",{}).get("result",{}).get("state") not in ("requested","unconfirmed"))):
         return result
-    from . import agent_semantic,agent_shared_files,agent_store
+    from . import agent_semantic,agent_shared_files,agent_store,agent_communication
     request=options["request_id"]
     with _write(db) as tx:
         shared=agent_shared_files.pending(tx,actor,request)
-        selected=shared or agent_semantic._pending(tx,actor,request)
+        semantic=agent_semantic._pending(tx,actor,request)
+        communication=agent_communication.pending(tx,actor,request)
+        selected=shared or semantic or communication
         if not selected:
             return result
         path=db if isinstance(db,agent_store.Slot) else tx.execute("PRAGMA database_list").fetchone()[2]
@@ -2318,9 +2363,13 @@ def _finish_file(db,actor,result,options,*,current=None):
         def validate(tx,value):
             return not contains_key(value,_disclosure_keys(tx,None,(),actor=actor))
         agent_shared_files.fulfill(agent,request,current=authorized,verify_source=options.get("verify_source"),validate=validate)
-    else:
+    elif semantic:
         agent_semantic.fulfill(agent,request,current=authorized,goal=options.get("goal",""),
             peer_reply=bool(options.get("peer_reply")),verify_source=options.get("verify_source"))
+    if communication:
+        from .client_json import contains_key
+        agent_communication.fulfill(agent,request,current=authorized,verify_source=options.get("verify_source"),
+            validate=lambda tx,value:not contains_key(value,_disclosure_keys(tx,None,(),actor=actor)))
     with _write(db) as tx:
         return receipt(tx,actor,request) or result
 
@@ -2419,13 +2468,14 @@ def infer(db,actor,prompt,_semantic_current=None,**options):
             and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):
         # A crash after the original local selection is recovered only by an
         # already eligible continuation, never a synthetic wake or new choice.
-        from . import agent_semantic,agent_shared_files
+        from . import agent_semantic,agent_shared_files,agent_communication
         with _write(db) as tx:
             parent=None
             if not receipt(tx,actor,options["request_id"]):
                 for prior in reversed(previous):
                     if saved:=receipt(tx,actor,prior):
-                        if agent_shared_files.pending(tx,actor,prior) or agent_semantic._pending(tx,actor,prior):
+                        if (agent_shared_files.pending(tx,actor,prior) or agent_semantic._pending(tx,actor,prior)
+                                or agent_communication.pending(tx,actor,prior)):
                             parent=prior,saved
                         break
         if parent:

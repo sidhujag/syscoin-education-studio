@@ -440,19 +440,32 @@ resubmitted; an unconfirmed provider outcome retains the original hold.
 A private result is rechecked against current access before another model
 decision and is never automatically published.
 
-When `channels` is enabled, a separate optional `changes` capability allows the model to select an
-exact locally authorized channel mutation. For example, a goal can supply
+When `channels` is enabled, the optional `changes` capability permits
+deliberate ordinary communication through the native `studio_message` tool.
+The agent chooses current colleagues or groups, reads the needed signed
+audience, and composes audience-appropriate text. Direct messages use the
+current member ID; a group post uses its inspected ID, revision and audience
+digest. This same tool can be offered in eligible private work, ordinary
+conversations and an independently approved current private call or Meet.
+It never sends automatically, and does not widen a narrower effective
+goal or assignment's capability. Existing signed contact and channel
+discovery choices remain available where offered instead of duplicating
+the same lookup.
+
+Privileged lifecycle changes still use an exact locally authorized release.
+For example, a goal can supply
 `args={"studio_release": {"kind": "create", "title": "Release review"}}`.
-For a post, the supplied release must include the current group's ID,
+A supplied exact post release remains supported and includes the group's ID,
 revision, audience digest and exact body. A card response requires a
 `studio_read_card` event in the local arguments and an exact release with
 `kind="respond"`, event, stamp, button and typed values. The current signed
-card must still authorize that response. A private model's draft is not
-publication authority. These actions consume the same turn, placement and
-approval checks as the independent SDK. The worker persists the operation
-pin before dispatch and resolves a lost effect using its original receipt,
-never a second operation. No grant or private result travels in a portable
-goal authorization.
+card must still authorize that response. These actions and ordinary
+messages use the same placement and authority checks as the independent
+SDK. The worker pins a selected write before dispatch in the existing
+private action receipt. An interrupted group post may recover its original
+receipt without reposting; an interrupted direct send without a confirmed
+result remains unconfirmed, with no automatic resend. No grant or private
+result travels in a portable goal authorization.
 
 The recipient's own direct-message preference is different from sending a
 shared post. In an ordinary private continuation with the same local

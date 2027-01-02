@@ -8354,6 +8354,53 @@ test("Participant portrait-only overview · re-exposed phone conversation repain
   assert.deepEqual(await portraitSyncCalls(p),[["channel-list",""]]);
 });
 
+for(const width of [320,1180])for(const moved of [false,true])
+test("Participant thread · first reply on Back "+(moved?"respects newer typing":"returns to the same thread")+" at "+width,async t=>{
+  const p=await mount(t,width),main=p.locator(".ph-main"),side=p.locator(".ph-side"),draft=main.locator("textarea");
+  await p.evaluate(async()=>{
+    fixture.add(1,44,"kai","Can we publish the notes?");
+    await home.refresh();
+  });
+  const row=main.locator('[data-message="44"]'),reply=side.locator('[data-message="45"]');
+  await draft.fill("Keep my draft");
+  const actions=await participantMenu(row);
+  await p.keyboard.press("ArrowDown");
+  await actions.locator(".ph-reply:focus").waitFor();
+  await p.keyboard.press("Enter");
+  await side.locator('.ph-original[data-message="44"]').waitFor();
+  // Desktop reads both panes together. The phone starts its channel read on Back.
+  await p.evaluate(async({width,moved})=>{
+    fixture.add(1,45,"ana","Yes, the notes are ready.",44);
+    fixture.wait=width===1180&&moved;
+    fixture.arrival=home.refresh();
+    if(width===320||!moved)await fixture.arrival;
+    if(width===320)fixture.wait=true;
+  },{width,moved});
+  await reply.waitFor();
+  await button(side,"Back").press("Enter");
+  await draft.waitFor();
+  if(width===320||moved){
+    await p.waitForFunction(()=>!!fixture.release);
+    if(moved){
+      await draft.press(lineEndKey);
+      await p.keyboard.type("!");
+    }
+    await p.evaluate(()=>{fixture.release();return fixture.arrival;});
+  }
+  const summary=row.locator(".ph-reply");
+  await summary.waitFor();
+  assert.equal(await summary.textContent(),"1 reply");
+  if(moved)assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  else{
+    await row.locator(".ph-reply:focus").waitFor();
+    await p.keyboard.press("Enter");
+    await side.locator('.ph-original[data-message="44"]').waitFor();
+    await reply.waitFor();
+  }
+  assert.equal(await draft.inputValue(),moved?"Keep my draft!":"Keep my draft");
+  await noParticipantWrites(p);
+});
+
 for(const [width,mode] of [[320,"quote"],[1180,"quote"],[320,"reply"],[1180,"reply"],[1180,"retired"],[1180,"rotate"]])
 test("Participant thread · exact originating keyboard return "+width+" "+mode,async t=>{
  const p=await mount(t,width,"UTC",{height:640,mouse:true}),main=p.locator(".ph-main"),side=p.locator(".ph-side"),feed=main.locator(".ph-feed");

@@ -882,8 +882,14 @@ function messageMenu(article){
     (last?menu.lastElementChild:menu.firstElementChild).focus({preventScroll:true});
     if(document.activeElement.getBoundingClientRect().height>menu.clientHeight)place(undefined,true);
   }
-  trigger.onclick=e=>{e.preventDefault();if(open())dismiss();else show(e);};
+  // Back may temporarily land here until the reader gets an inline action.
+  // Any new visit or interaction belongs to More itself.
+  const clearReturn=()=>{delete trigger.dataset.returnAction;};
+  trigger.addEventListener("blur",clearReturn);
+  trigger.addEventListener("pointerdown",clearReturn);
+  trigger.onclick=e=>{clearReturn();e.preventDefault();if(open())dismiss();else show(e);};
   trigger.onkeydown=e=>{
+    clearReturn();
     if(["ArrowDown","ArrowUp"].includes(e.key)){
       e.preventDefault();show(e);
     }
@@ -1717,6 +1723,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // A first reply can replace the hovered shortcuts while their message stays.
     const origin=box.contains(action)&&action.matches("article[data-message],.message-more,.response-actions button,.edit-history,.quote,.linked-task")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
+    const pending=origin&&action.dataset.returnAction;
     const returnTo=summary?Number(action.dataset.root):origin&&Number(origin.dataset.original||origin.dataset.message);
     const reveal=returnTo&&(action===visible||elementPlacement(action)?.full);
     // Fold only replies the server has associated with a real group root.
@@ -1825,10 +1832,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     decorate(box,posts);
     // Edits and thread updates can replace the row after its launcher has
     // regained focus. Follow the same message or thread, never a neighbour.
-    if(returnTo&&document.activeElement===document.body){
+    const inline=(summary||pending===String(returnTo))&&box.querySelector('.thread-summary[data-root="'+returnTo+'"]');
+    if(returnTo&&(document.activeElement===document.body||inline&&document.activeElement===action)){
       const row=messageAt(box,returnTo)||box.querySelector('article[data-original="'+returnTo+'"]');
       const quoted=action.matches(".quote"),quoteId=Number(action.dataset.quote);
-      const replacement=summary?box.querySelector('.thread-summary[data-root="'+returnTo+'"]'):
+      const replacement=summary||inline?inline:
         action===origin?row:action.matches(".linked-task")?
           [...row?.querySelectorAll(":scope > .linked-task")||[]].find(chip=>chip.dataset.workLink===action.dataset.workLink):
         row?.querySelector(quoted?".quote":action.matches(".edit-history")?".edit-history":".message-more");
@@ -1842,6 +1850,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       restore(next===box?null:next);
       if(reveal&&next!==box&&!elementPlacement(next)?.full)next.scrollIntoView({block:"nearest",behavior:"instant"});
       next.focus({preventScroll:true});
+      if(pending&&next.matches(".message-more"))next.dataset.returnAction=pending;
     }else restore();
     signature=key;threadDay=today;displayFormat=format;
     // A hold also withdraws the quote from a draft waiting for its

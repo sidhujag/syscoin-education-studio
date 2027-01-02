@@ -1878,8 +1878,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         revision:group.revision,readOnly:!ready()||archived()||!!page.root.held||!hasRecipients()};
     },
     trigger(){
-      const link=$("messages").querySelector('button[data-root="'+root+'"]');
-      return link?.matches(".thread-open")?link.closest("article").querySelector(".message-more"):link;
+      return $("messages").querySelector('button[data-root="'+root+'"]');
     },
     removed:(event,id)=>remove(log,event,id),
     update(list){
@@ -2196,12 +2195,15 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     if(!panel&&launcher.clientWidth&&$("chat-actions").contains(trigger))trigger=launcher;
     // Knowledge returns to its opener, or the composer after a citation.
     if(!panel&&prior&&prior!=="knowledge"){
-      const target=trigger||log.querySelector(".read-retry button")||$("draft");
+      const hidden=trigger?.matches(".thread-open");
+      const target=(hidden?trigger.closest("article").querySelector(".message-more"):trigger)||
+        log.querySelector(".read-retry button")||$("draft");
       // A linked reply can open the thread before its channel summary
       // has ever been in view. Reveal only a clipped return target.
       if(log.contains(target)&&!elementPlacement(target)?.full)
         target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       target.focus({preventScroll:true});
+      if(hidden&&target.matches(".message-more"))target.dataset.returnAction=trigger.dataset.root;
     }
   }
   const copyChat=$("copy-chat-link");

@@ -1012,6 +1012,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Never follow a namesake message or a different action on the same
       // post. A retired source returns to the current authorized feed.
       focusNavigation(control&&control.getClientRects().length?control:feed);
+      if(control&&control===document.activeElement&&control.matches(".message-more"))
+        control.dataset.returnAction=visit.action;
       return;
     }
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
@@ -1642,7 +1644,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const active=document.activeElement;
       const row=feed.contains(active)&&active.closest("article[data-message]");
       if(!row)return;
-      const key=active.dataset.postAction,parked=previewReaders.get(active)?.moved();
+      const key=active.dataset.returnAction||active.dataset.postAction,parked=previewReaders.get(active)?.moved();
       const anchor=active.closest(".message-actions")?row.querySelector(".message-more"):active;
       const reveal=(key||active===row)&&!parked&&elementPlacement(anchor)?.full;
       return ()=>{
@@ -1655,6 +1657,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           if(active===row)next.tabIndex=-1;
           if(parked)parkedPreviewFocus.add(next);
           restoreRowFocus(next,reveal,feed);
+          if(next.matches(".message-more")&&next.dataset.postAction!==key)next.dataset.returnAction=key;
           parkedPreviewFocus.delete(next);
         }else if(!active.isConnected)feed.focus({preventScroll:true});
       };

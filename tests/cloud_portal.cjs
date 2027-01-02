@@ -30900,6 +30900,40 @@ test("Message menu · the first reply returns focus to the visible opener at "+w
   assert.equal(await draft.inputValue(),"Still deciding");assert.deepEqual(posts,[]);
 });
 
+for(const moved of [false,true])
+test("Message menu · returning from a first reply "+(moved?"respects newer draft focus":"follows the inline opener")+" at 320",async t=>{
+  const {p,state,handlers,posts,enter}=await channelFixture(t,320);
+  state.roots[1].id=44;
+  await pauseBeforeOpen(p,2);await enter();
+  const post='#messages [data-message="44"]',row=p.locator(post),draft=p.locator("#draft");
+  const summary=post+' .thread-summary[data-root="44"]';
+  await draft.fill("Still deciding");
+  // The thread read sees the first reply before the next channel poll.
+  state.replies.push({id:45,member_id:"eng",body:"I can take this.",reply_to:44,created_at:now+1});
+  await row.locator(".message-more").press("Enter");await advanceFromCopy(p,row);
+  await focusedMessageAction(row,"Reply in thread");await p.keyboard.press("Enter");
+  await p.waitForSelector('.discussion-list [data-message="45"]');
+  assert.equal(await row.locator(".thread-summary").count(),0);
+  await p.keyboard.press("Escape");await draft.waitFor();
+  await composerTarget(p,post+" .message-more:focus-visible");
+
+  const read=handlers.conversation,started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.conversation=async(...args)=>{
+    if(!args[3].has("root")){started.resolve();await release.promise;}
+    return read(...args);
+  };
+  await p.clock.fastForward(8400);await started.promise;
+  if(moved)await draft.focus();
+  release.resolve();await p.waitForSelector(summary);await taskSearchLayout(row);
+  if(moved)assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  else{
+    await composerTarget(p,summary+":focus-visible");
+    await p.keyboard.press("Enter");await p.waitForSelector('.discussion-list .discussion-root[data-message="44"]');
+  }
+  assert.equal(await draft.inputValue(),"Still deciding");assert.deepEqual(posts,[]);
+});
+
 for(const surface of ["DM","channel","thread"])for(const [width,height] of [[320,340],[568,240],[1180,340]])
 test("Message menu · reader scroll retires the command in "+surface+" at "+width,async t=>{
   const dm=surface==="DM",thread=surface==="thread";

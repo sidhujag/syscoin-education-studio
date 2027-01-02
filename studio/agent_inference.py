@@ -1657,8 +1657,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 compact=agent_files.compact_result_prompt(db,actor,prompt)
                 if compact:
                     # Keep full text when a shorter reply fits the goal's remaining allowance.
-                    views=((prompt,None),compact) if remaining is not None else (compact,)
-                    floor=minimum_output or (16 if remaining is not None else None)
+                    views=((prompt,None),compact)
+                    floor=minimum_output if minimum_output is not None else 16
                     for text,revision in views:
                         size=_bound(text,instructions,functions or schema,preview_count=preview_count,
                                     frame=frame,prior=prior)
@@ -1734,7 +1734,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 try:
                     # A zero-length read still verifies the exact revision on disk.
                     agent_files.read_bytes(tx,actor,*projected_file,0,0)
-                except (OSError,ValueError):
+                except (OSError,ValueError,KeyError,TypeError):
                     return False
             if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id,peer_reply=peer_reply):
                 return False
@@ -1775,7 +1775,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             except (OSError,ValueError,KeyError,TypeError):
                 return False
 
-        if (sponsored is not None or before_send is not None or frame or file_input is not None) and not authorized(db):
+        if (sponsored is not None or before_send is not None or frame or file_input is not None or projected_file is not None) and not authorized(db):
             return _hold(target, agent_outcomes.AUTHORIZATION_CHANGED)
         if mail_turn is not None and not agent_outcomes.mail_parent(db,actor,objective,target,
                 decision["effort"],row["payer"],mail_turn):

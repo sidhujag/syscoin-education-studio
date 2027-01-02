@@ -166,7 +166,7 @@ class Handoff(IsolatedAsyncioTestCase):
         for kind in ("session.thinking.append", "session.instructions.append"):
             with self.subTest(kind=kind):
                 grant = Event(api_key="sentinel-not-in-content", context="meet", current=lambda: False)
-                live = AsyncMock()
+                live = Event(send=AsyncMock(return_value=None))
                 relay = agent_live_sdk._Relay(grant, live, None, [], "test")
                 incoming = AsyncMock(return_value=dict(type=kind, delegation_id=None,
                                       content="A colleague's handoff", event_id="a"))
@@ -178,7 +178,7 @@ class Handoff(IsolatedAsyncioTestCase):
         for bad in ("x" * 9000, "password=0123456789abcdefghij", "sentinel-not-in-content"):
             with self.subTest(bad=bad[:16]):
                 grant = Event(api_key="sentinel-not-in-content", context="meet", current=lambda: True)
-                live = AsyncMock()
+                live = Event(send=AsyncMock(return_value=None))
                 relay = agent_live_sdk._Relay(grant, live, None, [handoff.NAME], "test")
                 routed = await relay.delegation(dict(type="response.output_item.done",
                                                      item=question(message=bad)))

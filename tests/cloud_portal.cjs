@@ -76462,6 +76462,32 @@ test("Chat files · sent document preview · "+(shared?"Shared":"DM")+" "+mode+"
   assert.ok(posts.every(r=>r.op==="media"&&r.body.id===file.id&&r.body.event_id===item.id&&r.body.part===0));
 });
 
+for(const width of [320,1180,1440])test("Chat files · mixed attachment access stays visible after withdrawal at "+width,async t=>{
+  const {p,page,posts}=await previewDM(t,width);
+  await p.setViewportSize({width,height:900});
+  await p.fill("#draft","Keep the caption");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.setInputFiles("#files",{name:"review.txt",mimeType:"text/plain",buffer:Buffer.from("Review")});
+  const height=()=>p.locator("#draft").evaluate(el=>el.clientHeight);
+  const initial=await height();
+  for(const allowed of [true,false,true]){
+    if(page.media_previews!==allowed){
+      page.media_previews=allowed;await p.clock.fastForward(4100);
+    }
+    await p.waitForSelector(allowed?"#post:enabled":"#post:disabled");
+    assert.equal(await p.innerText("#file-count"),"2 files");
+    await chatTargets(p,["#file-count","#preview-access"]);
+    if(width>320){
+      await chatTargets(p,["#preview-scope"]);
+      assert.match(await p.innerText("#preview-scope"),allowed?/Files are shared.*agent can receive/:/Files are shared.*Previews unavailable/);
+    }else if(!allowed){
+      await chatTargets(p,["#preview-access span"]);
+      assert.equal(await p.innerText("#preview-access span"),"No access");
+    }
+    assert.equal(await height(),initial);assert.equal(await p.inputValue("#draft"),"Keep the caption");
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chat files · group mixed document and visual retains preview consent at "+width,async t=>{
   const {p,user,enter,handlers,posts}=await channelFixture(t,width);user.channel_previews=true;await enter();
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");

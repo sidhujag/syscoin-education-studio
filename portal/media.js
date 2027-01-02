@@ -401,7 +401,9 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       "Previews unavailable. Remove the attachments to send text.";
     notice.textContent=[hasDocuments?"Files are shared with the message’s recipients and can be downloaded.":null,
       hasVisual||!hasDocuments?previewNotice:null].filter(Boolean).join(" ");
-    const scope=!available(visible)?"No access":hasDocuments?(hasVisual?"Files & previews":"Files"):"Previews only";
+    const permitted=available(visible);
+    const scope=!permitted?"No access":hasDocuments?(hasVisual?"Files & previews":"Files"):"Previews only";
+    access.classList.toggle("unavailable",!permitted);
     access.querySelector("span").textContent=scope;
     bar.dataset.kept=countLabel(keep.size,"file");
     $("file-count").textContent=keep.size>1?(hasDocuments?bar.dataset.kept:String(keep.size)):"";

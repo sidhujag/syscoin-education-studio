@@ -3253,10 +3253,21 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* Keep the sharing notice available beside the scrolling files. */
 #detail #send #attachments:has(.document-thumb):has(#file-count:not(:empty)){
  flex-wrap:nowrap;
- & #preview-scope,& #preview-access span{display:none}
+ /* Keep the audience beside the files when a full tile and the notice fit.
+    A mixed selection also explains what happens to the visual originals. */
+ & #preview-scope{flex:0 0 16em;line-height:1.25}
+ &:has(img) #preview-scope{flex-basis:32em}
+ @container conversation (width < max(600px,40em)){
+  & #preview-scope{display:none}
+ }
+ & #preview-access span{display:none}
  & #preview-access{display:flex;flex-basis:auto;container-type:normal;gap:4px;padding:0;margin-block:0}
  & #preview-access svg{margin:0}
  & #preview-access #file-count{display:inline;font-weight:500}
+ & #preview-access.unavailable{
+  display:grid;grid-template-columns:auto auto;align-content:center;row-gap:0;
+  & span{display:block;grid-column:1/-1;color:#ebc89c}
+ }
 }
 /* In narrow strips, snap to a whole document so a neighbour's Remove
    button cannot appear on its own without the filename. */

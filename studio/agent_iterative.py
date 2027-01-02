@@ -344,6 +344,21 @@ def remaining(db, actor, goal):
     return None if not saved else max(0, json.loads(saved["config"])["budget_micros"] - _spent(db, actor, goal))
 
 
+def paid_review(db,actor,goal):
+    """A settled exact paid operation needs its ordinary result review."""
+    row=db.execute("SELECT phase,step FROM goals WHERE id=?",(goal,)).fetchone()
+    if not row or row["phase"]!="iterate" or not row["step"]:
+        return False
+    prior=db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=? AND phase='iterate_tool'",
+                     (goal,row["step"]-1)).fetchone()
+    if not prior or not (ref:=json.loads(prior[0]).get("usage_ref")):
+        return False
+    return bool(db.execute("""SELECT 1 FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
+        WHERE s.actor=? AND s.goal=? AND s.usage_ref=? AND s.task='tool'
+          AND r.state IN ('completed','failed') AND coalesce(r.cost,r.reserve,0)>0""",
+        (actor,goal,ref)).fetchone())
+
+
 def admissible(db, actor, goal, decision, reserve):
     """Called inside the inference reservation transaction, using its actual price bound."""
     saved = policy(db, goal)
@@ -1045,7 +1060,7 @@ class Iterative(agent_local.Personal):
         if blocked=="muted":
             raise _Wait("help",attention.QUIET_REASON)
 
-    def _current(self, db, step, receipt=None):
+    def _current(self, db, step, receipt=None, *, check_spend=True):
         row = db.execute("""SELECT g.* FROM goals g,person p WHERE g.id=? AND g.lease=?
             AND NOT p.paused AND p.identity=?""", (self.goal, self.lease, self.agent.identity)).fetchone()
         if not row or agent_local._step(self.agent.identity, row) != step:
@@ -1070,7 +1085,7 @@ class Iterative(agent_local.Personal):
             raise _Wait("held","The original local attention placement changed.")
         if self.selection is not None and not self.selection(db, row):
             raise _Wait("held", "A newer hold requires an explicit goal resume.")
-        if _spent(db, self.agent.actor, self.goal) > config["budget_micros"]:
+        if check_spend and _spent(db, self.agent.actor, self.goal) > config["budget_micros"]:
             raise _Wait("held", "A reported charge exceeded the total spend allowance.")
         if row["step"] >= config["steps"]:
             raise _Wait("held", "The total step allowance is exhausted.")
@@ -1105,14 +1120,21 @@ class Iterative(agent_local.Personal):
         except (ValueError,KeyError,TypeError):
             raise _Wait("held","The original mailbox reference changed.") from None
 
-    def _offer(self, db, step, prefetched=None, attention_contacts=(), mail_page=None):
+    def _offer(self, db, step, prefetched=None, attention_contacts=(), mail_page=None, *, prospective=None):
         row, saved, config, routes = self._current(db, step)
+        if prospective:
+            # Project one bounded typed result for pricing only. It is never a
+            # checkpoint, a delivered observation, or a model-visible offer.
+            row=dict(row,step=row["step"]+1,phase="iterate")
+            saved=dict(saved,offer="")
         public=agent_public_scope.scope(db,self.goal)
         if public and (public["kind"] not in config.get("public_actions",[]) or
                        not agent_public_scope.source_current(db,self.agent.actor,public)):
             raise _Wait("held","Original public capability approval or placement changed.")
         cards = {} if public else _current_tools(db, self.agent.actor)
         values, observations, assets, observed, created = _source(db, row, self.agent.actor, cards,public)
+        if prospective:
+            observations.append(prospective)
         if not public:
             from . import agent_recall
             if not config.get("assignment") and not config.get("local_attention"):
@@ -1151,6 +1173,16 @@ class Iterative(agent_local.Personal):
             else:
                 from . import agent_assignment
                 used,unknown=agent_assignment._counts(db,self.agent.actor,self.goal)
+                if prospective:
+                    pending=ai.receipt(db,self.agent.actor,step.key)
+                    # This selected operation consumes one attempt, either
+                    # already reserved or still part of the same admission.
+                    if pending:
+                        unknown=bool(db.execute("""SELECT 1 FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)
+                            WHERE s.actor=? AND s.goal=? AND r.state='unknown' AND r.request_id!=? LIMIT 1""",
+                            (self.agent.actor,self.goal,step.key)).fetchone())
+                    else:
+                        used+=1
                 if unknown or used>=limit:
                     raise _Wait("held","No remaining assignment decisions.")
                 decisions=limit-used
@@ -1315,8 +1347,9 @@ class Iterative(agent_local.Personal):
                 generation=config["routes"].get(saved["route"])
                 if pending:=attention.plan(db,self.agent,saved["route"],generation):
                     offer["attention"]=pending
-            db.execute("UPDATE agent_goal_loops SET offer=? WHERE goal=?",
-                       (encode(offer), self.goal))
+            if not prospective:
+                db.execute("UPDATE agent_goal_loops SET offer=? WHERE goal=?",
+                           (encode(offer), self.goal))
         if (offer["step"] != row["step"] or offer["source"] != source
                 or any(r not in routes or e not in routes[r]["efforts"] for r, e in offer["preferences"].values())):
             raise _Wait("held", "The original decision inputs or permissions changed.")
@@ -1617,11 +1650,12 @@ class Iterative(agent_local.Personal):
                 if agent_public_scope.scope(db,self.goal):
                     return result  # This ends a public detour, not the private objective.
 
-    def _owned(self,db,step,*,dispatch=False):
+    def _owned(self,db,step,*,dispatch=False,check_spend=True):
         # The image primitive refuses a recovered unknown receipt before
         # calling a dispatch guard. Its in-flight *new* reservation is valid
         # within this invocation only, not a recovery permission.
-        row,saved,config,_=self._current(db,step,None if dispatch else ai.receipt(db,self.agent.actor,step.key))
+        row,saved,config,_=self._current(db,step,None if dispatch else ai.receipt(db,self.agent.actor,step.key),
+            check_spend=check_spend)
         choice=agent_local.checkpoint(db,self.goal,row["step"]-1)
         token=choice["tool_plan"]
         if not token.get("owned"):
@@ -1635,7 +1669,9 @@ class Iterative(agent_local.Personal):
 
     def _observe_owned(self,step,item):
         plan,prompt,_=item
-        def authorized(db):
+        review_quote=None
+        def admission(db):
+            nonlocal review_quote
             try:
                 current=self._owned(db,step,dispatch=True)
                 # Before reservation, check the full cumulative ceiling. On
@@ -1646,10 +1682,30 @@ class Iterative(agent_local.Personal):
                 parent=db.execute("""SELECT kind,route,reserve FROM agent_model_runs
                     WHERE actor=? AND request_id=? AND state='completed'""",
                     (self.agent.actor,agent_local.decision_key(self.agent.identity,self.goal,number))).fetchone()
-                return (current and current[0]==plan and current[1]==prompt and parent and parent["kind"]=="ordinary"
-                    and ai.continuation_room(db,self.agent.actor,parent,agent_local.now(),
-                        0 if pending else plan["capability"]["reserve_micros"],
-                        route=policy(db,self.goal)["route"],goal_room=current[2]["budget_micros"]-spent))
+                if not (current and current[0]==plan and current[1]==prompt and parent and parent["kind"]=="ordinary"):
+                    return False
+                # Quote the next decision using the actual current bounded
+                # context and the adapter's typed result shape. No imaginary
+                # receipt, provider dispatch or durable next offer is written.
+                now=agent_local.now()
+                saved=policy(db,self.goal)
+                route,effort=saved["route"],saved["effort"]
+                if review_quote is None:
+                    observation,previews=agent_owned_actions.review_observation(plan,number+1)
+                    choices,packet,route,effort,visuals=self._offer(db,step,prospective=observation)
+                    quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
+                        effort=effort,goal=self.goal,objective=self.objective,
+                        preview_count=len(visuals)+(previews if choices.public_release else 0))
+                    review_quote=(route,effort,quote)
+                # The same invocation keeps its prospective quote. Its own
+                # unresolved reservation is not tomorrow's review context.
+                # Recheck actual call/spend room after the asset is counted.
+                if review_quote[:2]!=(route,effort):
+                    return False
+                return ai.continuation_room(db,self.agent.actor,parent,now,
+                    0 if pending else plan["capability"]["reserve_micros"],route=route,
+                    goal_room=current[2]["budget_micros"]-spent,required_calls=1 if pending else 2,
+                    quote=review_quote[2])
             except (_Wait,ValueError,KeyError,TypeError):
                 return False
         def reserve(db,ref):
@@ -1660,7 +1716,9 @@ class Iterative(agent_local.Personal):
         boundary=None
         def current_scope(db):
             try:
-                selected=self._owned(db,step,dispatch=True)
+                # Custody of a completed effect depends on the original scope,
+                # not whether a newly reported charge leaves review allowance.
+                selected=self._owned(db,step,dispatch=True,check_spend=False)
                 return bool(selected and selected[0]==plan and selected[1]==prompt)
             except (_Wait,ValueError,KeyError,TypeError):
                 return False
@@ -1676,7 +1734,8 @@ class Iterative(agent_local.Personal):
             raise _Wait("held","The original public source or signed proposal capability is unconfirmed.")
         try:
             result=agent_owned_actions.execute(self.agent,plan,prompt,step.key,self.objective,
-                        before_send=authorized,reserve=reserve,before_dispatch=remote_current if public and not prior else None)
+                        before_send=current_scope,reserve=reserve,
+                        before_dispatch=remote_current if public and not prior else None,admission=admission)
         except (ValueError,KeyError,TypeError):
             # A malformed choice cannot make an outstanding receipt disappear.
             result={"state":"held","reason":"Check the original owned inputs."}

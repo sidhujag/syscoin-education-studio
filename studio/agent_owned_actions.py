@@ -56,6 +56,12 @@ class ImageEdit:
                     reserve_micros=item["capability"]["reserve_micros"],
                     purpose="Edit this exact owned image; your text is the requested change. Result stays private.")
 
+    @staticmethod
+    def review_observation():
+        # The actual typed success has one fixed-size digest; no asset bytes
+        # enter an ordinary private review. A public review may add one preview.
+        return dict(ok=True,asset="0"*64,state="private"),1
+
     def expected(self,db,actor,receipt):
         from . import agent_image
         if receipt["state"]=="completed":
@@ -64,11 +70,11 @@ class ImageEdit:
             return dict(ok=True,asset=source["sha256"],state="private"),source
         return dict(ok=False,error="The confirmed owned image operation did not produce an asset."),None
 
-    def execute(self,agent,item,prompt,operation,objective,*,before_send,reserve,before_dispatch=None):
+    def execute(self,agent,item,prompt,operation,objective,*,before_send,reserve,before_dispatch=None,admission=None):
         from . import agent_image
         return agent_image.edit(agent,prompt,operation=operation,objective=objective,
             capability=item["capability"],source=item["source"],transport=self.transport(agent),
-            before_send=before_send,_reservation=reserve,_before_dispatch=before_dispatch)
+            before_send=before_send,_reservation=reserve,_before_dispatch=before_dispatch,_admission=admission)
 
 
 # Host-reviewed typed adapters, not a model-selected Python/URL interface.
@@ -133,6 +139,11 @@ def describe(item):
     return ADAPTERS[item["owned"]].describe(item)
 
 
+def review_observation(item,step):
+    value,previews=ADAPTERS[item["owned"]].review_observation()
+    return dict(source=f"result:{step}",tool=item["owned"],**value),previews
+
+
 def expected(db,actor,goal,step,item,*,no_dispatch=False):
     """Read a completed or failed original step's exact owned-action receipt."""
     receipt=ai.receipt(db,actor,step)
@@ -161,6 +172,7 @@ def bind(db,actor,goal,ref):
     db.execute("INSERT INTO agent_model_steps VALUES(?,?,?,?,?)",(actor,ref,goal,"tool",root))
 
 
-def execute(agent,item,prompt,operation,objective,*,before_send,reserve,before_dispatch=None):
+def execute(agent,item,prompt,operation,objective,*,before_send,reserve,before_dispatch=None,admission=None):
     return ADAPTERS[item["owned"]].execute(agent,item,prompt,operation,objective,
-                                        before_send=before_send,reserve=reserve,before_dispatch=before_dispatch)
+                                        before_send=before_send,reserve=reserve,before_dispatch=before_dispatch,
+                                        admission=admission)

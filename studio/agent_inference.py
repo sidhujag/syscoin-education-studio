@@ -630,16 +630,21 @@ def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=N
     return result
 
 
-def continuation_room(db,actor,parent,now,extra,*,peer_reply=False,route="",goal_room=None):
-    """Check known paid work plus one equivalent prior quote, not a reservation."""
+def continuation_room(db,actor,parent,now,extra,*,peer_reply=False,route="",goal_room=None,
+                      required_calls=0,quote=None):
+    """Check paid work and one bounded follow-up in the same admission snapshot."""
     route=route or parent["route"]
     terms=own_allowance(db,actor,now,route=route,peer_reply=peer_reply).get(route,{})
-    if "remaining_micros" not in terms:
+    if ("remaining_micros" not in terms or terms["remaining_calls"] is not None
+            and terms["remaining_calls"]<required_calls):
         return False
     room=call_ceiling(terms["remaining_micros"],goal_room)
-    # A different explicitly chosen model has no comparable previous quote.
-    # Its current ceiling still has to cover the selected action.
-    quote=(parent["reserve"] or 0) if route==parent["route"] else 0
+    if quote is None:
+        # Existing same-route callers may use the original paid request's quote.
+        # A change of route requires pricing the selected destination instead.
+        if route!=parent["route"]:
+            return False
+        quote=parent["reserve"] or 0
     return room is None or room>=extra+quote
 
 
@@ -1280,6 +1285,36 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,
     return _fit_mail(admit,prepared[:5],frame,preview_count=preview_count,minimum_output=minimum_output)[0]
 
 
+def decision_bound(db,actor,now,prompt,offer,*,route,effort,goal,objective,preview_count=0):
+    """Price a read-only prospective decision through the ordinary context contract.
+
+    Future memory, grants and observations can still change. This is a quote
+    of the known bounded request, not a provider receipt or a future authority.
+    """
+    instructions,schema,functions,native=_personal_contract(offer)
+    options=dict(objective=objective,route=route,effort=effort,context="private")
+    release=offer.public_release
+    payer_windows={}
+    memory_route,_,local_tools=_context_menu(db,actor,now,options,context="private",
+        personal=offer,goal=goal,release=release,payer_windows=payer_windows)
+    prepared=_compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
+        memory_route=memory_route,local_tools=local_tools,goal=goal,personal=offer,
+        payer_windows=payer_windows,preview=True)
+    body,guide,schema,tools,frame,_,_=prepared
+    if offer.preferences and not release:
+        from . import agent_iterative
+        body,guide=_forecast(db,actor,body,guide,tools or schema,offer,objective,now,1024,
+            goal_allowance=(route,agent_iterative.remaining(db,actor,goal)),frame=frame,
+            payer_windows=payer_windows,required_bytes=len(prompt.encode()))
+    if len(body.encode())>PROMPT_BYTES:
+        raise ValueError("The prospective decision exceeds the bounded request.")
+    rates=db.execute("SELECT input_rate,output_rate FROM agent_model_grants WHERE actor=? AND route=?",
+                     (actor,route)).fetchone()
+    if not rates:
+        raise ValueError("The selected review route is unavailable.")
+    return _price(rates,_bound(body,guide,tools or schema,frame=frame,preview_count=preview_count),1024)
+
+
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
               goal_allowance=None, frame=None, prior=None,payer_windows=None,required_bytes=0):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
@@ -1649,15 +1684,18 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             # If it makes this new decision unaffordable, use its recoverable
             # ranges rather than charge a helper again or abandon the goal.
             from . import agent_iterative
-            remaining=(agent_iterative.remaining(db,actor,goal) if goal and not release
-                       and isinstance(personal,agent_iterative.Choice) else None)
-            if (kind=="ordinary" and context=="private" and not release and file_input is None
-                    and any(tool["name"]==agent_files.NAME for tool in functions)
+            iterative=bool(goal and isinstance(personal,agent_iterative.Choice))
+            paid_review=iterative and agent_iterative.paid_review(db,actor,goal)
+            remaining=agent_iterative.remaining(db,actor,goal) if iterative and (not release or paid_review) else None
+            if (kind=="ordinary" and context=="private" and file_input is None
                     and (not decision["available"] or remaining is not None and decision["reserve_micros"]>remaining)):
-                compact=agent_files.compact_result_prompt(db,actor,prompt)
-                if compact:
-                    # Keep full text when a shorter reply fits the goal's remaining allowance.
-                    views=((prompt,None),compact)
+                compact=(agent_files.compact_result_prompt(db,actor,prompt) if not release
+                         and any(tool["name"]==agent_files.NAME for tool in functions) else None)
+                if compact or paid_review:
+                    # Keep exact evidence when a shorter reply fits. A paid
+                    # result does not have to buy the full default output
+                    # allowance merely to be considered by the model.
+                    views=((prompt,None),compact) if compact else ((prompt,None),)
                     floor=minimum_output if minimum_output is not None else 16
                     for text,revision in views:
                         size=_bound(text,instructions,functions or schema,preview_count=preview_count,

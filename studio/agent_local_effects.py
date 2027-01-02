@@ -70,7 +70,7 @@ def outcomes(proposal):
     return result
 
 
-def pending_file(db,actor,request,field,key=None):
+def pending_file(db,actor,request,field,key=None,*,name=None,states=('requested',)):
     from . import agent_files
     row=db.execute("""SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?
         AND scope='private' AND kind IN ('ordinary','live')""",(actor,request)).fetchone()
@@ -81,16 +81,16 @@ def pending_file(db,actor,request,field,key=None):
         return None
     for effect in proposal.get(FIELD,()):
         result=effect.get("result",{})
-        if (effect.get("name")==agent_files.NAME and result.get("state")=="requested" and field in result
+        if (effect.get("name")== (name or agent_files.NAME) and result.get("state") in states and field in result
                 and (key is None or effect.get("key")==key)):
             selected=result[field]
             if result.get("_request")==digest(selected):
                 return row,proposal,effect,selected
 
 
-def finish_file(db,actor,request,field,key,value,result,at):
+def finish_file(db,actor,request,field,key,value,result,at,*,name=None,states=('requested',)):
     from .agent_store import observation_position
-    original=pending_file(db,actor,request,field,key)
+    original=pending_file(db,actor,request,field,key,name=name,states=states)
     if not original or original[3]!=value:
         return None
     _,proposal,found,_=original

@@ -5,6 +5,7 @@ import re
 from urllib.parse import unquote, urlencode
 from uuid import uuid4
 from . import agent_arrival, client_files
+from .agent_files import shared_scope as scope, pending_shared as pending
 
 
 def portal_link(thread, event, *, origin, member, slot=None):
@@ -143,15 +144,6 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
     return _import_resolved(client,event,file,operation=operation,current=current,finish=finish)
 
 
-def scope(db):
-    from . import agent_studio_turn
-    placement=agent_studio_turn.scope(db)
-    if placement:
-        actor=db.execute("SELECT identity,epoch FROM person WHERE NOT paused").fetchone()
-        if actor:
-            return [placement,actor["identity"],actor["epoch"]]
-
-
 def reference(value):
     if (type(value) is not dict or set(value)!={"event","slot","sha256"}
             or type(value["event"]) is not int or not 0<value["event"]<2**53
@@ -159,11 +151,6 @@ def reference(value):
             or not agent_arrival._hex(value["sha256"],64)):
         raise ValueError("Choose an exact shared file reference.")
     return value
-
-
-def pending(db,actor,request,key=None):
-    from . import agent_local_effects
-    return agent_local_effects.pending_file(db,actor,request,"_shared",key)
 
 
 def fulfill(agent,parent,*,current,verify_source=None,validate=None,key=None):

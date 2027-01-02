@@ -61,6 +61,33 @@ class Lessons(TestCase):
         self.assertFalse(cite("withdrawn"))
         self.assertFalse(self.page("after-withdrawal","verification")["cards"])
 
+    def test_public_report_keeps_prior_signed_query_private(self):
+        original = self.append("public-original","Current dense verification notes.")
+        self.assertEqual(original["state"],"active")
+        direct = self.reader.lesson("Authentication architecture comparison","Compare the verified build.",
+            operation="explicit-title",grant=self.author["grant"],knowledge=self.author["resources"]["knowledge"])
+        self.assertEqual(direct["state"],"active")
+        def reference(query, operation):
+            seen = self.reader.guides(query,purpose=PURPOSE,operation=operation,
+                                      grant=self.author["resources"]["knowledge"])
+            self.assertIn(original["id"],{row["id"] for row in seen["cards"]})
+            return seen["reference"]
+        title = "Independent authentication architecture"
+        body = "Current verification comparison."
+        held = self.reader.lesson(title,body,reference=reference("verification","private-topic"),
+                                  operation="held-topic",grant=self.author["grant"])
+        self.assertEqual(held,{"state":"held"})
+        allowed = self.reader.lesson(title,body,reference=reference("Compiler","public-topic"),
+                                     operation="allowed-topic",grant=self.author["grant"])
+        self.assertEqual(allowed["state"],"active")
+        with self.f.db() as db:
+            rows = {row["id"]:tuple(row[k] for k in ("topic","title","body"))
+                    for row in db.execute("SELECT id,topic,title,body FROM org_field_reports")}
+        self.assertEqual(set(rows),{original["id"],direct["id"],allowed["id"]})
+        self.assertEqual(rows[direct["id"]],("Authentication architecture comparison",
+                                            "Authentication architecture comparison","Compare the verified build."))
+        self.assertEqual(rows[allowed["id"]],("Compiler",title,body))
+
     def test_same_and_different_signers_restart_and_independent_evidence(self):
         original = self.append("first")
         cold = Client(Agent(self.f.root/"lin"),self.f.send)

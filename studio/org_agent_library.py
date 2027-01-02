@@ -115,9 +115,9 @@ def _public(match):
     return "[link omitted]"
 
 
-def _safe(text):
+def _safe(text, *, published=False):
     if len(text) <= org_meet_memory.MAX_CHARS:
-        return org_peer_dialogue.reference_safe(text, published=True)
+        return org_peer_dialogue.reference_safe(text, published=published)
     # Notes may exceed the chat length limit. Apply the same screens to the
     # full text so an identifier or a qualification cannot straddle excerpts.
     try:
@@ -126,10 +126,10 @@ def _safe(text):
         return False
     return not (org_meet_history._PRIVATE.search(text) or org_meet_memory._PRIVATE.search(text)
                 or org_meet_memory._DOMAIN.search(org_meet_memory._SOURCE_FILE.sub(" ", text))
-                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text, published=True))
+                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text, published=published))
 
 
-def _item(row, fields, *, search=None):
+def _item(row, fields, *, search=None, published=True):
     item = {k: row[k] for k in fields}
     for key in ("title", "body", "source", "name"):
         text = item.get(key)
@@ -137,11 +137,11 @@ def _item(row, fields, *, search=None):
             continue
         # Unlinked text takes the same safety screen without any URL work.
         if "://" not in text:
-            if not _safe(text):
+            if not _safe(text, published=published):
                 return None
             continue
         # Screen the surrounding text independently of the approved URL syntax.
-        if not _safe(_LINK.sub("link", text)):
+        if not _safe(_LINK.sub("link", text), published=published):
             return None
         if search is None:
             item[key] = _LINK.sub(_public, text)
@@ -173,7 +173,7 @@ def public_guide(scope, row, *, search=None):
     item = dict(title=row["title"], body=row["summary"], source=row["url"],
                 name=author["name"] if author else "Studio")
     check = re.sub(r"\b[A-Za-z_]\w*(?:\.\w+)+(?=\s*\()", lambda m: m[0].replace(".", " "), row["example"])
-    return _item(item, tuple(item), search=search) if not check or _safe(check) else None
+    return _item(item, tuple(item), search=search) if not check or _safe(check, published=True) else None
 
 
 def _guides(scope, cards):

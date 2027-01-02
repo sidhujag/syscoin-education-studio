@@ -26,6 +26,8 @@ def install(db):
         WHERE answer IS NULL OR (question IS NOT NULL AND report IS NULL)""")
     db.execute("""CREATE INDEX org_chat_children ON org_chat_routes(question)
                   WHERE report IS NULL""")
+    db.execute("""CREATE INDEX org_chat_route_room ON org_chat_routes(room,event,member)
+                  WHERE room IS NOT NULL""")
     # Task links can still be followed after the open queue settles.
     for field in ("question", "answer", "report"):
         db.execute(f"""CREATE INDEX org_chat_route_{field}
@@ -385,14 +387,27 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         cursor += " AND (r.answer IS NOT NULL OR r.member=%(actor)s)"
     if events is not None:
         cursor+=" AND r.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%(events)s::jsonb))"
+    room_scope,route_source="", "org_chat_routes"
     if rooms is not None:
-        # A route without a parent can only belong to its own room. Keep
-        # nested requests until their exact author/return-room join below.
-        cursor += """ AND (r.question IS NOT NULL OR r.room IN
-            (SELECT value::bigint FROM jsonb_array_elements_text(%(rooms)s::jsonb)))"""
+        rooms=list(rooms)
+        # Seek the selected room's own routes and exact returning children.
+        # The original author/member join, current stay and all visibility
+        # checks below still decide which open routes are admissible.
+        room_scope="""scoped_routes AS (
+            SELECT r.* FROM org_chat_routes r
+            WHERE r.room=ANY(%(room_ids)s::bigint[])
+              AND (r.answer IS NULL OR (r.question IS NOT NULL AND r.report IS NULL))
+            UNION
+            SELECT r.* FROM org_chat_routes p
+            CROSS JOIN LATERAL (SELECT * FROM org_chat_routes WHERE question=p.event
+                AND (answer IS NULL OR report IS NULL) OFFSET 0) r
+            CROSS JOIN LATERAL (SELECT id FROM org_events WHERE id=r.event AND member_id=p.member LIMIT 1) e
+            WHERE p.room=ANY(%(room_ids)s::bigint[])),
+        """
+        route_source="scoped_routes"
     priority=_PRIORITY
     seek = ""
-    params = {}
+    params = {"room_ids":list(rooms)} if rooms is not None else {}
     if page:
         params["limit"] = page["limit"]
         if page.get("through"):
@@ -409,8 +424,8 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
             seek += f" AND (NOT ({priority}),r.event) > (%(normal)s,%(key)s)"
     # Resolve the exact open queue before joining recipient or event
     # metadata. A parent is a single (event, member) lookup per open route.
-    rows=db.execute(f"""WITH open_routes AS MATERIALIZED (
-            SELECT r.* FROM org_chat_routes r
+    rows=db.execute(f"""WITH {room_scope}open_routes AS MATERIALIZED (
+            SELECT r.* FROM {route_source} r
             WHERE (r.answer IS NULL OR (r.question IS NOT NULL AND r.report IS NULL))
             {cursor})
         SELECT r.*,m.id AS actor,e.member_id AS sender,e.created_at AS asked_at,

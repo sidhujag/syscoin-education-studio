@@ -77694,3 +77694,61 @@ test("Team Work held age · "+width+" "+driver+" "+kind+" "+mode,async t=>{
  assert.ok(exact.slice(before.length).every(x=>kind==="task"?x.op==="worklog"&&x.key==="peer:31":x.op==="briefing"&&x.key==="decision:13"));
  assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
 });
+
+for(const width of [320,1180])for(const driver of ["Space","pointer"])for(const mode of ["stationary","clock appears","clock disappears"])
+test("Team Work held two clocks · "+width+" "+driver+" "+mode,async t=>{
+ const {p,board,data,cards,question,handlers,ready,reads,posts}=await boardDesk(t,width);
+ const selected=cards[0],action=board.locator('[data-task-key="peer:31"]');
+ selected.reported_at=now-(mode==="clock appears"?59:60);selected.updated=selected.reported_at+1;
+ let clockNow=now;const snapshot=handlers.snapshot;
+ handlers.snapshot=()=>({...snapshot(),now:clockNow});
+ const exact=[];
+ for(const op of ["worklog","briefing"]){
+   const old=handlers[op];
+   handlers[op]=(...args)=>{const key=args[3].get("item");if(key)exact.push({op,key});return old(...args);};
+ }
+ await pauseBeforeOpen(p,2);await ready();
+ await action.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const reported=action.locator("time.team-reported"),updated=action.locator("time.team-updated");
+ const priorClocks=await action.locator("time").evaluateAll(els=>els.map(e=>({date:e.dateTime,text:e.textContent,title:e.title})));
+ assert.equal(await reported.count(),1);
+ const oldReported=await reported.elementHandle(),oldUpdated=await updated.elementHandle();
+ assert.equal(await reported.getAttribute("datetime"),new Date(selected.reported_at*1000).toISOString());
+ assert.equal(await reported.innerText(),mode==="clock appears"?"Reported just now":"Reported 1m ago");
+ assert.equal(await updated.innerText(),"Updated just now");
+ assert.equal(await updated.getAttribute("datetime"),new Date(selected.updated*1000).toISOString());
+ const old=await action.elementHandle(),point=await old.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+   return {x,y,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(x,y)),focus:e===document.activeElement,rect:r.toJSON()};
+ });
+ assert.ok(point.full&&point.hit&&point.focus,JSON.stringify(point));
+ await old.evaluate(e=>{window.cardPress=[];for(const type of ["keydown","pointerdown","keyup","pointerup","click"])document.addEventListener(type,event=>cardPress.push({type,trusted:event.isTrusted,key:event.key,old:event.target===e||e.contains(event.target)}),true);});
+ if(driver==="Space")await p.keyboard.down("Space");else{await p.mouse.move(point.x,point.y);await p.mouse.down();}
+ assert.ok(await p.evaluate(driver=>cardPress.some(e=>e.trusted&&e.old&&e.type===(driver==="Space"?"keydown":"pointerdown")),driver));
+ const count=reads.filter(op=>op==="team-board").length,before=exact.slice();
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+ if(mode!=="stationary")clockNow=now+1;
+ await p.clock.fastForward(5200);await (await response).finished();
+ if(mode==="clock disappears")await p.waitForFunction(()=>document.querySelector('[data-task-key="peer:31"] time.team-updated')?.textContent==="Updated 1m ago");
+ if(mode==="clock appears")await p.waitForFunction(()=>document.querySelector('[data-task-key="peer:31"] time.team-reported')?.textContent==="Reported 1m ago");
+ await p.waitForSelector('#team-board:not([aria-busy="true"])');
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);assert.deepEqual(exact,before);
+ const observation=await old.evaluate((e,{x,y})=>({connected:e.isConnected,focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(x,y)),active:document.activeElement.dataset.taskKey||document.activeElement.dataset.decisionId||document.activeElement.id}),point);
+ const nextClocks=await action.locator("time").evaluateAll(els=>els.map(e=>({date:e.dateTime,text:e.textContent,title:e.title})));
+ assert.equal(nextClocks.length,2);
+ assert.deepEqual(nextClocks.map(({date,title})=>({date,title})),priorClocks.map(({date,title})=>({date,title})));
+ assert.ok(await oldReported.evaluate(e=>e.isConnected));assert.ok(await oldUpdated.evaluate(e=>e.isConnected));
+ assert.equal(await reported.innerText(),"Reported 1m ago");
+ assert.equal(await updated.innerText(),mode==="clock disappears"?"Updated 1m ago":"Updated just now");
+ const current=await action.evaluate((e,{x,y})=>({hit:e.contains(document.elementFromPoint(x,y)),rect:e.getBoundingClientRect().toJSON()}),point);
+ if(driver==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ await p.clock.runFor(300);
+ const result={task:await p.locator("#team-task").evaluate(e=>e.open),reads:exact.slice(before.length),trace:await p.evaluate(()=>cardPress.slice())};
+ console.log("TEAM_TWO_CLOCKS_HELD",JSON.stringify({width,driver,mode,priorClocks,nextClocks,point,observation,current,result}));
+ assert.ok(current.hit,"Fixture keeps unchanged current card under pointer");
+ assert.ok(observation.connected&&observation.focused&&observation.hit,"Unchanged exact Team two timestamps must retain native held identity");
+ assert.equal(result.trace.filter(e=>e.type==="click"&&e.trusted&&e.old).length,1);
+ await p.locator("#team-task[open]").waitFor();
+ assert.deepEqual(exact.slice(before.length),[{op:"worklog",key:"peer:31"}]);
+ assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+});

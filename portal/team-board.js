@@ -305,7 +305,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     summary.append(note);
     // An unrelated update from another contributor can be much newer than
     // the blocker or report that still describes the task. Show both clocks.
-    const distinct=item.reported_at&&item.updated>item.reported_at&&elapsed(item.reported_at)!==elapsed(item.updated);
+    const distinct=item.reported_at&&item.updated>item.reported_at;
     if(distinct)summary.append(showWhen(node("time","team-reported"),item.reported_at,elapsed,"Reported",true));
     const faces=node("span","team-faces");
     if(!assigned.length)faces.append(pathIcon(unassigned));

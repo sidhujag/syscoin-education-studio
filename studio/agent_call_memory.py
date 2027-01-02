@@ -418,7 +418,8 @@ class ContextPins(dict):
             rows,omitted=agent_context.recent(db,agent,self.authority[1],
                 exclude_ticket=grant._record.get("ticket"),exclude=exclude)
             stamps={item["id"]:item["body_stamp"] for item in rows}
-            if stamps==self and self.omitted==omitted:
+            # Two empty windows can match while the visit still needs proof.
+            if not self.needs_snapshot and stamps==self and self.omitted==omitted:
                 return
             keys=_private_keys(db,grant)
         # As in the opening sweep, only verified rows consume the byte budget.

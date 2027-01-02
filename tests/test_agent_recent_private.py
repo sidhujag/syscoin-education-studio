@@ -267,6 +267,33 @@ class SpokenTurn(PrivateTurn):
                 proof.assert_called_once_with({},[])
             poll.assert_not_called()
 
+    def test_discarding_every_source_does_not_settle_an_interrupted_read(self):
+        from studio import agent_arrival,agent_messages
+        from tests.test_agent_practice_history_provenance import seed_messages
+
+        f=setup_fixture(self,meet.Recall())
+        first,second=seed_messages(f.agent)
+        f.agent.memory(profile="",core=[])
+        with (patch.object(agent_arrival,"https",return_value=object()),
+              patch.object(agent_messages,"catch_up",return_value="caught_up") as poll,
+              patch.object(type(f.grant),"source_snapshot",side_effect=lambda pins,checks:(pins,set())) as proof):
+            relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+            proof.side_effect=OSError("Temporary source snapshot loss.")
+            for relay in relays:
+                self.assertIn(first,relay.renderer_context[0])
+                for _ in range(2):
+                    asyncio.run(relay.refresh_context())
+            f.agent.consume_observations([first,second],retain=False)
+            poll.reset_mock()
+            for relay in relays:
+                with self.subTest(kind=relay.grant.context):
+                    proof.reset_mock()
+                    proof.side_effect=ValueError("Visit ended.")
+                    with self.assertRaises(ValueError):
+                        relay.current_renderer_context("Anything new?",set())
+                    proof.assert_called_once_with({},[])
+            poll.assert_not_called()
+
     def test_rejected_background_proof_does_not_authorize_reselection(self):
         from studio import agent_arrival,agent_messages
         from tests.test_agent_practice_history_provenance import seed_messages

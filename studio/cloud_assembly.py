@@ -141,7 +141,7 @@ def _shared_topic(db, now, request, *, media=None):
     if not row or org_arrivals._state(db, row) != "placed":
         return ""
     actor, action, data = row["member"], fields["action"], fields["data"]
-    scope, grants = org_agent_library._access(db, now, actor)
+    scope, grants = org_agent_library._access(db, now, actor, scoped=True)
     permit = grants["knowledge"]
     if not permit or scope._arrivals.get(actor) != (fields["identity"], fields["reference"], "placed"):
         return ""

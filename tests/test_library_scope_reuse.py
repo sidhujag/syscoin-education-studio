@@ -7,8 +7,9 @@ from studio import org_apps, org_knowledge, org_peer_resources as resources, org
 from tests import test_peer_records
 
 
-def _previous_access(db, now, actor):
-    """The former two independent current-scope checks in one transaction."""
+def _previous_access(db, now, actor, *, scoped=False):
+    """The former two independent checks, including the original full roster."""
+    # Preserve the old projection even when a newer caller requests a scope.
     org_agent_history._placement(db, now, actor)
     scope = resources._scope(db, now, actor)
     live = scope if scope and scope.direction else None

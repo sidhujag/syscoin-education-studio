@@ -38,7 +38,18 @@ for(const [width,height,scale] of [[320,340,2],[900,340,1],[1180,340,1],[320,640
  }else assert.notEqual(chosen.bg,idle.bg);
  await p.keyboard.press("Tab");
  const currentFocused=await target.evaluate(details);assert.ok(currentFocused.focus&&currentFocused.outline==="solid"&&parseFloat(currentFocused.outlineWidth)>=2);assert.equal(currentFocused.marker,chosen.marker);
- const focusedImage=await target.screenshot({animations:"disabled"});const focusChange=await rasterChange(p,chosenImage,focusedImage);assert.ok(focusChange.sameSize&&focusChange.changed>3&&focusChange.maxRGB>2,"Current row retains a separate keyboard focus indicator");
+ // Focus can expand the actual exact channel title; compare focused geometry to itself, not the old ellipsized rectangle.
+ const glyphs=kind==="thread"?await target.evaluate(e=>{const n=e.querySelector(".rail-name").firstChild,q=new Range(),out=[];for(const m of n.data.matchAll(/\S/gu)){q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);for(const r of q.getClientRects())if(r.width>0&&r.height>0)out.push({rect:r.toJSON(),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});}return out;}):[];
+ if(kind==="thread")assert.ok(glyphs.length&&glyphs.every(g=>g.hit),JSON.stringify(glyphs));
+ const focusedShot=()=>target.screenshot({animations:"disabled",scale:"css",caret:"hide"});
+ const focusedImage=await focusedShot();const former=await target.getAttribute("style");
+ await target.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+ const noOutline=await target.evaluate(details);assert.deepEqual(noOutline.rect,currentFocused.rect);assert.deepEqual(noOutline.label,currentFocused.label);assert.ok(noOutline.focus&&noOutline.outline==="none");
+ const withoutOutline=await focusedShot();
+ await target.evaluate((e,s)=>s===null?e.removeAttribute("style"):e.setAttribute("style",s),former);
+ assert.deepEqual(await target.evaluate(details),currentFocused);
+ restoredRaster(await rasterChange(p,focusedImage,await focusedShot()));
+ const focusChange=await rasterChange(p,withoutOutline,focusedImage);console.log("FOCUS_RASTER",JSON.stringify({width,height,dir,forcedColors,colorScheme,kind,chosen:chosen.rect,focused:currentFocused.rect,glyphs:glyphs.length,focusChange}));assert.ok(focusChange.sameSize&&focusChange.changed>3&&focusChange.maxRGB>2,"Current row retains a separate keyboard focus indicator");
  await p.keyboard.press("Tab");
  const focused=await next.evaluate(details);assert.ok(focused.focus&&focused.outline==="solid"&&parseFloat(focused.outlineWidth)>=2);
  assert.equal((await target.evaluate(details)).focus,false);assert.equal((await target.evaluate(details)).marker,chosen.marker);

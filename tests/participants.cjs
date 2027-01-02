@@ -5885,6 +5885,59 @@ test("Public member detail · selection crosses into the task list "+width+" "+d
 });
 
 for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · idle portrait and a first task while focus is elsewhere "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(async dir=>{
+   document.documentElement.dir=dir;
+   fixture.savedTasks=fixture.info.tasks;fixture.info.tasks=[];await home.refresh();
+ },dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-empty").waitFor();
+ const result=await side.evaluate(async panel=>{
+   const role=panel.querySelector(".ph-heading small").firstChild;
+   const empty=panel.querySelector(".ph-empty").firstChild;
+   const outside=document.body.appendChild(document.createElement("button"));
+   outside.textContent="Other reader";outside.focus({preventScroll:true});
+   const s=getSelection();
+   s.setBaseAndExtent(empty,6,role,role.data.indexOf("engineer"));
+   const before=String(s);
+   fixture.info.members.find(m=>m.id==="ana").portrait="p04";
+   await home.refresh();
+   const portrait=panel.querySelector(".ph-face").dataset.portrait;
+   const kept=String(s)===before&&s.anchorNode===empty&&s.focusNode===role;
+   fixture.info.tasks=fixture.savedTasks;
+   await home.refresh();
+   return {before:before.replace(/\s+/g," "),portrait,kept,after:String(s),outside:document.activeElement===outside};
+ });
+ assert.deepEqual(result,{before:"engineer Public tasks No pub",portrait:"p04",kept:true,after:"",outside:true});
+ await side.locator(".ph-task").first().waitFor();
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
+test("Public member detail · role insertion at a selected boundary and retired task "+width+" "+dir,async t=>{
+ const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task strong").first().waitFor();
+ const result=await side.evaluate(async panel=>{
+   const s=getSelection(),role=panel.querySelector(".ph-heading small").firstChild;
+   const title=panel.querySelector(".ph-task strong").firstChild;
+   s.setBaseAndExtent(role,role.data.indexOf("engineer"),title,5);
+   const before=String(s);
+   fixture.info.members.find(m=>m.id==="ana").role="Product senior engineer";
+   await home.refresh();
+   return {before,after:String(s),retired:!title.isConnected};
+ });
+ assert.ok(result.before.startsWith("engineer")&&result.before.endsWith("Check"));
+ assert.equal(result.retired,true);
+ assert.equal(result.after,"");
+ await noParticipantWrites(p);
+});
+
+for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
 test("Public member detail · a refreshed passage is exact or cleared "+width+" "+dir,async t=>{
  const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);

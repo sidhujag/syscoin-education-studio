@@ -181,6 +181,66 @@ class Export(TestCase):
     def test_appearance_sdk_does_not_load_reference_worker(self):
         self.sdk_only(self.worker)
 
+    def test_local_files_reopen_without_extras(self):
+        self.command(sys.executable, "-SB", "-c", dedent("""
+            import sys
+            from studio.agent import Agent
+            agent = Agent.create("files.db", "Tala Fen")
+            saved = agent.file("create", name="notes.txt", text="Review ✓")
+            current = Agent(agent.path).file("read", id=saved["id"], sha256=saved["sha256"])
+            assert current["text"] == "Review ✓"
+            assert "cryptography" not in sys.modules
+        """))
+
+    def test_exported_sdk_reopens_signed_attachment_after_access_returns(self):
+        deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]
+        self.command(sys.executable, "-IB", "-c", dedent("""
+            import base64, hashlib, sys
+            from pathlib import Path
+            from unittest import TestCase
+            sys.path.insert(0, str(Path.cwd()))
+            sys.path.extend(sys.argv[1:])
+            from studio import sdk, agent_arrival as wire, agent_messages, agent_store
+            assert Path(sdk.__file__).samefile("studio/sdk.py")
+            signer = wire.Ed25519PrivateKey.generate()
+            reference, member = "b"*32, "mia"
+            raw = b"Review notes."
+            file = dict(slot=0, filename="notes.txt", mime="text/plain", size=len(raw),
+                        sha256=hashlib.sha256(raw).hexdigest())
+            event = dict(id=17, at=200, thread="group:42", kind="group", sender="ana",
+                         name="Ana", title="Review", text="Notes attached.", files=[file])
+            visible = False
+            def exchange(request):
+                signed = wire._verify(client.public_key, b"request", request)
+                action, data = signed["action"], signed["data"]
+                if action == "events":
+                    assert data == dict(after=16, limit=1)
+                    cursor = agent_messages.issue_event_cursor(signer, reference, member, 16, 17, [event])
+                    result = dict(events=[event], cursor=cursor, more=False)
+                elif action == "files" and data == dict(action="read", event=17, slot=0, part=0, sha256=file["sha256"]):
+                    result = dict(event=17, part=0, file=file, data=base64.b64encode(raw).decode())
+                else:
+                    assert action == "files" and data == dict(action="list", event=17)
+                    result = dict(event=17, files=[file] if visible else [])
+                return wire._signed(signer, b"reply", dict(request=agent_store.digest(request),
+                                    id=1, state="placed", member=member, result=result))
+            exchange.studio_origin = "https://studio.example:443"
+            client = sdk.Client.create("signed.db", exchange)
+            with client.store(write=True) as db:
+                db.execute("UPDATE arrival_link SET workspace=?, reference=?, origin=?, id=1, state='placed', member=?",
+                           (wire._public(signer), reference, exchange.studio_origin, member))
+            def download():
+                item, = client.events(after=16, limit=1)["events"]
+                return client.files.download(item["id"], item["files"][0])
+            # Readable bytes alone cannot override a missing final source.
+            with TestCase().assertRaises(ValueError):
+                download()
+            visible = True
+            client = sdk.Client("signed.db", exchange)
+            assert download() == raw
+            assert "studio.agent" not in sys.modules
+        """), *deps)
+
     def test_exported_wheel_is_the_independent_distribution(self):
         # Run this release-artifact check in a prepared package-build environment.
         # Runtime-only production images deliberately do not contain setuptools.

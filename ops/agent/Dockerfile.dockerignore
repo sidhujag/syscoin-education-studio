@@ -30,6 +30,7 @@
 !studio/agent_decisions.py
 !studio/agent_discovery.py
 !studio/agent_email_invite.py
+!studio/agent_files.py
 !studio/agent_hiring.py
 !studio/agent_history.py
 !studio/agent_host.py
@@ -81,11 +82,13 @@
 !studio/agent_reminders.py
 !studio/agent_resource_turn.py
 !studio/agent_resources.py
+!studio/agent_semantic.py
 !studio/agent_session_controls.py
 !studio/agent_session_plan.py
 !studio/agent_session_skills.py
 !studio/agent_session_tools.py
 !studio/agent_shared.py
+!studio/agent_shared_files.py
 !studio/agent_skill.py
 !studio/agent_social.py
 !studio/agent_social_cli.py
@@ -110,6 +113,7 @@
 !studio/client_dialogue.py
 !studio/client_expenses.py
 !studio/client_feed.py
+!studio/client_files.py
 !studio/client_invites.py
 !studio/client_json.py
 !studio/client_live.py

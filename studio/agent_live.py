@@ -787,10 +787,12 @@ class Grant:
                     db.execute("RELEASE live_file")
                 request=call["request"]
             if args["action"]=="import" and result.get("state")=="requested":
+                def validate_import(db,value):
+                    current_keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+                    return not contains_key(value,(*keys,*current_keys))
                 result=agent_shared_files.fulfill(self._agent,request,current=current,key=digest(call_id),
                     verify_source=lambda:bool(_tool_visit(self,self.observer_current,call_id=call_id)),
-                    validate=lambda db,value:not contains_key(value,(*keys,*_private_keys(
-                        db,self._agent,self._cfg,(self._anam.key,) if self._anam else ()))) or dict(state="held",reason="Check current shared file access.")
+                    validate=validate_import) or dict(state="held",reason="Check current shared file access.")
             if args["action"]=="semantic" and result.get("state")=="requested":
                 # The exact native user-selected operation is external work;
                 # neither provider connection nor embedding POST holds the writer.

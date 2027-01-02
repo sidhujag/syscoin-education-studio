@@ -1313,7 +1313,8 @@ class Iterative(agent_local.Personal):
             if pure:
                 methods.update(_authoring_menu(row, methods, observed))
             if remaining>=(4 if public else 3) and standing and config.get("owned_actions"):
-                sources=agent_public_scope.owned_sources(public) if public else prefetched
+                sources=(agent_public_scope.owned_sources(public) if public else
+                         prospective["sources"] if prospective else prefetched)
                 owned=agent_owned_actions.menu(db,self.agent.actor,config,sources,assets,money,saved["route"],
                     prospective=selected)
                 methods.update({k:v for k,v in owned.items() if not public or agent_public_scope.allows_owned(public,v)})
@@ -1329,11 +1330,7 @@ class Iterative(agent_local.Personal):
             if public:
                 methods.update(proposals)
             elif standing and not history:
-                sources=prefetched
-                if selected:
-                    # The canonical fetch is independently checked on the
-                    # real next decision; this is only its bounded shape.
-                    sources=agent_owned_actions.review_public_source(db,selected)
+                sources=prospective["sources"] if prospective else prefetched
                 methods.update(agent_public_scope.entry(db,self.agent.actor,config,saved["route"],sources,remaining,money,
                     after=(1,selected["capability"]["reserve_micros"]) if selected else (0,0)))
             prefs = {f"{name}/{effort}": [name, effort] for name, route in routes.items()
@@ -1702,6 +1699,9 @@ class Iterative(agent_local.Personal):
                 route,effort=saved["route"],saved["effort"]
                 if review_quote is None:
                     projection=agent_owned_actions.review_observation(plan,number+1)
+                    original=json.loads(saved["offer"])
+                    projection["sources"]={**agent_owned_actions.review_sources(original),
+                                           **agent_public_scope.review_sources(original)}
                     choices,packet,route,effort,visuals=self._offer(db,step,prospective=projection)
                     quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
                         effort=effort,goal=self.goal,objective=self.objective,

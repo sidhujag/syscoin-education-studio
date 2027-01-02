@@ -50,29 +50,19 @@ class ImageEdit:
                 AND usage_ref=? AND route=? AND state='completed'""",
                 (actor,source["usage_ref"],capability["route"])).fetchone() is not None)
 
+    @staticmethod
+    def review_source(item):
+        return item["source"] if item["source"]["kind"]=="appearance" else None
+
     def review_options(self,db,actor,capability,source,assets,selected):
-        # Quote-only source shapes: the next signed canonical fetch may
-        # provide an appearance and this operation may provide one result.
-        # Neither shape is an actual source reference or dispatch authority.
+        # Keep the already offered canonical source and actual prior assets.
+        # The one new result is a shape only for this quote, never an asset
+        # reference or permission to edit it.
         options=self.options(db,actor,capability,source,assets)
-        if not source and self.transport_possible(db):
-            options.insert(0,dict(owned=self.name,capability=capability,
-                                  source=dict(kind="appearance",sha256="0"*64)))
         if selected["owned"]==self.name and selected["capability"]["route"]==capability["route"]:
             options.append(dict(owned=self.name,capability=capability,
                                 source=dict(kind="asset",sha256="0"*64)))
         return options
-
-    def review_public_source(self,db,item):
-        if self.transport_possible(db):
-            return {"public:"+self.name:dict(kind="appearance",sha256="0"*64)}
-        return {}
-
-    @staticmethod
-    def transport_possible(db):
-        from . import agent_arrival
-        link=agent_arrival._link(db)
-        return bool(link and link["origin"] and link["state"]=="placed")
 
     def describe(self,item):
         return dict(name=self.name,kind="private_asset",source=item["source"]["kind"],
@@ -168,8 +158,13 @@ def describe(item):
     return ADAPTERS[item["owned"]].describe(item)
 
 
-def review_public_source(db,item):
-    return ADAPTERS[item["owned"]].review_public_source(db,item)
+def review_sources(offer):
+    sources={}
+    for item in offer["methods"].values():
+        if adapter:=ADAPTERS.get(item.get("owned")):
+            if source:=adapter.review_source(item):
+                sources[item["owned"]]=source
+    return sources
 
 
 def review_observation(item,step):

@@ -81,6 +81,11 @@ def entry(db,actor,config,route,sources,remaining,remaining_money,*,after=(0,0))
     return {"scope:1":dict(public_scope="appearance_propose",source=source)}
 
 
+def review_sources(offer):
+    return {"public:"+REQUIREMENTS[item["public_scope"]]:item["source"]
+            for item in offer["methods"].values() if item.get("public_scope") in REQUIREMENTS}
+
+
 def verify_entry(db,actor,config,route,item):
     from . import agent_image
     return (item.get("public_scope")=="appearance_propose" and "appearance_propose" in config.get("public_actions",[])

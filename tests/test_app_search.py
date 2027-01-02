@@ -70,10 +70,10 @@ class Search(TestCase):
         # Exercise the worker's signing hook independently of the SDK/ingress.
         # The frozen transport does not yet invoke that hook for discovery.
         original = agent_arrival._signed
-        def sign(key, domain, fields):
+        def sign(key, domain, fields, **options):
             if fields.get("action") == "apps" and "intent" not in fields["data"]:
                 agent_history.sign_intent(key, fields)
-            return original(key, domain, fields)
+            return original(key, domain, fields, **options)
         with patch.object(agent_arrival, "_signed", sign):
             return agent_arrival._request(self.f.f.bob.agent, "apps", dict(data), "")
 

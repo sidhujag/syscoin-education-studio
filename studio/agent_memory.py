@@ -1897,13 +1897,18 @@ def context_current(db,data,*,operational=False,seen=None):
     return _operative_cards(db,cards,data.get("perspectives",()),scope,
                             data.get("direct_observations") if operational else None,seen=seen)
 
-def personal(db, goal, now):
-    """An original private work goal, including current accepted assignments."""
+def personal(db, goal, now, *, after_tool=False):
+    """An original private work goal, including current accepted assignments.
+
+    A read-only quote can project the next eligible decision from a tool
+    step without pretending that its operation or checkpoint is complete.
+    """
     cfg = settings(db)
     if not cfg or not goal:
         return None
     iteration = agent_recall._iteration(db, goal)
-    if iteration and iteration[0]["phase"] == "iterate":
+    if iteration and (iteration[0]["phase"]=="iterate" or
+                      after_tool and iteration[0]["phase"]=="iterate_tool"):
         row = iteration[0]
     else:
         row = db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND context='private'

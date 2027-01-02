@@ -1463,7 +1463,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const title=comparable.querySelector(".ph-heading h2"),nextTitle=head.querySelector(".ph-heading h2");
         if(title?.getAttribute("tabindex")==="-1"&&!nextTitle?.hasAttribute("tabindex"))title.removeAttribute("tabindex");
         keepHead=comparable.isEqualNode(head);
-        if(keepHead&&caption.textContent!==nextCaption.textContent)caption.textContent=nextCaption.textContent;
+        if(keepHead&&caption.textContent!==nextCaption.textContent)updateChannelHeadingCaption(caption,nextCaption.textContent);
       }
       if(!keepHead)priorHead.replaceWith(head);
       else if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore))restoreRowFocus(activeBefore,true);

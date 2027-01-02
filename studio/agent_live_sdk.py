@@ -1421,6 +1421,15 @@ class _Relay:
         from . import agent_memory
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
+        pending_visit=getattr(ambient,"needs_snapshot",False)
+
+        def require_visit(current):
+            # Another sweep can refuse the visit between preparation and dispatch.
+            view=self.renderer_context
+            refused=view and getattr(view[2],"needs_snapshot",False) and not view[2].authority
+            if not current or refused or not self._can_deliver():
+                raise ValueError("Check the current call authority.")
+
         # Check only inputs in this exact request. A complete direct input
         # can also deduplicate a quote. An excerpt cannot.
         events={key for key in ids if type(key) is int}
@@ -1447,8 +1456,7 @@ class _Relay:
             context,sources,ambient,shared=ambient.renderer_view(context,prior,current=lambda body:"id" in body)
         # Even a new response with no private lookup/context is an actual
         # provider request under this call's current local consent.
-        if not self._can_deliver() or not self._current():
-            raise ValueError("Check the current call authority.")
+        require_visit(self._current())
         # A spoken question can follow a local commit before the next wake.
         # Keep the selection request-local and use the same signed proof below.
         fresh=(ambient.spoken_selection(self.grant,prior)
@@ -1456,9 +1464,9 @@ class _Relay:
         select=getattr(self.grant,"turn_reminders",None)
         own=getattr(self.grant,"self_status",None)
         personal=select(query,prior) if query and select else None
-        if not context and not fresh and not ids and not personal and not events and not updates:
+        if not pending_visit and not context and not fresh and not ids and not personal and not events and not updates:
             def admit_empty():
-                _require(self._current() and self._can_deliver())
+                require_visit(self._current())
                 return agent_context.activity_change(own()) if own else "",set()
             return "",set(),admit_empty
         # The provider's tool IDs are strings. Visit inputs use event numbers.
@@ -1511,7 +1519,7 @@ class _Relay:
         records=self.native.selected_results(native) if self.native and native else {}
         limited=False
         visible,valid=({},set())
-        if ((self.native and native) or any(required) or groups or (fresh and ambient.needs_snapshot)
+        if ((self.native and native) or any(required) or groups or pending_visit
                 or (self.grant.context=="meet" and (context or fresh or personal))):
             checks=self.native.source_checks(records) if self.native else []
             while True:
@@ -1666,8 +1674,7 @@ class _Relay:
                     notice=agent_call_memory.unavailable(sorted(withdrawn))
                     if not _contains_key(notice,keys):
                         accepted="\n"+agent_store.encode(notice)+accepted
-                if not self._current(self.grant.current,db) or not self._can_deliver():
-                    raise ValueError("Check the current call authority.")
+                require_visit(self._current(self.grant.current,db))
                 if own:
                     accepted=agent_context.activity_change(own(db))+accepted
                 return accepted,allowed,(allowed,view,tuple(selected),projection)

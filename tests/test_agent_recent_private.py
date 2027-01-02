@@ -310,11 +310,46 @@ class SpokenTurn(PrivateTurn):
             asyncio.run(relay.refresh_context())
             received(Agent(f.agent.path))
             proof.reset_mock()
+            with self.assertRaisesRegex(ValueError,"current call authority"):
+                relay.current_renderer_context("Anything new?",set())
+            self.assertFalse(relay.renderer_context[0])
+            proof.assert_not_called()
+            # A successful new sweep reopens the visit on current sources only.
+            proof.side_effect=lambda pins,checks:({second:pins[second]},set())
+            asyncio.run(relay.refresh_context())
             view,_,admit=relay.current_renderer_context("Anything new?",set())
             self.assertEqual(admit(),(view,set()))
-            for record in (first,second,SPEECH):
-                self.assertNotIn(record,view)
-            proof.assert_not_called()
+            self.assertIn(second,view)
+            self.assertNotIn(first,view)
+            self.assertIn(SPEECH,view)
+
+    def test_either_visit_read_can_recover_or_stop_a_prepared_turn(self):
+        f=setup_fixture(self,meet.Recall())
+        f.agent.memory(enabled=True,core=[])
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route=LLAMA,private=True,calls=4,payer="own")
+        relays=[self.opening(f.grant,kind) for kind in ("private","meet")]
+        empty=[relay.current_renderer_context("",set())[2] for relay in relays]
+        self.seed(Agent(f.agent.path))
+        for relay,admit_empty in zip(relays,empty):
+            for before in ([],[True]):
+                with self.subTest(kind=relay.grant.context,check=1+len(before)):
+                    with patch.object(type(f.grant),"observer_current",side_effect=[*before,OSError()]):
+                        asyncio.run(relay.refresh_context())
+                    self.assertFalse(relay.renderer_context[0])
+                    with patch.object(type(f.grant),"source_snapshot",return_value=({},set())) as proof:
+                        view,_,admit=relay.current_renderer_context("Anything new?",set())
+                        self.assertEqual(view.count(ANSWER),1)
+                        self.assertEqual(admit(),(view,set()))
+                        proof.assert_called_once_with({},[])
+                        _,_,pending=relay.current_renderer_context("Anything new?",set())
+                    with patch.object(type(f.grant),"observer_current",side_effect=[*before,False]):
+                        asyncio.run(relay.refresh_context())
+                    for prepare in (admit_empty,pending,lambda:relay.current_renderer_context("Again?",set())):
+                        with self.assertRaisesRegex(ValueError,"current call authority"):
+                            prepare()
+                    asyncio.run(relay.refresh_context())
+                    self.assertIn(ANSWER,relay.renderer_context[0])
 
 
 class MixedSources(PrivateTurn):

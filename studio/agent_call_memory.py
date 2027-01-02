@@ -532,10 +532,28 @@ def live_context(grant,query="",seen=None):
     route=grant._cfg.live_route
     def approval(db):
         return natural_authority(db,agent,route)
+    renderer=isinstance(seen,ContextPins) and bool(getattr(grant,"media",None))
+
+    def checked(read,*args):
+        # Any interrupted signed read leaves the visit unverified. Only a
+        # temporary loss can retain the local revision for a fresh selection.
+        if not renderer:
+            return read(*args)
+        seen.authority=None
+        seen.needs_snapshot=True
+        try:
+            result=read(*args)
+        except (OSError,ValueError) as error:
+            if wire.temporary_read_failure(error):
+                seen.authority=allowed
+            raise
+        seen.needs_snapshot=not result
+        return result
+
     try:
         with agent.store() as db:
             allowed=approval(db)
-        if not allowed or not grant.observer_current():
+        if not allowed or not checked(grant.observer_current):
             return ""
         _,approved=allowed
         complete=True
@@ -564,7 +582,6 @@ def live_context(grant,query="",seen=None):
                 for ident in seen.presented:
                     seen.setdefault(ident,None)
             exclude=set(seen or ())
-            renderer=isinstance(seen,ContextPins) and bool(getattr(grant,"media",None))
             if renderer:
                 # The renderer builds a new bounded request every turn.
                 # A previously queued direct message may have fallen out
@@ -600,15 +617,7 @@ def live_context(grant,query="",seen=None):
         shared=agent_context.shared({key:item["body_stamp"] for key,item in rows.items()
                                      if not item.get("body",{}).get("withheld")
                                      and not attention.stale(item.get("body",{}))})
-        try:
-            visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
-        except (OSError,ValueError) as error:
-            # Keep only the grant revision for a fresh spoken selection.
-            # Even if all shared rows disappear, recheck this visit.
-            if renderer and wire.temporary_read_failure(error):
-                seen.authority=allowed
-                seen.needs_snapshot=True
-            return ""
+        visible,_=checked(grant.source_snapshot,shared,[]) if shared else ({},set())
         eligible=[]
         for item in rows.values():
             body=item.get("body",{})
@@ -672,7 +681,7 @@ def live_context(grant,query="",seen=None):
                 withdrawn=[key for key in withdrawn if key not in restored]
             if withdrawn:
                 bodies.insert(0,unavailable(withdrawn))
-        if bodies and (shared or grant.observer_current()):
+        if bodies and (shared or checked(grant.observer_current)):
             if contains_key(bodies,keys):
                 return ""
             encoded=encode(bodies)
@@ -690,6 +699,6 @@ def live_context(grant,query="",seen=None):
                 seen.incomplete=not complete
                 seen.authority=allowed if renderer else None
             return header+encoded
-    except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
+    except (OSError,ValueError,KeyError,TypeError):
         pass
     return ""

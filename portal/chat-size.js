@@ -132,12 +132,33 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // before a pending resize can restore the old one.
     if(keepFocus||target===box)save();
   });
-  // A fresh End at the clamp follows the latest message even without
-  // native travel. Its later release must not override a newer wheel choice.
-  box.addEventListener("keydown",e=>{
-    if(e.key==="End"&&e.target===box&&document.activeElement===box&&e.isTrusted&&!e.defaultPrevented&&!e.isComposing&&
-       !e.repeat&&!e.shiftKey&&!e.altKey&&atEnd())save();
-  });
+  // Native End can settle short when scrolling and reflow overlap.
+  // Leave its default action alone. Only the same focused reader can
+  // finish that request, and any newer gesture or focus change wins.
+  if(!mediaOnly&&!navigation){
+    let pendingEnd;
+    const cancel=e=>{if(e.isTrusted)pendingEnd=null;};
+    for(const type of ["wheel","pointerdown","touchstart","touchmove","focusout","keydown"])
+      box.addEventListener(type,cancel,{capture:true,passive:true});
+    box.addEventListener("keydown",e=>{
+      if(e.key!=="End"||e.target!==box||!focusedLog()||!e.isTrusted||e.defaultPrevented||
+         e.isComposing||e.keyCode===229||e.repeat||e.shiftKey||e.altKey)return;
+      // A fresh End at a physical clamp can have no scroll event.
+      if(atEnd())save();
+      if(!e.ctrlKey&&!e.metaKey&&box.scrollHeight-box.clientHeight-box.scrollTop>=1)pendingEnd=e;
+    });
+    box.addEventListener("scrollend",e=>{
+      if(e.target!==box||!e.isTrusted||!pendingEnd)return;
+      // Each overlapping gesture may emit its own scrollend. Only a
+      // settled bottom confirms End, not the first intermediate stop.
+      if(pendingEnd.defaultPrevented||!focusedLog()||box.scrollHeight-box.clientHeight-box.scrollTop<1){
+        pendingEnd=null;
+        return;
+      }
+      box.scrollTop=box.scrollHeight;
+      save();
+    });
+  }
   // WebKit may reveal the new target between focusin and Tab release,
   // with its scroll event still pending when a resize starts.
   box.addEventListener("keyup",e=>{

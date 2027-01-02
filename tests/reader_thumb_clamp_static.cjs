@@ -8,7 +8,7 @@ function model(initial=900){
   class Target{
     constructor(){this.handlers=new Map();}
     addEventListener(t,f){const a=this.handlers.get(t)||[];a.push(f);this.handlers.set(t,a);}
-    dispatch(t,event={}){for(const f of this.handlers.get(t)||[])f({type:t,target:this,isTrusted:true,...event});}
+    dispatch(t,event={}){const e={type:t,target:this,isTrusted:true,...event};for(const f of this.handlers.get(t)||[])f(e);return e;}
   }
   const document=new Target(),box=new Target();let actual=initial,resize;
   box.clientWidth=190;box.clientHeight=300;box.scrollHeight=1300;box.clientTop=0;box.clientLeft=0;
@@ -65,4 +65,52 @@ test("Inert same-Y trusted input must not turn incidental native one-pixel movem
 test("Inert genuine one-pixel upward travel survives identical duplicate pointer events",()=>{
  const m=model(1000);m.press();m.move("pointerrawupdate",199);m.move("pointermove",199);m.native(999);m.box.dispatch("scroll");
  m.expand(700);m.resize();assert.equal(m.position(),700);m.release();m.shrink();assert.equal(m.position(),999);
+});
+
+for(const first of ["scrollend","resize"])test("End survives a prior upward scroll settling during reflow, first "+first,()=>{
+ const m=model(740);
+ m.box.dispatch("keydown",{key:"PageUp"});
+ m.native(710);m.box.dispatch("scroll");m.box.dispatch("wheel",{deltaY:-120});
+ m.box.clientHeight=200;
+ m.box.dispatch("keydown",{key:"End"});m.box.dispatch("keyup",{key:"End"});
+ assert.equal(m.position(),710,"Leave the native action alone");
+ m.native(688);m.box.dispatch("scroll");
+ if(first==="resize")m.resize();
+ m.box.dispatch("scrollend");
+ if(first==="scrollend")m.resize();
+ assert.equal(m.position(),1100);
+ // Earlier compositor work can continue after an intermediate scrollend.
+ m.native(830);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ m.native(642);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),1100);
+ m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ m.native(875);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ assert.equal(m.position(),875,"A later scroll cannot reuse the earlier request");
+});
+test("End yields to newer input, focus changes and cancellation",()=>{
+ for(const [type,args] of [["wheel",{deltaY:-44}],["pointerdown",{}],["touchstart",{touches:[]}],
+   ["touchmove",{touches:[]}],["keydown",{key:"PageUp"}],["focusout",{}],["prevent",{}]]){
+   const m=model(730),request=m.box.dispatch("keydown",{key:"End"});
+   if(type==="prevent")request.defaultPrevented=true;
+   else{
+     m.native(724);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+     m.box.dispatch(type,args);
+   }
+   m.box.dispatch("keyup",{key:"End"});m.native(686);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+   assert.equal(m.position(),686,type);
+ }
+});
+test("Only the focused log's plain End can finish on its own trusted scrollend",()=>{
+ for(const args of [{isTrusted:false},{target:{}},{defaultPrevented:true},{isComposing:true},{keyCode:229},
+   {repeat:true},{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true}]){
+   const m=model(700);m.box.dispatch("keydown",{key:"End",...args});m.box.dispatch("scrollend");
+   assert.equal(m.position(),700,JSON.stringify(args));
+ }
+ const m=model(720);m.box.dispatch("keydown",{key:"End"});
+ m.box.dispatch("scrollend",{isTrusted:false});m.box.dispatch("scrollend",{target:{}});
+ assert.equal(m.position(),720);
+ m.native(1000);m.box.dispatch("scroll");m.box.dispatch("scrollend");
+ m.native(910);m.box.dispatch("scroll");m.box.dispatch("scrollend");assert.equal(m.position(),910);
+ const tail=model(1000);tail.box.dispatch("keydown",{key:"End"});
+ tail.native(730);tail.box.dispatch("scrollend");assert.equal(tail.position(),730);
 });

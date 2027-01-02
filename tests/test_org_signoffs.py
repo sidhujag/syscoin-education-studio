@@ -1,7 +1,8 @@
 """Exact current project signoffs and reconfirmation in disposable workspaces."""
 from unittest import TestCase
 
-from studio import org_growth, org_signoffs
+from studio import org_signoffs
+from tests import historical_work_receipts
 from tests import test_org_projects as projects
 
 
@@ -24,7 +25,7 @@ class Signoffs(TestCase):
     def seed_unpinned_pair(self):
         self.milestones={}
         for actor,kind in ((self.author,"accepted"),(self.manager,"review")):
-            key=org_growth._record(self.db,self.case.now,actor,kind,self.work,"Synthetic invalid pin",
+            key=historical_work_receipts.record_milestone(self.db,self.case.now,actor,kind,self.work,"Synthetic invalid pin",
                                    "This claimed signoff lacks its original submission pin.",self.work)
             self.db.execute("""INSERT INTO org_project_signoffs(milestone,method,recorded_at,through_update,
                 issue,project,submission,decision,work,root,version,author,reviewer)
@@ -37,7 +38,7 @@ class Signoffs(TestCase):
         self.submit()
         self.case.decide(self.manager,self.key,status="done",body="Reviewed.")
         self.decision=self.db.execute("SELECT last_update FROM org_projects WHERE id=%s",(self.key,)).fetchone()[0]
-        org_signoffs.capture(self.db,self.case.person(self.manager),self.case.now,self.key)
+        historical_work_receipts.seed_project_signoff(self.db,self.case.person(self.manager),self.case.now,self.key)
         self.milestones=dict(self.db.execute("SELECT member_id,id FROM org_milestones ORDER BY id"))
         self.assert_supported()
 
@@ -95,7 +96,7 @@ class Signoffs(TestCase):
         self.db.execute("DELETE FROM org_attachment_pins WHERE kind='update' AND ref=%s",(self.submission,))
         self.cold()
         self.assert_held()
-        org_signoffs.capture(self.db,self.case.person(self.manager),self.case.now,self.key)
+        historical_work_receipts.seed_project_signoff(self.db,self.case.person(self.manager),self.case.now,self.key)
         self.assertEqual(tuple(self.db.execute("SELECT * FROM org_project_signoffs ORDER BY milestone")),before)
 
     def test_missing_submission_pin_never_adopts_prose_or_an_unrelated_work(self):
@@ -110,7 +111,7 @@ class Signoffs(TestCase):
         self.assertEqual(org_signoffs.report(self.db)["counts"],{"supported":0,"held":0})
         self.assertFalse(self.db.execute("SELECT 1 FROM org_milestones").fetchone())
         # An explicitly fabricated signoff also cannot infer a missing pin.
-        org_signoffs.capture(self.db,self.case.person(self.manager),self.case.now,self.key)
+        historical_work_receipts.seed_project_signoff(self.db,self.case.person(self.manager),self.case.now,self.key)
         self.assertFalse(self.db.execute("SELECT 1 FROM org_milestones").fetchone())
         self.seed_unpinned_pair()
         self.assert_held()
@@ -124,7 +125,7 @@ class Signoffs(TestCase):
         current=self.case.work(self.author,previous=self.work,ok=True)
         self.case.decide(self.author,self.key,work=current,body="Corrected evidence.")
         self.case.decide(self.manager,self.key,status="done",body="Independently reviewed the new revision.")
-        org_signoffs.capture(self.db,self.case.person(self.manager),self.case.now,self.key)
+        historical_work_receipts.seed_project_signoff(self.db,self.case.person(self.manager),self.case.now,self.key)
         self.cold()
         report=org_signoffs.report(self.db)
         self.assertEqual(report["counts"],{"supported":2,"held":2})
@@ -132,3 +133,43 @@ class Signoffs(TestCase):
         self.assertEqual({r["work"] for r in supported},{current})
         self.assertEqual({r["replaces"] for r in supported},set(originals))
         self.assertEqual({key:org_signoffs.receipt(self.db,key) for key in originals},originals)
+
+    def assert_historical_discussion(self,stage,actor,work):
+        from types import SimpleNamespace
+        from studio import cloud_briefing,org_store
+        def snapshot(db):
+            return tuple(tuple(tuple(row) for row in db.execute(sql)) for sql in (
+                "SELECT * FROM org_projects ORDER BY id",
+                "SELECT * FROM org_project_updates ORDER BY id",
+                "SELECT * FROM org_milestones ORDER BY id",
+                "SELECT * FROM org_project_signoffs ORDER BY milestone",
+                "SELECT * FROM org_attachment_pins ORDER BY kind,ref,work_id"))
+        before=snapshot(self.db)
+        self.case.checkpoint(write=False)
+        detail=cloud_briefing.details(SimpleNamespace(db_path=self.case.path),f"project:{self.key}",now=self.case.now)
+        request=detail["reconfirmation"]
+        self.assertEqual((request["stage"],request["actor"]),(stage,actor))
+        self.assertEqual(detail["work"]["id"],work)
+        self.assertIn(f"Work #{work} (v{detail['work']['version']})",request["draft"])
+        self.assertIn(f"Project #{self.key}",request["draft"])
+        self.assertIn("current signed task",request["notice"])
+        self.assertIn("current signed task",request["draft"])
+        self.assertNotIn("project update",request["draft"])
+        self.assertNotIn("Mark the project done",request["draft"])
+        with org_store.database(self.case.path) as db:
+            self.assertEqual(snapshot(db),before)
+
+    def test_historical_owner_unconfirmed_detail_discusses_current_work_without_writing(self):
+        self.sign()
+        self.db.execute("DELETE FROM org_attachment_pins WHERE kind='update' AND ref=%s",(self.submission,))
+        self.assert_held()
+        self.assert_historical_discussion("submit",self.author,self.work)
+
+    def test_historical_owner_later_submission_discusses_review_without_writing(self):
+        self.sign()
+        self.db.execute("DELETE FROM org_attachment_pins WHERE kind='update' AND ref=%s",(self.submission,))
+        self.case.decide(self.manager,self.key,status="active",body="Request a historical revision.")
+        current=self.case.work(self.author,previous=self.work,ok=True)
+        self.case.decide(self.author,self.key,work=current,body="Corrected evidence.")
+        self.assert_held()
+        self.assert_historical_discussion("review",self.manager,current)

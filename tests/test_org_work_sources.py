@@ -1,9 +1,9 @@
-"""Credit follows the exact deliverable a colleague cites and its original sources."""
+"""Read exact recorded handoff evidence and current ordinary Work fields."""
 
 from unittest import TestCase
 
 from studio import org_delivery, org_growth, org_store as store, org_work
-from tests import seeded_roster
+from tests import seeded_roster, historical_work_receipts
 from tests.native_pg_fixture import reopen_workspace
 
 
@@ -15,24 +15,24 @@ class WorkSources(TestCase):
     def setUp(self):
         self.path = seeded_roster.init(self, NOW - 30)
 
-    def handoff(self, db):
+    def work(self, db):
         author = store.member(db, "rpc")
-        recipient = store.member(db, "operations")
         spec = org_work.prepare(dict(kind="brief", title=FACT, body="Review summary.",
                                      code="private implementation", revision_of=0), None)
-        work = org_work.save(db, NOW+1, author, spec, [])
-        reply = org_work.prepare(dict(kind="brief", title="Follow-up", body=f"Based on work #{work}.",
-                                      code="", revision_of=0), None)
-        citation = org_work.save(db, NOW+2, recipient, reply, [])
-        messages = [dict(kind="handoff", sender="rpc", work_id=work)]
-        org_growth.capture(db, recipient, NOW+2, dict(messages=messages), citation, None, None, None)
+        return org_work.save(db, NOW+1, author, spec, [])
+
+    def handoff(self, db):
+        work=self.work(db)
+        # Seed an exact recorded historical handoff; never interpret prose.
+        self.assertTrue(historical_work_receipts.record_milestone(db,NOW+2,"rpc","handoff",work,
+            "A colleague cited this work","Historical exact handoff evidence.",work))
         return work
 
     def credited(self, db):
         return {row[0] for row in db.execute(f"""SELECT work_id FROM org_milestones
             WHERE member_id='rpc' AND kind='handoff' AND {org_growth.current(db)}""")}
 
-    def test_distinct_cited_deliverables_keep_current_credit_after_reopen(self):
+    def test_distinct_recorded_handoffs_keep_current_credit_after_reopen(self):
         with store.database(self.path, write=True) as db:
             first=self.handoff(db)
             second=self.handoff(db)
@@ -52,6 +52,6 @@ class WorkSources(TestCase):
                 WHERE table_schema=current_schema() AND table_name='org_work'""")}
             self.assertIn("source_code", columns)
             self.assertFalse(columns & {"input_data", "output", "chart"})
-            work = self.handoff(db)
+            work = self.work(db)
             self.assertEqual(org_delivery._item(db, "rpc", work)["code"], "private implementation")
             self.assertNotIn("code", org_delivery._item(db, "operations", work))

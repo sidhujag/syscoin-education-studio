@@ -935,6 +935,65 @@ class NativeAcquisition(TestCase):
         self.assertEqual(self.agent.continuation()["steps"],41)
         call.settle({"seconds":1},final=True)
 
+    def _retired_native_read_remains_spent(self,channel):
+        from studio import agent_live_sdk,agent_studio_turn
+        call=self.live.open(channel)
+        self.live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        reader=call.native_reader()
+        self.assertIsNotNone(reader)
+        self.addCleanup(reader.close)
+        relay=agent_live_sdk._Relay(call,SimpleNamespace(),None,{"studio_native"},"spent-read",native=reader)
+        result=reader.choose("catalog","catalog")
+        self.assertEqual(result["state"],"read")
+        reader.finish_delivery("catalog",True)
+        app,=[v for v in result["choices"] if v["name"]=="inspect_app"]
+        result=reader.choose(app["id"],"app")
+        self.assertEqual(result["state"],"read")
+        reader.finish_delivery("app",True)
+        describe,=[v for v in result["choices"] if v["name"]=="inspect_operation" and v.get("operation")=="acquire_tool"]
+        result=reader.choose(describe["id"],"describe")
+        self.assertEqual(result["state"],"read")
+        reader.finish_delivery("describe",True)
+        selected,=[v for v in result["choices"] if v["name"]=="acquire_tool"]
+        grant,=selected["contract"]["properties"]["grant"]["enum"]
+        args=dict(grant=grant,target=self.release,purpose="Inspect selected approved method.")
+        with self.f.db() as db:
+            before=db.execute("SELECT count(*) FROM org_peer_use WHERE resource='tools'").fetchone()[0]
+        check=agent_studio_turn.recheck
+        def interrupt(agent,records,*,current):
+            self.assertEqual(records[0]["value"]["state"],"succeeded")
+            def lost():
+                raise TimeoutError("No current visit proof.")
+            with self.assertRaises(TimeoutError):
+                relay._check_visit(lost)
+            # The next genuine signed approval restores only new work.
+            self.assertTrue(relay._check_visit(call.observer_current))
+            self.assertFalse(current())
+            return check(agent,records,current=current)
+        with patch.object(agent_studio_turn,"recheck",side_effect=interrupt) as interrupted:
+            result=reader.choose(selected["id"],"retired",args)
+        interrupted.assert_called_once()
+        self.assertEqual(result,{"state":"unavailable"})
+        reader.finish_delivery("retired",False)
+        self.assertTrue(reader.current())
+        self.assertEqual(len(reader.records),4)
+        self.assertEqual(reader.records[-1]["call_id"],"retired")
+        self.assertEqual(reader.selected_results({"retired"}),{})
+        packets=len(self.signed)
+        self.assertEqual(reader.choose(selected["id"],"new-id",args),{"state":"unavailable"})
+        self.assertEqual(len(self.signed),packets)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_use WHERE resource='tools'").fetchone()[0],before+1)
+        acquired=[p for p in self.signed if p["data"].get("action")=="call" and p["data"].get("tool")=="acquire_tool"]
+        self.assertEqual(len(acquired),1)
+        call.settle({"seconds":1},final=True)
+
+    def test_private_retired_native_read_remains_spent(self):
+        self._retired_native_read_remains_spent("Studio call")
+
+    def test_meet_retired_native_read_remains_spent(self):
+        self._retired_native_read_remains_spent("Meet")
+
     def test_private_fresh_search(self):
         self.exercise("Studio call",False)
 

@@ -404,6 +404,8 @@ class ContextPins(dict):
     omitted=False
     bodies=()
     authority=None
+    visit=None  # No conclusive signed answer in this sweep.
+    needs_snapshot=False
 
     def spoken_selection(self,grant,exclude):
         """Reselect local commits for this utterance, without a second event sweep."""
@@ -417,7 +419,8 @@ class ContextPins(dict):
             rows,omitted=agent_context.recent(db,agent,self.authority[1],
                 exclude_ticket=grant._record.get("ticket"),exclude=exclude)
             stamps={item["id"]:item["body_stamp"] for item in rows}
-            if stamps==self and self.omitted==omitted:
+            # Two empty windows can match while the visit still needs proof.
+            if not self.needs_snapshot and stamps==self and self.omitted==omitted:
                 return
             keys=_private_keys(db,grant)
         # As in the opening sweep, only verified rows consume the byte budget.
@@ -477,6 +480,7 @@ class ContextPins(dict):
                          if key in keys and value not in (None,"withdrawn") and key not in exclude)
         pins.header,pins.omitted=self.header,self.omitted
         pins.authority=self.authority
+        pins.needs_snapshot=self.needs_snapshot
         pins.bodies=bodies
         if len(bodies)!=len(self.bodies):
             # A withdrawn excerpt cannot mark its remaining neighbors as
@@ -529,10 +533,31 @@ def live_context(grant,query="",seen=None):
     route=grant._cfg.live_route
     def approval(db):
         return natural_authority(db,agent,route)
+    renderer=isinstance(seen,ContextPins) and bool(getattr(grant,"media",None))
+
+    def checked(read,*args):
+        # Any interrupted signed read leaves the visit unverified. Only a
+        # temporary loss can retain the local revision for a fresh selection.
+        if not renderer:
+            return read(*args)
+        seen.authority=None
+        seen.needs_snapshot=True
+        try:
+            result=read(*args)
+        except (OSError,ValueError,KeyError,TypeError) as error:
+            if wire.temporary_read_failure(error):
+                seen.authority=allowed
+            else:
+                seen.visit=False
+            raise
+        seen.visit=bool(result)
+        seen.needs_snapshot=not result
+        return result
+
     try:
         with agent.store() as db:
             allowed=approval(db)
-        if not allowed or not grant.observer_current():
+        if not allowed or not checked(grant.observer_current):
             return ""
         _,approved=allowed
         complete=True
@@ -561,7 +586,6 @@ def live_context(grant,query="",seen=None):
                 for ident in seen.presented:
                     seen.setdefault(ident,None)
             exclude=set(seen or ())
-            renderer=isinstance(seen,ContextPins) and bool(getattr(grant,"media",None))
             if renderer:
                 # The renderer builds a new bounded request every turn.
                 # A previously queued direct message may have fallen out
@@ -597,7 +621,7 @@ def live_context(grant,query="",seen=None):
         shared=agent_context.shared({key:item["body_stamp"] for key,item in rows.items()
                                      if not item.get("body",{}).get("withheld")
                                      and not attention.stale(item.get("body",{}))})
-        visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
+        visible,_=checked(grant.source_snapshot,shared,[]) if shared else ({},set())
         eligible=[]
         for item in rows.values():
             body=item.get("body",{})
@@ -661,7 +685,7 @@ def live_context(grant,query="",seen=None):
                 withdrawn=[key for key in withdrawn if key not in restored]
             if withdrawn:
                 bodies.insert(0,unavailable(withdrawn))
-        if bodies and (shared or grant.observer_current()):
+        if bodies and (shared or checked(grant.observer_current)):
             if contains_key(bodies,keys):
                 return ""
             encoded=encode(bodies)
@@ -679,6 +703,6 @@ def live_context(grant,query="",seen=None):
                 seen.incomplete=not complete
                 seen.authority=allowed if renderer else None
             return header+encoded
-    except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
+    except (OSError,ValueError,KeyError,TypeError):
         pass
     return ""

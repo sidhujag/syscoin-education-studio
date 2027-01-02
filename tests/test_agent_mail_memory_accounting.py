@@ -9,7 +9,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_inference as ai
-from studio import agent_context, agent_memory, agent_messages, agent_recall
+from studio import agent_context, agent_files, agent_memory, agent_messages, agent_recall
 from studio import agent_models, agent_store, agent_outcomes, agent_mail_archive, cloud_usage, model
 from studio.agent import Agent
 from tests.native_mail_fixture import native_mail_fixture
@@ -141,6 +141,21 @@ class LocalHistoryAccounting(TestCase):
         self.queue.clear()
         self.ask(steps=steps)
 
+    def with_file_budget(self,cap,input_rate):
+        # Preserve the original allowance for the message and reply. Price
+        # the additional strict file tool and its comma in the nonempty menu.
+        with self.a.store() as db:
+            inspect=ai.file_route_allowed(db,self.a.actor,ROUTES[0])
+            tool,=agent_models.strict_functions(agent_files.contract(db,self.a.actor,inspect=inspect))
+        size=len(agent_store.encode(tool).encode())+1
+        return cap+(size*input_rate+999)//1000
+
+    def reply_bound(self,call):
+        functions=agent_models.strict_functions(call.kwargs["functions"])
+        self.assertIn("local_file",{f["name"] for f in functions})
+        wire=agent_store.encode([call.args[1],call.kwargs["instructions"],functions])
+        return len(wire.encode())+512
+
     def check_limit(self,cap,*,full=False,history=False):
         if history:
             self.prior_messages(steps=1)
@@ -149,6 +164,7 @@ class LocalHistoryAccounting(TestCase):
             self.a.memory(enabled=False)
             body="What is the dominant color?\n"+("🟦🟦🟨"*310)
             self.ask(steps=1,body=body,can_acknowledge=True)
+        cap=self.with_file_budget(cap,20)
         self.budget(cap)
         message=self.queue[0]["body"]
         with patch.object(agent_models,"complete",side_effect=self.model) as model:
@@ -165,8 +181,7 @@ class LocalHistoryAccounting(TestCase):
             used=reflection["parameters"]["properties"]["used"]
             self.assertEqual(used["items"]["enum"],[reminder["number"]])
             self.assertIn(agent_context.HISTORY_HINT,options["instructions"])
-        wire=agent_store.encode([call.args[1],options["instructions"],options["functions"]])
-        bound=len(wire.encode())+512
+        bound=self.reply_bound(call)
         limit=options["limit"]
         self.assertEqual(limit,min(1024,cap*1000//20-bound))
         self.assertGreaterEqual(limit,16)
@@ -195,10 +210,11 @@ class LocalHistoryAccounting(TestCase):
         self.queue.clear()
         body="Can you verify the seal?"
         self.ask(steps=1,body=body)
+        cap=self.with_file_budget(1920,250)
         with self.a.store(write=True) as db:
             for route in ROUTES:
                 ai.grant(db,self.a.actor,route=route,key_env="FIXTURE_MODEL_KEY",private=True,
-                         calls=100,input_rate=250,output_rate=1000,budget_micros=1920)
+                         calls=100,input_rate=250,output_rate=1000,budget_micros=cap)
         with patch.object(agent_models,"complete",side_effect=self.model) as provider:
             self.assertEqual(self.wake(),"delivered")
         call,=provider.call_args_list
@@ -207,8 +223,11 @@ class LocalHistoryAccounting(TestCase):
         self.assertNotIn("recent_observations",packet["your_memory"])
         self.assertIn("local_recall",{fn["name"] for fn in call.kwargs["functions"]})
         self.assertGreaterEqual(call.kwargs["limit"],16)
-        wire=agent_store.encode([call.args[1],call.kwargs["instructions"],call.kwargs["functions"]])
-        self.assertLessEqual((len(wire.encode())+512)*250+call.kwargs["limit"]*1000,1920000)
+        self.assertLess(call.kwargs["limit"],1024)
+        self.assertEqual(call.kwargs["limit"],(cap*1000-self.reply_bound(call)*250)//1000)
+        with self.a.store() as db:
+            run,=db.execute("SELECT reserve,dispatches FROM agent_model_runs")
+            self.assertEqual(tuple(run),(cap,1))
         self.assertEqual(list(self.delivered),[self.event])
 
     def test_selected_note_still_fits_after_study_and_budget_reset(self):
@@ -217,10 +236,11 @@ class LocalHistoryAccounting(TestCase):
         self.ask()
         text="Audit line 732. "*500
         note=self.a.remember(text)
+        cap=self.with_file_budget(4000,250)
         with self.a.store(write=True) as db:
             for route in ROUTES:
                 ai.grant(db,self.a.actor,route=route,key_env="FIXTURE_MODEL_KEY",private=True,
-                         calls=100,input_rate=250,output_rate=1000,budget_micros=4000)
+                         calls=100,input_rate=250,output_rate=1000,budget_micros=cap)
         def tick():
             agent=Agent(self.a.path)
             def wake():
@@ -240,6 +260,11 @@ class LocalHistoryAccounting(TestCase):
             clock.return_value+=86405
             self.assertEqual(tick(),"completed")
             self.assertEqual(provider.call_count,3)
+            bound=self.reply_bound(provider.call_args)
+            limit=provider.call_args.kwargs["limit"]
+            self.assertGreaterEqual(limit,16)
+            self.assertEqual(limit,(cap*1000-bound*250)//1000)
+            self.assertGreater(bound*250+16*1000,(cap-2*usage.cost_micros)*1000)
             row,=json.loads(provider.call_args.args[1])["local_history"]["items"]
             self.assertEqual((row["id"],row["text"]),(note,text))
             self.assertEqual(list(self.delivered),[self.event])

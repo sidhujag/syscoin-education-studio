@@ -506,12 +506,8 @@ class Grant:
         from .agent_studio_turn import read_current
         try:
             return read_current(lambda:self.source_snapshot(pins,[]),self.current)[0]==pins
-        except (wire.Superseded,wire.StaleSequence,wire.SequenceRejected):
-            return None
-        except (wire.ResponseRejected,ValueError,TypeError,KeyError):
-            return False
-        except OSError:
-            return None
+        except (OSError,ValueError,TypeError,KeyError) as error:
+            return None if wire.temporary_read_failure(error) else False
 
     def local_recall_allowed(self):
         return self.context_access()

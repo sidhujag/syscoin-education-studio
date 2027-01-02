@@ -76829,7 +76829,7 @@ for(const [width,height] of [[320,760],[1180,820]])for(const appendMessage of [f
  assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
 });
 
-for(const width of [320])for(const action of ["parked","fresh End","newer wheel","tail"])test("Incoming resize reader ownership "+width+" "+action,async t=>{
+for(const width of [320,1180])for(const action of ["parked","fresh End","newer wheel","tail"])test("Incoming resize reader ownership "+width+" "+action,async t=>{
  const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
  handlers.snapshot().members[0].independent=true;
  let n=40;
@@ -76844,7 +76844,7 @@ for(const width of [320])for(const action of ["parked","fresh End","newer wheel"
    return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
  });
  await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
- await measure();if(action!=="tail")await wheelReader(p,log,-100);const chosen=await measure();
+ await measure();if(action!=="tail")await wheelReader(p,log,width===1180?-50:-100);const chosen=await measure();
  await p.setViewportSize({width,height:760});const tall=await measure();
  if(action==="fresh End")await p.keyboard.press("End");
  if(action==="newer wheel")await wheelReader(p,log,-100);
@@ -76938,5 +76938,447 @@ test("Team tool details · held exact release "+width+" "+driver+" "+mode,async 
    assert.deepEqual(lookups,[pending.key]);
  }
  assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
+});
+
+
+for(const width of [320,1180])for(const mode of ["tail","parked"])test("Passive log aperture "+width+" "+mode,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let n=39;
+ handlers.messages=member=>({member,items:Array.from({length:n},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="39"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+   return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();if(mode==="parked")await wheelReader(p,log,-100);const chosen=await measure();
+ await p.setViewportSize({width,height:760});const tall=await measure();
+
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,mode,chosen,tall,during,back};console.log("RESIZE_POLL",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(tall.gap<1&&tall.top<chosen.top,JSON.stringify(result));
+ assert.ok(back.focused&&back.draft==="Unrelated draft");
+ if(mode==="tail")assert.ok(chosen.gap<1&&back.gap<1,JSON.stringify(result));
+ else assert.ok(chosen.gap>40&&chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+for(const width of [320,1180])for(const mode of ["wheel","key"])test("Native input during log expansion "+width+" "+mode,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let n=39;
+ handlers.messages=member=>({member,items:Array.from({length:n},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="39"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+   return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,client:el.clientHeight,limit:el.scrollHeight-el.clientHeight,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();await wheelReader(p,log,-100);const before=await measure();
+ const bounds=await log.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+ await log.evaluate(el=>{
+   el.overlap=[];
+   const record=e=>el.overlap.push({type:e.type,key:e.key||null,delta:e.deltaY||0,top:el.scrollTop,limit:el.scrollHeight-el.clientHeight});
+   for(const type of ["wheel","keydown","scroll","scrollend"])el.addEventListener(type,e=>{if(e.isTrusted)record(e);},{passive:true});
+   window.addEventListener("resize",record,{passive:true});
+ });
+ if(mode==="wheel")await p.mouse.wheel(0,-240);
+ else await p.keyboard.press("PageUp");
+ // Prove real reader travel at the unchanged old geometry before expanding.
+ // The selected position must remain outside the existing near-tail range: use the actual
+ // requested height growth and existing 40px follow boundary, not an inferred wheel delta or timing window.
+ await p.waitForFunction(({before,growth})=>{
+   const el=document.querySelector("#messages"),a=el.overlap;
+   const input=a.findIndex(e=>e.type==="wheel"||e.type==="keydown");
+   return input>=0&&el.clientHeight===before.client&&el.scrollHeight-el.clientHeight===before.limit&&
+     a.slice(input+1).some(e=>e.type==="scroll"&&e.limit===before.limit&&e.top<before.top)&&
+     el.scrollTop<before.top&&el.scrollHeight-el.clientHeight-el.scrollTop>growth+40;
+ },{before,growth:760-560});
+ const beforeGrow=await log.evaluate(el=>({top:el.scrollTop,limit:el.scrollHeight-el.clientHeight,client:el.clientHeight,events:el.overlap.slice()}));
+ await resizeViewport(p,width,760);
+ let chosen,events;
+ try{
+   await p.waitForFunction(()=>{
+     const el=document.querySelector("#messages"),a=el.overlap;
+     const input=a.findIndex(e=>e.type==="wheel"||e.type==="keydown"),resize=a.findIndex(e=>e.type==="resize"),end=a.findLastIndex(e=>e.type==="scrollend");
+     return input>=0&&resize>=0&&end>input&&a[end].top===el.scrollTop&&el.scrollHeight-el.clientHeight-el.scrollTop>40;
+   });
+   chosen=await measure();events=await log.evaluate(el=>el.overlap.slice());
+ }catch(error){console.log("NATIVE_EXPANSION_UNSETTLED",JSON.stringify({width,mode,before,beforeGrow,actual:await measure(),events:await log.evaluate(el=>el.overlap)}));throw error;}
+ await resizeViewport(p,width,560);const back=await measure();
+ const result={width,mode,before,beforeGrow,chosen,back,events};console.log("NATIVE_EXPANSION",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(before.gap>40&&beforeGrow.client===before.client&&beforeGrow.limit===before.limit&&beforeGrow.top<before.top&&chosen.gap>40&&chosen.top<before.top,JSON.stringify(result));
+ assert.ok(chosen.focused&&back.focused&&back.draft==="Unrelated draft");
+ assert.deepEqual(events.filter(e=>e.type==="wheel"||e.type==="keydown").map(e=>e.type==="wheel"?"wheel":e.key),mode==="wheel"?["wheel"]:["PageUp"]);
+ assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+test("Native actual near-tail position survives incoming resize",async t=>{
+ const width=320,appendMessage=true;
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let n=39;
+ handlers.messages=member=>({member,items:Array.from({length:n},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="39"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+   await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+   return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focused:document.activeElement===el,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();await wheelReader(p,log,-230);const chosen=await measure();
+ await p.setViewportSize({width,height:760});const tall=await measure();
+ if(appendMessage){n++;await log.locator('[data-message="40"]').waitFor({timeout:11000});}
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,appendMessage,chosen,tall,during,back};console.log("RESIZE_POLL",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.gap>40&&tall.gap>0&&tall.gap<40&&tall.top===chosen.top,JSON.stringify(result));
+ assert.ok(back.focused&&back.draft==="Unrelated draft");
+ assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+for(const width of [320,1180])for(const mode of ["fresh End","new wheel","draft focus","small upward wheel","short read","new keyboard"])test("Independent reader after real page rollover "+width+" "+mode,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let latest=40;
+ handlers.messages=member=>({member,before:latest===40?null:latest-39,items:Array.from({length:40},(_,i)=>({
+  id:latest-39+i,member_id:member,created_at:now-80+latest+i,body:"Reader row "+(latest-39+i)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="40"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+  await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+  return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focus:document.activeElement.id,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();await wheelReader(p,log,mode==="short read"?-33:-100);
+ const chosen=await measure();
+ await p.setViewportSize({width,height:760});const tall=await measure();
+ if(mode==="fresh End")await p.keyboard.press("End");
+ if(mode==="new wheel"||mode==="small upward wheel")await wheelReader(p,log,mode==="new wheel"?-110:-33);
+ if(mode==="draft focus")await p.locator('#draft').focus();
+ if(mode==="new keyboard"){
+  await p.keyboard.press('PageUp');await p.waitForFunction(top=>{const e=document.querySelector('#messages');return e.scrollTop<top-60},tall.top);await p.waitForTimeout(380);
+ }
+ const selected=await measure();
+ latest++;await log.locator('[data-message="41"]').waitFor({timeout:11000});
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,mode,chosen,tall,selected,during,back};console.log("ROLLOVER_POSITION",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.gap>0&&tall.gap<1&&tall.top<chosen.top);
+ assert.ok(back.focus===(mode==="draft focus"?"draft":"messages")&&back.draft==="Unrelated draft");
+ if(mode==="fresh End"){assert.ok(selected.gap<1&&during.gap<1&&back.gap<1);return;}
+ const target=mode==="draft focus"||mode==="short read"?chosen:selected;
+ assert.ok(target.gap>0);assert.ok(target.id===back.id&&Math.abs(target.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+for(const width of [320,1180])test("Programmatic near-tail displacement still follows "+width,async t=>{
+ const mode="raw";
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let latest=40;
+ handlers.messages=member=>({member,before:latest===40?null:latest-39,items:Array.from({length:40},(_,i)=>({
+  id:latest-39+i,member_id:member,created_at:now-80+latest+i,body:"Reader row "+(latest-39+i)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator('#messages');await log.locator('[data-message="40"]').waitFor();
+ await p.fill('#draft','Unrelated draft');
+ await log.evaluate(async()=>{(await import('/ui.js')).focusChatReader()});
+ const measure=()=>log.evaluate(async el=>{
+  await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const {readablePosts}=await import('/ui.js'),r=el.getBoundingClientRect(),[{id,rect}]=readablePosts(el,r);
+  return {id,offset:rect.top-r.top,top:el.scrollTop,gap:el.scrollHeight-el.clientHeight-el.scrollTop,focus:document.activeElement.id,draft:document.querySelector('#draft').value};
+ });
+ await p.keyboard.press('End');await p.waitForFunction(()=>{const e=document.querySelector('#messages');return e.scrollHeight-e.clientHeight-e.scrollTop<1});
+ await measure();await wheelReader(p,log,-100);
+ const chosen=await measure();
+ await p.setViewportSize({width,height:760});const tall=await measure();
+ await p.keyboard.press("End");
+ await log.evaluate(el=>{el.scrollTop-=33;});
+ const selected=await measure();
+ latest++;await log.locator('[data-message="41"]').waitFor({timeout:11000});
+ const during=await measure();await p.setViewportSize({width,height:560});const back=await measure();
+ const result={width,mode,chosen,tall,selected,during,back};console.log("ROLLOVER_POSITION",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.gap>0&&tall.gap<1&&tall.top<chosen.top);
+ assert.ok(back.focus==="messages"&&back.draft==="Unrelated draft");
+ assert.ok(selected.gap>=1&&selected.gap<40&&during.gap<1&&back.gap<1,JSON.stringify(result));
+});
+
+for(const mode of nativeScrollbar?["before released","after released","after held"]:[])test("Native short scrollbar reader survives rollover "+mode,async t=>{
+ const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let latest=40;
+ handlers.messages=member=>({member,before:latest===40?null:latest-39,items:Array.from({length:40},(_,i)=>({id:latest-39+i,member_id:member,created_at:now-80+latest+i,body:"Reader row "+(latest-39+i)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator("#messages");await log.locator('[data-message="40"]').waitFor();
+ await p.fill("#draft","Unrelated draft");
+ await log.evaluate(async()=>{(await import("/ui.js")).focusChatReader()});
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const sample=()=>log.evaluate(async e=>{
+   const {readablePosts}=await import("/ui.js"),bounds=e.getBoundingClientRect(),first=[...readablePosts(e,bounds)][0];
+   const style=getComputedStyle(e),end=bounds.left+e.clientLeft+e.clientWidth,gutter=bounds.right-end-parseFloat(style.borderRightWidth);
+   return {id:first?.id,offset:first?.rect.top-bounds.top,top:e.scrollTop,limit:e.scrollHeight-e.clientHeight,gap:e.scrollHeight-e.clientHeight-e.scrollTop,client:e.clientHeight,full:e.scrollHeight,
+     x:Math.floor(end+gutter/2),y:Math.floor(bounds.top+e.clientTop+e.clientHeight*(e.scrollTop+e.clientHeight/2)/e.scrollHeight),gutter,focused:document.activeElement===e,draft:document.querySelector("#draft").value};
+ });
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector("#messages");return e.scrollHeight-e.clientHeight-e.scrollTop<1;});await paint();
+ if(mode.startsWith("after")){
+   await wheelReader(p,log,-100);await p.setViewportSize({width,height:760});await paint();
+ }
+ const before=await sample();assert.ok(before.focused&&before.gap<1&&before.gutter>=2,JSON.stringify({mode,before}));
+ await log.evaluate(e=>{
+   e.shortThumb=[];
+   for(const type of ["pointerdown","pointerup","scroll","scrollend"])e.addEventListener(type,event=>{
+     if(event.isTrusted)e.shortThumb.push({type,top:e.scrollTop,client:e.clientHeight,full:e.scrollHeight,buttons:event.buttons,x:event.clientX,y:event.clientY,target:event.target?.id});
+   },{capture:true,passive:true});
+ });
+ await p.mouse.move(before.x,before.y);await paint();await p.mouse.down();
+ let selected,tall,during,back,events;
+ try{
+   await p.mouse.move(before.x,before.y-(mode.startsWith("before")?4:5),{steps:1});
+   await p.waitForFunction(old=>document.querySelector("#messages").scrollTop<old,before.top);
+   await paint();selected=await sample();events=await log.evaluate(e=>e.shortThumb.slice());
+   console.log("NATIVE_SHORT_THUMB_SELECTED",JSON.stringify({mode,before,selected,events}));
+   assert.ok(selected.focused&&selected.client===before.client&&selected.full===before.full&&selected.gap>=1&&selected.gap<40,JSON.stringify({before,selected}));
+   assert.ok(events.some(e=>e.type==="pointerdown"&&e.target==="messages"&&e.buttons===1)&&events.some(e=>e.type==="scroll"&&e.client===before.client&&e.full===before.full&&e.top<before.top),JSON.stringify(events));
+   if(mode!=="after held")await p.mouse.up();
+   if(mode.startsWith("before")){await p.setViewportSize({width,height:760});await paint();tall=await sample();assert.ok(tall.gap<1);}
+   latest++;await log.locator('[data-message="41"]').waitFor({timeout:11000});await paint();during=await sample();
+   await p.setViewportSize({width,height:560});await paint();back=await sample();
+ }finally{if(mode==="after held")await p.mouse.up();}
+ const result={mode,before,selected,tall,during,back,events};console.log("NATIVE_SHORT_THUMB_ROLLOVER",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(back.focused&&back.draft==="Unrelated draft");
+ assert.ok(selected.id===back.id&&Math.abs(selected.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+if(nativeScrollbar)test("Native scrollbar held without motion still follows tail",async t=>{
+ const mode="stationary";
+ const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let latest=40;
+ handlers.messages=member=>({member,before:latest===40?null:latest-39,items:Array.from({length:40},(_,i)=>({id:latest-39+i,member_id:member,created_at:now-80+latest+i,body:"Reader row "+(latest-39+i)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator("#messages");await log.locator('[data-message="40"]').waitFor();
+ await p.fill("#draft","Unrelated draft");
+ await log.evaluate(async()=>{(await import("/ui.js")).focusChatReader()});
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const sample=()=>log.evaluate(async e=>{
+   const {readablePosts}=await import("/ui.js"),bounds=e.getBoundingClientRect(),first=[...readablePosts(e,bounds)][0];
+   const style=getComputedStyle(e),end=bounds.left+e.clientLeft+e.clientWidth,gutter=bounds.right-end-parseFloat(style.borderRightWidth);
+   return {id:first?.id,offset:first?.rect.top-bounds.top,top:e.scrollTop,limit:e.scrollHeight-e.clientHeight,gap:e.scrollHeight-e.clientHeight-e.scrollTop,client:e.clientHeight,full:e.scrollHeight,
+     x:Math.floor(end+gutter/2),y:Math.floor(bounds.top+e.clientTop+e.clientHeight*(e.scrollTop+e.clientHeight/2)/e.scrollHeight),gutter,focused:document.activeElement===e,draft:document.querySelector("#draft").value};
+ });
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector("#messages");return e.scrollHeight-e.clientHeight-e.scrollTop<1;});await paint();
+ await p.setViewportSize({width,height:760});await paint();
+ const before=await sample();assert.ok(before.focused&&before.gap<1&&before.gutter>=2,JSON.stringify({mode,before}));
+ await log.evaluate(e=>{
+   e.shortThumb=[];
+   for(const type of ["pointerdown","pointerup","scroll","scrollend"])e.addEventListener(type,event=>{
+     if(event.isTrusted)e.shortThumb.push({type,top:e.scrollTop,client:e.clientHeight,full:e.scrollHeight,buttons:event.buttons,x:event.clientX,y:event.clientY,target:event.target?.id});
+   },{capture:true,passive:true});
+ });
+ await p.mouse.move(before.x,before.y);await paint();await p.mouse.down();
+ let selected,tall,during,back,events;
+ try{
+   await paint();selected=await sample();events=await log.evaluate(e=>e.shortThumb.slice());
+   assert.ok(selected.gap<1&&selected.top===before.top,JSON.stringify({before,selected}));
+   assert.ok(events.some(e=>e.type==="pointerdown"&&e.target==="messages"&&e.buttons===1)&&!events.some(e=>e.type==="scroll"&&e.top!==before.top),JSON.stringify(events));
+   latest++;await log.locator('[data-message="41"]').waitFor({timeout:11000});await paint();during=await sample();
+   await p.setViewportSize({width,height:560});await paint();back=await sample();
+ }finally{await p.mouse.up();}
+ const result={mode,before,selected,tall,during,back,events};console.log("NATIVE_SHORT_THUMB_ROLLOVER",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(back.focused&&back.draft==="Unrelated draft");
+ assert.ok(during.gap<1&&back.gap<1,JSON.stringify(result));
+});
+
+for(const width of nativeScrollbar?[1180]:[])for(const mode of ["before","during","after"])test("Native scrollbar held during chat expansion "+width+" "+mode,async t=>{
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ handlers.messages=member=>({member,items:Array.from({length:39},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await p.addInitScript(()=>{
+   const d=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");
+   window.nativeThumbTrace=[];
+   Object.defineProperty(Element.prototype,"scrollTop",{...d,set(value){
+     if(this.id!=="messages")return d.set.call(this,value);
+     const before=d.get.call(this),result=d.set.call(this,value),after=d.get.call(this);
+     window.nativeThumbTrace.push({event:"write",t:performance.now(),before,value,after,height:this.clientHeight,limit:this.scrollHeight-this.clientHeight,stack:new Error().stack.split("\n").slice(1,4)});
+     return result;
+   }});
+ });
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator("#messages");await log.locator('[data-message="39"]').waitFor();
+ await p.fill("#draft","Unrelated draft");
+ await log.evaluate(async()=>{(await import("/ui.js")).focusChatReader()});
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const sample=()=>log.evaluate(async e=>{
+   const {readablePosts}=await import("/ui.js"),bounds=e.getBoundingClientRect(),first=[...readablePosts(e,bounds)][0];
+   const style=getComputedStyle(e),end=bounds.left+e.clientLeft+e.clientWidth,gutter=bounds.right-end-parseFloat(style.borderRightWidth);
+   return {id:first?.id,offset:first?.rect.top-bounds.top,top:e.scrollTop,limit:e.scrollHeight-e.clientHeight,gap:e.scrollHeight-e.clientHeight-e.scrollTop,client:e.clientHeight,full:e.scrollHeight,
+     x:Math.floor(end+gutter/2),y:Math.floor(bounds.top+e.clientTop+e.clientHeight*(e.scrollTop+e.clientHeight/2)/e.scrollHeight),gutter,focused:document.activeElement===e,draft:document.querySelector("#draft").value};
+ });
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector("#messages");return e.scrollHeight-e.clientHeight-e.scrollTop<1;});
+ await paint();await wheelReader(p,log,-100);await paint();const before=await sample();
+ console.log("NATIVE_THUMB_SETUP",JSON.stringify({width,mode,before}));
+ assert.ok(before.gutter>=2,"Real native scrollbar gutter is required");
+ assert.ok(before.focused&&before.gap>40);
+ await log.evaluate(e=>{
+   window.nativeThumbTrace=[];
+   const record=event=>window.nativeThumbTrace.push({event:event.type,t:performance.now(),trusted:event.isTrusted,target:event.target?.id||event.target?.nodeName,x:event.clientX,y:event.clientY,buttons:event.buttons,top:e.scrollTop,height:e.clientHeight,full:e.scrollHeight,limit:e.scrollHeight-e.clientHeight});
+   for(const type of ["pointerdown","pointermove","pointerup","pointercancel","wheel","keydown","scroll","scrollend"])e.addEventListener(type,record,{capture:true,passive:true});
+   window.addEventListener("resize",record,{passive:true});
+ });
+ const marker=event=>p.evaluate(event=>window.nativeThumbTrace.push({event,t:performance.now()}),event);
+ await p.mouse.move(before.x,before.y);await paint();await p.mouse.down();
+ let tall,dragged,events;
+ try{
+   await marker("START");
+   if(mode==="before"){
+     await p.mouse.move(before.x,before.y-40,{steps:1});
+     await marker("RESIZE_BEGIN");await p.setViewportSize({width,height:760});
+   }else if(mode==="during"){
+     await marker("RESIZE_AND_MOVE");
+     await Promise.all([p.setViewportSize({width,height:760}),p.mouse.move(before.x,before.y-40,{steps:1})]);
+   }else{
+     await marker("RESIZE_BEGIN");await p.setViewportSize({width,height:760});await paint();tall=await sample();
+     await marker("MOVE_AFTER");await p.mouse.move(before.x,before.y-40,{steps:6});
+   }
+   await paint();dragged=await sample();events=await p.evaluate(()=>window.nativeThumbTrace.slice());
+ }finally{await p.mouse.up();}
+ await paint();const chosen=await sample();
+ await p.setViewportSize({width,height:560});await paint();const back=await sample();
+ const result={width,mode,before,tall,dragged,chosen,back,events,finalEvents:await p.evaluate(count=>window.nativeThumbTrace.slice(count),events?.length??0)};
+ console.log("NATIVE_THUMB_EXPANSION",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.focused&&back.focused&&back.draft==="Unrelated draft");
+ // A real held thumb must produce an observed position away from the tail.
+ // Do not infer motion from a mouse move command or a layout-only clamp.
+ assert.ok(chosen.client>before.client&&chosen.gap>40,JSON.stringify(result));
+ assert.ok(events.some(e=>e.event==="scroll"&&e.trusted&&e.top<(e.height===before.client?before.top:e.limit)),JSON.stringify(result));
+ assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+
+for(const mode of nativeScrollbar?["tail","parked"]:[])for(const move of ["same","horizontal"])test("Native stationary thumb through passive resize "+mode+" "+move,async t=>{
+ const width=1180,{p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ let latest=40;
+ handlers.messages=member=>({member,before:latest===40?null:latest-39,items:Array.from({length:40},(_,i)=>({id:latest-39+i,member_id:member,created_at:now-80+latest+i,body:"Reader row "+(latest-39+i)+" — Read the exact original note."}))});
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator("#messages");await log.locator('[data-message="40"]').waitFor();
+ await p.fill("#draft","Unrelated draft");
+ await log.evaluate(async()=>{(await import("/ui.js")).focusChatReader()});
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const sample=()=>log.evaluate(async e=>{
+   const {readablePosts}=await import("/ui.js"),bounds=e.getBoundingClientRect(),first=[...readablePosts(e,bounds)][0];
+   const style=getComputedStyle(e),end=bounds.left+e.clientLeft+e.clientWidth,gutter=bounds.right-end-parseFloat(style.borderRightWidth);
+   return {id:first?.id,offset:first?.rect.top-bounds.top,top:e.scrollTop,limit:e.scrollHeight-e.clientHeight,gap:e.scrollHeight-e.clientHeight-e.scrollTop,client:e.clientHeight,full:e.scrollHeight,
+     x:Math.floor(end+gutter/2),y:Math.floor(bounds.top+e.clientTop+e.clientHeight*(e.scrollTop+e.clientHeight/2)/e.scrollHeight),gutter,focused:document.activeElement===e,draft:document.querySelector("#draft").value};
+ });
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector("#messages");return e.scrollHeight-e.clientHeight-e.scrollTop<1;});await paint();
+ if(mode==="parked")await wheelReader(p,log,-100);
+ await paint();const before=await sample();assert.ok(before.focused&&before.gutter>=2&&(mode==="tail"?before.gap<1:before.gap>40),JSON.stringify({mode,before}));
+ await log.evaluate(e=>{
+   e.shortThumb=[];
+   for(const type of ["pointerdown","pointerup","scroll","scrollend"])e.addEventListener(type,event=>{
+     if(event.isTrusted)e.shortThumb.push({type,top:e.scrollTop,client:e.clientHeight,full:e.scrollHeight,buttons:event.buttons,x:event.clientX,y:event.clientY,target:event.target?.id});
+   },{capture:true,passive:true});
+   for(const type of ["pointermove","pointerrawupdate"])document.addEventListener(type,event=>{
+     if(event.isTrusted&&event.buttons===1)e.shortThumb.push({type,top:e.scrollTop,client:e.clientHeight,full:e.scrollHeight,buttons:event.buttons,x:event.clientX,y:event.clientY,target:event.target?.id});
+   },{capture:true,passive:true});
+ });
+ await p.mouse.move(before.x,before.y);await paint();await p.mouse.down();
+ let tall,back,events;
+ try{
+   await p.mouse.move(before.x+(move==="horizontal"?1:0),before.y,{steps:1});await paint();
+   await p.setViewportSize({width,height:760});await paint();tall=await sample();
+   await p.setViewportSize({width,height:560});await paint();back=await sample();
+   events=await log.evaluate(e=>e.shortThumb.slice());
+ }finally{await p.mouse.up();}
+ const result={mode,move,before,tall,back,events};console.log("NATIVE_STATIONARY_THUMB_RESIZE",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(back.focused&&back.draft==="Unrelated draft");
+ assert.ok(events.some(e=>e.type==="pointerdown"&&e.target==="messages"&&e.buttons===1));
+ assert.ok(events.filter(e=>e.type==="pointermove"||e.type==="pointerrawupdate").every(e=>e.y===before.y),JSON.stringify(result));
+ if(move==="horizontal")assert.ok(events.some(e=>e.type==="pointerrawupdate"&&e.x===before.x+1&&e.y===before.y),JSON.stringify(result));
+ assert.ok(tall.gap<1,JSON.stringify(result));
+ if(mode==="tail")assert.ok(back.gap<1,JSON.stringify(result));
+ else assert.ok(before.id===back.id&&Math.abs(before.offset-back.offset)<=1,JSON.stringify(result));
+});
+
+
+for(const mode of nativeScrollbar?["queued","stepped","small then stepped"]:[])for(const trial of [1,2])test("Native scrollbar overlap expansion "+mode+" "+trial,async t=>{
+ const width=1180;
+ const {p,start,handlers,aster,posts}=await chatDesk(t,width,{nativeClock:true,wheel:true});
+ handlers.snapshot().members[0].independent=true;
+ handlers.messages=member=>({member,items:Array.from({length:39},(_,i)=>({id:i+1,member_id:member,created_at:now-40+i,body:"Reader row "+(i+1)+" — Read the exact original note."}))});
+ await p.addInitScript(()=>{
+   const d=Object.getOwnPropertyDescriptor(Element.prototype,"scrollTop");
+   window.nativeThumbTrace=[];
+   Object.defineProperty(Element.prototype,"scrollTop",{...d,set(value){
+     if(this.id!=="messages")return d.set.call(this,value);
+     const before=d.get.call(this),result=d.set.call(this,value),after=d.get.call(this);
+     window.nativeThumbTrace.push({event:"write",t:performance.now(),before,value,after,height:this.clientHeight,limit:this.scrollHeight-this.clientHeight,stack:new Error().stack.split("\n").slice(1,4)});
+     return result;
+   }});
+ });
+ await p.setViewportSize({width,height:560});await start();await p.click(aster);
+ const log=p.locator("#messages");await log.locator('[data-message="39"]').waitFor();
+ await p.fill("#draft","Unrelated draft");
+ await log.evaluate(async()=>{(await import("/ui.js")).focusChatReader()});
+ const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const sample=()=>log.evaluate(async e=>{
+   const {readablePosts}=await import("/ui.js"),bounds=e.getBoundingClientRect(),first=[...readablePosts(e,bounds)][0];
+   const style=getComputedStyle(e),end=bounds.left+e.clientLeft+e.clientWidth,gutter=bounds.right-end-parseFloat(style.borderRightWidth);
+   return {id:first?.id,offset:first?.rect.top-bounds.top,top:e.scrollTop,limit:e.scrollHeight-e.clientHeight,gap:e.scrollHeight-e.clientHeight-e.scrollTop,client:e.clientHeight,full:e.scrollHeight,
+     x:Math.floor(end+gutter/2),y:Math.floor(bounds.top+e.clientTop+e.clientHeight*(e.scrollTop+e.clientHeight/2)/e.scrollHeight),gutter,focused:document.activeElement===e,draft:document.querySelector("#draft").value};
+ });
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector("#messages");return e.scrollHeight-e.clientHeight-e.scrollTop<1;});
+ await paint();await wheelReader(p,log,-50);await paint();const before=await sample();
+ console.log("NATIVE_THUMB_SETUP",JSON.stringify({width,mode,before}));
+ assert.ok(before.gutter>=2,"Real native scrollbar gutter is required");
+ assert.ok(before.focused&&before.gap>40);
+ await log.evaluate(e=>{
+   window.nativeThumbTrace=[];
+   const record=event=>window.nativeThumbTrace.push({event:event.type,t:performance.now(),trusted:event.isTrusted,target:event.target?.id||event.target?.nodeName,x:event.clientX,y:event.clientY,buttons:event.buttons,top:e.scrollTop,height:e.clientHeight,full:e.scrollHeight,limit:e.scrollHeight-e.clientHeight});
+   for(const type of ["pointerdown","pointermove","pointerup","pointercancel","wheel","keydown","scroll","scrollend"])e.addEventListener(type,record,{capture:true,passive:true});
+   window.addEventListener("resize",record,{passive:true});
+   document.addEventListener("pointerrawupdate",record,{capture:true,passive:true});
+ });
+ const marker=event=>p.evaluate(event=>window.nativeThumbTrace.push({event,t:performance.now()}),event);
+ await p.mouse.move(before.x,before.y);await paint();await p.mouse.down();
+ let tall,dragged,events;
+ try{
+   await marker("START");
+   if(mode==="queued"){
+     await marker("MOVE_QUEUED_FIRST");
+     await Promise.all([p.mouse.move(before.x,before.y-40,{steps:1}),p.setViewportSize({width,height:760})]);
+   }else if(mode==="stepped"){
+     await marker("MOVE_STEPS_QUEUED_FIRST");
+     await Promise.all([p.mouse.move(before.x,before.y-40,{steps:8}),p.setViewportSize({width,height:760})]);
+   }else{
+     await marker("SMALL_MOVE");await p.mouse.move(before.x,before.y-3,{steps:1});
+     await marker("MOVE_STEPS_AND_RESIZE");
+     await Promise.all([p.mouse.move(before.x,before.y-40,{steps:8}),p.setViewportSize({width,height:760})]);
+   }
+   await paint();dragged=await sample();events=await p.evaluate(()=>window.nativeThumbTrace.slice());
+ }finally{await p.mouse.up();}
+ await paint();const chosen=await sample();
+ await p.setViewportSize({width,height:560});await paint();const back=await sample();
+ const result={width,mode,trial,before,tall,dragged,chosen,back,events,finalEvents:await p.evaluate(count=>window.nativeThumbTrace.slice(count),events?.length??0)};
+ console.log("NATIVE_THUMB_EXPANSION",JSON.stringify(result));
+ assert.deepEqual(posts,[]);assert.ok(chosen.focused&&back.focused&&back.draft==="Unrelated draft");
+ // A real held thumb must produce an observed position away from the tail.
+ // Do not infer motion from a mouse move command or a layout-only clamp.
+ assert.ok(chosen.client>before.client&&chosen.gap>40,JSON.stringify(result));
+ assert.ok(events.some(e=>e.event==="scroll"&&e.trusted&&e.top<(e.height===before.client?before.top:e.limit)),JSON.stringify(result));
+ assert.ok(events.some(e=>e.event==="pointerrawupdate"&&e.trusted&&e.buttons===1&&e.y<before.y),JSON.stringify(result));
+ assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
 });
 

@@ -11,8 +11,9 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const target=document.activeElement;
     return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
   }
-  const motion=watchReaderScroll({events:box,focused:focusedControl,
-    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
+  const focusedLog=()=>!mediaOnly&&!navigation&&document.activeElement===box?box:null;
+  const motion=watchReaderScroll({events:box,focused:()=>focusedControl()||focusedLog(),
+    thumbPort:!mediaOnly&&!navigation?box:null,position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
   const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
   // Follow the bottom controls on tall recordings. When only one row
@@ -37,15 +38,16 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const placement=elementPlacement(target);
     return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
   }
-  function save(restoring=false){
+  function save(restoring=false,readingUp=false){
     keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
     if(mediaOnly||navigation)return;
+    if(focusedLog())motion.reset();
     // A taller pane can force a reader to the end. Keep the requested
     // row and offset until they fit again or the reader moves.
     if(restoring&&anchor&&!end&&!keepFocus&&atEnd())return;
-    end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
+    end=!readingUp&&atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
     // Even at the end, distinguish a direct scroll from native anchoring
@@ -79,7 +81,16 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   box.addEventListener("scroll",()=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save(box.scrollTop===top);
+    if(!box.clientHeight)return;
+    const reflow=changed(),limit=box.scrollHeight-box.clientHeight,reader=focusedLog();
+    const belowClamp=reader&&paneResized()&&top>limit&&box.scrollTop<limit&&motion.focused()===reader;
+    if(reflow&&!belowClamp&&!(end&&atEnd()&&!mediaControl(focusedControl())))return;
+    // Keep a confirmed upward gesture even inside the usual tail
+    // tolerance. A later upward sample of that parked reader remains
+    // parked after save has consumed the original gesture.
+    const readingUp=limit-box.scrollTop>=1&&(belowClamp||
+      !reflow&&box.scrollTop<top&&reader&&(!end&&anchor||motion.focused()===reader));
+    save(box.scrollTop===top,readingUp);
   },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
@@ -154,7 +165,9 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // A scroll away or native anchoring can land before this observer.
     const limit=box.scrollHeight-box.clientHeight,clamped=top>limit;
     const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
-    if(reading&&box.scrollTop<limit)return save();
+    const reader=focusedLog(),travelled=reader&&motion.focused()===reader;
+    if(travelled&&paneResized()&&clamped&&box.scrollTop<limit)return save(false,limit-box.scrollTop>=1);
+    if(reading&&box.scrollTop<limit&&(!reader||travelled))return save();
     if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
@@ -187,7 +200,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
-      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped))
+      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped)||
+         (reader&&!travelled&&paneResized()&&clamped))
         box.scrollTop=box.scrollHeight;
     }else if(rect&&!moved){
       // A wider column can make the current reply much shorter. Keep

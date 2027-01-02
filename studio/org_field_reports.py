@@ -52,7 +52,13 @@ def append(scope, item, reference, knowledge):
     if reference is not None:
         # The enclosing peer transaction rechecked the exact public result.
         row = db.execute("SELECT request FROM org_peer_use WHERE id=%s", (reference,)).fetchone()
-        topic = json.loads(row[0])["data"]["query"].strip().removeprefix("@guides:").strip() or title
+        topic = json.loads(row[0])["data"]["query"].strip().removeprefix("@guides:").strip()
+        # The earlier signed query was a private selector, not public authorship.
+        # Preserve its conservative screen even when the new lesson is public.
+        inherited = dict(source=topic)
+        if topic and org_agent_library._item(inherited,tuple(inherited),published=False)!=inherited:
+            return dict(state="held")
+        topic = topic or title
     else:
         if knowledge!=digest(["reference_guides",dict(kind="guides",grant=permit)])[:16]:
             raise store.Conflict(resources._CHANGED)

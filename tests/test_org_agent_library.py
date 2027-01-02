@@ -113,6 +113,80 @@ class Library(TestCase):
         with self.p.db() as db:
             return library.record(db, self.p.now, self.actor, signed, page, purpose=library.PURPOSE)
 
+    def test_explicit_shared_discourse_and_private_controls(self):
+        f=self
+        reader=f.f.bob
+        with f.p.db() as db:
+            positives=[
+                f.note(db,"Current dense verification notes.",title="Compiler ordinary A"),
+                f.note(db,"Authentication architecture comparison.",title="Compiler ordinary B"),
+                f.note(db,"Proof verification notes.",title="Compiler existing C"),
+                f.note(db,"Notas de autenticación y verificación técnica.",title="Compiler ordinary D"),
+            ]
+            hidden=[
+                f.note(db,"Keep the result confidential.",title="Compiler hidden A"),
+                f.note(db,"Verification code: 123456.",title="Compiler hidden B"),
+                f.note(db,"My password is synthetic.",title="Compiler hidden C"),
+                f.note(db,"Authentication code 123456.",title="Compiler hidden F"),
+                f.note(db,"Verification: AB12CD.",title="Compiler hidden J"),
+                f.note(db,"Proof verification abcdefghijklmnopqrstuvwxy.",title="Compiler hidden K"),
+                f.note(db,"Asset verification 456123.",title="Compiler hidden G"),
+                f.note(db,"Asset verification and token.",title="Compiler hidden H"),
+                f.note(db,"Código de autenticación 123456.",title="Compiler hidden I"),
+                f.note(db,"Ordinary verification.",title="Compiler hidden D",member_id=f.actor,shared=False),
+            ]
+            retired=f.note(db,"Ordinary verification.",title="Compiler hidden E")
+            knowledge.withdraw(db,retired,now=f.p.now)
+            hidden.append(retired)
+        scope=dict(grant=reader.catalog()["resources"]["knowledge"],purpose="Review technical references.")
+        browse=reader.knowledge(query="",**scope)["notes"]
+        search=reader.knowledge(query="Compiler",**scope)["notes"]
+        exact={i:reader.knowledge(query=f"knowledge:{i}",**scope)["notes"] for i in positives+hidden}
+        for label,rows in (("browse",browse),("search",search)):
+            ids={r["id"] for r in rows}
+            self.assertFalse(ids.intersection(hidden))
+            self.assertIn(positives[2],ids)
+        for i in hidden:
+            self.assertEqual(exact[i],[])
+        self.assertEqual([i for i in positives if exact[i]],positives)
+        from studio import client_dialogue
+        for topic in ("Current dense verification notes.", "Authentication architecture comparison."):
+            self.assertTrue(client_dialogue.confidential(topic))
+            self.assertTrue(client_dialogue.reference_confidential(topic))
+            self.assertFalse(client_dialogue.reference_confidential(topic,published=True))
+        for rows in (browse,search):
+            self.assertTrue(set(positives)<={r["id"] for r in rows})
+
+    def test_published_discourse_in_board_and_guide_citations(self):
+        from studio import org_guides
+        from tests.independent_fixtures import CARD
+        public=dict(recipe(self.t.key),title="Compiler review artifact",format="note")
+        good=self.t.post(self.f.ada,dict(public,body="Verification and authentication architecture."))
+        hidden=self.t.post(self.f.ada,dict(public,title="Compiler review withheld",body="Keep the result confidential."))
+        parent=self.t.post(self.f.ada,need(audience="team"))
+        private=self.t.post(self.f.ada,dict(public,title="Compiler review team",target=parent))
+        guide_ids=[]
+        for title,example in (("Compiler review guide","Compare verification and authentication approaches."),
+                              ("Compiler review secret","Authentication code 123456.")):
+            with self.p.db() as db:
+                fields=dict(CARD,title=title,id=0,revision=0,source_note=0,action="share_studio",example=example)
+                result=org_guides.apply(db,store.member(db,"coordinator"),{},dict(guide=fields),self.p.now)
+                self.assertIn("Shared",result)
+                guide_ids.append(int(result.split("#")[1].split()[0]))
+        reader=self.f.bob
+        def read(query):
+            return reader.agent.history(query,transport=self.p.exchange)["studio"]["library"]
+        page=read("Compiler review")
+        self.assertIn(good,{r["id"] for r in page["contributions"]})
+        self.assertFalse({hidden,private}&{r["id"] for r in page["contributions"]})
+        self.assertIn(guide_ids[0],{r.get("id") for r in page["guides"]})
+        self.assertNotIn(guide_ids[1],{r.get("id") for r in page["guides"]})
+        self.assertEqual([r["id"] for r in read(f"note:{good}")["contributions"]],[good])
+        for key in (hidden,private):
+            self.assertFalse(read(f"note:{key}")["contributions"])
+        self.assertEqual([r["id"] for r in read(f"guide:{guide_ids[0]}:1")["guides"]],[guide_ids[0]])
+        self.assertFalse(read(f"guide:{guide_ids[1]}:1").get("guides"))
+
     def test_shared_only_complete_notes_public_links_and_withdrawal(self):
         with self.p.db() as db:
             first = self.note(db, f"Use {DOCS} for the release packages.")

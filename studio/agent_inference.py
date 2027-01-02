@@ -630,6 +630,19 @@ def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=N
     return result
 
 
+def continuation_room(db,actor,parent,now,extra,*,peer_reply=False,route="",goal_room=None):
+    """Check known paid work plus one equivalent prior quote, not a reservation."""
+    route=route or parent["route"]
+    terms=own_allowance(db,actor,now,route=route,peer_reply=peer_reply).get(route,{})
+    if "remaining_micros" not in terms:
+        return False
+    room=call_ceiling(terms["remaining_micros"],goal_room)
+    # A different explicitly chosen model has no comparable previous quote.
+    # Its current ceiling still has to cover the selected action.
+    quote=(parent["reserve"] or 0) if route==parent["route"] else 0
+    return room is None or room>=extra+quote
+
+
 def inspect_grants(db, actor, now):
     """Local operator view only. Never add payer balances to a signed reply."""
     grants = discover(db, actor)
@@ -1609,7 +1622,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
-        def admit(bound, minimum_output=None):
+        def admit(bound, minimum_output=None, remaining_micros=None):
             if file_input is not None:
                 bound=1 if _file_quote is None else _file_quote[0].tokens
             elif _embedding_cache is not None:
@@ -1618,8 +1631,10 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 bound=_embedding_cache.bound()
             return choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply, input_bound=bound, output_limit=requested_output,
-                          minimum_output=minimum_output, steering=owner_control, _payer_windows=payer_windows)
+                          minimum_output=minimum_output, remaining_micros=remaining_micros,
+                          steering=owner_control, _payer_windows=payer_windows)
 
+        projected_file=None
         preview_count = len(previews) + len(public_visuals)
         if route_pricing:
             size,selected_payload=_route_pricing(db,actor,now,prepared,personal=personal,
@@ -1630,6 +1645,27 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             decision, fitted = _fit_mail(admit, prepared[:5], memory, preview_count=preview_count,
                                          prior=prior, minimum_output=minimum_output)
             prompt, instructions, schema, functions, frame = fitted
+            # A full private file result remains in its exact local receipt.
+            # If it makes this new decision unaffordable, use its recoverable
+            # ranges rather than charge a helper again or abandon the goal.
+            from . import agent_iterative
+            remaining=(agent_iterative.remaining(db,actor,goal) if goal and not release
+                       and isinstance(personal,agent_iterative.Choice) else None)
+            if (kind=="ordinary" and context=="private" and not release and file_input is None
+                    and any(tool["name"]==agent_files.NAME for tool in functions)
+                    and (not decision["available"] or remaining is not None and decision["reserve_micros"]>remaining)):
+                compact=agent_files.compact_result_prompt(db,actor,prompt)
+                if compact:
+                    # Keep full text when a shorter reply fits the goal's remaining allowance.
+                    views=((prompt,None),compact)
+                    floor=minimum_output if minimum_output is not None else 16
+                    for text,revision in views:
+                        size=_bound(text,instructions,functions or schema,preview_count=preview_count,
+                                    frame=frame,prior=prior)
+                        fit=admit(size,floor,remaining)
+                        if fit["available"]:
+                            decision,prompt,projected_file=fit,text,revision
+                            break
         output_limit = decision.get("output_limit", requested_output)
         target = decision["route"]
         if not decision["available"]:
@@ -1677,7 +1713,9 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 or file_input is not None and any(k.encode() in file_input.content for k in protected_keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
-        if _embedding_goal and not agent_semantic.goal_allowed(db,actor,_embedding_goal,_embedding_parent,target,reserve,request_id):
+        if _embedding_parent and not _embedding_goal and not agent_semantic.answer_reserve(db,actor,_embedding_parent,now,reserve,peer_reply):
+            return _hold(target,"Leave enough allowance on the original model for a reply.")
+        if _embedding_goal and not agent_semantic.goal_allowed(db,actor,_embedding_goal,_embedding_parent,target,reserve,request_id,peer_reply=peer_reply):
             return _hold(target,"The original goal's embedding allowance is unavailable.")
         if goal:
             from . import agent_iterative
@@ -1692,7 +1730,13 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 return hold
         sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
-            if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id):
+            if projected_file:
+                try:
+                    # A zero-length read still verifies the exact revision on disk.
+                    agent_files.read_bytes(tx,actor,*projected_file,0,0)
+                except (OSError,ValueError,KeyError,TypeError):
+                    return False
+            if _embedding_goal and not agent_semantic.goal_allowed(tx,actor,_embedding_goal,_embedding_parent,target,reserve,request_id,peer_reply=peer_reply):
                 return False
             if sponsored is not None and not sponsored(tx, row):
                 return False
@@ -1731,7 +1775,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             except (OSError,ValueError,KeyError,TypeError):
                 return False
 
-        if (sponsored is not None or before_send is not None or frame or file_input is not None) and not authorized(db):
+        if (sponsored is not None or before_send is not None or frame or file_input is not None or projected_file is not None) and not authorized(db):
             return _hold(target, agent_outcomes.AUTHORIZATION_CHANGED)
         if mail_turn is not None and not agent_outcomes.mail_parent(db,actor,objective,target,
                 decision["effort"],row["payer"],mail_turn):
@@ -2120,11 +2164,15 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             # This is an actually committed local operation, not a reflection
             # derived from all prior ambient material. Its durable occurrence
             # remains factual after unrelated note edits or context aging.
+            from . import agent_local
+            # A completed response can wait for the local receipt writer.
+            # Use the current worker clock without changing provider latency.
+            reminder_now=max(now+elapsed//1000,agent_local.now())
             for call in reminder_calls:
                 db.execute("SAVEPOINT local_reminder")
                 try:
                     agent_reminders.settle(db,actor,reminder_generation,[request_id,call["id"]],request_id,call["id"],
-                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={},offered_at=now)
+                        call["name"],call["arguments"],now=reminder_now,source=local_effect_source,origins={},offered_at=now)
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:

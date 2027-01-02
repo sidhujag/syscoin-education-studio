@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from studio import org_experiments as history, org_learning as studies, org_store as store
+from studio import org_learning as studies, org_store as store
 from tests import seeded_roster, test_org_learning
 
 NOW=test_org_learning.NOW

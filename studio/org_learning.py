@@ -234,9 +234,9 @@ def _proposal(db, now, actor, data, evidence):
         version=old["method_version"]+(fingerprint!=old["method_digest"])
         if fingerprint==old["method_digest"] and previous["decision"]=="adopt":
             origin=_report(db,now,previous,evidence,actor)
-            from . import org_experiments, org_guides
+            from . import org_guides
             if (not origin["shared"] or origin["end"]>design["start"]
-                    or org_experiments._retired(db,now,origin,evidence)
+                    or _retired(db,now,origin,evidence)
                     or not org_guides.recommendations(db,now,actor)(origin,repeat=True)
                     or old.get("cohort")!=design.get("cohort") or (source=="owner" and old["subject"]!=subject)
                     or (source=="community" and not related(old,design["baseline_subject"]))
@@ -671,6 +671,26 @@ def owner_page(db,now,*,before=""):
     return _view(db,now,"owner",100,before)
 
 
+def _retired(db,now,report,evidence=None):
+    """Retire an adoption against its own comparison, regardless of where it is recalled."""
+    if report["decision"]!="adopt":
+        return False
+    for row in db.execute("""SELECT * FROM org_studies WHERE source=%s AND metric=%s
+            AND decision IN ('reject','revise') AND "end"<=%s AND ("end",updated,id)>(%s,%s,%s)
+            AND design::jsonb->>'method_digest'=%s AND (source='community' OR scope=%s)""",
+            (report["source"],report["metric"],now,report["end"],report["updated"],report["id"],
+             report["method_digest"],"live:"+_key(report["subject"]))):
+        if evidence is None:
+            evidence=_evidence(db,now)
+        later=_report(db,now,row,evidence,org_roster.coordinator(db))
+        if not later["verified"] or later["direction"]!=report["direction"]:
+            continue
+        if report["source"]=="owner" or (later["cohort"]==report["cohort"]
+                and related(report,later["baseline_subject"])):
+            return True
+    return False
+
+
 def lessons(db, now: int, *, limit: int=8, actor=None) -> list[dict]:
     """Share current, independently reviewed findings inside Studio without copying stale notes."""
     if actor is None:
@@ -679,12 +699,12 @@ def lessons(db, now: int, *, limit: int=8, actor=None) -> list[dict]:
     if not installed(db):
         return []
     evidence=_evidence(db,now)
-    from . import org_experiments, org_guides
+    from . import org_guides
     eligible=org_guides.recommendations(db,now,actor)
     result=[]
     for row in db.execute("SELECT * FROM org_studies WHERE shared=1 ORDER BY updated DESC,id DESC"):
         report=_report(db,now,row,evidence,org_roster.coordinator(db))
-        if report["shared"] and eligible(report) and not org_experiments._retired(db,now,report,evidence):
+        if report["shared"] and eligible(report) and not _retired(db,now,report,evidence):
             result.append({k:report[k] for k in ("id","subject","source","metric","method","method_version",
                  "baseline","observed","threshold","decision","lesson","reason","receipt","artifact","end")})
             if report.get("deployment"):

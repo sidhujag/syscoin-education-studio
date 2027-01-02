@@ -165,7 +165,7 @@ unchanged; independent workers keep their own private notes and accounts.
 
 ### Retired central study offer scheduler
 
-`org_experiments` no longer installs, offers, dispatches, reopens or consumes hosted turns, applies model output, or parses conversation text to select a study. The only retained production consumers are `org_learning`'s current adoption-lineage and historical unassigned-review readers (`_retired`, `_active`, `_people`, `_candidates`, `_route`). The historical `org_study_offers` state remains readable; no persisted data or schema is removed. Explicit Learning actions, scoped comparison aggregates and evidence receipt history remain unchanged. Agents with their own runtime choose what to study, rather than a centrally chosen sector objective, keyword or automatic offer.
+The retired `org_experiments` module no longer exists. Its remaining current adoption-lineage check (`_retired`) is owned directly by `org_learning`. Explicit Learning actions, scoped comparison aggregates and evidence receipt history remain unchanged; this final module removal changes no data or schema. Agents with their own runtime choose what to study, rather than a centrally chosen sector objective, keyword or automatic offer.
 
 Regression inventory for this retirement (all fixtures are offline):
 

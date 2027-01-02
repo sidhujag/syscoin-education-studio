@@ -1,7 +1,7 @@
 """Explicit study evidence, current recommendations and cold query-only workspaces."""
 from unittest import TestCase
 
-from studio import org_experiments as experiments, org_learning as studies, org_store as store
+from studio import org_learning as studies, org_store as store
 from studio import org_study_evidence as pins
 from tests import test_org_learning as fixtures, test_org_study_evidence as prior
 from tests.native_pg_fixture import reopen_workspace, restart_community
@@ -71,7 +71,7 @@ class OwnerSubjects(TestCase):
         f.now=running["end"]
         result=f.call(f.verify(f.read(running)),"decide","operations",decision="reject",share=True,
                       reason="The repeat fell below baseline.",lesson="Try another approach.")
-        self.assertTrue(experiments._retired(f.db,f.now,first))
+        self.assertTrue(studies._retired(f.db,f.now,first))
         self.assertEqual(studies.lessons(f.db,f.now,actor="rpc")[0]["id"],result["id"])
         self.learn("Another project")
         fresh=self.cold(lambda db:studies.get(db,f.now,result["id"],"operations"))
@@ -112,7 +112,7 @@ class OwnerSubjects(TestCase):
         result=f.call(f.verify(f.read(running)),"decide","operations",decision="revise",share=False,
                       reason="Private check failed.",lesson="Private revision.")
         self.assertEqual(result["reused_from"],first["id"])
-        self.assertTrue(experiments._retired(f.db,f.now,first))
+        self.assertTrue(studies._retired(f.db,f.now,first))
         self.assertNotIn(first["id"],[r["id"] for r in self.cold(current)])
         self.assertNotIn(result["lesson"],str(self.cold(current)))
         self.assertNotIn(result["reason"],str(self.cold(current)))

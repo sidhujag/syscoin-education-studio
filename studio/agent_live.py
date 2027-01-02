@@ -277,6 +277,7 @@ class Grant:
     _reminder_tools: tuple = ()
     _notepad: dict[str, str | None] = field(default_factory=dict, compare=False)
     _semantic_routes: dict[str,str] = field(default_factory=dict, compare=False)
+    _communication: dict = field(default_factory=dict, compare=False)
 
     _admit_tool: object = field(default=None,compare=False)
 
@@ -803,8 +804,53 @@ class Grant:
         except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
             return {"result":{"error":"Choose a current actor-local file action."}}
 
+    def communication_tools(self):
+        from . import agent_communication
+        with self._agent.store() as db:
+            if not self.current(db):
+                return ()
+            self._communication["approval"]=agent_communication.approval(db,self._agent.actor,self._cfg.live_route,live=True)
+            return agent_communication.contract(db,self._agent.actor,self._cfg.live_route,live=True)
+
+    def local_communication(self,call_id,arguments):
+        from . import agent_communication,agent_models
+        from .client_json import contains_key
+        current=_tool_visit(self,self.observer_current,call_id=call_id)
+        if not current:
+            return None
+        try:
+            with self._agent.store(write=True) as db:
+                if not current(db):
+                    return None
+                call=_row(db,self.ticket)
+                if call["state"]!="open" or not call["session"]:
+                    return None
+                approved=self._communication.get("approval")
+                offered=agent_communication.contract(db,self._agent.actor,self._cfg.live_route,live=True)
+                normalized=agent_models.native_turn("",dict(id=call_id,name=agent_communication.NAME,
+                    arguments=arguments),offered).call
+                args=normalized["arguments"]
+                keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+                _require(not contains_key(args,keys))
+                source="meet" if self.context=="meet" else "private_call"
+                result=agent_communication.settle(db,self._agent.actor,call["request"],call_id,args,
+                    at=int(time.time()),source=source,approved=approved)
+                request=call["request"]
+            if result["state"]=="requested":
+                def validate(db,value):
+                    keys_now=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
+                    return not contains_key(value,(*keys,*keys_now))
+                result=agent_communication.fulfill(self._agent,request,current=current,key=digest(call_id),
+                    verify_source=lambda:bool(_tool_visit(self,self.observer_current,call_id=call_id)),
+                    validate=validate) or dict(state="held")
+            return {"result":result}
+        except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
+            return {"result":{"error":"Check current Studio communication access."}}
+
     def live_tool(self,name,call_id,arguments):
-        from . import agent_reminders, agent_notepad, agent_files
+        from . import agent_reminders, agent_notepad, agent_files, agent_communication
+        if name==agent_communication.NAME:
+            return self.local_communication(call_id,arguments)
         if name==agent_files.NAME:
             return self.local_file(call_id,arguments)
         if name==agent_notepad.NAME:

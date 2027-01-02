@@ -159,6 +159,10 @@ def _profile(grant,packet,meet,*,native=False):
     if file_tools:=getattr(grant,"file_tools",lambda:())():
         backend=dict(backend,tools=[*backend["tools"],*file_tools])
         names.update(tool["name"] for tool in file_tools)
+    if communication_tools:=getattr(grant,"communication_tools",lambda:())():
+        from . import agent_models
+        backend=dict(backend,tools=[*backend["tools"],*agent_models.strict_functions(communication_tools)])
+        names.update(tool["name"] for tool in communication_tools)
     if reminder_tools:=getattr(grant,"reminder_tools",lambda:())():
         # The timer belongs to the worker, never the Studio/Meet transport.
         from . import agent_models
@@ -538,7 +542,7 @@ class _Relay:
                 _require(set(event)=={"type","item"})
                 item = event["item"]
                 call = _id(item["call_id"])
-                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad","local_file"))
+                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad","local_file","studio_message"))
                 _result(item,self.pending.pop(call)=="view_screen")
                 self.ready.add(call)
                 _require(await asyncio.to_thread(self.grant.current))
@@ -1221,7 +1225,7 @@ class _Relay:
                             continue
                 local_recall=(nested.get("type")=="response.output_item.done" and item["name"]=="local_recall")
                 local_reminder=(nested.get("type")=="response.output_item.done" and
-                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad","local_file"))
+                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad","local_file","studio_message"))
                 if self.worker is not None or local_recall or local_reminder:
                     # Even on the Meet relay private recall is exclusively a
                     # provider-side tool, never a forwarded Meet function.

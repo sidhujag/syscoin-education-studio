@@ -147,7 +147,7 @@ class NativeTurn(NamedTuple):
 # These actual actor-local functions are independently optional. They never
 # authorize a second external/tool effect, and must be offered for this turn.
 REPEATABLE=frozenset(("schedule_reminder","cancel_reminder"))
-_LOCAL_RESULT_FUNCTIONS=REPEATABLE.union(("write_notepad","local_file"))
+_LOCAL_RESULT_FUNCTIONS=REPEATABLE.union(("write_notepad","local_file","studio_message"))
 _OPTIONAL_LOCAL_FUNCTIONS=_LOCAL_RESULT_FUNCTIONS.union(("remember_reflection","manage_observations"))
 
 

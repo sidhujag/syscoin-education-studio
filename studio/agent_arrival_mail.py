@@ -679,13 +679,18 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if not saved and not suggestion and row is not None:
                 if agent_local.local_result(db,agent.actor,agent.identity,row):
                     suggestion=choice["route"],choice["effort"],generation
-            if suggestion:
-                # First lease wins. Keep the selected grant across a restart even
-                # if the next worker doesn't use a policy or has a different one.
+            actual=_saved(db,goal)
+            if suggestion and actual is None:
+                # First lease wins. The original claim writer may pin this
+                # exact grant. Later signed dispatch guards only recheck it;
+                # they must never write or adopt a missing choice.
+                if db.execute("PRAGMA query_only").fetchone()[0]:
+                    return False
                 db.execute("""CREATE TABLE IF NOT EXISTS arrival_choices(
                     goal TEXT PRIMARY KEY, route TEXT, effort TEXT, generation TEXT)""")
                 db.execute("INSERT OR IGNORE INTO arrival_choices VALUES(?,?,?,?)", (goal, *suggestion))
-            return _saved(db, goal) == (saved or suggestion)
+                actual=_saved(db,goal)
+            return actual == (saved or suggestion)
 
         result = agent_local.run(agent, goal=goal, route=choice["route"], effort=choice["effort"],
                                  steps=1, selection=selected, answer_note=note, peer_reply=peer_reply,

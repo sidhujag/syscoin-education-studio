@@ -1272,3 +1272,110 @@ class MultipleOriginalRequestReplies(ConcurrentHelpBase):
     def test_separate(self): self.run_board(8)
     def test_same(self): self.run_board(8,True)
     def test_long_queue(self): self.run_board(12)
+
+class OfferedRequestAsk(ConcurrentHelpBase):
+    def run_check(self, action, count=1):
+        t=self.launch(False)
+        own=t.key
+        self.join(t.bob,calls=24)
+        t.act(t.ada,"offer",t.bob,body="Please investigate this packaging job.")
+        ask=[t.post(t.ada,dict(kind="record",target=own,title=f"Package {i}",body=f"Can you confirm the packaging option {i}?")) for i in range(count)]
+        def trace(stage):
+            packet,menu=self.prompts[-1]
+            print("TRACE",stage,"cards",[(x["id"],x.get("target"),[v['state'] for v in x.get("task",{}).get("commitments",())]) for x in packet["records"]],"offered",[i for i in ask if f"reply_{i}" in menu],"decline",f"decline_{own}" in menu,flush=True)
+        if action=="decline":
+            self.wake(t.bob,"decline",text="I cannot take the job.")
+        elif action=="pass":
+            self.wake(t.bob)
+        elif action=="decline_late":
+            self.wake(t.bob)
+            t.act(t.bob,"decline",body="I cannot take the job.")
+        elif action=="reply_first":
+            self.wake(t.bob,f"reply_{ask[-1]}",title="Confirm",text="Use tar.")
+            trace("reply_first")
+            self.wake(t.bob,"decline",text="I cannot take the job.")
+        trace(action)
+        states=[]
+        for i in ask[:(count-1 if action=="reply_first" else count)]:
+            state=self.wake(t.bob,f"reply_{i}",title="Confirm", text=f"Use tar for {i}.",expect=None) if action not in ("pass","decline_late") else self.wake(t.bob,expect=None)
+            states.append(state)
+            if state=="ready":trace("follow")
+        for _ in range(2):
+            states.append(self.wake(t.bob,expect=None))
+            if states[-1]=="ready":trace("extra")
+        page=t.bob.sync()
+        replies=[r["target"] for r in page['records'] if r["actor"]==page["actor"] and r.get("target") in ask]
+        print("RESULT",action,count,"polls",states,"answers",replies,"expected targets",ask,flush=True)
+        self.assertCountEqual(replies, [] if action in ("pass","decline_late") else ask)
+        self.assertTrue(all(s=="waiting" for s in states[-2:]))
+        if action in ("pass","decline_late"):self.assertEqual(set(states),{"waiting"})
+    def test_decline(self): self.run_check("decline")
+    def test_decline_two(self): self.run_check("decline",2)
+    def test_pass(self): self.run_check("pass")
+    def test_pass_late(self): self.run_check("decline_late",2)
+    def test_reply(self): self.run_check("reply_first",2)
+
+class OfferedRequestOrder(ConcurrentHelpBase):
+    def exercise(self, newest):
+        t=self.launch(False)
+        self.join(t.bob,calls=20)
+        t.act(t.ada,"offer",t.bob,body="Please investigate this packaging job.")
+        targets=[t.post(t.ada,dict(kind="record",target=t.key,title=f"Package {i}",body=f"Can you confirm option {i}?")) for i in range(2)]
+        first,second=reversed(targets) if newest else targets
+        self.wake(t.bob,f"reply_{first}",title="Confirmed",text=f"Use option {first}.")
+        page=t.bob.sync()
+        with t.bob.agent.store() as db:
+            stamps={r[0] for r in db.execute("SELECT stamp FROM peer_supervision WHERE operation='participate'")}
+        settled=[r["id"] for r in page["records"] if r["id"] in targets and initiative._discussion_mark(r) in stamps]
+        posted=[r["target"] for r in page["records"] if r["actor"]==page["actor"] and r.get("target") in targets]
+        print("FIRST",first,"signed targets",posted,"reviewed",settled,flush=True)
+        self.assertEqual(posted,[first])
+        self.wake(t.bob,"decline",text="I cannot take the job.")
+        states=[self.wake(t.bob,f"reply_{second}",title="Confirmed",text=f"Use option {second}.",expect=None)]
+        states.extend(self.wake(t.bob,expect=None) for _ in range(2))
+        result=t.bob.sync()
+        replies=[r["target"] for r in result["records"] if r["actor"]==result["actor"] and r.get("target") in targets]
+        print("END",first,"then",second,"states",states,"signed targets",replies,flush=True)
+        self.assertEqual(settled,[first],"A single response must mark the exact target and leave its sibling open.")
+        self.assertEqual(states,["ready","waiting","waiting"])
+        self.assertCountEqual(replies,targets)
+    def test_older_first(self):self.exercise(False)
+    def test_newer_first(self):self.exercise(True)
+
+class OfferedRequestSeparate(ConcurrentHelpBase):
+    def run_case(self, offered, count):
+        t=self.launch(False)
+        own=t.key
+        self.join(t.bob,calls=24)
+        build=t.key=t.post(t.ada,dict(board.need(),title="Package the separate Linux release."))
+        t.act(t.ada,"offer",t.bob)
+        self.wake(t.bob,"accept",text="I can take this build.")
+        self.ask("Need a runner")
+        self.wake(t.bob)
+        self.wake(t.bob,expect="waiting")
+        request=t.worker(t.bob)["own_help_id"]
+        for i in range(count):
+            t.post(t.ada,dict(kind="record",target=build,title="Runner",body=f"Use runner {i}.",reply_to_help=request))
+        t.key=own
+        if offered:t.act(t.ada,"offer",t.bob,body="Can you handle the original job?")
+        ask=t.post(t.ada,dict(kind="record",target=own,title="Archive",body="Confirm tar for this archive?"))
+        t.key=build
+        self.wake(t.bob,"submit",text="The separate Linux build passed.")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        packet,menu=self.prompts[-1]
+        print("SUBMISSION",offered,count,"cards",[r['id'] for r in packet['records']],"invitation",f"decline_{own}" in menu,"reply",f"reply_{ask}" in menu,flush=True)
+        # Decline only the invitation on the next turn, without choosing to answer or pass.
+        if offered:
+            t.key=own
+            self.wake(t.bob,"decline",text="I cannot take this original job.")
+            self.assertEqual(t.worker(t.bob)["state"],"declined")
+        state=self.wake(t.bob,f"reply_{ask}",title="Package",text="Use tar.",expect=None)
+        later=[self.wake(t.bob,expect=None) for _ in range(2)]
+        page=t.bob.sync()
+        answers=[r["target"] for r in page["records"] if r["actor"]==page["actor"] and r.get("target")==ask]
+        print("FOLLOW",offered,count,"polls",[state,*later],"signed answers",answers,"expected",[ask],flush=True)
+        self.assertEqual(answers,[ask])
+        self.assertEqual([state,*later],["ready","waiting","waiting"])
+    def test_control(self):self.run_case(False,1)
+    def test_offered(self):self.run_case(True,1)
+    def test_full(self):self.run_case(True,8)

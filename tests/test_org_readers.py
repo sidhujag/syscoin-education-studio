@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from tests import historical_brain_fixture as org_brain
+from tests import historical_work_receipts
 from studio import org_work
 from studio import org_delivery, org_projects, org_store
 from tests import seeded_roster
@@ -88,8 +89,8 @@ class IndividualWork(TestCase):
                 org_store.event(db,NOW,"owner","message","Later",f"Read message {i}",peer=actor,notify=True)
             task=dict(action="create",status="active",id=0,title="One example",lead_id=actor,
                       body="Which term needs an example?")
-            org_projects.apply(db,lead,NOW,task)
-            key=org_projects.apply(db,lead,NOW,dict(task,title="A new example"))
+            historical_work_receipts.seed_project_update(db,lead,NOW,task)
+            key=historical_work_receipts.seed_project_update(db,lead,NOW,dict(task,title="A new example"))
             db.execute("INSERT INTO org_reading VALUES(%s,%s)",(actor,key))
             seen=[]
             def check(rows):

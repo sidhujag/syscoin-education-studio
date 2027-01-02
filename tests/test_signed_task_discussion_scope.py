@@ -2,6 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import agent_arrival, org_arrival_context, org_chat, org_peer_access
 from studio import org_peer_dialogue as dialogue, org_peer_resources as resources, org_projects
 from studio import org_store as store, org_worklog
@@ -20,7 +21,7 @@ class TaskDiscussion(TestCase):
         hidden="peer:"+str(f.t.post(f.t.bob,need(audience="team")))
         with p.db() as db:
             manager=store.member(db,store.member(db,actor)["parent_id"])
-            project="project:"+str(org_projects.apply(db,manager,p.now,dict(action="create",id=0,title="Fixture project",
+            project="project:"+str(historical_work_receipts.seed_project_update(db,manager,p.now,dict(action="create",id=0,title="Fixture project",
                            body="Synthetic work reference.",status="active",lead_id=actor)))
             def link(key,event,operation):
                 view=org_worklog.View(db,p.now,"owner")

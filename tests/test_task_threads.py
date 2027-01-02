@@ -1,6 +1,7 @@
 """Exact chat receipts in a disposable local workspace. No provider or server."""
 from unittest import TestCase
 
+from tests import historical_work_receipts
 from studio import org_chat as chat, org_chat_cleanup, org_knowledge, org_projects, org_replies
 from studio import org_store as store, org_task_threads as threads
 from tests.native_pg_fixture import native_workspace, reopen_workspace
@@ -61,7 +62,7 @@ class TaskThreads(TestCase):
             VALUES('protocol',1,%s,'brief','Evidence','Keep the draft private.','[]') RETURNING id""",(NOW,)).fetchone()[0]
 
     def project(self, work=None):
-        return org_projects.apply(self.db,store.member(self.db,"protocol"),NOW,
+        return historical_work_receipts.seed_project_update(self.db,store.member(self.db,"protocol"),NOW,
             dict(action="create",id=0,title="Evidence",body="Review this work.",status="active",lead_id="auxpow"),
             work_id=work)
 
@@ -304,7 +305,7 @@ class TaskThreads(TestCase):
         work = self.work()
         self.project(work)
         other = self.work()
-        org_projects.apply(self.db,store.member(self.db,"protocol"),NOW,
+        historical_work_receipts.seed_project_update(self.db,store.member(self.db,"protocol"),NOW,
             dict(action="create",id=0,title="Unrelated evidence",body="Review separate work.",status="active",lead_id="auxpow"),
             work_id=other)
         def evidence(ident):

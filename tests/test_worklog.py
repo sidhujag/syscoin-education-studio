@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests import historical_work_receipts
 from studio import agent_arrival, cloud, cloud_briefing, cloud_view, org_chat
 from studio import org_store as store, org_worklog as log
 from studio.agent_resources import Client
@@ -69,7 +70,7 @@ class Worklog(TestCase):
         with self.p.db() as db:
             from studio import org_projects
             manager=store.member(db,store.member(db,self.person)["parent_id"])
-            project=org_projects.apply(db,manager,self.p.now,dict(action="create",id=0,title="Current project",
+            project=historical_work_receipts.seed_project_update(db,manager,self.p.now,dict(action="create",id=0,title="Current project",
                 body="Maintain the exact visibility.",status="active",lead_id=self.person))
         self.p.now+=1
         private=[]
@@ -128,7 +129,7 @@ class Worklog(TestCase):
         with self.p.db() as db:
             # Retained actual project source is in the same owner list.
             manager=store.member(db,store.member(db,self.person)["parent_id"])
-            project=org_projects.apply(db,manager,self.p.now,dict(action="create",id=0,title="Café project review",
+            project=historical_work_receipts.seed_project_update(db,manager,self.p.now,dict(action="create",id=0,title="Café project review",
                 body="Keep synthetic results together.",status="active",lead_id=self.person))
         self.t.post(self.t.bob,dict(need(),title=f"Reference peer:{keys[0]}"))
         expected={f"peer:{k}" for k in keys}|{f"project:{project}"}
@@ -193,11 +194,11 @@ class Worklog(TestCase):
             outsider = db.execute("""INSERT INTO org_projects(proposer_id,manager_id,lead_id,title,body,status,created_at,updated_at)
                 VALUES(%s,%s,%s,'Outside branch','Synthetic','active',%s,%s) RETURNING id""",
                 (other,other,self.other,now,now)).fetchone()[0]
-            project = org_projects.apply(db,manager,now+1,dict(action="create",id=0,title="Attached current",
+            project = historical_work_receipts.seed_project_update(db,manager,now+1,dict(action="create",id=0,title="Attached current",
                 body="Exact current attachment.",status="active",lead_id=self.person))
             spec = org_work.prepare(dict(kind="brief",title="Current evidence",body="Synthetic evidence.",revision_of=0,code="",fixture=""),None)
             work = org_work.save(db,now+1,person,spec,[])
-            org_projects.apply(db,person,now+1,dict(action="update",id=project,title="",body="Submitted evidence.",status="active",lead_id=""),work)
+            historical_work_receipts.seed_project_update(db,person,now+1,dict(action="update",id=project,title="",body="Submitted evidence.",status="active",lead_id=""),work)
             org_work.save(db,now+2,person,dict(spec,revision_of=work,title="Private later revision"),[])
         self.p.now += 2
         expected = [f"project:{project}"]+[f"project:{row['id']}" for row in ordered[len(hidden):]]

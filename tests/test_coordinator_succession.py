@@ -1,5 +1,6 @@
 """Native coordinator succession preserves current signed authority, custody and chronology."""
 from unittest import TestCase
+from tests import historical_work_receipts
 from studio import org_roster,org_store
 from tests.native_pg_fixture import native_workspace,reopen_workspace
 
@@ -239,7 +240,7 @@ class SuccessionAuthority(TestCase):
             a,b=team.members
             with team.db(True) as db:
                 manager=org_store.member(db,org_store.member(db,a)['parent_id'])
-                task=org_projects.apply(db,manager,team.now,dict(action='create',id=0,title='Review existing project',body='Inspect results.',status='active',lead_id=a))
+                task=historical_work_receipts.seed_project_update(db,manager,team.now,dict(action='create',id=0,title='Review existing project',body='Inspect results.',status='active',lead_id=a))
                 key=f'project:{task}'
                 thread=org_chat.pair(a,b)
                 event=org_store.event(db,team.now,a,'handoff','Release report','The old sample passed.',peer=b)

@@ -3,6 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests import historical_work_receipts
 from studio import agent_arrival, agent_arrival_mail as mail, organization, org_chat
 from studio import org_knowledge, org_meet_chat, org_projects
 from studio import org_personal, org_store as store
@@ -292,9 +293,9 @@ class Context(TestCase):
         with self.p.db() as db:
             who = store.member(db, lead)
             data = dict(action="create", id=0, title="Evidence", body=body, status="active", lead_id=self.b)
-            key = org_projects.apply(db, who, self.p.now, data)
+            key = historical_work_receipts.seed_project_update(db, who, self.p.now, data)
             for _ in range(12):
-                org_projects.apply(db, who, self.p.now, dict(data, action="update", id=key))
+                historical_work_receipts.seed_project_update(db, who, self.p.now, dict(data, action="update", id=key))
         page, reply = self.read(self.bob, self.ask(self.bob), dict(WORK, item=f"project:{key}"))
         self.assertLessEqual(len(encode(page).encode()), 54000)
         self.assertTrue(page["truncated"] and page["events"])
@@ -317,7 +318,7 @@ class Context(TestCase):
         p=self.p;actor=self.b;manager=self.ada.sync()['actor']
         with p.db() as db:
             work=org_work.save(db,p.now,store.member(db,manager),org_work.prepare(dict(kind='brief',title='Verified package',body='Check the archive.',revision_of=0,fixture='',code=''),{}),[])
-            project=org_projects.apply(db,store.member(db,manager),p.now,dict(action='create',id=0,title='Build project',body='Compile one target.',lead_id=actor,status='active'),work)
+            project=historical_work_receipts.seed_project_update(db,store.member(db,manager),p.now,dict(action='create',id=0,title='Build project',body='Compile one target.',lead_id=actor,status='active'),work)
             assignment=db.execute('SELECT assignment_id FROM org_projects WHERE id=%s',(project,)).fetchone()[0]
             reply=store.event(db,p.now,actor,'handoff','Assigned','The current build passed.',peer=manager,reply_to=assignment)
             handoff=store.event(db,p.now,manager,'handoff','Build package','The package is ready.',peer=actor,work_id=work)
@@ -390,7 +391,7 @@ class Context(TestCase):
         self.assertNotIn(handoff,[r['id'] for r in owner()['links']['items']])
         with p.db() as db:
             db.execute("UPDATE org_attachment_pins SET version=version-1 WHERE kind='update' AND ref=%s",(pr['last_update'],))
-            org_projects.apply(db,store.member(db,manager),p.now,dict(action='update',id=project,title='',body='Current lead may continue.',status='active',lead_id=manager))
+            historical_work_receipts.seed_project_update(db,store.member(db,manager),p.now,dict(action='update',id=project,title='',body='Current lead may continue.',status='active',lead_id=manager))
         self.assertRaises(ValueError,signed)
         self.assertEqual(owner()['card']['assignees'],[manager])
         self.assertEqual(self.bob.worklog(thread=thread,events=[direct])['tasks'],{})

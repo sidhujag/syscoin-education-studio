@@ -43,13 +43,13 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   content:"";display:block;block-size:calc(var(--ph-top,0px) + var(--ph-min));
 }
 #participant-home :is(button,small,strong,span,time){overflow-wrap:anywhere}
-#participant-home button{
+#participant-home button:where(:not(.document-thumb *)){
   display:inline-flex;align-items:center;justify-content:center;gap:9px;padding:6px 10px;
   text-align:left;border:1px solid transparent;background:transparent;font-weight:500;border-radius:10px;
 }
-#participant-home button:enabled:hover{color:var(--mint);background:#21392f}
+#participant-home button:where(:not(.document-thumb *)):enabled:hover{color:var(--mint);background:#21392f}
 #participant-home :focus-visible{outline-offset:-2px}
-#participant-home svg{width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+#participant-home svg:where(:not(.document-thumb *)){width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
 #participant-home .ph-space{
   flex:1;display:flex;min-height:0;overflow:hidden;
 }

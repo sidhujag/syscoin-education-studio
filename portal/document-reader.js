@@ -58,7 +58,10 @@ export function openDocumentReader({source,filename,mime,blob,valid=()=>true,pas
   if(!source.isConnected||!valid())return null;
   // Closing an underlying chat or retiring its exact attachment also ends the view.
   const life=new MutationObserver(()=>{
-    if(!source.isConnected||source.closest("dialog:not([open]),[hidden]"))close();
+    // A private paste can stay open while its composer rechecks membership.
+    // A retired draft, closed parent or hidden preview always clears the view.
+    if(!source.isConnected||source.closest("dialog:not([open])")||
+       source.closest("[hidden]")&&!(editing&&valid()))close();
   });
   function close(){
     if(current?.close!==close)return;

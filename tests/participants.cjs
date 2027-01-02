@@ -9886,13 +9886,117 @@ for(const width of [320,1180])test("Participant file drafts · editing and remov
  await p.locator("#document-save").click();await editor.waitFor({state:"hidden"});
  assert.equal(await draft.inputValue(),"prefix");
  assert.equal(await chip.locator("button").count(),2);
- const rect=await chip.boundingBox();assert.ok(rect.height<=48&&rect.width<=width,JSON.stringify(rect));
+ assert.equal(await chip.locator(".document-size").textContent(),"7 B · text/plain");
+ const frame=await chip.evaluate(el=>{
+   const visible=[...el.querySelectorAll(".document-name,.document-size")].every(part=>
+     part.clientHeight>0&&part.scrollWidth<=part.clientWidth+1&&part.scrollHeight<=part.clientHeight+1);
+   const r=el.getBoundingClientRect(),x=el.querySelector(".remove"),area=x.getBoundingClientRect();
+   const icon=area.width-2*parseFloat(getComputedStyle(x).borderLeftWidth);
+   return {visible,height:r.height,width:area.width,hit:area.height,icon};
+ });
+ assert.ok(frame.visible&&frame.height>=44&&frame.height<=48&&frame.width>=44&&frame.hit>=44&&frame.icon===24,JSON.stringify(frame));
  await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
  const remove=chip.getByRole("button",{name:/^Remove Pasted text/});
  p.once("dialog",dialog=>dialog.dismiss());await remove.press("Enter");
  await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
  p.once("dialog",dialog=>dialog.accept());await remove.press("Enter");
  await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"prefix");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+});
+
+async function openParticipantPaste(draft,scope){
+ await draft.evaluate(el=>{
+   const clip=new DataTransfer();clip.setData("text/plain","z".repeat(1500));
+   el.dispatchEvent(new ClipboardEvent("paste",{clipboardData:clip,bubbles:true,cancelable:true}));
+ });
+ await scope.locator(".document-thumb .document-open").click();
+}
+
+test("Participant file drafts · enlarged Save stays reachable when the keyboard reduces height",async t=>{
+ const {p,scope,draft}=await participantDraftFiles(t,320);
+ await openParticipantPaste(draft,scope);
+ const editor=p.locator("#document-editor");await editor.fill("Edited on a phone");
+ const failures=[];
+ for(const width of [240,320,390,568,1180])for(const height of [180,260,300,760]){
+   await p.setViewportSize({width,height});
+   failures.push(...await p.evaluate(()=>{
+     const root=document.documentElement,dialog=document.querySelector("#document-reader");
+     const save=dialog.querySelector("#document-save"),close=dialog.querySelector(".icon");
+     const failed=[];
+     for(const scale of [1,2,3])for(const dir of ["ltr","rtl"]){
+       root.dir=dir;root.style.fontSize=15*scale+"px";
+       const visible=el=>{
+         const r=el.getBoundingClientRect(),a=dialog.getBoundingClientRect();
+         return r.width>=44&&r.height>=44&&r.left>=a.left&&r.right<=a.right&&r.top>=a.top&&r.bottom<=a.bottom&&
+           el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+       };
+       const glyph=document.createRange();glyph.selectNodeContents(save);
+       const line=glyph.getBoundingClientRect(),button=save.getBoundingClientRect();
+       const body=dialog.querySelector("section").clientHeight;
+       if(!visible(save)||!visible(close)||glyph.getClientRects().length!==1||
+          line.width>button.width+1||body<44||dialog.scrollWidth>dialog.clientWidth+1)
+         failed.push([innerWidth,innerHeight,scale,dir,button.width,button.height,body]);
+     }
+     root.dir="ltr";root.style.fontSize="";
+     return failed;
+   }));
+ }
+ assert.deepEqual(failures,[]);
+ await p.setViewportSize({width:320,height:180});
+ await p.evaluate(()=>document.documentElement.style.fontSize="45px");
+ await p.locator("#document-save").press("Enter");
+ await editor.waitFor({state:"hidden"});
+ assert.equal(await scope.locator(".document-size").textContent(),"17 B · text/plain");
+});
+
+for(const width of [320,1180])for(const thread of [false,true])
+test("Participant file drafts · roster change keeps the open paste private "+width+" "+thread,async t=>{
+ const {p,scope,draft,uploads,posts}=await participantDraftFiles(t,width,thread);
+ const chip=scope.locator(".document-thumb"),editor=p.locator("#document-editor");
+ await draft.fill("Here are my notes.");
+ await openParticipantPaste(draft,scope);await editor.fill("My unfinished edit");
+ await editor.evaluate(el=>el.setSelectionRange(3,13,"backward"));
+ p.once("dialog",d=>d.dismiss());await editor.press("Escape");assert.ok(await editor.isVisible());
+ await p.evaluate(async()=>{fixture.info.channels[0].revision++;fixture.people.push(fixture.joined);await home.refresh("chat");});
+ await chip.waitFor();
+ assert.ok(await editor.isVisible(),"A membership refresh closed the local edit");
+ assert.deepEqual(await editor.evaluate(e=>[e.value,e===document.activeElement,e.selectionStart,e.selectionEnd,e.selectionDirection]),
+   ["My unfinished edit",true,3,13,"backward"]);
+ assert.equal(await draft.inputValue(),"Here are my notes.");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+ await p.locator("#document-save").click();await editor.waitFor({state:"hidden"});
+ assert.equal(await chip.locator(".document-size").textContent(),"18 B · text/plain");
+ await chip.locator(".document-open").click();assert.equal(await editor.inputValue(),"My unfinished edit");
+ await p.evaluate(()=>fixture.logout());
+ await editor.waitFor({state:"hidden"});assert.equal(await editor.inputValue(),"");
+ assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
+});
+
+for(const width of [320,1180])for(const result of ["retry","withdrawn"])
+test("Participant file drafts · interrupted membership read "+result+" "+width,async t=>{
+ const {p,scope,draft,uploads,posts}=await participantDraftFiles(t,width);
+ const chip=scope.locator(".document-thumb"),editor=p.locator("#document-editor"),save=p.locator("#document-save");
+ await draft.fill("My caption");
+ await openParticipantPaste(draft,scope);await editor.fill("Private edit");
+ await p.evaluate(code=>{fixture.wait=true;fixture.channelError=code;
+   fixture.info.channels[0].revision++;fixture.recheck=home.refresh("chat");},result==="retry"?503:403);
+ await p.waitForFunction(()=>!!fixture.release);
+ try{
+   assert.ok(await editor.isVisible());
+   await save.click();
+   assert.match(await p.locator("#document-status").innerText(),/temporarily unavailable/);
+   assert.equal(await editor.inputValue(),"Private edit");
+ }finally{await p.evaluate(async()=>{fixture.release();await fixture.recheck;});}
+ if(result==="withdrawn"){
+   await editor.waitFor({state:"hidden"});
+   assert.equal(await editor.inputValue(),"");assert.equal(await chip.count(),0);
+ }else{
+   assert.equal(await editor.inputValue(),"Private edit");
+   await p.evaluate(async()=>{fixture.channelError=0;await home.refresh("chat");});
+   await chip.waitFor();await save.click();await editor.waitFor({state:"hidden"});
+   assert.equal(await draft.inputValue(),"My caption");
+   assert.equal(await chip.locator(".document-size").textContent(),"12 B · text/plain");
+ }
  assert.deepEqual(await uploads(),[]);assert.deepEqual(await posts(),[]);
 });
 

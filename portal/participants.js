@@ -1971,7 +1971,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!recheck)position=null;
       else if(entry.room&&el.getClientRects().length)position=write.pause(feed);
       ++serial;loading=snapshot=entry.room=labels=null;retryEarlier=false;items=[];before=null;people={};
-      drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
+      drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset(recheck);
       refreshHeading();
     }
     function readError(unavailable,...content){
@@ -2298,10 +2298,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
       };
     }
-    function reset(){
+    function reset(recheck){
       if(landing?.composer===el)releaseJump();
       clearReview();
-      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();key=undefined;counter.textContent="";note.replaceChildren();fileDraft.draw();el.hidden=true;
+      dismiss();reader.reset();discarding=undefined;draft.value="";mentions.clear();
+      // Keep the same private draft mounted during reauthorization. The room
+      // is absent, so saving and sending stay locked until the read returns.
+      if(!recheck)key=undefined;
+      counter.textContent="";note.replaceChildren();fileDraft.draw();el.hidden=true;
     }
     const recheck=()=>{if(implicit&&!mentions.ownsCaret(implicit))dismiss();};
     function selectMention(pick,selected){

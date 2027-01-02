@@ -3157,18 +3157,19 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #document-reader{color:var(--fg);max-height:calc(100dvh - 20px);overscroll-behavior:contain}
 #document-reader::backdrop{background:rgb(5 14 12 / .65)}
 #document-reader .row{
-  display:grid;grid-template-columns:44px minmax(0,1fr) 44px;gap:4px;
+  display:grid;grid-template-columns:44px minmax(0,1fr) minmax(44px,max-content);gap:4px;
   align-items:center;min-height:48px;padding:0;border-bottom:1px solid var(--hair)
 }
 #document-reader .row>div{min-width:0;text-align:center}
 #document-reader h2{letter-spacing:normal;font-family:inherit;font-size:1rem;font-weight:600;line-height:1.4;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #document-reader .row button{min-width:44px;min-height:44px;outline-offset:-3px;background:transparent;padding:0;border:0}
-#document-reader .row .icon{font-size:24px;line-height:1;color:var(--muted)}
+#document-reader .row .icon svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round}
 #document-reader .row button:hover{background:#233f34}
-#document-info:not(:empty){display:block;font-size:12px;unicode-bidi:isolate;color:var(--muted)}
+#document-info:not(:empty){display:block;font-size:12px;unicode-bidi:isolate;color:var(--muted);
+  overflow-wrap:anywhere;line-height:1.5;max-height:3em;overflow:hidden}
 #document-info:empty{display:none}
-#document-save{font-size:1rem;font-weight:600;color:var(--mint)}
+#document-save{font-size:1rem;font-weight:600;color:var(--mint);white-space:nowrap}
 #document-reader #document-editor{
   margin:0;height:clamp(7rem,100dvh - 7rem,32rem);max-height:68dvh;box-sizing:border-box;width:100%;
   font-size:16px;line-height:1.5;resize:vertical;min-height:max(3.5rem,1.6lh + 22px);
@@ -3254,7 +3255,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #document-reader[open]{max-height:calc(100dvh - 6px);padding:0 6px 4px}
  #document-reader section{padding:4px}
  #document-reader h2{font-size:1rem}
- #document-reader #document-editor{height:calc(100dvh - 5rem)}
+ #document-reader #document-editor{display:block;height:100%;min-height:44px;max-height:none}
  #document-reader .row{padding-block:0}
 }
 

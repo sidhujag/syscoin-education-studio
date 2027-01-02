@@ -5080,7 +5080,15 @@ test("Participant navigation · visible Back from a short channel, "+mode,async 
     fixture.disconnected=mode==="retry";
     scrollTo(0,document.body.scrollHeight);
   },mode);
-  await p.locator(".ph-main [data-message='40'] .ph-reply").press("Enter");
+  const opener=p.locator(".ph-main [data-message='40'] .ph-reply");
+  const action=await opener.getAttribute("data-post-action");
+  assert.ok(action);
+  await p.evaluate(()=>{window.shortBackEntry=null;document.addEventListener("keydown",event=>{
+    if(event.key==="Enter"&&event.target.matches(".ph-main [data-message='40'] .ph-reply"))
+      window.shortBackEntry={trusted:event.isTrusted,focus:event.target===document.activeElement,action:event.target.dataset.postAction};
+  },true);});
+  await opener.press("Enter");
+  assert.deepEqual(await p.evaluate(()=>window.shortBackEntry),{trusted:true,focus:true,action});
   const back=await button(side,"Back").elementHandle();
   if(mode==="delayed"){
     await p.waitForFunction(()=>fixture.release);
@@ -5112,7 +5120,10 @@ test("Participant navigation · visible Back from a short channel, "+mode,async 
   assert.equal(await p.evaluate(()=>scrollY),top);
   assert.ok(await back.evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Enter");
-  await checkNavigationFocus(p.locator(".ph-main .ph-people"));
+  // Keyboard Back returns to the exact reply that opened this thread.
+  const returned=p.locator(".ph-main [data-message='40'] .ph-reply");
+  assert.equal(await returned.getAttribute("data-post-action"),action);
+  await checkNavigationFocus(returned);
   assert.equal(await draft.inputValue(),"Park this draft");
   await noParticipantWrites(p);
 });

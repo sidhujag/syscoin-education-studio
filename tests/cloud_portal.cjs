@@ -78546,3 +78546,46 @@ test("Team Work held two clocks · "+width+" "+driver+" "+mode,async t=>{
  assert.deepEqual(exact.slice(before.length),[{op:"worklog",key:"peer:31"}]);
  assert.ok(posts.every(r=>r.op==="apps"&&r.body.action==="catalog"));
 });
+for(const [width,height,scale] of [[568,320,3],[1180,900,2],[1600,900,2],[1920,900,2]])for(const dir of ["ltr","rtl"])
+test("Chat files · enlarged mixed attachment controls "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,page,posts}=await previewDM(t,width);
+  await p.setViewportSize({width,height});
+  await p.fill("#draft","Keep the caption");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.setInputFiles("#files",{name:"review.json",mimeType:"application/json",buffer:Buffer.from("{}")});
+  await p.waitForSelector(".document-thumb");
+  await p.evaluate(({scale,dir})=>{
+    document.documentElement.dir=dir;
+    const strip=document.querySelector("#attachments"),nodes=[strip,...strip.querySelectorAll("*")];
+    const fonts=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",fonts[i]*scale+"px","important"));
+  },{scale,dir});
+  for(const allowed of [true,false,true]){
+    if(page.media_previews!==allowed){page.media_previews=allowed;await p.clock.fastForward(4100);}
+    await p.waitForSelector(allowed?"#post:enabled":"#post:disabled");
+    assert.equal(await p.innerText("#file-count"),"2 files");
+    const strip=p.locator("#file-previews");
+    assert.equal(await strip.locator(".remove").count(),2);
+    // A 44px box can pass the center check while clipping the label above or below it.
+    const view=await p.evaluate(()=>{
+      const byId=id=>document.getElementById(id),access=byId("preview-access"),
+        button=access.getBoundingClientRect(),files=byId("file-previews");
+      const hit=(el,r=el.getBoundingClientRect())=>el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));
+      const labels=[...access.querySelectorAll("span,b")].filter(n=>n.getClientRects().length).map(n=>{
+        const range=document.createRange();range.selectNodeContents(n);
+        const r=range.getBoundingClientRect();
+        return [n.textContent,r.top>=button.top-1&&r.bottom<=button.bottom+1&&hit(access,r)];
+      });
+      return {width:files.clientWidth,remove:[...files.querySelectorAll(".remove")].map(n=>hit(n)),
+        name:hit(files.querySelector(".document-name")),access:hit(access),labels};
+    });
+    assert.ok(view.width>=88&&view.remove.every(Boolean)&&view.name&&view.access,JSON.stringify(view));
+    assert.ok(view.labels.length&&view.labels.every(([,visible])=>visible),JSON.stringify(view));
+    assert.equal(await p.inputValue("#draft"),"Keep the caption");
+    if(!allowed){
+      await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
+      assert.match(await p.innerText("#preview-description"),/Previews unavailable/);
+      await p.locator("#preview-details button").first().click();
+    }
+  }
+  assert.deepEqual(posts,[]);
+});

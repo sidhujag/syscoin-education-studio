@@ -3252,16 +3252,21 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #detail #send #attachments .document-thumb{padding:0;max-width:min(100%,19em);background:var(--surface)}
 /* Keep the sharing notice available beside the scrolling files. */
 #detail #send #attachments:has(.document-thumb):has(#file-count:not(:empty)){
- flex-wrap:nowrap;
- /* Keep the audience beside the files when a full tile and the notice fit.
-    A mixed selection also explains what happens to the visual originals. */
- & #preview-scope{flex:0 0 16em;line-height:1.25}
+ /* Keep files and their access button together. Let the explanation
+    move below them when the actual composer cannot fit all three. */
+ flex-wrap:wrap;
+ & #preview-scope{order:1;flex:1 1 16em;line-height:1.25}
  &:has(img) #preview-scope{flex-basis:32em}
  @container conversation (width < max(600px,40em)){
+  flex-wrap:nowrap;
   & #preview-scope{display:none}
  }
+ /* Keep the start of tall chips scrollable. Mixed files share spare
+    width until the name or Remove action needs the horizontal scroller. */
+ & #file-previews{align-items:safe center;flex-basis:min(11em,40%)}
+ & #file-previews:has(img) .document-thumb{flex-shrink:1;min-width:min(100%,max(9rem,5.5em))}
  & #preview-access span{display:none}
- & #preview-access{display:flex;flex-basis:auto;container-type:normal;gap:4px;padding:0;margin-block:0}
+ & #preview-access{display:flex;flex-basis:auto;container-type:normal;gap:4px;padding:0;margin-block:0;height:auto;min-height:44px}
  & #preview-access svg{margin:0}
  & #preview-access #file-count{display:inline;font-weight:500}
  & #preview-access.unavailable{

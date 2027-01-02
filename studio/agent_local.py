@@ -56,6 +56,33 @@ def _step(identity, row):
     return Step(key)
 
 
+def local_result(db,actor,identity,row):
+    if row["phase"]=="answer":
+        result=agent_inference.receipt(db,actor,_step(identity,row).key)
+        if result and result["state"]=="completed" and result.get("local_results"):
+            return result
+    return None
+
+
+def local_parent(db, actor, identity, row):
+    """Return only the contiguous, confirmed local actions ending at the prior step."""
+    from . import agent_memory
+    if row["phase"]!="answer" or not row["step"]:
+        return ()
+    keys=[]
+    for number,saved in db.execute("""SELECT step,receipt FROM checkpoints
+            WHERE goal=? AND step<? AND phase='answer' ORDER BY step DESC LIMIT ?""",
+            (row["id"],row["step"],agent_memory.RECENT_OBSERVATIONS)):
+        if number!=row["step"]-1-len(keys):
+            break
+        step=dict(row,step=number)
+        result=local_result(db,actor,identity,step)
+        if not result or json.loads(saved).get("usage_ref")!=result["usage_ref"]:
+            break
+        keys.append(_step(identity,step).key)
+    return tuple(reversed(keys))
+
+
 def decision_origin_notice(db, row, receipt):
     if not db.execute("SELECT 1 FROM originated WHERE goal=?", (row["id"],)).fetchone():
         if receipt and receipt["state"] == "failed" and row["phase"] == "answer":
@@ -439,8 +466,11 @@ class Personal:
             dialogue = (self.answer_note is not None and row["phase"] == "answer"
                         and bool(self.route) and self.route not in agent_models.LOCAL)
             prompt = _prompt(db, row, dialogue=dialogue)
+            previous=local_parent(db,self.agent.actor,self.agent.identity,row) if dialogue else ()
             if dialogue:
                 prompt = self.answer_note + prompt
+                if previous:
+                    prompt=encode(dict(message=prompt))
             pin = digest(self.candidate) if self.candidate else None
             argument = agent_discovery.argument(db, row)
             select_line = pin is not None and argument is None
@@ -478,12 +508,14 @@ class Personal:
                     plan_digest=pin, select_line=select_line, goal=self.goal,
                     before_send=authorize, dialogue=dialogue, peer_reply=self.peer_reply,
                     local_effect_source=self.local_effect_source,
-                    minimum_output=self.minimum_output if dialogue else None)
+                    minimum_output=self.minimum_output if dialogue else None,
+                    previous_requests=previous)
         if receipt["state"] != "completed":
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
             raise _Wait("help", "The saved plan uses another tool version. Check the current version and replan.")
-        result = text(receipt["text"], 64000,empty=bool(receipt.get("proposal",{} ) and receipt["proposal"].get("reflected") is True))
+        self.local_turn=bool(dialogue and receipt.get("local_results") and not (receipt.get("proposal") or {}).get("file"))
+        result = text(receipt["text"], 64000,empty=self.local_turn or bool(receipt.get("proposal",{} ) and receipt["proposal"].get("reflected") is True))
         if select_line:
             source = prompt.partition("\n")[2].splitlines()
             if result not in source:
@@ -501,6 +533,8 @@ class Personal:
                         "cost_micros", "elapsed_ms", "factors") if k in receipt}
 
     def operation(self, step, result):
+        if getattr(self,"local_turn",False):
+            return result
         if self.candidate:
             scope = {"selection": self.passage} if self.passage else {}
             return dict(tool=self.candidate, plan=result, **scope)
@@ -535,6 +569,8 @@ class Personal:
         self._verify_reply()
         with self.agent.store(write=True) as db:
             row = self._current(db, step)
+            if following=="answer" and self.selection and not self.selection(db,row):
+                raise _Wait("held","The original reply is no longer active.")
             if following == "tool":
                 argument = agent_discovery.argument(db, row)
                 binding = _binding(row, value["tool"], value["plan"] if argument is None else argument,
@@ -569,6 +605,8 @@ class Personal:
             following = self._save(step, observation, usage, "summarize")
             self.candidate = None
             return following
+        if getattr(self,"local_turn",False):
+            return self._save(step,action,usage,"answer")
         # A route override authorizes one model step. In particular it must
         # not also select a paid or external destination for the tool output.
         self.route = self.effort = ""

@@ -1007,3 +1007,29 @@ class ReopenedSignedUtterance(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await SignedMedia.asyncSetUp(self)
         cold_renderer(self,self.worker,self.member)
+
+    
+class RelativeReminderMedia(SignedMedia):
+    async def test_actual_renderer_relative_reminder_schema_and_result(self):
+        from studio import agent_inference,agent_reminders
+        actor=self.worker.agent
+        route="llama:private-reminder-clock"
+        with actor.store(write=True) as db:
+            agent_inference.grant(db,actor.actor,route=route,private=True,payer="own",calls=12)
+        actor.continuation(dict(route=route,effort="low",steps=3,budget_micros=0))
+        self.responses[:]=[[dict(tool("relative"),name="schedule_reminder",
+                                arguments=json.dumps(dict(at=None,after_seconds=300,reason="Check the runner.")))],
+                           ["Synthetic reminder choice."]]
+        self.assertEqual((await self.open())["type"],"session.started")
+        await self.peer.words("relative-clock-user","Remind me to check the runner in five minutes.")
+        await until(lambda:len(self.requests)==2 and self.live.reply.done(),duration=8)
+        definition=next(t for t in self.requests[0]["tools"] if t.get("name")=="schedule_reminder")
+        self.assertEqual(set(definition["parameters"]["required"]),{"at","after_seconds","reason"})
+        self.assertEqual(definition["parameters"]["properties"]["after_seconds"]["anyOf"],
+                         [dict(type="integer"),dict(type="null")])
+        with actor.store() as db:
+            timer,=agent_reminders.pending(db)
+        self.assertEqual(timer["at"],self.worker.now+300)
+        self.assertNotIn("Check the runner.",str(self.external))
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()

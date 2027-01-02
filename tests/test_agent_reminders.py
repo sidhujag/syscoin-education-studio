@@ -336,7 +336,7 @@ class Reminders(TestCase):
                     self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(schedule_reminder=dict(ok=True)))
                     return self.response("answer","Scheduled.")
                 offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
-                self.assertIn(f"(now {now})",offered["description"])
+                self.assertIn(f"offer {now}",offered["description"])
                 ticks[0]=11_000_000_000
                 return agent_models.NativeTurn("Scheduling.",self.call(due,"Check the later evidence")),(30,8)
             self.provider.side_effect=delayed
@@ -362,7 +362,7 @@ class Reminders(TestCase):
                     self.assertEqual(local_status(json.loads(prompt)["previous_local_results"]),dict(schedule_reminder=dict(ok=False)))
                     return self.response("answer","Independent result.")
                 offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
-                self.assertIn(f"(now {now+11})",offered["description"])
+                self.assertIn(f"offer {now+11}",offered["description"])
                 ticks[0]=11_000_000_000
                 return agent_models.NativeTurn("Checking.",self.call(due,"Already past")),(30,8)
             self.provider.side_effect=invalid
@@ -1417,3 +1417,60 @@ class Reminders(TestCase):
                                                memory=False,current=lambda:True),state)
         join.assert_not_called()
         self.assertEqual((self.provider.call_count,len(self.pending())),(3,3))
+
+    
+    def test_relative_reminder_uses_actual_ordinary_settlement_and_cold_replay(self):
+        from types import SimpleNamespace
+        from studio import agent_inference
+        self.approve()
+        now=1800000000
+        ticks=[0]
+        clock=SimpleNamespace(monotonic_ns=lambda:ticks[0],time=lambda:now+ticks[0]/1e9)
+        with patch.object(agent_local,"now",return_value=now),patch.object(agent_inference,"time",clock):
+            goal=self.a.goal("Plan a follow-up in five minutes")
+            def model(route,prompt,**kw):
+                packet=json.loads(prompt)
+                if "previous_local_results" in packet:
+                    detail=packet["previous_local_results"]["schedule_reminder"]["result"]
+                    self.assertEqual(detail["at"],now+120+300)
+                    self.assertNotIn("_request",detail)
+                    return self.response("answer","Scheduled.")
+                offered=next(f for f in kw["functions"] if f["name"]=="schedule_reminder")
+                strict=agent_models.strict_functions([offered])[0]["parameters"]
+                self.assertEqual(set(strict["required"]),{"at","after_seconds","reason"})
+                self.assertIn(f"offer {now}",offered["description"])
+                ticks[0]=120_000_000_000
+                call=dict(id="relative",name="schedule_reminder",arguments=dict(
+                    at=None,after_seconds=300,reason="Check the test runner."))
+                return agent_models.native_turn("",call,kw["functions"]),(30,8)
+            self.provider.side_effect=model
+            result=self.a.run(goal=goal)
+            self.assertEqual((result["state"],result["text"]),("completed","Scheduled."))
+            timer,=self.pending()
+            self.assertEqual(timer["at"],now+420)
+            self.assertEqual(Agent(self.path).run(goal=goal),result)
+            self.assertEqual(self.pending(),[timer])
+            self.assertEqual(self.provider.call_count,2)
+            print("ORDINARY_RELATIVE_REMINDER",timer["at"],now+420,flush=True)
+
+    def test_absolute_and_relative_choices_are_exclusive_with_independent_results(self):
+        self.approve()
+        now=1800000000
+        self.enterContext(patch.object(agent_local,"now",return_value=now))
+        goal=self.a.goal("Choose an exact absolute or relative timer")
+        def ask(route,prompt,**kw):
+            if "previous_local_results" in json.loads(prompt):
+                values=json.loads(prompt)["previous_local_results"]["schedule_reminder"]
+                self.assertEqual(values["results"],[True,True,False,False,False])
+                return self.response("answer","Two timers saved.")
+            values=[dict(at=now+900,after_seconds=None,reason="Absolute"),
+                    dict(after_seconds=600,reason="Relative"),
+                    dict(at=now+800,after_seconds=100,reason="Ambiguous"),
+                    dict(at=None,after_seconds=None,reason="Neither"),
+                    dict(after_seconds=-5,reason="Negative")]
+            calls=[dict(id=f"selection-{i}",name="schedule_reminder",arguments=value) for i,value in enumerate(values)]
+            return agent_models.native_turn("",calls,kw["functions"]),(30,8)
+        self.provider.side_effect=ask
+        self.assertEqual(self.a.run(goal=goal)["text"],"Two timers saved.")
+        self.assertEqual([(t["reason"],t["at"]) for t in self.pending()],
+                         [("Relative",now+600),("Absolute",now+900)])

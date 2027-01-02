@@ -13,7 +13,7 @@ const loop=source.slice(start,end);
 // when present. Extract only that exact helper; no UI startup is evaluated.
 const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
 const shared=ui.match(/^export function spliceSelectedText\([\s\S]*?^}/m)?.[0].replace(/^export /,"")||"";
-const build=Intl=>{let selectionQueries=0;const result=Function("Intl","document","Node",shared+"\n"+options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl,{hasFocus:()=>true,getSelection(){selectionQueries++;return null;}},{TEXT_NODE:3});return {...result,selectionQueries:()=>selectionQueries};};
+const build=(Intl,focused=true)=>{let selectionQueries=0;const result=Function("Intl","document","Node",shared+"\n"+options+"\n"+relative+"\nlet clockFormat;return {relativeTime,captureFormat(){if(typeof taskClockFormatter==='function')clockFormat=JSON.stringify(taskClockFormatter().resolvedOptions());},refresh(root,observed,m=null){const mark=0,signature=0,previous=0,page=0;"+loop+"throw Error('Not the clock-only path');}};")(Intl,{hasFocus:()=>focused,getSelection(){selectionQueries++;return null;}},{TEXT_NODE:3});return {...result,selectionQueries:()=>selectionQueries};};
 const expected=(at,now)=>{
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
@@ -128,4 +128,24 @@ test("A linked discussion refresh without an observed clock updates absolute mes
     helpers.refresh(root,undefined,true);assert.equal(queries,2);assert.equal(writes,4);assert.equal(helpers.selectionQueries(),2);
     console.log("LINKED_CLOCK_QUERY_COST",JSON.stringify({stamps:2,changedTextWrites:2,partialWrites,wholeWrites,selectionQueries:2,equalQueries:0,equalWrites:0}));
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
+});
+
+test("A visible-unfocused Work clock batch samples selection once for genuine visible Text changes",()=>{
+ const h=build(Intl,false),now=Date.UTC(2026,11,30,1,5)/1000,r=fixture([now-59,now-3599],now),old=r.rows.map(t=>t.firstChild);
+ h.captureFormat();h.refresh(r.root,now);assert.equal(h.selectionQueries(),0);assert.equal(r.writes,0);
+ h.refresh(r.root,now+1);assert.equal(r.writes,2);assert.equal(h.selectionQueries(),1);assert.deepEqual(r.rows.map(t=>t.firstChild),old);
+ for(let i=0;i<20;i++)h.refresh(r.root,now+1);assert.equal(r.writes,2);assert.equal(h.selectionQueries(),1);
+});
+test("A visible-unfocused linked absolute clock refresh samples selection once and equal local format stays quiet",()=>{
+ const prior=process.env.TZ,h=build(Intl,false),stamps=[Date.UTC(2026,11,3,1,15)/1000,Date.UTC(2026,11,3,7,20)/1000];
+ let writes=0;
+ try{
+  process.env.TZ="UTC";h.captureFormat();
+  const rows=stamps.map(at=>{let label=new Date(at*1000).toLocaleString();return {dataset:{discussionTime:String(at)},firstChild:{nodeType:3,get data(){return label},replaceData(start,n,value){writes++;label=label.slice(0,start)+value+label.slice(start+n);}},get textContent(){return label},set textContent(v){throw Error("Mounted clock must retain exact Text");}}});
+  const old=rows.map(r=>r.firstChild),root={querySelectorAll(q){assert.equal(q,"[data-discussion-time]");return rows}};
+  h.refresh(root,undefined,true);assert.equal(writes,0);assert.equal(h.selectionQueries(),0);
+  process.env.TZ="Asia/Kathmandu";h.refresh(root,undefined,true);assert.equal(writes,2);assert.equal(h.selectionQueries(),1);assert.deepEqual(rows.map(r=>r.firstChild),old);
+  assert.deepEqual(rows.map(r=>r.textContent),stamps.map(at=>new Date(at*1000).toLocaleString()));
+  for(let i=0;i<20;i++)h.refresh(root,undefined,true);assert.equal(writes,2);assert.equal(h.selectionQueries(),1);
+ }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });

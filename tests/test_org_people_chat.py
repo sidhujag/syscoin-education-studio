@@ -5,6 +5,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_arrival_mail as mail, agent_models, org_chat, org_groups, org_people
 from studio import org_people_chat as chat, org_people_view, org_replies, org_store as store
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_worker_mail as worker
 from tests.native_signed_checks import reopen, unvalidated_fks
 
@@ -86,7 +87,8 @@ class HumanChat(TestCase):
         self.assertEqual(msg["subject"], "Human participant: Sam Miller")
         self.assertNotIn("example.org", str(msg))
         self.t.private_model()
-        with patch.object(agent_models, "complete", return_value=("Release passed.", (7, 3))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          return_value=("Release passed.", (7, 3))) as model:
             self.assertEqual(self.t.wake(mail_tools=True), "completed")
             self.assertEqual(self.t.cold_wake(), "idle")
             self.assertEqual(model.call_count, 1)
@@ -113,7 +115,8 @@ class HumanChat(TestCase):
     def test_signed_group_keeps_the_audience_warning_on_an_owner_tag(self):
         self.t.private_model()
         self.t.owner("group_message", group_id=self.room, revision=2, body="@Leo Grey Who checked?")
-        with patch.object(agent_models, "complete", return_value=("I checked.", (5, 3))) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          return_value=("I checked.", (5, 3))) as model:
             self.assertEqual(self.t.wake(), "completed")
             prompt = model.call_args.args[1]
             self.assertIn("includes human participants", prompt)
@@ -209,7 +212,8 @@ class HumanChat(TestCase):
             self.newcomer = self.add(self.room, 2, "Jo Lane", "jo@example.org")
             return "Old audience", (4, 3)
 
-        with patch.object(agent_models, "complete", side_effect=complete) as model:
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          side_effect=complete) as model:
             self.assertEqual(self.t.wake(), "held")
             self.assertEqual(self.t.cold_wake(), "held")
             self.assertEqual(model.call_count, 1)

@@ -51,7 +51,7 @@ const taskClockText=(clock,at)=>{
 };
 // An accepted clock-only read changes the date label, not its whole row.
 // Preserve exact unchanged copied text, including zero-width boundaries.
-function updateTaskTime(t,label,root,selection){
+function updateTaskTime(t,label,selection){
   const text=t.firstChild;
   if(text?.nodeType!==Node.TEXT_NODE){t.textContent=label;return;}
   const old=text.data;
@@ -59,8 +59,10 @@ function updateTaskTime(t,label,root,selection){
   while(start<end&&start<nextEnd&&old[start]===label[start])start++;
   while(end>start&&nextEnd>start&&old[end-1]===label[nextEnd-1]){end--;nextEnd--;}
   let boundary;
+  // A real selection may start at the outer Tasks/Back heading. Only
+  // the exact changed clock Text, not the pane boundary, determines impact.
   if(selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
-     root.contains(selection.anchorNode)&&root.contains(selection.focusNode)&&selection.getRangeAt(0).intersectsNode(t)){
+     selection.getRangeAt(0).intersectsNode(text)){
     const range=selection.getRangeAt(0);
     const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
     const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
@@ -1153,7 +1155,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           const replaceLabel=(t,label)=>{
             if(t.textContent===label)return;
             if(!sampled){sampled=true;if(document.hasFocus())selection=document.getSelection();}
-            updateTaskTime(t,label,root,selection);
+            updateTaskTime(t,label,selection);
           };
           // Linked discussions have absolute message times, but no observed
           // clock in their response. Refresh only when the local format changes.

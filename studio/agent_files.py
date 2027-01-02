@@ -420,6 +420,43 @@ def settle(db,actor,request,call,value,*,at,source,validate=lambda result: True,
 
 
 
+def compact_result_prompt(db,actor,prompt):
+    """Fit recoverable file excerpts without changing their committed result."""
+    try:
+        packet=json.loads(prompt)
+        entry=packet["previous_local_results"][NAME]
+    except (ValueError,KeyError,TypeError):
+        return None
+    if not isinstance(entry,dict):
+        return None
+    result=entry.get("result")
+    if not entry.get("ok") or not isinstance(result,dict) or result.get("state") not in (None,"completed"):
+        return None
+    try:
+        meta=metadata(db,actor,result["id"],result["sha256"])
+        if meta["encoding"]!="utf-8":
+            return None
+    except (ValueError,KeyError,TypeError):
+        return None
+    changed=False
+    matches=result.get("matches")
+    if isinstance(matches,list) and matches:
+        for match in matches:
+            if (not isinstance(match,dict) or not isinstance(match.get("text"),str)
+                    or type(match.get("offset")) is not int or not 0<=match["offset"]<meta["bytes"]):
+                return None
+        for match in matches:
+            match.pop("text")
+            changed=True
+    elif isinstance(result.get("text"),str) and type(result.get("offset")) is int:
+        result.pop("text")
+        changed=True
+    if not changed:
+        return None
+    result["text_omitted"]="Read the exact file at a selected byte offset if needed."
+    return encode(packet)
+
+
 def inspection(results):
     """Only an actual previous explicit file action selects a later input."""
     entry=results.get(NAME) if isinstance(results,dict) else None

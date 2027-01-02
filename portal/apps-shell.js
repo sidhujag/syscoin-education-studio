@@ -44,7 +44,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
   const panel=createApps({root,origin,current,show,hide,pins,changed,paint,questionRead,revision:()=>revision,
-    owner,knowledge,openReference,rememberApp,members,memberLabel,confirmation,
+    owner,knowledge,rememberApp,members,memberLabel,confirmation,
+    openReference:openReference&&((key,restore,opener)=>{
+      const context=active,launcher=returnTo?.launcher,closed=epoch+1;
+      return openReference(key,restore&&(()=>{
+        if(epoch===closed&&current({...context,epoch:closed})&&!root.open&&launcher?.isConnected&&launcher.getClientRects().length)
+          restore(launcher);
+      }),opener);
+    }),
     openPerson:(id,profile,restore)=>openPerson(id,profile,restore&&(()=>{
       if(alive()&&!chat.open&&!root.open)restore(directory);
     })),

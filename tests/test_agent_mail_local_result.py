@@ -183,3 +183,61 @@ class MailLocalResult(TestCase):
                     f.grant(db,restored.actor,f.route)
                 expected={f.route:(1,1,2,20,1,1)}
                 self.assertEqual((f.stats(cold),f.stats(restored)),(expected,expected))
+
+    def _timer_writer_check(self,group_case,wait):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        if group_case:
+            f=setup_fixture(self,group.LocalHistoryAccounting())
+            f.ask()
+            a=f.a
+            a.continuation(dict(route=f.route,effort="low",steps=4,budget_micros=30000))
+            wake=f.wake
+        else:
+            f=setup_fixture(self,owner.OwnerUnified())
+            a=f.agent
+            a.continuation(dict(route=owner.ROUTE,effort="low",steps=4,budget_micros=0))
+            def wake():return mail.idle(Agent(a.path),f.send,mail_tools=True)
+        offered=1800000000
+        ticks=[0]
+        waiting=[False]
+        ctx=SimpleNamespace(monotonic_ns=lambda:ticks[0]*10**9,time=lambda:offered+ticks[0])
+        write=ai._write
+        @contextmanager
+        def blocked(db):
+            with write(db) as current:
+                if waiting[0]:
+                    waiting[0]=False
+                    ticks[0]+=wait
+                yield current
+        seen=[]
+        def model(route,prompt,**kw):
+            seen.append(json.loads(prompt))
+            if len(seen)==1:
+                ticks[0]+=12
+                waiting[0]=True
+                args=[dict(at=None,after_seconds=5,reason='Relative'),dict(at=offered+80,after_seconds=None,reason='Fixed')]
+                calls=tuple(dict(id=f'step-{i}',name='schedule_reminder',arguments=arg) for i,arg in enumerate(args))
+                return agent_models.NativeTurn('',calls),(30,8)
+            return agent_models.NativeTurn('Checked.'),(30,8)
+        with patch.object(ai,"time",ctx),patch.object(ai,"_write",blocked),patch.object(agent_local,"now",side_effect=ctx.time),patch.object(agent_models,'complete',side_effect=model):
+            self.assertEqual(wake(),'ready')
+            with Agent(a.path).store() as db:
+                pending=agent_reminders.pending(db)
+                receipt=db.execute("SELECT ended,elapsed_ms,proposed FROM agent_model_runs ORDER BY rowid LIMIT 1").fetchone()
+                self.assertEqual((receipt["ended"],receipt["elapsed_ms"]),(offered+12,12000))
+                effects=json.loads(receipt["proposed"])["own_effects"]
+                self.assertEqual([effect["at"] for effect in effects],[offered+12+wait]*2)
+            self.assertEqual(wake(),'delivered' if group_case else 'completed')
+            self.assertEqual(len(f.delivered),1)
+            self.assertEqual(len(seen),2)
+            with Agent(a.path).store() as db:
+                self.assertEqual(agent_reminders.pending(db),pending)
+            times=[row['at']-offered for row in pending]
+            print('group' if group_case else 'dm','delay',wait,'offsets',times,'expected',[17+wait,80],flush=True)
+            self.assertNotIn('_request',json.dumps(seen[1]['previous_local_results']))
+            self.assertEqual(times,[17+wait,80])
+    def test_group(self):self._timer_writer_check(True,0)
+    def test_group_wait(self):self._timer_writer_check(True,7)
+    def test_direct(self):self._timer_writer_check(False,0)
+    def test_direct_wait(self):self._timer_writer_check(False,7)

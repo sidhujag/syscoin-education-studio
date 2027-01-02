@@ -386,7 +386,8 @@ class Conversations(TestCase):
                 return "",[("local_file",dict(action="create",name="Two.txt",id="",sha256="",offset=0,text="Exact second detail."))]
             self.assertIn("reply_file",functions)
             if stale:
-                f.agent.file("append",id=ref["id"],sha256=ref["sha256"],text=" Changed.")
+                changed=f.agent.file("append",id=ref["id"],sha256=ref["sha256"],offset=ref["bytes"],text=" Changed.")
+                self.assertNotEqual(changed["sha256"],ref["sha256"])
             return "",[("reply_file",dict(id=ref["id"],sha256=ref["sha256"],text="Named report."))]
         def send(packet):
             req=wire._verify(packet["public_key"],b"request",packet)
@@ -440,6 +441,32 @@ class Conversations(TestCase):
     def test_plain_multiple_local_checkpoints_one_goal(self):self.plain_named_file_chain(repeat=True)
     def test_plain_selected_file_lost_upload_ack_retries_same_bytes(self):self.plain_named_file_chain(lost=True)
     def test_plain_selected_file_stale_hash_never_uploads(self):self.plain_named_file_chain(stale=True)
+
+    def test_plain_predecessor_cannot_belong_to_another_goal(self):
+        from studio import agent_inference as ai,agent_local,agent_files,client_expenses
+        f=self.fresh("handoff",memory=False)
+        packets=self.complete(f,lambda payload,functions:("",[("local_file",dict(action="create",
+            name="Original.txt",id="",sha256="",offset=0,text="Exact original private content."))]))
+        first=agent_arrival_mail.run_one(f.agent,f.send,automatic=True)
+        self.assertEqual(first["state"],"ready")
+        other=f.agent.goal("An unrelated objective",text="Other private context.")
+        with f.agent.store() as db:
+            prior,=db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            other_row=db.execute("SELECT * FROM goals WHERE id=?",(other,)).fetchone()
+            options=dict(objective=client_expenses.objective_id(other_row["objective"]),
+                request_id=agent_local._step(f.agent.identity,other_row).key,now=agent_local.now(),
+                route="openai:quick",context="private",goal=other,dialogue=True,
+                before_send=lambda db:True,previous_requests=(prior,))
+        with patch.object(agent_files,"inspection",side_effect=AssertionError("No unrelated helper lookup.")) as inspect:
+            with agent_store.database(f.agent.path,detached=True) as db:
+                for infer in (ai.infer,ai._infer):
+                    with self.assertRaisesRegex(ValueError,"original ordinary reply continuation"):
+                        infer(db,f.agent.actor,agent_store.encode(dict(message="Unrelated.")),**options)
+            inspect.assert_not_called()
+        self.assertEqual(len(packets),1)
+        self.assertEqual(len(f.agent.file("list")["files"]),1)
+        with f.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
 
     def test_file_capability_does_not_force_structured_extractive_reply(self):
         from studio import agent_inference as ai

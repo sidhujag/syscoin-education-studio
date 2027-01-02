@@ -85,7 +85,8 @@ class PlainOutput(TestCase):
         self.assertEqual(self.limits, [1024])
         packet = json.loads(f.http.request.call_args.kwargs["body"])
         self.assertEqual(packet["model"], "alternative")
-        size = ai._bound(packet["input"], packet["instructions"], None)
+        self.assertEqual({tool["name"] for tool in packet["tools"]},{"local_file"})
+        size = ai._bound(packet["input"], packet["instructions"], packet["tools"])
         with f.a.store() as db:
             row, = db.execute("SELECT * FROM agent_model_runs")
             self.assertEqual(row["reserve"], 1024 + (size + 999) // 1000)

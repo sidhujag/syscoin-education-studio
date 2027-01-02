@@ -1513,11 +1513,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 raise ValueError("Use only the original releasable scope and its authorized decision.")
             task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
             if previous_requests and personal is None:
-                from . import agent_local
-                active=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
-                identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()[0]
-                if previous_requests!=agent_local.local_parent(db,actor,identity,active):
-                    raise ValueError("Choose the original ordinary reply continuation.")
+                _ordinary_previous(db,actor,goal,previous_requests)
             from . import agent_store
             if agent_store.local_only(db, goal):
                 # Check the durable restriction in the reservation transaction,
@@ -2278,10 +2274,23 @@ def _finish_semantic(db,actor,result,options,*,current=None):
         return receipt(tx,actor,request) or result
 
 
+def _ordinary_previous(db,actor,goal,previous):
+    from . import agent_local
+    active=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
+    identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()
+    if not active or not identity or tuple(previous)!=agent_local.local_parent(db,actor,identity[0],active):
+        raise ValueError("Choose the original ordinary reply continuation.")
+
+
 def infer(db,actor,prompt,_semantic_current=None,**options):
     """Ordinary paid inference; explicit local file choices settle separately."""
     previous=options.get("previous_requests",())
     route=options.get("route","")
+    if previous and options.get("dialogue") and options.get("personal") is None:
+        if not isinstance(previous,(tuple,list)) or not all(isinstance(key,str) for key in previous):
+            raise ValueError("Choose the original ordinary reply continuation.")
+        with _write(db) as tx:
+            _ordinary_previous(tx,actor,options.get("goal",""),previous)
     if (options.get("context")=="private" and options.get("kind","ordinary")=="ordinary"
             and not getattr(options.get("personal"),"public_release",False)
             and isinstance(previous,(tuple,list)) and previous and all(isinstance(x,str) for x in previous)):

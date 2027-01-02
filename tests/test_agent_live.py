@@ -1026,17 +1026,19 @@ class NativeAcquisition(TestCase):
             self.assertTrue(relay._check_visit(call.observer_current))
         else:
             exchange=wire.Connection._exchange
-            valid=relay._visit_current
+            local_current=reader.current
             in_check=interrupted=False
-            def pause(check):
+            def pause(db=None):
                 nonlocal interrupted
+                approved=local_current(db)
                 if in_check and not interrupted:
+                    self.assertTrue(approved)
                     interrupted=True
-                    # This callback follows the normal local grant check and
-                    # precedes the original queued visit comparison.
+                    # Normal local grant approval just completed; the
+                    # original queued visit comparison is still ahead.
                     relay._check_visit(lambda:False)
                     relay._check_visit(lambda:True)
-                return valid(check)
+                return approved
             def wrapped(client,channel,request,**kwargs):
                 nonlocal in_check
                 if channel!="apps" or request.get("action")!="catalog":
@@ -1052,7 +1054,7 @@ class NativeAcquisition(TestCase):
                 client.before_dispatch=during
                 return exchange(client,channel,request,**kwargs)
             with (patch.object(wire.Connection,"_exchange",new=wrapped),
-                  patch.object(relay,"_visit_current",side_effect=pause)):
+                  patch.object(reader,"current",side_effect=pause)):
                 self.assertEqual(reader.choose("catalog","retired"),{"state":"unavailable"})
             self.assertTrue(interrupted)
         self.assertEqual(reader.records,[])

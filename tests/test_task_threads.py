@@ -304,7 +304,9 @@ class TaskThreads(TestCase):
         work = self.work()
         self.project(work)
         other = self.work()
-        self.project(other)
+        org_projects.apply(self.db,store.member(self.db,"protocol"),NOW,
+            dict(action="create",id=0,title="Unrelated evidence",body="Review separate work.",status="active",lead_id="auxpow"),
+            work_id=other)
         def evidence(ident):
             question = store.event(self.db,NOW,"protocol","owner","Review","Approve this draft?",
                                    attention=True,work_id=ident)

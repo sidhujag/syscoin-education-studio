@@ -64,10 +64,17 @@ function updateTaskTime(t,label,root,selection){
     const range=selection.getRangeAt(0);
     const from=range.startContainer===text?range.startOffset:range.comparePoint(text,0)<0?old.length:0;
     const to=range.endContainer===text?range.endOffset:range.comparePoint(text,old.length)>0?0:old.length;
-    if(from<end&&to>start)selection.removeAllRanges();
+    const inserting=start===end&&nextEnd>start;
+    let insertionStart,insertionEnd;
+    if(inserting){
+      const point=t.ownerDocument.createRange();point.setStart(text,start);point.collapse(true);
+      insertionStart=range.compareBoundaryPoints(Range.START_TO_START,point);
+      insertionEnd=range.compareBoundaryPoints(Range.END_TO_END,point);
+    }
+    if(inserting?insertionStart<0&&insertionEnd>0:from<end&&to>start)selection.removeAllRanges();
     else{
       const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection;
-      const offset=(n,i)=>n===text&&(i>end||i===end&&(end>start||from>=start))?i+nextEnd-end:i;
+      const offset=(n,i)=>n===text&&(i>end||i===end&&(inserting?insertionStart===0&&insertionEnd>0:end>start||from>=start))?i+nextEnd-end:i;
       const a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
       boundary=()=>{
         if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
@@ -1142,22 +1149,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         // A clock-only read has new labels, not a new page or focus target.
         if(m||Number.isFinite(observed)){
           const clock=taskClockFormatter(),key=JSON.stringify(clock.resolvedOptions()),changed=key!==clockFormat;
+          let sampled=false,selection;
+          const replaceLabel=(t,label)=>{
+            if(t.textContent===label)return;
+            if(!sampled){sampled=true;if(document.hasFocus())selection=document.getSelection();}
+            updateTaskTime(t,label,root,selection);
+          };
           // Linked discussions have absolute message times, but no observed
           // clock in their response. Refresh only when the local format changes.
           if(m){
-            if(changed)for(const t of root.querySelectorAll("[data-discussion-time]")){
-              const label=taskClockText(clock,Number(t.dataset.discussionTime));
-              if(t.textContent!==label)t.textContent=label;
-            }
+            if(changed)for(const t of root.querySelectorAll("[data-discussion-time]"))
+              replaceLabel(t,taskClockText(clock,Number(t.dataset.discussionTime)));
           }else{
-            let format,sampled=false,selection;
+            let format;
             const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
             for(const t of root.querySelectorAll("time[data-task-time]")){
               const at=Number(t.dataset.taskTime),label=relativeTime(at,observed,day);
-              if(t.textContent!==label){
-                if(!sampled){sampled=true;if(document.hasFocus())selection=document.getSelection();}
-                updateTaskTime(t,label,root,selection);
-              }
+              replaceLabel(t,label);
               if(changed){
                 const title=taskClockText(clock,at);
                 if(t.title!==title)t.title=title;

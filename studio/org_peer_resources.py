@@ -224,24 +224,30 @@ def _can_review(db, scope, row, *, members=None, verified_lineages=None):
                 scope.actor in {m["id"] for m in org_roster._lineage(db,row["actor"],members=members)[1:]}))
 
 
-def _reviewer(db, now, actor, *, scope=None):
+def _reviewer(db, now, actor, *, scope=None, target=None):
     if actor is None:
-        return seats.Scope(db,now,"owner",owner=True)
+        lineage=org_roster.active_lineages(db,{target}).values() if target is not None else None
+        return seats.Scope(db,now,"owner",owner=True,_lineage=lineage)
     # A signed read may reuse its full, already validated transaction scope.
     if scope is not None and (scope.db is not db or scope.now!=now or scope.actor!=actor
                               or scope.owner or not getattr(scope,"grant",None)):
         raise ValueError("Use the current resource scope.")
-    view=scope if scope is not None else _scope(db,now,actor)
+    view=scope if scope is not None else _scope(db,now,actor,targets=[target] if target is not None else None)
     if view and view.seat(actor).rank!="staff":
         return view
 
 
-def _event(db, view, event):
+def _event(db, now, actor, event, *, scope=None, shared=False):
     event=store.integer(event,1,2**53-1,"receipt")
     if seats.installed(db,"org_peer_use"):
         row=db.execute("SELECT * FROM org_peer_use WHERE id=%s",(event,)).fetchone()
-        if row and _can_review(db,view,row):
-            return row
+        if row:
+            view=_reviewer(db,now,actor,scope=scope,target=row["actor"])
+            # Exact receipts need only their two current reporting paths.
+            # A narrow view does not issue a new shared board grant.
+            if (view and (not shared or view.direction)
+                    and _can_review(db,view,row,members=view._members)):
+                return view,row
     raise store.Conflict(_CHANGED)
 
 
@@ -411,9 +417,8 @@ def overview(db, actor, now, *, before=0, current=None, scope=None, current_limi
         seek=rows[-1]["id"]
 
 
-def inspect(db, now, actor, event, *, scope=None):
-    view=_reviewer(db,now,actor,scope=scope)
-    row=_event(db,view,event)
+def inspect(db, now, actor, event, *, scope=None, _shared=False):
+    view,row=_event(db,now,actor,event,scope=scope,shared=_shared)
     request=json.loads(row["request"])
     # Do not disclose general service arguments to a manager. The resolved
     # method, purpose, plan digest and settlement are independently recorded.
@@ -427,7 +432,7 @@ def inspect(db, now, actor, event, *, scope=None):
     return dict(details,proof=wire._signed(key,b"use",details))
 
 
-def restrict(db, actor, now, id, operation, reason, *, restore=False):
+def restrict(db, actor, now, id, operation, reason, *, restore=False, _shared=False):
     """Withdraw a named member's access. Only the owner can clear a hold.
 
     A restored service still needs a fresh approval for its new binding.
@@ -435,7 +440,7 @@ def restrict(db, actor, now, id, operation, reason, *, restore=False):
     """
     if restore and actor is not None:
         raise store.Conflict(_CHANGED)
-    row=_event(db,_reviewer(db,now,actor),id)
+    _,row=_event(db,now,actor,id,shared=_shared)
     reason=_purpose(reason)
     operation=identifier(operation)
     issuer=actor or "owner"
@@ -477,6 +482,13 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action=="receipt":
         from . import org_peer_review
         return org_peer_review.exchange(db,None,data,applicant=row["id"],deployment=deployment)
+    # Exact receipt operations have no board page or new grant to project.
+    # Keep malformed requests on the existing validation path.
+    if type(data.get("id")) is int and 1<=data["id"]<2**53:
+        if action=="inspect" and set(data)=={"action","id"}:
+            return inspect(db,now,actor,data["id"],_shared=True)
+        if action=="restrict" and set(data)=={"action","id","operation","reason"}:
+            return restrict(db,actor,now,data["id"],data["operation"],data["reason"],_shared=True)
     if action in ("host_offer","hosts","host_request","host_result","host_idle","host_pull","host_check","host_finish"):
         from . import org_peer_hosts
         return org_peer_hosts.exchange(db,now,row,data,signed)

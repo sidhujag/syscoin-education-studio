@@ -134,6 +134,7 @@
 #knowledge h4{font-weight:600;font-size:16px;margin:0 0 10px}
 .kb-intro{margin-bottom:16px;position:static;background:transparent;border:0;padding:0;backdrop-filter:none;overflow-wrap:anywhere}
 .kb-intro small{margin-top:3px}
+#knowledge .kb-review{margin-top:12px;font-size:14px}
 #knowledge .kb-actions{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:16px}
 #knowledge .kb-actions button{min-height:38px;padding:6px 10px;font-size:14px}
 #knowledge .kb-feedback:not(:empty){display:block;margin:-4px 0 14px;color:var(--accent)}

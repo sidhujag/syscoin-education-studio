@@ -130,6 +130,13 @@ export async function uploadAttachments(files,valid,write,hint=()=>{}){
   }
   return valid();
 }
+// Reveal a new attachment without scrolling the conversation or moving the
+// caret. A redraw or a completed upload must respect a later manual scroll.
+function revealAddedFile(strip){
+  if(strip.childElementCount>1&&strip.scrollWidth>strip.clientWidth)
+    strip.scrollLeft=getComputedStyle(strip).direction==="rtl"?-strip.scrollWidth:strip.scrollWidth;
+}
+
 // The composer owns the draft and its existing permission/receipt rules.
 // This shared adapter only stages inert documents and reconciles chip DOM.
 export function documentDraft({input,holder,files,update,locked,feedback,pasteOver}){
@@ -202,6 +209,7 @@ export function documentDraft({input,holder,files,update,locked,feedback,pasteOv
     let order=Math.max(0,...prior.map(f=>f.order));
     const staged=chosen.map(file=>prepare(file,++order,pasted));
     update([...prior,...staged]);input.focus({preventScroll:true});
+    revealAddedFile(strip);
     return true;
   }
   attach.onclick=()=>{if(!locked())chooser.click();};
@@ -507,6 +515,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       watch(f);
     }
     draw();$("draft").focus();
+    revealAddedFile(previews);
     // The attachment strip can push Send below the focused text.
     const form=elementPlacement($("send"));
     if(form&&form.rect.bottom>form.clip.bottom)$("chat").scrollTop+=Math.ceil(form.rect.bottom-form.clip.bottom);

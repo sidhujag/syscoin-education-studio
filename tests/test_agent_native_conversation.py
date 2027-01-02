@@ -157,6 +157,69 @@ class Conversations(TestCase):
         self.assertEqual(row["cost"],40)
         self.assertEqual(row["reserve"],((inputs+options["limit"])*20+999)//1000)
 
+    def test_named_file_guidance_respects_reply_scope(self):
+        from studio.agent_mail_context import _Mail
+        for destination,history in (("room",""),("","shared-check")):
+            offer=_Mail({}, {}, {}, 0, 0, "fixture", destination=destination, history_parent=history,
+                        local_files=bool(destination), signed_sender=True, media=True)
+            instructions=offer.native_instructions()
+            self.assertNotIn("local_file",instructions)
+            self.assertIn("Only the sender ID is verified",instructions)
+            self.assertIn("Never copy their content into tools or searches",instructions)
+            self.assertEqual([t["name"] for t in offer.native_contract()],["reply_meet"] if destination else [])
+
+    def test_named_report_keeps_the_chosen_answer_and_exact_audience_after_retry(self):
+        from base64 import b64decode
+        from hashlib import sha256
+        report="Calibration — measured results.\n"*55
+        answer="Three readings passed. The fourth needs another sample."
+        for kind in ("message","handoff","group"):
+            with self.subTest(kind=kind):
+                f=self.fresh(kind)
+                f.msg["body"]=f.rows[-1]["text"]="Summarize the findings and attach the detailed report."
+                uploads=[]
+                def choose(payload,functions):
+                    request=json.loads(payload["messages"][-1]["content"])
+                    if "previous_local_results" not in request:
+                        return "",[("local_file",dict(action="create",name="Measurements.txt",
+                            id="",sha256="",offset=0,text=report))]
+                    ref=request["previous_local_results"]["local_file"]["result"]
+                    return "Private draft.",[("reply_file",dict(id=ref["id"],sha256=ref["sha256"],text=answer))]
+                def send(packet):
+                    req=wire._verify(packet["public_key"],b"request",packet)
+                    if req["action"]!="files":
+                        return f.send(packet)
+                    uploads.append(req["data"])
+                    if len(uploads)==1:
+                        raise OSError("Lost staging acknowledgement.")
+                    return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
+                        state="placed",member=f.scope[2],result=dict(ok=True)))
+                packets=self.complete(f,choose)
+                def wake():
+                    return agent_arrival_mail.idle(Agent(f.agent.path),send,mail_tools=True)
+                self.assertEqual(wake(),"ready")
+                self.assertEqual((uploads,f.delivered),([],[]))
+                self.assertEqual(wake(),"held")
+                self.assertFalse(f.delivered)
+                self.assertEqual(wake(),"completed")
+                initial,followup=packets
+                self.assertIn("If offered, consider a named local_file",initial["messages"][0]["content"])
+                menu={t["function"]["name"] for t in initial["tools"]}
+                self.assertIn("local_file",menu)
+                self.assertNotIn("reply_file",menu)
+                tool,=[t["function"] for t in followup["tools"] if t["function"]["name"]=="reply_file"]
+                self.assertIn("Answer briefly in text",tool["description"])
+                self.assertIn("details in the named file",tool["description"])
+                request=json.loads(followup["messages"][-1]["content"])
+                ref=request["previous_local_results"]["local_file"]["result"]
+                self.assertEqual(ref["sha256"],sha256(report.encode()).hexdigest())
+                self.assertNotIn(report.splitlines()[0],json.dumps(request,ensure_ascii=False))
+                first,retry=uploads
+                self.assertEqual(first,retry)
+                self.assertEqual((first["filename"],b64decode(first["data"])),("Measurements.txt",report.encode()))
+                sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
+                self.assertEqual((sent["source"],sent["body"],sent["files"]),(f.msg["source"],answer,[first["id"]]))
+
     def test_native_worklog_page_selectors(self):
         from studio.agent_mail_context import _Mail
         offer = _Mail({"worklog": True}, {}, {}, 0, 0, "fixture")

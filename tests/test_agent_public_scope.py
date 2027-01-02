@@ -255,22 +255,38 @@ class PublicScope(TestCase):
         self.provider.assert_not_called()
 
     def test_scope_submission_does_not_complete_unfunded_private_return(self):
-        # Include the actual native functions and optional lesson reservation.
-        # The current synthetic route needs 83,784 through submission and
-        # 91,071 with the private return. Measure the actual guard below, not
-        # just the number of provider calls or a pre-native envelope estimate.
-        budget=87000
-        goal=self.new_goal(budget=budget)
-        checks=[]
-        admissible=agent_iterative.admissible
-        def record(db,actor,current,decision,reserve):
-            allowed=admissible(db,actor,current,decision,reserve)
-            if current==goal:
-                checks.append((bool(agent_public_scope.scope(db,goal)),
-                               agent_iterative._spent(db,actor,goal),reserve,allowed))
-            return allowed
-        with patch.object(agent_iterative,"admissible",side_effect=record):
-            result=self.staff.run(goal=goal)
+        from tests.borrowed_fixture import setup_fixture
+
+        def run(f,goal):
+            checks=[]
+            admissible=agent_iterative.admissible
+            def record(db,actor,current,decision,reserve):
+                allowed=admissible(db,actor,current,decision,reserve)
+                if current==goal:
+                    checks.append((bool(agent_public_scope.scope(db,goal)),
+                                   agent_iterative._spent(db,actor,goal),reserve,allowed))
+                return allowed
+            with patch.object(agent_iterative,"admissible",side_effect=record):
+                result=f.staff.run(goal=goal)
+            return result,checks
+
+        # Price both phases from the actual signed, native envelope rather
+        # than hardcoding an old prompt size. Use a fresh independent scope
+        # for the constrained case, leaving only its original goal budget.
+        broad,quotes=run(self,self.goal)
+        self.assertEqual(broad["state"],"completed",broad)
+        self.assertEqual(self.model.call_count,4)
+        self.provider.assert_called_once()
+        self.assertTrue(all(allowed for _,_,_,allowed in quotes))
+        through=max(spent+reserve for public,spent,reserve,_ in quotes if public)
+        public,spent,reserve,_=quotes[-1]
+        self.assertFalse(public)
+        total=spent+reserve
+        self.assertGreater(total,through+1)
+        budget=(through+total)//2
+        f=setup_fixture(self,PublicScope())
+        goal=f.new_goal(budget=budget)
+        result,checks=run(f,goal)
         self.assertEqual(result["state"],"held",result)
         public,spent,reserve,allowed=checks[-1]
         self.assertFalse(public)
@@ -278,14 +294,18 @@ class PublicScope(TestCase):
         self.assertLessEqual(spent,budget)
         self.assertGreater(spent+reserve,budget)
         self.assertTrue(any(public and allowed for public,_,_,allowed in checks[:-1]))
-        self.assertEqual(self.model.call_count,3)  # No paid private final answer.
-        self.provider.assert_called_once()
-        self.assertEqual(self.client.status()["candidate"]["state"],"pending")
-        with self.staff.store() as db:
+        self.assertEqual(f.model.call_count,3)  # No paid private final answer.
+        f.provider.assert_called_once()
+        self.assertEqual(f.client.status()["candidate"]["state"],"pending")
+        with f.staff.store() as db:
             row=db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()
             self.assertEqual(tuple(row),("held",""))
-            self.assertLessEqual(agent_iterative._spent(db,self.staff.actor,goal),budget)
+            self.assertLessEqual(agent_iterative._spent(db,f.staff.actor,goal),budget)
             self.assertEqual(agent_public_scope.history(db,goal)["result"]["state"],"submitted")
+            charges=[r["kind"] for r in db.execute("""SELECT r.kind FROM agent_model_steps s
+                JOIN agent_model_runs r USING(actor,usage_ref) WHERE s.goal=? ORDER BY r.rowid""",(goal,))]
+            self.assertEqual(charges,["ordinary","ordinary","asset","ordinary"])
+        print("PUBLIC_RETURN_BUDGET",through,total,budget,quotes,checks,flush=True)
 
     def test_public_route_choice_does_not_retarget_the_original_private_provider(self):
         from tests.test_agent_image import PROFILE

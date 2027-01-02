@@ -1194,7 +1194,7 @@ export function createApps(host){
     stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
-    if(previous){stack.push(...previous,view);paint(true);}
+    if(previous){stack.push(...previous,view);host.root.focus({preventScroll:true});paint(true);}
     else push(view);
   }
   const waitingReaders=new WeakMap();
@@ -2342,9 +2342,9 @@ export function createApps(host){
   // still have published evidence after leaving the Team. The same current
   // roster and exact identity check serve search, profiles and source authors.
   const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
-  // A contact is a read-only navigation from Find. Save typed route
+  // A read-only navigation from Find saves typed route
   // identities, never the loaded author, source content or a provider form.
-  function contactReturn(direct,position){
+  function findReturn(direct,position){
     if(!stack.every(v=>v.kind==="directory"||v.kind==="match"&&!v.openNative))return;
     remember();
     current().focus=direct.dataset.returnKey;
@@ -2396,7 +2396,7 @@ export function createApps(host){
           if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
           const position=body.scrollTop===statusScroll?initial:
             {scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
-          info.textContent=follows()?host.openPerson(id,profile,contactReturn(direct,position))||"":"";
+          info.textContent=follows()?host.openPerson(id,profile,findReturn(direct,position))||"":"";
         }
       }catch(e){
         if(current()){
@@ -2498,16 +2498,17 @@ export function createApps(host){
   }
   async function matchPage(v,token){
     const {ref,openNative}=v,{kind,id}=ref,changed=changedMatch,exact=()=>exactMatch(ref);
-    function action(title,go){
+    function action(title,go,returnKey){
       const info=status(),open=button(title,async()=>{
         if(!live(token)||open.disabled)return;
         const focused=document.activeElement===open;
+        const position=returnKey&&{scroll:body.scrollTop,focusVisible:!!elementPlacement(open)?.full};
         open.disabled=true;
         progressInStatus(info,"Opening…",kind==="operation"?"Still opening. No operation has run.":"Still opening…");
         if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
         const opening=watchMatchFocus(info);
         try{
-          const warning=await go(opening);
+          const warning=await go(opening,open,position);
           if(live(token))info.textContent=warning||"";
         }catch(e){
           if(!live(token))return;
@@ -2528,6 +2529,7 @@ export function createApps(host){
           }
         }
       },"ap-primary");
+      if(returnKey)open.dataset.returnKey=returnKey;
       bar.append(open,info);
     }
     if(host.owner&&host.knowledge&&["method","solution","note","guide","tool"].includes(kind)){
@@ -2547,7 +2549,7 @@ export function createApps(host){
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
       if(host.openReference){
-        action("Open in Knowledge",()=>host.openReference(id));
+        action("Open in Knowledge",(opening,open,position)=>host.openReference(id,findReturn(open,position),open),"open-reference");
         placeFormActions();
         for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
       }

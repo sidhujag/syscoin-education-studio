@@ -875,6 +875,7 @@ class Conversations(TestCase):
                 raise OSError("Unconfirmed exact staged file.")
             return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
                 state="placed",member=f.scope[2],result=dict(ok=True)))
+        send.studio_origin="https://example.invalid:443"
         packets=self.complete(f,choose)
         def wake():
             return agent_arrival_mail.run_one(Agent(f.agent.path),send,automatic=True)

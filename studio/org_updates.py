@@ -476,12 +476,26 @@ def _permission_changes(db, now, changes, placed):
                 yield actor
 
 
+def _service_results(db, keys):
+    if (keys and org_peer_access.installed(db, "org_peer_service_jobs")
+            and org_peer_access.installed(db, "org_peer_service_grants")):
+        return db.execute("""SELECT DISTINCT r.actor,p.deployment FROM org_service_requests r
+            JOIN org_peer_service_jobs j ON j.id=r.id
+            JOIN org_peer_service_grants p ON p.grant_id=j.grant_id
+            WHERE r.id=ANY(%s)
+            AND r.state NOT IN ('queued','dispatch')""", (sorted(keys),)).fetchall()
+    return ()
+
+
 def collect(db, watched):
     """Resolve recipient IDs from the final image, after per-action rollback."""
     changes = _changed(db, watched)
     # Capture the original meaningful journal classes before the existing
     # defaultdict reads insert empty categories or group markers are filtered.
     chat_only = changes.keys() <= {"chat_log","people_channels","coord_audience"}
+    # Work rows refresh the owner; service receipts can wake their exact current
+    # requester. Other producers may require a whole-roster authority projection.
+    scoped = changes.keys() <= {"chat_log","people_channels","coord_audience","work","service_requests"}
     # Administrative channel state is visible to current members. Private
     # supervisor check markers are not a group refresh (nor a new message).
     if keys := changes.get("group_actions"):
@@ -534,11 +548,12 @@ def collect(db, watched):
             for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=%s", (group,)):
                 members[person] = "chat"
     sharing = org_shared_work.access(db)
-    chat = _chat_targets(db,now,changes["chat_log"],sharing) if chat_only else None
+    chat = _chat_targets(db,now,changes["chat_log"],sharing) if scoped else None
     audience = _coord_targets(db) if changes["coord_audience"] else ()
+    service_rows = _service_results(db,changes["service_requests"]) if sharing["enabled"] else ()
     # Callback candidates only bound the placement seek. The original
     # receiver's current source/pin check below still decides each hint.
-    candidates = tuple(dict.fromkeys((*chat,*audience))) if chat is not None and audience is not None else None
+    candidates = tuple(dict.fromkeys((*chat,*audience,*(row["actor"] for row in service_rows)))) if chat is not None and audience is not None else None
     placed = _placed(db,actors=candidates) if candidates is not None else _placed(db)
     if not placed:
         return owner, members
@@ -616,23 +631,17 @@ def collect(db, watched):
                 except store.Conflict:
                     continue
                 add(job["actor"])
-    if (changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs")
-            and org_peer_access.installed(db, "org_peer_service_grants")):
+    if service_rows:
         # A service receipt can retain its audit metadata after a role move.
         # Unlike dispatched host content, reading that state only requires
         # the current service category token, not the original seat binding.
         from . import org_coord_events, org_peer_services
-        rows = db.execute("""SELECT DISTINCT r.actor,p.deployment FROM org_service_requests r
-            JOIN org_peer_service_jobs j ON j.id=r.id
-            JOIN org_peer_service_grants p ON p.grant_id=j.grant_id
-            WHERE r.id=ANY(%s)
-            AND r.state NOT IN ('queued','dispatch')""",
-            (sorted(changes["service_requests"]),)).fetchall()
-        actors = {row["actor"] for row in rows} & placed.keys()
+        actors = {row["actor"] for row in service_rows} & placed.keys()
         if actors:
-            scope = org_peer_access.Scope(db,now,None,owner=True)
+            members = org_roster.active_lineages(db,actors)
+            scope = org_peer_access.Scope(db,now,None,owner=True,_lineage=members.values())
             current = org_coord_events.placements(db,actors,scope)
-            for row in rows:
+            for row in service_rows:
                 actor = row["actor"]
                 if (actor in current and placed[actor]==current[actor]["id"]
                         and org_peer_services.binding(scope,row["deployment"],actor=actor)):

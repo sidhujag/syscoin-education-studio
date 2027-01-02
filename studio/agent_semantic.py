@@ -396,7 +396,7 @@ def goal_allowed(db,actor,goal,parent,route,reserve,operation):
         return False
     # The pending helper itself is already charged to the goal after reservation.
     spent=loop._spent(db,actor,goal)
-    if spent+(0 if prior else reserve)>config["budget_micros"]:
+    if spent+(0 if prior else reserve)+(pending[0]["reserve"] or 0)>config["budget_micros"]:
         return False
     used,unknown=db.execute("""SELECT count(*),coalesce(max(r.state='unknown'),0)
         FROM agent_model_steps s JOIN agent_model_runs r USING(actor,usage_ref)

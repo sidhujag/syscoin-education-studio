@@ -163,7 +163,7 @@ class PeerWriteScope(TestCase):
                         db.execute("ANALYZE org_peer_entries")
                 (before_root,before_out,before_check),(root,output,check)=branches
                 start=perf_counter()
-                with patch.object(org_peers,"_withdraw_roots",return_value=None), hydrated("amend") as before_seen, measure_reads() as before:
+                with patch.object(org_peers,"_entry_roots",return_value=None), hydrated("amend") as before_seen, measure_reads() as before:
                     result=self.a.withdraw(before_out,grant=self.ga,operation=f"{count}-baseline-withdraw",reason="New method")
                 before_time=perf_counter()-start
                 self.assertEqual(result,{"id":before_out,"state":"withdrawn"})
@@ -221,7 +221,7 @@ class PeerWriteScope(TestCase):
         self.assertEqual(seen,[{unrelated}])
         # This sibling is still stored but its now-withdrawn parent prevents
         # the current ordinary mutation. Compare the original full Board.
-        with patch.object(org_peers,"_withdraw_roots",return_value=None):
+        with patch.object(org_peers,"_entry_roots",return_value=None):
             before=self.denied(self.b.withdraw,sibling,grant=self.gb,operation="sibling-before")
         self.assertEqual(self.denied(self.b.withdraw,sibling,grant=self.gb,operation="sibling-after"),before)
         with self.w.db() as db:
@@ -238,7 +238,7 @@ class PeerWriteScope(TestCase):
         for i,key in enumerate((root,output,old,private,other,2**62,"bad",True)):
             client,grant=(self.a,self.ga) if key==other or key==output else (self.b,self.gb)
             with self.subTest(key=key):
-                with patch.object(org_peers,"_withdraw_roots",return_value=None):
+                with patch.object(org_peers,"_entry_roots",return_value=None):
                     before=self.denied(client.withdraw,key,grant=grant,operation=f"before-{i}")
                 after=self.denied(client.withdraw,key,grant=grant,operation=f"after-{i}")
                 self.assertEqual(after,before)

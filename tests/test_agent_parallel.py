@@ -194,7 +194,7 @@ class PersonalParallel(TestCase):
             gate.wait()
             if route == A:
                 raise TimeoutError(PRIVATE)
-            return "Done", cloud_usage.Usage((10, 2), {}, cost_micros=9)
+            return agent_models.NativeTurn("Done"), cloud_usage.Usage((10, 2), {}, cost_micros=9)
 
         self.send.side_effect = complete
         self.assertEqual(self.invoke("one", "--parallel", "3", code=1), {"states": ["unknown"]})

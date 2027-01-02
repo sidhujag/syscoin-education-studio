@@ -2120,11 +2120,15 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             # This is an actually committed local operation, not a reflection
             # derived from all prior ambient material. Its durable occurrence
             # remains factual after unrelated note edits or context aging.
+            from . import agent_local
+            # A completed response can wait for the local receipt writer.
+            # Use the current worker clock without changing provider latency.
+            reminder_now=max(now+elapsed//1000,agent_local.now())
             for call in reminder_calls:
                 db.execute("SAVEPOINT local_reminder")
                 try:
                     agent_reminders.settle(db,actor,reminder_generation,[request_id,call["id"]],request_id,call["id"],
-                        call["name"],call["arguments"],now=now+elapsed//1000,source=local_effect_source,origins={},offered_at=now)
+                        call["name"],call["arguments"],now=reminder_now,source=local_effect_source,origins={},offered_at=now)
                 except (ValueError,TypeError,KeyError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO local_reminder")
                 finally:

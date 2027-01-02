@@ -159,6 +159,10 @@ def _profile(grant,packet,meet,*,native=False):
     if file_tools:=getattr(grant,"file_tools",lambda:())():
         backend=dict(backend,tools=[*backend["tools"],*file_tools])
         names.update(tool["name"] for tool in file_tools)
+    if communication_tools:=getattr(grant,"communication_tools",lambda:())():
+        from . import agent_models
+        backend=dict(backend,tools=[*backend["tools"],*agent_models.strict_functions(communication_tools)])
+        names.update(tool["name"] for tool in communication_tools)
     if reminder_tools:=getattr(grant,"reminder_tools",lambda:())():
         # The timer belongs to the worker, never the Studio/Meet transport.
         from . import agent_models
@@ -538,7 +542,7 @@ class _Relay:
                 _require(set(event)=={"type","item"})
                 item = event["item"]
                 call = _id(item["call_id"])
-                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad","local_file"))
+                _require(call in self.pending and self.pending[call] not in ("studio_native","local_recall","schedule_reminder","cancel_reminder","write_notepad","local_file","studio_message"))
                 _result(item,self.pending.pop(call)=="view_screen")
                 self.ready.add(call)
                 _require(await asyncio.to_thread(self.grant.current))
@@ -1221,7 +1225,7 @@ class _Relay:
                             continue
                 local_recall=(nested.get("type")=="response.output_item.done" and item["name"]=="local_recall")
                 local_reminder=(nested.get("type")=="response.output_item.done" and
-                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad","local_file"))
+                                item["name"] in ("schedule_reminder","cancel_reminder","write_notepad","local_file","studio_message"))
                 if self.worker is not None or local_recall or local_reminder:
                     # Even on the Meet relay private recall is exclusively a
                     # provider-side tool, never a forwarded Meet function.
@@ -1275,12 +1279,26 @@ class _Relay:
                             if not self._keep_tool(call,value is not None):
                                 continue
                         private_items=local_recall and isinstance(value,dict) and bool(value.get("items"))
+                        communication_read=item["name"]=="studio_message" and isinstance(value,dict) and value.get("state")=="read"
+                        communication_record=None
+                        if communication_read:
+                            def verify_communication():
+                                selected=self.grant.communication_records({call})
+                                current=lambda db:self._can_deliver(call) and self._current(self.grant.current,db)
+                                valid=self.grant.communication_recheck(selected,current=current)
+                                return selected.get(call) if call in valid else None
+                            communication_record=await self._while_open(
+                                asyncio.to_thread(self._probe,verify_communication),replayable_read=True)
+                            if not self._keep_tool(call):
+                                continue
+                            if communication_record is None:
+                                value=dict(state="historical_source")
                         output=value if item["name"]=="view_screen" or isinstance(value,str) else agent_store.encode(value)
                         response=dict(type="function_call_output",call_id=call,output=output)
                         _result(response,item["name"]=="view_screen")
                         _bounded(response,_keys(self.grant),256*1024 if item["name"]=="view_screen" else 32768)
                         event=dict(type="response.item.create",item=response)
-                        send_current=getattr(self.live,"send_current_tool",None) if private_items else None
+                        send_current=getattr(self.live,"send_current_tool",None) if private_items or communication_record else None
                         if private_items:
                             admitted=await self._while_open(self._send_recall(send_current or self.live.send,event,call,value,result))
                             if admitted is None:
@@ -1294,6 +1312,18 @@ class _Relay:
                                 # admitted source pins, so its raw prior result can be qualified.
                                 if send_current and self._can_deliver():
                                     self.remember_recall(call,value,result)
+                        elif communication_record:
+                            def admit_communication():
+                                with self.grant._agent.store() as db:
+                                    valid=self._can_deliver(call) and self.grant.communication_current(communication_record,db)
+                                if valid:
+                                    return send_current or self.live.send,event
+                                withheld=dict(type="response.item.create",item=dict(type="function_call_output",
+                                    call_id=call,output=agent_store.encode(dict(state="historical_source"))))
+                                return self.live.send,withheld
+                            if await self._while_open(self._send_tool(self.live.send,event,call,check_voice=True,
+                                    admit=admit_communication)) is False:
+                                continue
                         elif await self._while_open(self._send_tool(self.live.send,event,call,check_voice=local_recall or local_reminder)) is False:
                             continue
                         if local_recall and "note" in result and value==result["result"] and (not private_items or admitted):
@@ -1603,7 +1633,9 @@ class _Relay:
                             updates[key]=pin
                             del unresolved[event]
         recall=self.recall_results.copy()
-        native=ids-recall.keys()
+        communication=getattr(self.grant,"communication_records",lambda _:{})(ids)
+        communication_valid=set()
+        native=ids-recall.keys()-communication.keys()
         # Identical ordered pages and exact source/body pins share checks
         # only within this actual renderer request, not across model turns.
         groups={}
@@ -1640,7 +1672,7 @@ class _Relay:
         records=self.native.selected_results(native) if self.native and native else {}
         limited=False
         visible,valid=({},set())
-        if ((self.native and native) or any(required) or groups or pending_visit
+        if ((self.native and native) or communication or any(required) or groups or pending_visit
                 or (self.grant.context=="meet" and (context or fresh or personal))):
             checks=self.native.source_checks(records) if self.native else []
             while True:
@@ -1655,6 +1687,10 @@ class _Relay:
                         raise
                     required.pop()
                     limited=True
+        if communication:
+            require_visit(self._current())
+            communication_valid=self.grant.communication_recheck(communication,
+                current=lambda db:self._current(self.grant.current,db))
         if pending_sources.pins:
             proof=agent_call_memory.ContextPins(visible)
             proof.denied=set(getattr(visible,"denied",()))
@@ -1718,6 +1754,16 @@ class _Relay:
                             allowed.update(selected)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
+                for call in communication_valid:
+                    record=communication[call]
+                    if outputs is not None:
+                        try:
+                            if json.loads(outputs[call])!=record["visible"]:
+                                continue
+                        except (TypeError,ValueError,KeyError):
+                            continue
+                    if self.grant.communication_current(record,db):
+                        allowed.add(call)
                 if outputs is not None:
                     # These are the exact bounded private results in this
                     # renderer request, not a new or separately retained page.

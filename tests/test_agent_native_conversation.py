@@ -848,6 +848,9 @@ class Conversations(TestCase):
         from base64 import b64decode
         from studio import agent_inference as ai
         f=self.fresh("handoff",memory=False)
+        # Named-file release requires a real signed placement, even with test transport.
+        with f.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET origin=?",("https://example.invalid:443",))
         uploads=[]
         turns=[]
         def choose(payload,functions):
@@ -872,6 +875,7 @@ class Conversations(TestCase):
                 raise OSError("Unconfirmed exact staged file.")
             return wire._signed(f.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
                 state="placed",member=f.scope[2],result=dict(ok=True)))
+        send.studio_origin="https://example.invalid:443"
         packets=self.complete(f,choose)
         def wake():
             return agent_arrival_mail.run_one(Agent(f.agent.path),send,automatic=True)
@@ -915,6 +919,29 @@ class Conversations(TestCase):
     def test_plain_multiple_local_checkpoints_one_goal(self):self.plain_named_file_chain(repeat=True)
     def test_plain_selected_file_lost_upload_ack_retries_same_bytes(self):self.plain_named_file_chain(lost=True)
     def test_plain_selected_file_stale_hash_never_uploads(self):self.plain_named_file_chain(stale=True)
+
+    def test_plain_local_file_without_signed_origin_is_not_offered_for_release(self):
+        from studio import agent_studio_turn
+        f=self.fresh("handoff",memory=False)
+        with f.agent.store() as db:
+            self.assertIsNone(agent_studio_turn.scope(db))
+        calls=[]
+        def choose(payload,functions):
+            calls.append(payload)
+            if len(calls)==1:
+                return "",[("local_file",dict(action="create",name="Private.txt",id="",sha256="",offset=0,text="Private detail."))]
+            self.assertIn("previous_local_results",json.loads(payload["messages"][-1]["content"]))
+            self.assertNotIn("reply_file",functions)
+            return "I can discuss this without an attachment.",[]
+        packets=self.complete(f,choose)
+        first=agent_arrival_mail.run_one(Agent(f.agent.path),f.send,automatic=True)
+        self.assertEqual(first["state"],"ready")
+        final=agent_arrival_mail.run_one(Agent(f.agent.path),f.send,automatic=True)
+        self.assertEqual((final["state"],final["goal"]),("delivered",first["goal"]))
+        self.assertEqual(len(packets),2)
+        self.assertFalse(any(r["action"]=="files" for r in f.requests))
+        with f.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM actor_files").fetchone()[0],1)
 
     def test_plain_predecessor_cannot_belong_to_another_goal(self):
         from studio import agent_inference as ai,agent_local,agent_files,client_expenses

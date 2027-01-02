@@ -128,6 +128,8 @@ class Library(TestCase):
                 f.note(db,"Verification code: 123456.",title="Compiler hidden B"),
                 f.note(db,"My password is synthetic.",title="Compiler hidden C"),
                 f.note(db,"Authentication code 123456.",title="Compiler hidden F"),
+                f.note(db,"Verification: AB12CD.",title="Compiler hidden J"),
+                f.note(db,"Proof verification abcdefghijklmnopqrstuvwxy.",title="Compiler hidden K"),
                 f.note(db,"Asset verification 456123.",title="Compiler hidden G"),
                 f.note(db,"Asset verification and token.",title="Compiler hidden H"),
                 f.note(db,"Código de autenticación 123456.",title="Compiler hidden I"),

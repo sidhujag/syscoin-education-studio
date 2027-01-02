@@ -406,7 +406,7 @@ def _fit_reminders(db, reminders, fresh):
 
 
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
-           prompt_ids=(), reminders=None):
+           prompt_ids=(), reminders=None, selected_thread=None):
     """Return original rows in packing priority and whether this view may be incomplete.
 
     Look back one extra page per source so a busy thread cannot consume the
@@ -421,6 +421,13 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     depth=min(128,2*limit+len(exclude_events)+len(prompt_ids))
     ordinary=[kind for kind in approved if kind in attention.SOURCES]
     rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
+    # A deliberate exact source read may see older local records even when
+    # another conversation occupies the ordinary global recency window.
+    focused=[]
+    if selected_thread:
+        focused=attention.thread_observations(db,agent,ordinary,*selected_thread,limit=depth)
+        existing={item['id'] for item in rows}
+        rows.extend(item for item in focused if item['id'] not in existing)
     origins={}
     skipped={}
     excluded=set(prompt_ids).union(exclude or ())
@@ -437,13 +444,20 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     seen=set()
     latest=[]
     rest=[]
-    for item in sorted(rows,key=attention._chronological,reverse=True):
-        if item["id"] in prompt_ids or (exclude is not None and item["id"] in exclude) or (
-                item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events):
+    def eligible(item):
+        return (item["id"] not in excluded and not (
+            item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events)
+            and not item["body"].get("withheld") and not attention.stale(item["body"]))
+    # Prefer only the first eligible selected-source observation; keep every
+    # other record in ordinary chronological order and the existing budget.
+    focus=next((item for item in sorted(focused,key=attention._chronological,reverse=True)
+                if eligible(item) and pack([(item,payload(item))])[0]),None)
+    ordered_rows=sorted(rows,key=lambda item:(bool(focus and item["id"]==focus["id"]),
+                                              attention._chronological(item)),reverse=True)
+    for item in ordered_rows:
+        if not eligible(item):
             continue
         body=item["body"]
-        if body.get("withheld") or attention.stale(body):
-            continue
         # Records already put away by the agent age out with the ordinary
         # window. Personal results have no inbox disposition.
         if len(latest)+len(rest)>=limit and item.get('pending') is False:
@@ -465,6 +479,8 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     # Budget distinct inputs before inference, while a skipped item can
     # still be offered through ordinary history. Never trim its evidence.
     from . import agent_history
+    # Preserve one ordinary recent observation per distinct conversation
+    # before extra records from any one source, including the selected one.
     ordered = latest + rest
     selected, used = [], set()
     # Leave space for the observations themselves. In a busy second a

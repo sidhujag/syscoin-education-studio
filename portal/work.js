@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace, authoredDisplayName } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace, authoredDisplayName, spliceSelectedText } from "./ui.js";
 
 const labels={
   needs_decision:"Your decision needed",
@@ -269,9 +269,14 @@ export function expandedWork(){
 }
 // A stable briefing can age without replacing its cards or open details.
 export function refreshWorkTimes(elapsed){
+  let sampled=false,selection;
   for(const clock of $("initiatives").querySelectorAll("[data-initiative-updated]")){
     const label=elapsed(Number(clock.dataset.initiativeUpdated));
-    if(clock.textContent!==label)clock.textContent=label;
+    if(clock.textContent===label)continue;
+    const text=clock.firstChild;
+    if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){clock.textContent=label;continue;}
+    if(!sampled){sampled=true;selection=document.getSelection();}
+    spliceSelectedText(text,label,selection);
   }
 }
 export function visibleWorkRead(control){

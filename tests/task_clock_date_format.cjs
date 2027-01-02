@@ -101,24 +101,27 @@ test("A Work clock-only refresh keeps visible dates and precise tooltip times in
 test("A linked discussion refresh without an observed clock updates absolute message stamps only on a local format change",()=>{
   const prior=process.env.TZ,helpers=build(Intl);
   const values=[Date.UTC(2026,11,3,1,15)/1000,Date.UTC(2026,11,3,7,20)/1000];
-  let writes=0,queries=0;
+  let writes=0,queries=0,partialWrites=0,wholeWrites=0;
   try{
     process.env.TZ="UTC";helpers.captureFormat();
     const rows=values.map(at=>{
       let label=new Date(at*1000).toLocaleString();
-      return {dataset:{discussionTime:String(at)},get textContent(){return label;},set textContent(value){writes++;label=value;}};
+      return {dataset:{discussionTime:String(at)},firstChild:{nodeType:3,get data(){return label;},replaceData(start,count,value){writes++;partialWrites++;label=label.slice(0,start)+value+label.slice(start+count);}},get textContent(){return label;},set textContent(value){writes++;wholeWrites++;label=value;}};
     });
     const root={querySelectorAll(selector){assert.equal(selector,"[data-discussion-time]");queries++;return rows;}};
-    const original=rows.map(row=>row.textContent);
+    const original=rows.map(row=>row.textContent),oldText=rows.map(row=>row.firstChild);
     helpers.refresh(root,undefined,true);
-    assert.equal(queries,0);assert.equal(writes,0);
+    assert.equal(queries,0);assert.equal(writes,0);assert.equal(helpers.selectionQueries(),0);
     process.env.TZ="America/New_York";helpers.refresh(root,undefined,true);
     assert.deepEqual(rows.map(row=>row.textContent),values.map(at=>new Date(at*1000).toLocaleString()));
-    assert.equal(queries,1);assert.equal(writes,2);
+    assert.equal(queries,1);assert.equal(writes,2);assert.equal(helpers.selectionQueries(),1);assert.equal(partialWrites,2);assert.equal(wholeWrites,0);
     helpers.refresh(root,undefined,true);
-    assert.equal(queries,1);assert.equal(writes,2);
+    assert.equal(queries,1);assert.equal(writes,2);assert.equal(helpers.selectionQueries(),1);assert.equal(partialWrites,2);assert.equal(wholeWrites,0);
     process.env.TZ="UTC";helpers.refresh(root,undefined,true);
     assert.deepEqual(rows.map(row=>row.textContent),original);
-    assert.equal(queries,2);assert.equal(writes,4);
+    assert.equal(queries,2);assert.equal(writes,4);assert.equal(helpers.selectionQueries(),2);assert.equal(partialWrites,4);assert.equal(wholeWrites,0);
+    assert.deepEqual(rows.map(row=>row.firstChild),oldText);
+    helpers.refresh(root,undefined,true);assert.equal(queries,2);assert.equal(writes,4);assert.equal(helpers.selectionQueries(),2);
+    console.log("LINKED_CLOCK_QUERY_COST",JSON.stringify({stamps:2,changedTextWrites:2,partialWrites,wholeWrites,selectionQueries:2,equalQueries:0,equalWrites:0}));
   }finally{if(prior==null)delete process.env.TZ;else process.env.TZ=prior;}
 });

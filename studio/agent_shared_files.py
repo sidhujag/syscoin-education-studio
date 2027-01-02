@@ -130,7 +130,7 @@ def stage_reply_text(agent,transport,text,*,operation,current):
     return stage_local(agent,transport,info["id"],info["sha256"],id=key,current=current)
 
 
-def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda db:True):
+def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda db:True,finish=None):
     """Explicitly copy one still-authorized shared document to the actor's own files."""
     client=Client(agent,transport,before_dispatch=current)
     with agent.store() as db:
@@ -140,7 +140,16 @@ def import_local(agent,transport,event,slot,checksum,*,operation,current=lambda 
     file=next((f for f in client.list(event) if f["slot"]==slot and f["sha256"]==checksum),None)
     if not file:
         raise ValueError("Check the current shared file.")
-    return _import_resolved(client,event,file,operation=operation,current=current)
+    return _import_resolved(client,event,file,operation=operation,current=current,finish=finish)
+
+
+def scope(db):
+    from . import agent_studio_turn
+    placement=agent_studio_turn.scope(db)
+    if placement:
+        actor=db.execute("SELECT identity,epoch FROM person WHERE NOT paused").fetchone()
+        if actor:
+            return [placement,actor["identity"],actor["epoch"]]
 
 
 def reference(value):
@@ -166,28 +175,33 @@ def fulfill(agent,parent,*,current,verify_source=None,validate=None,key=None):
             return None
         _,_,effect,value=selected
         key=effect["key"]
-        scope=effect["result"]["_shared_scope"]
+        original_scope=effect["result"]["_shared_scope"]
     def authorized(db):
         original=pending(db,agent.actor,parent,key)
         return bool(original and original[3]==value and current(db)
-                    and agent_studio_turn.scope(db)==scope)
+                    and scope(db)==original_scope)
+    def finish(db,result):
+        # The visible private file and its exact local outcome commit together.
+        if not authorized(db) or validate is not None and not validate(db,result):
+            raise ValueError("Check the current file reference.")
+        if agent_local_effects.finish_file(db,agent.actor,parent,"_shared",key,value,result,agent_local.now()) is None:
+            raise ValueError("Check the original file operation.")
+        return result
     try:
         source=reference(value["source"])
         if verify_source is not None and not verify_source():
             raise ValueError("Check current Studio access.")
-        result=import_local(agent,agent_studio_turn.transport(agent),source["event"],source["slot"],source["sha256"],
-                            operation=[parent,key],current=authorized)
-        if validate is not None and not validate(result):
-            raise ValueError("Check the current file reference.")
+        return import_local(agent,agent_studio_turn.transport(agent),source["event"],source["slot"],source["sha256"],
+                            operation=[parent,key],current=authorized,finish=finish)
     except (ValueError,OSError,TypeError,KeyError):
+        # A failed local writer rolled back both file metadata and success.
+        # An independently settled replay is never overwritten.
         result=dict(state="held",reason="Check the current shared file and access.")
-    with agent.store(write=True) as db:
-        if not authorized(db):
-            result=dict(state="held",reason="Check the current shared file and access.")
-        return agent_local_effects.finish_file(db,agent.actor,parent,"_shared",key,value,result,agent_local.now())
+        with agent.store(write=True) as db:
+            return agent_local_effects.finish_file(db,agent.actor,parent,"_shared",key,value,result,agent_local.now())
 
 
-def _import_resolved(client,event,file,*,operation,current):
+def _import_resolved(client,event,file,*,operation,current,finish=None):
     """Keep the exact signed descriptor through download and final access check."""
     from . import agent_files
     agent=client.agent
@@ -203,8 +217,9 @@ def _import_resolved(client,event,file,*,operation,current):
         client._guard(db)
         if not current(db):
             raise ValueError("Check your current placement.")
-        return agent_files.put_bytes(db,agent.actor,name=file["filename"],mime=file["mime"],raw=raw,
-                                    operation=["shared-file",operation,event,file["slot"],file["sha256"]],encoding=encoding)
+        result=agent_files.put_bytes(db,agent.actor,name=file["filename"],mime=file["mime"],raw=raw,
+                                     operation=["shared-file",operation,event,file["slot"],file["sha256"]],encoding=encoding)
+        return finish(db,result) if finish is not None else result
 
 
 def reply_function():

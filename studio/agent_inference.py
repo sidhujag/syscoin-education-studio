@@ -1616,8 +1616,8 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 peer_reply=peer_reply,payer_windows=payer_windows,preview=refresh,guidance=not route_pricing,
                 byte_limit=byte_limit)
 
-        from . import agent_studio_turn
-        shared_scope=agent_studio_turn.scope(db)
+        from . import agent_shared_files
+        shared_scope=agent_shared_files.scope(db)
         prepared=compose()
         selection = options
         forecast=None
@@ -2315,9 +2315,8 @@ def _finish_file(db,actor,result,options,*,current=None):
         return (guard(tx,route) if options.get("personal") is not None else guard(tx)) is not False
     if shared:
         from .client_json import contains_key
-        def validate(value):
-            with agent.store() as tx:
-                return not contains_key(value,_disclosure_keys(tx,None,(),actor=actor))
+        def validate(tx,value):
+            return not contains_key(value,_disclosure_keys(tx,None,(),actor=actor))
         agent_shared_files.fulfill(agent,request,current=authorized,verify_source=options.get("verify_source"),validate=validate)
     else:
         agent_semantic.fulfill(agent,request,current=authorized,goal=options.get("goal",""),

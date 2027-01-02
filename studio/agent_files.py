@@ -48,8 +48,8 @@ def contract(db, actor, *, inspect=False,semantic_routes=()):
                 "selected-file page. Approved routes (USD micros/1k input tokens): "+", ".join(
                     f"{route}={db.execute('SELECT input_rate FROM agent_model_grants WHERE actor=? AND route=?',(actor,route)).fetchone()[0]}"
                     for route in semantic_routes)+". Reuses exact local chunk vectors; query and missing chunks use approved embedding route. Follow next_offset for remaining bytes.")
-    from . import agent_studio_turn
-    shared=agent_studio_turn.scope(db)
+    from . import agent_shared_files
+    shared=agent_shared_files.scope(db)
     if shared:
         source=dict(type="object",properties=dict(event=dict(type="integer"),slot=dict(type="integer"),sha256=dict(type="string")),
                     required=["event","slot","sha256"],additionalProperties=False)
@@ -329,8 +329,8 @@ def run(db,actor,value,*,operation,validate=lambda result: True,inspect=False,se
             or any(type(x) is not str for x in (ident,name,sha,body)) or type(offset) is not int or offset<0):
         raise ValueError("Choose valid local file arguments.")
     if action=="import":
-        from . import agent_shared_files,agent_studio_turn
-        if ident or name or sha or offset or body or agent_studio_turn.scope(db)!=shared_scope:
+        from . import agent_shared_files
+        if ident or name or sha or offset or body or agent_shared_files.scope(db)!=shared_scope:
             raise ValueError("Choose a current shared file reference.")
         agent_shared_files.reference(value.get("source"))
         return dict(state="requested",_shared=value,_shared_scope=shared_scope)

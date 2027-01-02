@@ -180,12 +180,16 @@ class PriorSharedFile(TestCase):
         def complete(route,prompt,**kw):
             calls.append(prompt)
             if len(calls)==1:
+                print("PRIOR_IMPORT_ORDINARY",kind,"filename",NAME in prompt,"digest",CHECKSUM in prompt,
+                      "tools",[tool["name"] for tool in kw.get("functions",())],"files",self.actions.count("files"),flush=True)
                 self.menu(prompt,kw["functions"])
+                kw["before_post"]()
                 return agent_models.native_turn("",dict(id="ordinary-import",name="local_file",arguments=self.value()),kw["functions"]),(30,8)
             self.assertNotIn(RAW.decode(),prompt)
             item,=self.agent.file("list")["files"]
             self.imported(item)
             self.assertIn(item["id"],prompt)
+            kw["before_post"]()
             return agent_models.NativeTurn("The selected file is saved."),(30,8)
         with patch.object(agent_models,"complete",side_effect=complete):
             first=agent_arrival_mail.run_one(self.agent,self.transport,automatic=True,mail_tools=True,decide=True)
@@ -215,3 +219,69 @@ class PriorSharedFile(TestCase):
         self.assertEqual(child.file("list")["files"],[])
         self.assertEqual(self.agent.file("list")["files"],[])
         self.assertEqual(self.actions.count("files"),1)
+
+    def _atomic_call(self,channel):
+        call=self.live.open(channel)
+        self.live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        self.addCleanup(lambda:call.settle({"seconds":1},final=True))
+        self.assertTrue(call.current() and call.observer_current())
+        self.menu(call.live_context(query="Northstar"),call.file_tools())
+        return call
+
+    def _atomic_crash(self,channel):
+        from studio import agent_local_effects
+        call=self._atomic_call(channel)
+        original=agent_local_effects.finish_file
+        hits=[]
+        def interrupted(db,*args,**kwargs):
+            # At the exact existing local effect writer: the imported metadata
+            # must be visible to this same transaction, but not after rollback.
+            row=db.execute("SELECT id,sha256 FROM actor_files").fetchall()
+            self.assertEqual(len(row),1)
+            self.assertEqual(row[0]["sha256"],CHECKSUM)
+            hits.append(row[0]["id"])
+            raise RuntimeError("Synthetic interruption before local effect settlement.")
+        with patch.object(agent_local_effects,"finish_file",side_effect=interrupted):
+            with self.assertRaisesRegex(RuntimeError,"Synthetic interruption"):
+                call.local_file("atomic-import",self.value())
+        files=self.agent.file("list")["files"]
+        with self.agent.store() as db:
+            request=next(r[0] for r in db.execute("SELECT request_id FROM agent_model_runs WHERE kind='live'"))
+            pending=agent_shared_files.pending(db,self.agent.actor,request)
+            self.assertTrue(pending)
+            self.assertEqual(pending[3],self.value())
+        self.assertEqual(len(hits),1)
+        self.assertEqual(self.actions.count("files"),3)
+        print("ATOMIC_IMPORT_CRASH",channel,"listed",len(files),"pending",bool(pending),"signed_reads",self.actions.count("files"),flush=True)
+        # Recover the exact pending choice; no second file identity or extra
+        # download after the committed receipt has settled.
+        result=call.local_file("atomic-import",self.value())["result"]
+        self.imported(result)
+        self.assertEqual(result["id"],hits[0])
+        reads=self.actions.count("files")
+        self.assertEqual(call.local_file("atomic-import",self.value())["result"],result)
+        self.assertEqual(self.actions.count("files"),reads)
+        with self.agent.store() as db:
+            self.assertIsNone(agent_shared_files.pending(db,self.agent.actor,request))
+        self.assertEqual(len(files),0,files)
+
+    def test_atomic_import_crash_private(self):
+        self._atomic_crash("Studio call")
+
+    def test_atomic_import_crash_meet(self):
+        self._atomic_crash("Meet")
+
+    def test_atomic_import_protected_metadata(self):
+        call=self._atomic_call("Studio call")
+        # The synthetic existing filename is a deliberately protected value
+        # at the real Live result validation boundary, not tool input.
+        with patch("studio.agent_live._private_keys",return_value=(NAME,)):
+            result=call.local_file("protected-import",self.value())["result"]
+        self.assertEqual(result["state"],"held",result)
+        self.assertNotIn(NAME,str(result))
+        files=self.agent.file("list")["files"]
+        self.assertEqual(self.actions.count("files"),3)
+        print("ATOMIC_IMPORT_PROTECTED","listed",len(files),"outcome",result["state"],flush=True)
+        self.assertEqual(call.local_file("protected-import",self.value())["result"],result)
+        self.assertEqual(self.actions.count("files"),3)
+        self.assertEqual(len(files),0,files)

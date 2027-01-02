@@ -731,7 +731,7 @@ class Grant:
             return agent_files.contract(db,self._agent.actor,semantic_routes=routes)
 
     def local_file(self,call_id,arguments):
-        from . import agent_files,agent_models,agent_semantic,agent_shared_files,agent_studio_turn
+        from . import agent_files,agent_models,agent_semantic,agent_shared_files
         from .client_json import contains_key
         if not self.current() or not (current:=_tool_visit(self,self.observer_current,call_id=call_id)):
             return None
@@ -771,7 +771,7 @@ class Grant:
                 db.execute("SAVEPOINT live_file")
                 try:
                     result=agent_files.settle(db,self._agent.actor,call["request"],call_id,args,
-                        at=at,source=source,validate=validate,semantic_routes=routes,shared_scope=agent_studio_turn.scope(db))
+                        at=at,source=source,validate=validate,semantic_routes=routes,shared_scope=agent_shared_files.scope(db))
                     _require(validate(result))
                 except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
                     db.execute("ROLLBACK TO live_file")
@@ -789,7 +789,8 @@ class Grant:
             if args["action"]=="import" and result.get("state")=="requested":
                 result=agent_shared_files.fulfill(self._agent,request,current=current,key=digest(call_id),
                     verify_source=lambda:bool(_tool_visit(self,self.observer_current,call_id=call_id)),
-                    validate=lambda value:not contains_key(value,keys)) or dict(state="held",reason="Check current shared file access.")
+                    validate=lambda db,value:not contains_key(value,(*keys,*_private_keys(
+                        db,self._agent,self._cfg,(self._anam.key,) if self._anam else ()))) or dict(state="held",reason="Check current shared file access.")
             if args["action"]=="semantic" and result.get("state")=="requested":
                 # The exact native user-selected operation is external work;
                 # neither provider connection nor embedding POST holds the writer.

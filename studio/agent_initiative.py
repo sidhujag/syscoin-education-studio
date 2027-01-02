@@ -482,7 +482,18 @@ def _handled(packet, cfg, offered, proposal, decision):
     choices=_available(packet)
     remaining=set()
     limited=[]
+    # A public page can carry help for several accepted assignments.
+    # Preserve each answer until its task is addressed or explicitly passed.
+    own_help={i["own_help_id"] for r in packet["records"]
+              for i in r.get("task",{}).get("commitments",())
+              if i.get("own_help_id") and i["member"]==cfg["member"]}
     for card in packet["records"]:
+        if not team and card.get("reply_to_help") in own_help:
+            # Reviewing another assignee on the same task is separate.
+            addressed=(step in _WORK and target==str(card["target"])
+                       or step=="reply" and target==str(card["id"]))
+            if decision!="posted" or not addressed:
+                remaining.add(digest(["discussion",card]))
         replies=_help_replies(card,team,offered)
         # Read only the exact bounded card reserved for this decision.
         for event,steps,recipient in _notice_actions(card,cfg["member"],settled=None,
@@ -624,7 +635,16 @@ def _window(rows, actor, mine, recent, unseen, direct):
     parents = {r.get("target") for r in selected.values()}
     selected.update((r["id"],r) for r in rows if r["id"] in parents)
     selected.update((r["id"],r) for r in ranked)
-    return list(selected.values())[:9]
+    # An answer alone cannot offer the assignee the task actions.
+    # Keep the parent ahead of each pending answer under both page limits.
+    window={}
+    for row in selected.values():
+        if row["id"] in pending and row.get("reply_to_help") and row["target"] in selected:
+            window[row["target"]]=selected[row["target"]]
+        window[row["id"]]=row
+        if len(window)>=9:
+            break
+    return list(window.values())[:9]
 
 
 def _granted(db, actor, run):

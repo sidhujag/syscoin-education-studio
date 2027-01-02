@@ -74,7 +74,7 @@ class Conversations(TestCase):
 
     def test_linked_file_keeps_the_recipients_mail_policy(self):
         for kind in ("handoff","group"):
-            for mode in ("choose","decline","explicit"):
+            for mode in ("choose","decline","explicit","revoke"):
                 with self.subTest(kind=kind,mode=mode):
                     self.linked_file_policy(kind,mode)
 
@@ -95,10 +95,22 @@ class Conversations(TestCase):
                          key_env="MAIL_TEST_KEY",efforts=["low","high"],input_rate=2,output_rate=4,budget_micros=5000)
         f.agent.prefer(usual[0],effort=usual[1])
         policy=Mock(return_value=None if mode=="decline" else other)
+        if mode=="revoke":
+            def withdraw(*_):
+                with f.agent.store(write=True) as db:
+                    ai.revoke(db,f.agent.actor,route=other[0])
+                return other
+            policy.side_effect=withdraw
         f.model.side_effect=None
         f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
         result=agent_arrival_mail.run_one(f.agent,f.send,automatic=True,mail_tools=True,mail_policy=policy,
                                           route=other[0] if mode=="explicit" else "")
+        if mode=="revoke":
+            policy.assert_called_once()
+            self.assertEqual(result["state"],"held")
+            f.model.assert_not_called()
+            self.assertFalse(f.delivered)
+            return
         self.assertEqual(result["state"],"delivered")
         f.model.assert_called_once()
         args,options=f.model.call_args

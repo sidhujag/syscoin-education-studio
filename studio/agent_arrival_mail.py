@@ -836,13 +836,21 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             limited = fresh and capped(choice, peer_reply)
             # A text reply stays the recipient's choice when memory or files
             # are available. Native owner lookups and previews keep their policy.
-            ordinary = not mode or (peer_reply or msg["kind"] == "group") and "media" not in msg
+            ordinary = not mode or ((peer_reply or msg["kind"] == "group") and "media" not in msg)
             ask_policy = fresh and not probe and ordinary and callable(mail_policy) and not (pending or route or effort)
             price = fresh and structured and (limited or "media" in msg or ask_policy)
             if probe and not price and not verifying:
                 continue
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
+                if ask_policy:
+                    from . import agent_mail_context
+                    quote = agent_mail_context.pricing(db, agent, msg, link["member"], options, None,
+                        route=choice["route"], payer_windows=payer_windows, sender=sender, mail_tools=mail_tools,
+                        resources=resources, private_text=False, apps=apps, automatic=automatic)
+                    policy_offers = _offers(db, agent.actor, choice, material, quote["input_bound"], quote["now"],
+                                            payer_windows, peer_reply=peer_reply, minimum_output=minimum_output,
+                                            structured=True)
             elif ask_policy or limited and not structured and (automatic or not options["route"]):
                 # Before a goal exists, the mail operation identifies the incoming work.
                 # Reserved mail is excluded from personal goal memory in either phase.
@@ -897,13 +905,6 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             permission = latest["result"] if confirmed and msg["source"] == confirmed[-1] else view
             private_text = event in permission.get("private_text", ())
             if price:
-                if ask_policy:
-                    quote = agent_mail_context.pricing(db, agent, msg, link["member"], options, None,
-                        route=choice["route"], payer_windows=payer_windows, sender=sender, mail_tools=mail_tools,
-                        resources=resources, private_text=private_text, apps=apps, automatic=automatic)
-                    policy_offers = _offers(db, agent.actor, choice, material, quote["input_bound"], quote["now"],
-                                            payer_windows, peer_reply=peer_reply, minimum_output=minimum_output,
-                                            structured=True)
                 # Do not commit an unpriced alternative, or hold a local write
                 # lock while reopening the owner's signed context.
                 if not probe:

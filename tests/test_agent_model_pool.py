@@ -15,6 +15,7 @@ from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_in
 from studio import agent_models, agent_store, client_provider, cloud_usage, client_expenses, org_store, organization
 from studio.agent import Agent
 from tests.agent_fixture import operator_directory
+from tests.native_mail_fixture import native_mail_fixture
 from tests import provider_fixtures as http
 
 
@@ -25,6 +26,10 @@ MODEL, OTHER = "openai:test-chat", "openai:other"
 LIMITS = dict(payer="builds", input_rate=2, output_rate=4, budget_micros=5000, calls=8, efforts=["low"])
 PROMPT = "Which step failed?"
 USAGE = cloud_usage.Usage((21, 5), {}, cost_micros=7)
+
+
+def answer(*args, **kwargs):
+    return native_mail_fixture(("Linking", USAGE), kwargs)
 
 
 def config(provider="openai", names=NAMES):
@@ -85,7 +90,7 @@ class ModelPool(TestCase):
     def test_three_keys_shared_by_two_slots_with_separate_limits_and_cold_replay(self):
         for worker in (self.a, self.b):
             self.clean(self.grant(worker))
-        with patch.object(agent_models, "complete", return_value=("Linking", USAGE)) as call:
+        with patch.object(agent_models, "complete", side_effect=answer) as call:
             self.assertEqual(self.invoke(self.c)["state"], "held")
             for worker in (self.a, self.b):
                 cold = Agent(worker.path)
@@ -140,7 +145,7 @@ class ModelPool(TestCase):
         with self.a.store() as db:
             self.assertEqual(db.execute("SELECT result FROM goals WHERE id=?",(goal,)).fetchone()[0],"Linking")
         cold = Agent(self.a.path)
-        with patch.object(agent_models, "complete", return_value=("Linking", USAGE)):
+        with patch.object(agent_models, "complete", side_effect=answer):
             result = cold.run(goal=cold.goal(PROMPT, text="Linking failed again."))
         self.assertEqual(result["receipt"]["route"], OTHER)
         self.assertFalse(cold.contacts())
@@ -428,7 +433,7 @@ class ModelPool(TestCase):
         cloud.grant_model(self.a, LABEL, OTHER, value=single, **LIMITS)
         self.cli("prefer", MODEL)
         self.a.goal(PROMPT)
-        with patch.object(agent_models, "complete", return_value=("Linking", USAGE)) as send:
+        with patch.object(agent_models, "complete", side_effect=answer) as send:
             self.cli("pause")
             self.assertEqual(self.fleet.tick(["alpha"]), {"alpha": "paused"})
             send.assert_not_called()
@@ -455,7 +460,7 @@ class ModelPool(TestCase):
             def transport(packet):
                 packets.append(packet)
                 return w.transport(packet)
-            with patch.object(agent_models, "complete", return_value=("Linking", USAGE)):
+            with patch.object(agent_models, "complete", side_effect=answer):
                 result = agent_arrival_mail.run_one(w.reopen(0), transport, route=MODEL)
             self.assertEqual(result["state"], "delivered")
             self.clean(packets)

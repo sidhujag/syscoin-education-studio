@@ -9,13 +9,13 @@ import sqlite3
 
 from . import agent_store, model
 from .agent_store import encode
+from .model import EMBEDDING_ROUTES as ROUTES
 
 # One bounded selected-file page. Byte bounds also conservatively bound
 # the number of input tokens in the provider's UTF-8 tokenizer.
 CHUNK_BYTES = 3000
 PAGE_CHUNKS = 8
 QUERY_BYTES = 2048
-ROUTES = {"openai:text-embedding-3-small":1536,"openai:text-embedding-3-large":3072}
 
 
 def _utf8(raw):

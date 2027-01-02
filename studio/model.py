@@ -10,6 +10,9 @@ MAX_RESPONSE_BYTES = 1_000_000
 
 MAX_REQUEST_BYTES = 320_000
 
+# Stateless adapters need to identify these routes before loading file search.
+EMBEDDING_ROUTES = {"openai:text-embedding-3-small": 1536, "openai:text-embedding-3-large": 3072}
+
 OUTPUT_LIMIT_REACHED = "The model reached its output limit before finishing."
 FULL_OUTPUT_LIMIT_REACHED = "The model reached its full output limit before finishing."
 

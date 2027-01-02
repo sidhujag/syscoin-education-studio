@@ -160,7 +160,8 @@ def _profile(grant,packet,meet,*,native=False):
         names.update(tool["name"] for tool in file_tools)
     if reminder_tools:=getattr(grant,"reminder_tools",lambda:())():
         # The timer belongs to the worker, never the Studio/Meet transport.
-        backend=dict(backend,tools=[*backend["tools"],*reminder_tools])
+        from . import agent_models
+        backend=dict(backend,tools=[*backend["tools"],*agent_models.strict_functions(reminder_tools)])
         names.update(tool["name"] for tool in reminder_tools)
     if native:
         # Local approval, not an extra Studio-supplied tool. The model

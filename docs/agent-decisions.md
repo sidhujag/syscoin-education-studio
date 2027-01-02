@@ -129,8 +129,10 @@ When the model requests only reminder or notepad actions, any accompanying
 words are a private draft. The receipt's `local_results` records each settled
 action separately. For example, a rejected reminder request returns
 `{"schedule_reminder":{"ok":false}}` even if the model wrote nothing.
-The agent can schedule or cancel several reminders in one turn. Each call
-needs a distinct ID. A rejected reminder leaves its siblings intact. For two
+The agent can schedule or cancel several reminders in one turn. For a
+reminder, choose either an absolute UTC Unix timestamp (`at`) or a delay in
+seconds from actual scheduling (`after_seconds`), not both. An exact retry
+keeps the original due time. Each call needs a distinct ID. A rejected reminder leaves its siblings intact. For two
 scheduling calls, `{"schedule_reminder":{"ok":false,"results":[true,false]}}`
 means the first succeeded and the second failed. The results follow call
 order within each action. A valid note can still succeed in the same turn.

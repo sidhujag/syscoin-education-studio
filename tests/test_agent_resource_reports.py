@@ -310,13 +310,123 @@ class ServiceReceipts(_Fixture):
         self.enterContext(patch.dict(os.environ,REPORT_KEY="synthetic-local-fixture-only"))
         self.enterContext(patch.object(owner,"ROUTE","openai:fixture"))
         read=self.service(dict(id=7,state="queued"),dict(id=7,state="unknown"),
+            dict(id=7,state="unknown"),dict(id=8,state="succeeded"),dict(id=7,state="withheld"),
             calls=4,key_env="REPORT_KEY",input_rate=100,output_rate=200,budget_micros=90000)
         self.assertEqual(self.wake(read),"waiting")
         self.f.model.side_effect=model.StepError("cutoff",usage=cloud_usage.Usage((10,3),{},
             cost_micros=10),output_limited=True)
         self.assertEqual(self.wake(read),"failed")
         self.assertEqual([self.wake(read),self.wake(read)],["held","held"])
+        # Only this operation's late result releases the slot. No later read,
+        # provider call or delivery may follow the confirmed disposition.
+        self.assertEqual([self.wake(read),self.wake(read)],["inactive","inactive"])
         self.assertEqual((self.f.model.call_count,self.f.delivered),(3,[]))
+        with self.f.agent.store() as db:
+            job,=db.execute("SELECT job,receipt FROM agent_shared_calls")
+            self.assertEqual(tuple(job),(7,"succeeded"))
+
+    def failed_report(self, *, unknown=False):
+        from studio import cloud_usage, model
+        self.enterContext(patch.dict(os.environ,REPORT_KEY="synthetic-local-fixture-only"))
+        self.enterContext(patch.object(owner,"ROUTE","openai:fixture"))
+        terms=dict(calls=4,key_env="REPORT_KEY",input_rate=100,output_rate=200,budget_micros=90000)
+        send=self.service(dict(id=7,state="queued"),dict(id=7,state="unknown"),
+                          dict(id=7,state="withheld"),**terms)
+        self.assertEqual(self.wake(send),"waiting")
+        self.f.model.side_effect=TimeoutError() if unknown else model.StepError("cutoff",
+            usage=cloud_usage.Usage((10,3),{},cost_micros=10),output_limited=True)
+        self.assertEqual(self.wake(send),"unknown" if unknown else "failed")
+        def replace():
+            a=self.f.agent
+            with a.store(write=True) as db:
+                ai.revoke(db,a.actor,owner.ROUTE)
+                ai.grant(db,a.actor,route=owner.ROUTE,private=True,payer="own",**terms)
+        return send,replace
+
+    def check_late(self,read,*,receipt=None):
+        from studio import agent_messages
+        f=self.f
+        with f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT job,receipt FROM agent_shared_calls").fetchone()),(7,receipt))
+            self.assertEqual(db.execute("SELECT blocked FROM arrival_reads WHERE event=25").fetchone()[0],1)
+        self.assertEqual((f.model.call_count,f.delivered),(3,[]))
+        f.hide_anchor=True
+        reply=agent_messages.deliver(f.agent,25,"Reviewed manually.",read,source=f.msg["source"])
+        self.assertEqual((reply["result"]["state"],self.wake(read)),("delivered","idle"))
+        self.assertEqual((f.model.call_count,len(f.delivered)),(3,1))
+
+    def test_late_report_keeps_original_grant_across_budget_window(self):
+        read,_=self.failed_report()
+        self.clock.return_value+=86401
+        self.assertEqual([self.wake(read),self.wake(read)],["inactive","inactive"])
+        self.check_late(read,receipt="succeeded")
+
+    def test_late_report_requires_ready_route_and_private_text(self):
+        read,_=self.failed_report()
+        def disabled(packet):
+            self.assertNotEqual(packet["action"],"resource")
+            return read(packet)
+        def shared(packet):
+            reply=disabled(packet)
+            if packet["action"]=="poll":
+                payload=wire._verify(wire._public(self.f.signer),b"reply",reply)
+                payload["result"]["private_text"]=[]
+                return wire._signed(self.f.signer,b"reply",payload)
+            return reply
+        with patch.dict(os.environ):
+            del os.environ["REPORT_KEY"]
+            self.assertEqual(self.wake(disabled),"held")
+        self.assertEqual(self.wake(shared),"held")
+        self.assertEqual([self.wake(read),self.wake(read)],["inactive","inactive"])
+        self.check_late(read,receipt="succeeded")
+
+    def retired_late(self,read):
+        def unavailable(packet):
+            self.assertNotEqual(packet["action"],"resource")
+            return read(packet)
+        states=[self.wake(unavailable),self.wake(unavailable)]
+        self.check_late(unavailable)
+        return states
+
+    def test_late_report_cannot_use_replacement_grant(self):
+        read,replace=self.failed_report()
+        replace()
+        self.assertEqual(self.retired_late(read),["inactive","inactive"])
+
+    def test_late_report_cannot_cross_pause_and_resume(self):
+        read,_=self.failed_report()
+        self.f.agent.pause()
+        self.f.agent.resume()
+        self.assertEqual(self.retired_late(read),["inactive","inactive"])
+
+    def test_late_report_cannot_cross_changed_audience(self):
+        from studio import agent_messages
+        read,_=self.failed_report()
+        old=self.f.msg["source"]
+        self.f.msg=dict(self.f.msg,source="a"*64,conversation_only=True)
+        mail.poll(self.f.agent,read,operator=True)
+        with self.assertRaises(ValueError):
+            agent_messages.deliver(self.f.agent,25,"Stale.",read,source=old)
+        self.assertEqual(self.retired_late(read),["inactive","inactive"])
+
+    def test_late_report_rechecks_grant_before_pinning(self):
+        read,replace=self.failed_report()
+        swapped=[]
+        def swap(packet):
+            reply=read(packet)
+            if packet["action"]=="resource":
+                self.assertEqual(packet["data"]["action"],"result")
+                replace()
+                swapped.append(True)
+            return reply
+        self.assertEqual(self.wake(swap),"held")
+        self.assertEqual(swapped,[True])
+        self.assertEqual(self.retired_late(read),["inactive","inactive"])
+
+    def test_unknown_report_charge_still_holds_after_regrant(self):
+        read,replace=self.failed_report(unknown=True)
+        replace()
+        self.assertEqual(self.retired_late(read),["held","held"])
 
     def test_poll_timeout_cannot_confirm_an_unknown_charge(self):
         send=self.service(dict(id=7,state="queued"),dict(id=7,state="unknown"),None,dict(id=7,state="withheld"))

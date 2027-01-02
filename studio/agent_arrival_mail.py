@@ -198,7 +198,7 @@ def _retired_failure(receipt, *, retry=False):
 
 
 def _may_yield(db, turn, *, unspent=False, blocked_message=None):
-    """May independent work run? Never settle, replay or erase a held turn here."""
+    """True releases work. None needs a signed receipt check. False keeps the hold."""
     stamp = turn["stamp"]
     actor = db.execute("SELECT actor FROM person").fetchone()[0]
     first = agent_inference.receipt(db, actor, "mail-choose:" + stamp)
@@ -239,18 +239,26 @@ def _may_yield(db, turn, *, unspent=False, blocked_message=None):
         # a settled receipt even when its report could not be reserved.
         report=agent_resource_turn.report_step(db,actor,selection).saved
         if report:
+            if report["state"] == "completed":
+                return True
+            if not _retired_failure(report):
+                return False
             # A failed report says nothing about an outstanding operation.
-            if report["state"] == "failed" and answer["proposal"]["entry"]["kind"] in ("host", "service"):
-                claim = agent_mail_context._claim(db, actor, stamp, selection.request, answer["proposal"])
-                if not claim or not claim.status:
-                    return False
-            return report["state"] == "completed" or _retired_failure(report)
+            if answer["proposal"]["entry"]["kind"] not in ("host", "service"):
+                return True
+            claim = agent_mail_context._claim(db, actor, stamp, selection.request, answer["proposal"])
+            if not claim:
+                return False
+            if claim.status:
+                return True
         if unspent or blocked_message is None:
-            return unspent
+            return unspent and not report
         # An unresolved operation stays pinned. When the original authority
         # is gone, no future wake can collect it on behalf of this draft.
         link = db.execute("SELECT workspace,reference,member,epoch FROM arrival_link,person").fetchone()
-        return agent_mail_context.original(db, actor, link, blocked_message, link["epoch"]) is None
+        if agent_mail_context.original(db, actor, link, blocked_message, link["epoch"]) is None:
+            return True
+        return None if report else False
     return True
 
 
@@ -330,8 +338,10 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
                           and find_spec("studio.agent_files") is not None)
         eligible = listen or tools or local_memory or file_actions
         if prior and (not eligible or prior["blocked"]):
-            skipped = hold(msg["id"], prior["blocked"] and _may_yield(db, prior, blocked_message=msg))
-            continue
+            inactive = prior["blocked"] and _may_yield(db, prior, blocked_message=msg)
+            if inactive is not None or not tools:
+                skipped = hold(msg["id"], inactive)
+                continue
         mode = "resume" if prior else None
         first_pin = not prior and db.execute("""SELECT 1 FROM arrival_incoming
                 WHERE reference=? AND event=? AND started IS NULL""", (reference,msg["id"])).fetchone() is not None

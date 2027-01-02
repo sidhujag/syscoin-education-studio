@@ -3865,3 +3865,110 @@ test("Catalog click with unrelated selected text opens once and can retry a fail
   await button("Back").click();
   assert.ok(await row.evaluate(el=>el===document.activeElement));
 });
+
+for(const width of [320,1180])for(const origin of ["workspace","chat"])for(const close of ["close","back then close"])
+test("Find Knowledge handoff · exact current reader round trip "+width+" "+origin+" "+close,async t=>{
+ const {p,panel,directory,find,pick,button,search,calls,state}=await mount(t,width,width===320?760:856,false,false,10000);
+ const draft=p.locator("#draft"),text="Keep this private fictional draft.";
+ if(origin==="chat"){
+   await p.locator('#root [data-member="coordinator"]').click();
+   await draft.fill(text);await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+ }else await directory();
+ await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});
+ await find();const hit=pick("Release helper");await hit.waitFor();await hit.scrollIntoViewIfNeeded();
+ await hit.press("Enter");await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ const open=button("Open in Knowledge");await open.press("Enter");
+ const knowledge=p.locator("#knowledge");await p.locator("#knowledge-detail").getByText("Current text for tool:1",{exact:true}).waitFor();
+ if(close==="back then close"){await p.locator("#knowledge-back").press("Enter");await p.locator("#knowledge-detail").waitFor({state:"hidden"});}
+ const start=calls.length;
+ await p.locator("#knowledge-close").press("Enter");await knowledge.waitFor({state:"hidden"});
+ await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ assert.deepEqual(calls.slice(start),[{action:"knowledge",key:"tool:1"}]);
+ assert.ok(await open.evaluate(e=>e===document.activeElement));
+ await button("Back").press("Enter");await hit.waitFor();
+ assert.equal(await search.inputValue(),"release");
+ assert.equal(await panel.getByLabel("Filter results").inputValue(),"tools");
+ assert.ok(await hit.evaluate(e=>e===document.activeElement));
+ if(origin==="chat")assert.equal(await draft.inputValue(),text);
+ assert.ok(calls.every(x=>["catalog","discover","knowledge"].includes(x.action)));
+});
+
+for(const width of [320,1180])test("Find Knowledge handoff · explicit citation moves to current composer "+width,async t=>{
+ const {p,panel,find,pick,button,calls,state}=await mount(t,width,width===320?760:856,false,false,10000);
+ const draft=p.locator("#draft"),text="Keep the current fictional draft.";
+ await p.locator('#root [data-member="coordinator"]').click();await draft.fill(text);
+ await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();await find();
+ await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ await button("Open in Knowledge").press("Enter");
+ await p.locator("#knowledge-detail").getByText("Current text for tool:1",{exact:true}).waitFor();
+ await p.locator("#knowledge-detail").getByRole("button",{name:"Cite in draft",exact:true}).press("Enter");
+ await p.locator("#knowledge").waitFor({state:"hidden"});await panel.waitFor({state:"hidden"});
+ const value=await draft.inputValue();
+ assert.ok(value.startsWith(text+"\n")&&value.includes("tool:1")&&value.includes("Release helper"));
+ assert.ok(await draft.evaluate(e=>e===document.activeElement));
+ assert.ok(calls.every(x=>["catalog","discover","knowledge"].includes(x.action)));
+});
+
+for(const width of [320,1180])test("Find Knowledge handoff · current withdrawal on return "+width,async t=>{
+ const {p,panel,directory,find,pick,button,rows,calls}=await mount(t,width,760,false,false,10000);
+ await directory();await find();await pick("Release helper").press("Enter");
+ await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ await button("Open in Knowledge").press("Enter");
+ await p.locator("#knowledge-detail").getByText("Current text for tool:1",{exact:true}).waitFor();
+ rows.splice(rows.findIndex(r=>r.id==="tool:1"),1);
+ const start=calls.length;
+ await p.locator("#knowledge-close").press("Enter");
+ await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+ assert.equal(await button("Open in Knowledge").count(),0);
+ assert.equal(await panel.getByText("Current text for tool:1",{exact:true}).count(),0);
+ assert.deepEqual(calls.slice(start),[{action:"knowledge",key:"tool:1"}]);
+});
+test("Find Knowledge handoff · newer chat navigation retires return",async t=>{
+ const {p,panel,directory,find,pick,button,search,calls}=await mount(t,1180,856,false,false,10000);
+ await p.locator('#root [data-member="coordinator"]').click();
+ await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();await find();
+ await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ await button("Open in Knowledge").press("Enter");
+ await p.locator("#knowledge-detail").getByText("Current text for tool:1",{exact:true}).waitFor();
+ assert.ok(await p.locator("#knowledge").evaluate(el=>!el.matches(":modal")));
+ const start=calls.length;
+ await p.locator("#close").press("Enter");
+ await p.locator("#detail").waitFor({state:"hidden"});await p.locator("#knowledge").waitFor({state:"hidden"});
+ await panel.waitFor({state:"hidden"});
+ assert.ok(!calls.slice(start).some(x=>x.action==="knowledge"||x.action==="discover"));
+ await directory();await search.waitFor();assert.equal(await search.inputValue(),"");
+ await find("sam");await pick("Sam Ray").waitFor();
+ assert.equal(await pick("Release helper").count(),0);
+ assert.ok(!calls.slice(start).some(x=>x.action==="knowledge"||x.action==="discover"&&x.query!=="sam"));
+});
+
+
+test("Find Knowledge handoff · newer exact reference replaces already docked return",async t=>{
+ const {p,panel,pick,button,find,search,calls}=await mount(t,1180,856,false,false,10000);
+ const draft=p.locator("#draft"),text="Keep this private fictional draft.";
+ await p.locator('#root [data-member="coordinator"]').click();await draft.fill(text);
+ const browse=async()=>{await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();await find();};
+ await browse();await pick("Release helper").press("Enter");
+ await panel.getByText("Current text for tool:1",{exact:true}).waitFor();
+ await button("Open in Knowledge").press("Enter");
+ const knowledge=p.locator("#knowledge");
+ await p.locator("#knowledge-detail").getByText("Current text for tool:1",{exact:true}).waitFor();
+ assert.ok(await knowledge.evaluate(el=>el.open&&!el.matches(":modal")));
+ await panel.waitFor({state:"hidden"});
+ await browse();await pick("Release timing").press("Enter");
+ await panel.getByText("Current text for knowledge:4",{exact:true}).waitFor();
+ assert.ok(await knowledge.evaluate(el=>el.open&&!el.matches(":modal")));
+ await button("Open in Knowledge").press("Enter");
+ await p.locator("#knowledge-detail").getByText("Current text for knowledge:4",{exact:true}).waitFor();
+ assert.ok(await knowledge.evaluate(el=>el.open&&!el.matches(":modal")));
+ await panel.waitFor({state:"hidden"});
+ const start=calls.length;
+ await p.locator("#knowledge-close").press("Enter");await knowledge.waitFor({state:"hidden"});
+ await panel.getByText("Current text for knowledge:4",{exact:true}).waitFor();
+ assert.deepEqual(calls.slice(start),[{action:"knowledge",key:"knowledge:4"}]);
+ assert.ok(await button("Open in Knowledge").evaluate(el=>el===document.activeElement));
+ await button("Back").press("Enter");await pick("Release timing").waitFor();
+ assert.equal(await search.inputValue(),"release");assert.ok(await pick("Release timing").evaluate(el=>el===document.activeElement));
+ assert.equal(await draft.inputValue(),text);
+ assert.ok(calls.every(x=>["catalog","discover","knowledge"].includes(x.action)));
+});

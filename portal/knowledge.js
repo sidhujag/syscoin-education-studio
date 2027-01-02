@@ -1165,10 +1165,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     kind=value;disputeOrigin=origin;
     for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
   }
-  function show({kind:type="",term="",disputeOrigin:origin,key:id="",offset=0,path=[],anchor,restore}={}){
+  function show({kind:type="",term="",disputeOrigin:origin,key:id="",offset=0,path=[],anchor,restore,opener}={}){
     if(!allowed())return;
     session=thread();
-    if(!box.open){returnFocus=document.activeElement;restoreFocus=restore;}
+    if(!box.open||opener){returnFocus=opener||document.activeElement;restoreFocus=restore;}
     filter(type,origin);search.value=term;
     if(!box.open){
       if(dock(()=>{if(isDocked())close(false,true);})){
@@ -1326,7 +1326,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     e.preventDefault();find();
   });
   return {
-    find,reference:(key,restore)=>show({key,term:key,restore}),
+    find,reference:(key,restore,opener)=>show({key,term:key,restore,opener}),
     watchContacts:()=>authorContact?.watch(),updateContact:reader=>authorContact?.refresh(reader),
     clear(){close(false);open.hidden=top.hidden=true;},
     chatChanged(){

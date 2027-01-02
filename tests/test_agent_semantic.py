@@ -283,6 +283,69 @@ class SemanticFiles(TestCase):
             self.assertNotIn("transportation",recalled["text"])
             self.assertNotIn("_semantic",recalled["text"])
 
+    def _file_reply(self,*,signed,changed):
+        complete=agent_models.complete
+        route="openai:gpt-5.4-mini"
+        if signed:
+            from tests import test_agent_mail_memory_accounting as mail
+            from tests.borrowed_fixture import setup_fixture
+            group=setup_fixture(self,mail.LocalHistoryAccounting())
+            self.a,route=group.a,mail.ROUTES[0]
+        self.grant(route=route,calls=20,input_rate=1,output_rate=1,budget_micros=25660 if signed else 500000)
+        self.grant(calls=20,input_rate=3000,budget_micros=500000)
+        item=self.file("ocean vessel "*650)
+        loop=dict(route=route,effort="low",steps=4,budget_micros=500000 if signed else 25650)
+        if signed:
+            self.a.continuation(loop)
+            group.ask(steps=2)
+            wake=group.wake
+        else:
+            goal=self.a.goal("Find the relevant span.",text="Review own file.",loop=loop)
+            def wake():
+                return Agent(self.a.path).run(goal=goal,steps=1)["state"]
+        views=[]
+        sent=[]
+        def model(selected,prompt,**kw):
+            if selected==ROUTE:
+                return complete(selected,prompt,**kw)
+            views.append((json.loads(prompt),kw["limit"]))
+            if changed and len(views)==2:
+                self.a.file("append",id=item["id"],sha256=item["sha256"],offset=item["bytes"],text="Revised.")
+            kw["before_post"]()
+            sent.append(selected)
+            if len(views)==1:
+                return agent_models.native_turn("",self.call(item),kw["functions"]),(30,8)
+            return agent_models.NativeTurn("Checked."),(30,8)
+        with patch.object(agent_models,"complete",side_effect=model):
+            self.assertEqual(wake(),"ready")
+            self.assertEqual(wake(),"failed" if changed else "delivered" if signed else "completed")
+        self.assertEqual(len(self.posts),1)
+        self.assertEqual(len(sent),1 if changed else 2)
+        if signed:
+            self.assertEqual(len(group.delivered),0 if changed else 1)
+        first,reply=views
+        result=reply[0]["previous_local_results"][agent_files.NAME]["result"]
+        self.assertTrue(result["text_omitted"])
+        self.assertEqual((result["id"],result["sha256"]),(item["id"],item["sha256"]))
+        if not signed:
+            self.assertLess(reply[1],first[1])
+        with self.a.store() as db:
+            receipt=json.loads(db.execute("SELECT text FROM agent_model_runs WHERE kind='helper'").fetchone()[0])
+        self.assertEqual(result["matches"],[{k:v for k,v in m.items() if k!="text"} for m in receipt["matches"]])
+        self.assertEqual(sum(len(m["text"]) for m in receipt["matches"]),item["bytes"])
+
+    def test_tight_file_reply(self):
+        self._file_reply(signed=False,changed=False)
+
+    def test_tight_file_reply_changed_before_send(self):
+        self._file_reply(signed=False,changed=True)
+
+    def test_signed_tight_file_reply(self):
+        self._file_reply(signed=True,changed=False)
+
+    def test_signed_tight_file_reply_changed_before_send(self):
+        self._file_reply(signed=True,changed=True)
+
     def test_native_work_insufficient_total_budget_never_dispatches_helper(self):
         from tests.test_agent_iterative import native_reply
         route="llama:semantic-native"

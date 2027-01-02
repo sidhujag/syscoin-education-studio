@@ -132,9 +132,9 @@ function syncApps(){
       members:()=>allowed()&&owner()&&state?roster:null,
       memberLabel:(id,name)=>memberContact.label(id,name),
       knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
-      openReference(key){
+      openReference(key,restore,opener){
         if(!hasRail())return "Knowledge isn’t available in this view.";
-        apps.leave();rail.reference(key);
+        apps.leave();rail.reference(key,restore,opener);
       },
       openPerson(id,profile=true,restore){
         if(!allowed())return "This person is no longer available.";

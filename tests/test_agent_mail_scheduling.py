@@ -170,15 +170,31 @@ class Scheduling(TestCase):
         self.assertEqual([r["event"] for r in self.c.requests("deliver")],newer)
 
     def test_failed_choice_stays_visible_even_with_a_later_manual_hold(self):
-        self.f.owner()
+        first = self.f.owner()["event_id"]
         self.model.return_value = context.decision("invalid")
         self.assertEqual(self.c.wake(),"failed")
-        self.f.owner(body="What about the inventory?")
+        failed, = self.f.runs()
+        self.assertEqual((failed["state"], failed["cost"], failed["dispatches"]), ("failed", 0, 1))
+        second = self.f.owner(body="What about the inventory?")["event_id"]
         self.model.return_value = "Build passed. Keep invitation marker join1_ out of mail.",(3,8)
         self.assertEqual(self.c.wake(tools=False),"held")
-        self.assertEqual(self.c.wake(cold=True),"held")
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(self.decisions(),0)
+
+        # Both mail attempts have settled. Only the approved board decision can use the next poll.
+        self.model.return_value = json.dumps(board.SKIP), (8, 4)
+        self.assertEqual(self.c.wake(cold=True), "completed")
+        self.assertEqual(self.decisions(), 1)
+        self.assertEqual(self.c.wake(cold=True), "held")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertFalse(self.c.requests("deliver"))
+        self.assertIn(failed, self.f.runs())
+        pending = mail.poll(self.f.a, self.c.p.exchange)["result"]["messages"]
+        self.assertCountEqual([m["id"] for m in pending], [first, second])
+        reply = mail.deliver(self.f.a, first, "My manual answer.", self.c.p.exchange)
+        self.assertEqual(reply["result"]["state"], "delivered")
+        self.assertEqual(self.c.wake(cold=True), "held")
+        self.assertEqual(self.model.call_count, 3)
 
     def poll(self, *, resources=False, owner_resources=True):
         f = self.f

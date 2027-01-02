@@ -50,7 +50,7 @@ def _contract(db, cards, scope=None, *, visible=None):
     return GUIDE, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None,shortened=None):
+def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None,shortened=None,selected_thread=None):
     """Same generic signed/local observation timeline, bounded current context."""
     from types import SimpleNamespace
     from . import agent_call_memory,agent_observation_turn as attention,agent_recall
@@ -69,7 +69,7 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders
     sources=tuple(s for s in approval[1] if not profile_only or s in attention.SOURCES)
     rows,omitted=agent_context.recent(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,
                                      exclude_events=exclude_events,prompt_ids=exclude,
-                                     reminders=reminders)
+                                     reminders=reminders,selected_thread=selected_thread)
     packed,_=agent_context.pack((item,agent_context.payload(item)) for item in rows)
     omitted|=len(packed)<len(rows)
     for item,body in packed:
@@ -124,6 +124,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         # recent context without duplicating those source IDs.
         events=set()
         excluded=set(presented)
+        selected_thread=None
         if frame:
             events.update(frame.recall)
             events.update(line["id"] for line in frame.recent if type(line.get("id")) is int)
@@ -143,6 +144,18 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             excluded.update(item["id"] for page in origins.get("observations",{}).values() for item in page["items"])
         if decision:
             body=json.loads(original)
+            # The current explicit signed conversation read identifies a
+            # source to look up locally, not a new authority or wake policy.
+            result=body.get("previous_local_results",{}).get("studio_message",{}).get("result",{})
+            group=None
+            if isinstance(result,dict) and result.get("state")=="read":
+                group=result.get("result",{}).get("group_id")
+            elif body.get("studio_observations"):
+                last=body["studio_observations"][-1]
+                if last.get("kind")=="channel":
+                    group=last["result"].get("group_id")
+            if type(group) is int and group>0:
+                selected_thread=("studio_chat",f"group:{group}")
             context=body.get("your_memory",{})
             events.update(line["id"] for line in context.get("recent_dialogue",()) if type(line.get("id")) is int)
             excluded.update(item["source_id"] for item in context.get("reminders",()) if "source_id" in item)
@@ -161,7 +174,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                     and (index:=label.removeprefix("result:")).isascii() and index.isdecimal())
         return _recent(db,route,exclude_events=events,exclude=excluded,
                        profile_only=frame is not None and not (frame.source or frame.draft_context),
-                       reminders=reminders,shortened=shortened)
+                       reminders=reminders,shortened=shortened,selected_thread=selected_thread)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid

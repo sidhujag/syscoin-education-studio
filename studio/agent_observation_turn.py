@@ -200,7 +200,7 @@ def _shared_source(source, *, indexed=False):
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
-def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exclude_ticket=None,count_only=False,exists_only=False):
+def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exclude_ticket=None,count_only=False,exists_only=False,thread=None):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
@@ -234,6 +234,9 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exc
         if exact is not None:
             where+=" AND event=?"
             args.append(exact)
+        if thread is not None:
+            where+=" AND json_extract(payload,'$.thread')=?"
+            args.append(thread)
         # Split sources before ordering or any bounded recent lookup; an
         # approved callback must not be hidden behind unrelated chat records.
         # The recent mixed-status and unprocessed chronological indices
@@ -729,6 +732,16 @@ def iter_observations(db,agent,approved,*,retained=None,recent=None,exclude_tick
     """One current-source iterator; do not silently cap old searchable history."""
     return _items(db,agent,dict(observation_sources=list(approved)),
                   pending=None if retained is None else not retained,recent=recent,exclude_ticket=exclude_ticket)
+
+
+def thread_observations(db,agent,approved,source,thread,*,limit):
+    """A bounded exact shared conversation page, independent of other rooms."""
+    if (source not in approved or source not in ("studio_chat","studio_callbacks")
+            or not isinstance(thread,str) or not thread or type(limit) is not int or not 1<=limit<=128):
+        return []
+    if not (binding:=_source_scope(db,agent,source)):
+        return []
+    return list(_source_items(db,agent,binding,source,pending=None,recent=limit,thread=thread))
 
 
 def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_ticket=None,literal=True,

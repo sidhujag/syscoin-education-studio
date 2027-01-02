@@ -377,22 +377,34 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False,
     return None, skipped, None, None, False
 
 
-def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_reply, windows):
+def _plain_bound(db, actor, now, goal, options, objective, material, note, peer_reply, windows, previous):
     """Price each route's actual private guidance before selecting it for a plain reply."""
     from functools import cache
-    route, _, tools = agent_inference._context_menu(db, actor, now, options, context="private",
-        goal=goal, payer_windows=windows)
-    if not route:
-        return agent_inference._bound(agent_store.task_title(objective) + "\n" + material, "", None)
     prompt = note + objective + "\n" + material
+    instructions, prior = "", None
+    if previous:
+        body = dict(message=prompt)
+        instructions, prior = agent_inference._add_previous_context(db, actor, body, previous, instructions)
+        prompt = agent_store.encode(body)
+    instructions += agent_memory.reply_instructions(db, now)
     from . import agent_shared_files
     reply=(agent_shared_files.reply_function(),) if agent_store.has_table(db,"actor_files") else ()
-    prepared = agent_inference._compose_context(db, actor, now,
-        (prompt, agent_memory.reply_instructions(db, now), None), reply, bool(reply), memory_route=route,
-        local_tools=tools, goal=goal, peer_reply=peer_reply, payer_windows=windows, preview=True, guidance=False)
-    size, _ = agent_inference._route_pricing(db, actor, now, prepared, goal=goal, peer_reply=peer_reply,
-                                            payer_windows=windows, starting=True)
-    return cache(size)
+
+    @cache
+    def quote(target, anchor):
+        # Dispatch passes the resolved route to the model. Price its own
+        # optional functions without changing the caller's route selection.
+        route, _, tools = agent_inference._context_menu(db, actor, now, dict(options, route=target),
+            context="private", goal=goal, payer_windows=windows, peer_reply=peer_reply)
+        if not route:
+            return agent_inference._bound(agent_store.task_title(objective) + "\n" + material, "", None)
+        prepared = agent_inference._compose_context(db, actor, now,
+            (prompt, instructions, None), reply, bool(reply), memory_route=route,
+            local_tools=tools, goal=goal, peer_reply=peer_reply, payer_windows=windows, preview=True, guidance=False)
+        size, _ = agent_inference._route_pricing(db, actor, now, prepared, goal=goal, peer_reply=peer_reply,
+                                                payer_windows=windows, starting=True, prior=prior)
+        return size(target, anchor)
+    return quote
 
 
 def _offers(db, actor, default, material, bound, now, windows, *, peer_reply=False, minimum_output=None):
@@ -802,7 +814,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if peer_reply and (unspent or retry):
                 options["peer_reply"] = True
             saved = _saved(db, pending["id"]) if pending and not mode else None
-            continuation=bool(pending and not mode and agent_local.local_parent(db,agent.actor,agent.identity,pending))
+            continuation = agent_local.local_parent(db, agent.actor, agent.identity, pending) if pending and not mode else ()
             if continuation and (not saved or route and route!=saved[0] or effort and effort!=saved[1]):
                 result=unavailable(db,msg,skipped,pending,mode,"Review the original reply grant.")
                 if defer(msg,result):
@@ -851,7 +863,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 # Reserved mail is excluded from personal goal memory in either phase.
                 key = pending["id"] if pending else _operation(reference, event)
                 size = _plain_bound(db, agent.actor, now, key, options, objective, material,
-                                    note, peer_reply, payer_windows)
+                                    note, peer_reply, payer_windows, continuation)
                 if limited:
                     choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
                         match_provider="media" in msg, now=now, input_bound=size, output_limit=1024,

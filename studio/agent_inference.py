@@ -1015,6 +1015,26 @@ def _response_contract(schema, functions, frame, *, ordinary, native=False):
     return None, functions
 
 
+def _add_previous_context(db, actor, body, requests, instructions):
+    """Attach the same local result and authored words for pricing and dispatch."""
+    from . import agent_context, agent_recall
+    # A continuation may list unused page slots. Stop at the latest
+    # actual turn even when it requested no local actions.
+    for key in reversed(requests):
+        if run := receipt(db, actor, key):
+            if run.get("local_results"):
+                body["previous_local_results"] = run["local_results"]
+            break
+    view, omitted = agent_recall.previous_words(db, agent_recall._actor(db), *requests, packet=body)
+    instructions = agent_context.with_history_hint(instructions, omitted and not view)
+    prior = None
+    if previous := view.get("previous_action_text"):
+        body.update(view)
+        ident = previous["source_id"]
+        prior = (ident, agent_recall.record_pin(db, ident, current_work=True))
+    return instructions, prior
+
+
 def _presented_history(prompt, instructions, frame, prior=None):
     """Price and send guidance for the same admitted, actor-owned excerpts."""
     from . import agent_context
@@ -1535,7 +1555,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
         # The agent, never the provider, owns continuity. Old receipts return
         # before consulting today's profile or memory. Only attach a lesson
         # to an ordinary allowed decision, never to a benchmark or tool input.
-        from . import agent_context, agent_memory, agent_reflection, agent_recall
+        from . import agent_memory, agent_reflection, agent_recall
         direct=(input_origins or {}).get("direct_observations")
         prior=None
         if input_origins is not None or previous_requests:
@@ -1545,19 +1565,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             supplied=body.pop("previous_action_text",None)
             supplied_results=body.pop("previous_local_results",None)
             if previous_requests:
-                # A continuation may list unused page slots. Stop at the latest
-                # actual turn even when it requested no local actions.
-                for request_key in reversed(previous_requests):
-                    if prior_run:=receipt(db,actor,request_key):
-                        if prior_run.get("local_results"):
-                            body["previous_local_results"]=prior_run["local_results"]
-                        break
-                view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
-                instructions=agent_context.with_history_hint(instructions,omitted and not view)
-                if previous:=view.get("previous_action_text"):
-                    body.update(view)
-                    ident=previous["source_id"]
-                    prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
+                instructions, prior = _add_previous_context(db, actor, body, previous_requests, instructions)
             if (supplied is not None or "previous_action_text" in body
                     or supplied_results is not None or "previous_local_results" in body):
                 prompt=_json(body)

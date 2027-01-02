@@ -5798,6 +5798,36 @@ test("Public directory · native navigation target footprint "+[width,height,sca
  if(touch)assert.ok(rows.every(r=>r.width>=44&&r.height>=44&&r.edgeHits.every(Boolean)),JSON.stringify(rows));
  else assert.ok(rows[0].height<44,JSON.stringify(rows));
 });
+for(const parked of [false,true])
+test("Public member detail · Back focus as the role wraps "+(parked?"parked":"visible"),async t=>{
+ const p=await mount(t,320,"UTC",{height:180}),side=p.locator(".ph-side");
+ await p.locator(".ph-main .ph-people").press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ await side.locator(".ph-task").first().waitFor();
+ await p.evaluate(()=>document.styleSheets[0].insertRule(
+   "#participant-home .ph-side .ph-heading small{font-size:36px!important;line-height:1.3!important}",0));
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ await back.focus();
+ const state=()=>back.evaluate(async button=>{
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const r=button.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+   return {active:button===document.activeElement,visible:r.top>=0&&r.bottom<=innerHeight&&button.contains(hit),
+     page:scrollY,panel:button.closest(".ph-panel").scrollTop};
+ });
+ assert.ok((await state()).visible);
+ if(parked)await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+ const before=await state();
+ assert.ok(before.active&&before.visible===!parked,JSON.stringify(before));
+ await p.evaluate(async()=>{
+   fixture.info.members.find(m=>m.id==="ana").role="International product development and accessibility integration lead for community support services";
+   await home.refresh();
+ });
+ const after=await state();
+ if(parked)assert.deepEqual(after,before);
+ else assert.ok(after.active&&after.visible,JSON.stringify(after));
+ await noParticipantWrites(p);
+});
+
 for(const [width,dir] of [[320,"rtl"],[1180,"ltr"]])
 test("Public member detail · role selection with active tasks "+width+" "+dir,async t=>{
  const p=await mount(t,width,"UTC",{height:640}),side=p.locator(".ph-side");

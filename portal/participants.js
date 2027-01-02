@@ -1417,7 +1417,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
     this.page=pages.length;
     const restoreHeading=()=>{
-      if((focusedPager||focusedHeading||focusedHeadControl)&&[activeBefore,document.body].includes(document.activeElement)&&!activeBefore.isConnected){
+      // A retained heading can grow around the focused Back button.
+      // Only follow focus if the reader left it fully in view.
+      if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore)){
+        restoreRowFocus(activeBefore,true);
+      }else if((focusedPager||focusedHeading||focusedHeadControl)&&[activeBefore,document.body].includes(document.activeElement)&&!activeBefore.isConnected){
         const title=el.querySelector(focusedHeadControl?".ph-head > button":".ph-heading h2");
         if(!focusedHeadControl)title.tabIndex=-1;
         restoreRowFocus(title,revealHeading);
@@ -1490,7 +1494,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
        [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
       updateCaption();
       if(!keepHead)priorHead.replaceWith(head);
-      else if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore))restoreRowFocus(activeBefore,true);
       if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
       restoreHeading();watchInfoReaders();
       return;

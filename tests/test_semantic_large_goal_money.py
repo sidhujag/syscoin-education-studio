@@ -90,6 +90,16 @@ class LargeGoalMoney(TestCase):
             match=effect["matches"][0]
             local=Agent(self.a.path).file("read",id=item["id"],sha256=item["sha256"],offset=match["offset"])
             self.assertTrue(local["text"].startswith(match["text"]))
+            if read and hasattr(agent_files,"compact_result_prompt"):
+                packet=json.dumps(dict(previous_local_results={agent_files.NAME:dict(ok=True,result=effect)}))
+                with self.a.store() as db:
+                    self.assertIsNotNone(agent_files.compact_result_prompt(db,self.a.actor,packet))
+                changed=self.a.file("append",id=item["id"],sha256=item["sha256"],offset=item["bytes"],text=" changed")
+                self.assertNotEqual(changed["sha256"],item["sha256"])
+                with self.a.store() as db:
+                    self.assertIsNone(agent_files.compact_result_prompt(db,self.a.actor,packet))
+                with self.assertRaises(ValueError):
+                    self.a.file("read",id=item["id"],sha256=item["sha256"],offset=match["offset"])
         else:
             self.assertFalse(self.posts)
         if expect=="baseline-held":
@@ -109,6 +119,9 @@ class LargeGoalMoney(TestCase):
             self.assertEqual(len(self.posts),0 if expect=="helper-held" else 1)
             if expect=="compact":
                 self.assertEqual(len(views),2)
+                projected=views[1][agent_files.NAME]["result"]
+                self.assertTrue(projected["text_omitted"])
+                self.assertEqual(projected["matches"],[{k:v for k,v in m.items() if k!="text"} for m in effect["matches"]])
             elif expect=="full":
                 result=views[1][agent_files.NAME]["result"]
                 self.assertGreater(sum(len(m["text"]) for m in result["matches"]),3000)

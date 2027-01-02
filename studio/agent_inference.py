@@ -1643,6 +1643,22 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             decision, fitted = _fit_mail(admit, prepared[:5], memory, preview_count=preview_count,
                                          prior=prior, minimum_output=minimum_output)
             prompt, instructions, schema, functions, frame = fitted
+            # A full private file result remains in its exact local receipt.
+            # If it makes this new decision unaffordable, use its recoverable
+            # ranges rather than charge a helper again or abandon the goal.
+            from . import agent_iterative
+            remaining=(agent_iterative.remaining(db,actor,goal) if goal and not release
+                       and isinstance(personal,agent_iterative.Choice) else None)
+            if (kind=="ordinary" and context=="private" and not release and file_input is None
+                    and any(tool["name"]==agent_files.NAME for tool in functions)
+                    and (not decision["available"] or remaining is not None and decision["reserve_micros"]>remaining)):
+                compact=agent_files.compact_result_prompt(db,actor,prompt)
+                if compact:
+                    fit,view=_fit_mail(admit,(compact,instructions,schema,functions,frame),memory,
+                                      preview_count=preview_count,prior=prior,minimum_output=minimum_output)
+                    if fit["available"] and (remaining is None or fit["reserve_micros"]<=remaining):
+                        decision=fit
+                        prompt,instructions,schema,functions,frame=view
         output_limit = decision.get("output_limit", requested_output)
         target = decision["route"]
         if not decision["available"]:

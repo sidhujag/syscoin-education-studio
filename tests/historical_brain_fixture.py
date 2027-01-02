@@ -252,8 +252,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     spec = schema(manager,reads)
     _group_packet(db,who,context,now=now,media=media,include_history=include_history)
     context["projects"] = projects
-    from studio import org_decisions
-    org_decisions.attach(db,who,context,spec,now)
     text = {"type":"string"}
     spec["properties"]["project"] = _object(action=_choice("","update","create","invite") if manager else _choice("","update"),
         id={"type":"integer"},title=text,body=text,status=_choice("",*org_projects.STATUSES),lead_id=text)

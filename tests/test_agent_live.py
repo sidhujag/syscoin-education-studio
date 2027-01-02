@@ -994,6 +994,96 @@ class NativeAcquisition(TestCase):
     def test_meet_retired_native_read_remains_spent(self):
         self._retired_native_read_remains_spent("Meet")
 
+    def _catalog_recovers_from_cancelled_visit(self,channel,*,slots=1,lost=False):
+        from time import sleep
+        from studio import agent_live_sdk
+        self.agent.continuation(dict(route=self.live.cfg.live_route,effort="low",steps=2*slots+1,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        call=self.live.open(channel)
+        self.live.outside(call.ticket,state="live",seconds=0,channel=channel)
+        reader=call.native_reader()
+        self.assertIsNotNone(reader)
+        self.assertEqual(reader.limit,slots)
+        self.addCleanup(reader.close)
+        observer=reader.observer
+        if lost:
+            dropped=False
+            def drop():
+                nonlocal dropped
+                approved=observer()
+                if not dropped:
+                    self.assertTrue(approved)
+                    dropped=True
+                    sleep(1.05)  # Existing bounded read retry excludes a slow lost response.
+                    raise OSError("Lost affirmative voice observer response.")
+                return approved
+            reader.observer=drop
+        relay=agent_live_sdk._Relay(call,SimpleNamespace(),None,{"studio_native"},"catalog-recovery",native=reader)
+        packets=len(self.signed)
+        if lost:
+            self.assertEqual(reader.choose("catalog","retired"),{"state":"unavailable"})
+            self.assertTrue(dropped)
+            self.assertTrue(relay._check_visit(call.observer_current))
+        else:
+            exchange=wire.Connection._exchange
+            valid=relay._visit_current
+            in_check=interrupted=False
+            def pause(check):
+                nonlocal interrupted
+                if in_check and not interrupted:
+                    interrupted=True
+                    # This callback follows the normal local grant check and
+                    # precedes the original queued visit comparison.
+                    relay._check_visit(lambda:False)
+                    relay._check_visit(lambda:True)
+                return valid(check)
+            def wrapped(client,channel,request,**kwargs):
+                nonlocal in_check
+                if channel!="apps" or request.get("action")!="catalog":
+                    return exchange(client,channel,request,**kwargs)
+                original=client.before_dispatch
+                def during(db):
+                    nonlocal in_check
+                    in_check=True
+                    try:
+                        return original(db)
+                    finally:
+                        in_check=False
+                client.before_dispatch=during
+                return exchange(client,channel,request,**kwargs)
+            with (patch.object(wire.Connection,"_exchange",new=wrapped),
+                  patch.object(relay,"_visit_current",side_effect=pause)):
+                self.assertEqual(reader.choose("catalog","retired"),{"state":"unavailable"})
+            self.assertTrue(interrupted)
+        self.assertEqual(reader.records,[])
+        self.assertEqual(len(self.signed),packets)
+        self.assertTrue(reader.current())
+        fresh=reader.choose("catalog","fresh")
+        self.assertEqual(fresh["state"],"read")
+        reader.finish_delivery("fresh",True)
+        self.assertEqual([r["call_id"] for r in reader.records],["fresh"])
+        self.assertEqual(len(self.signed),packets+1)
+        self.assertEqual(self.signed[-1]["data"]["action"],"catalog")
+        call.settle({"seconds":1},final=True)
+
+    def test_private_catalog_recovers_after_predispatch_cancel(self):
+        self._catalog_recovers_from_cancelled_visit("Studio call")
+
+    def test_meet_catalog_recovers_after_predispatch_cancel(self):
+        self._catalog_recovers_from_cancelled_visit("Meet")
+
+    def test_private_one_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Studio call",lost=True)
+
+    def test_meet_one_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Meet",lost=True)
+
+    def test_private_two_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Studio call",slots=2,lost=True)
+
+    def test_meet_two_slot_catalog_recovers_lost_observer(self):
+        self._catalog_recovers_from_cancelled_visit("Meet",slots=2,lost=True)
+
     def test_private_fresh_search(self):
         self.exercise("Studio call",False)
 

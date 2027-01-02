@@ -12,8 +12,10 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
   }
   const focusedLog=()=>!mediaOnly&&!navigation&&document.activeElement===box?box:null;
+  let travel=0;
+  const cancelInput=()=>{pendingEnd=null;travel=0;};
   const motion=watchReaderScroll({events:box,focused:()=>focusedControl()||focusedLog(),
-    thumbPort:!mediaOnly&&!navigation?box:null,thumbInput:()=>{pendingEnd=null;},
+    thumbPort:!mediaOnly&&!navigation?box:null,thumbInput:cancelInput,
     position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
   const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
   const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
@@ -39,7 +41,8 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     const placement=elementPlacement(target);
     return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
   }
-  function save(restoring=false,readingUp=false){
+  function save(restoring=false,readingUp=false,direction=0){
+    travel=direction;
     keepFocus=inView(focusedControl());
     articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
@@ -79,7 +82,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       save(true);
     };
   });
-  box.addEventListener("scroll",()=>{
+  box.addEventListener("scroll",e=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.
     if(!box.clientHeight)return;
@@ -91,7 +94,11 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // parked after save has consumed the original gesture.
     const readingUp=limit-box.scrollTop>=1&&(belowClamp||
       !reflow&&box.scrollTop<top&&reader&&(!end&&anchor||motion.focused()===reader));
-    save(box.scrollTop===top,readingUp);
+    // Saving an intermediate position need not end an active scroll.
+    // Carry only its measured direction across an unchanged layout.
+    const dir=Math.sign(box.scrollTop-top);
+    const moving=reader&&e.isTrusted&&!reflow&&dir&&(travel===dir||motion.focused()===reader);
+    save(box.scrollTop===top,readingUp,moving?dir:0);
   },{passive:true});
   let photoOrigin;
   function revealPhoto(target,placement=elementPlacement(target)){
@@ -137,7 +144,7 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
   // Leave its default action alone. Only the same focused reader can
   // finish that request, and any newer gesture or focus change wins.
   if(!mediaOnly&&!navigation){
-    const cancel=e=>{if(e.isTrusted)pendingEnd=null;};
+    const cancel=e=>{if(e.isTrusted)cancelInput();};
     for(const type of ["wheel","pointerdown","touchstart","touchmove","focusout","keydown"])
       box.addEventListener(type,cancel,{capture:true,passive:true});
     box.addEventListener("keydown",e=>{
@@ -150,8 +157,11 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
         if(row)pendingEnd={input:e,row,corrected:false};
       }
     });
-    box.addEventListener("scrollend",e=>{
-      if(e.target!==box||!e.isTrusted||!pendingEnd)return;
+    const finishEnd=e=>{
+      if(e.target!==box||!e.isTrusted)return;
+      // A resize can deliver the last scroll before its observer.
+      if(!paneResized()||box.scrollTop===top)travel=0;
+      if(!pendingEnd)return;
       if(pendingEnd.input.defaultPrevented||!focusedLog()||!box.contains(pendingEnd.row)){
         pendingEnd=null;
         return;
@@ -165,7 +175,13 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
       pendingEnd.corrected=true;
       box.scrollTop=box.scrollHeight;
       save();
-    });
+    };
+    box.addEventListener("scrollend",finishEnd);
+    // A corrected End can be followed by more frames of the earlier
+    // scroll. Keep the requested edge on those frames until new input.
+    box.addEventListener("scroll",e=>{
+      if(pendingEnd?.corrected)finishEnd(e);
+    },{passive:true});
   }
   // WebKit may reveal the new target between focusin and Tab release,
   // with its scroll event still pending when a resize starts.
@@ -204,8 +220,10 @@ function follow(box,{mediaOnly=false,navigation=false,fitQuotes}={}){
     // saved row hasn't moved within the log, a newer scroll away from the
     // bottom is the reader's position, even when the old offset no longer
     // fits. A clamp alone would have left the reader at the new bottom.
-    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<limit&&
-       Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
+    const continuing=reader&&travel&&width===box.clientWidth&&height!==box.clientHeight&&
+      top<limit&&Math.sign(box.scrollTop-top)===travel;
+    if(row&&(!paneResized()||continuing)&&box.scrollTop!==top&&box.scrollTop<limit&&
+       Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save(false,continuing&&travel<0);
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message
     // even if its scroll event hasn't arrived yet.

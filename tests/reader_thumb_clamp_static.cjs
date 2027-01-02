@@ -139,3 +139,79 @@ test("Only the focused log's plain End can finish on its own trusted scrollend",
  const tail=model(1000);tail.box.dispatch("keydown",{key:"End"});
  tail.native(730);tail.box.dispatch("scrollend");assert.equal(tail.position(),730);
 });
+
+for(const order of ["observer first","scroll first","scrollend first"])
+test("Focused scroll continues through a height change, "+order,()=>{
+ const m=model(704),b=m.box;
+ b.dispatch("keydown",{key:"PageUp"});b.dispatch("keydown",{key:"ArrowUp"});
+ m.native(700);b.dispatch("scroll"); // First measured movement in the original layout.
+ b.clientHeight=200;m.native(571); // Same row remains visible, now 129px lower.
+ if(order!=="observer first")b.dispatch("scroll");
+ if(order==="scrollend first")b.dispatch("scrollend");
+ m.resize();assert.equal(m.position(),571);
+ if(order==="observer first")b.dispatch("scroll");
+ if(order!=="scrollend first")b.dispatch("scrollend");
+ m.shrink();assert.equal(m.position(),571);
+});
+test("Settled or unmeasured movement cannot take over passive reflow",()=>{
+ for(const mode of ["passive","no motion","settled","new opposite input","changed width","reverse drift","focus lost"]){
+   const m=model(mode==="no motion"||mode==="passive"?700:704),b=m.box;
+   if(mode!=="passive")b.dispatch("keydown",{key:"PageUp"});
+   if(mode!=="passive"&&mode!=="no motion"){m.native(700);b.dispatch("scroll");}
+   if(mode==="settled")b.dispatch("scrollend");
+   if(mode==="new opposite input")b.dispatch("wheel",{deltaY:70});
+   if(mode==="changed width")b.clientWidth=210;
+   if(mode==="focus lost")b.dispatch("focusout");
+   b.clientHeight=200;m.native(mode==="no motion"?700:mode==="reverse drift"?730:660);
+   b.dispatch("scroll");m.resize();assert.equal(m.position(),700,mode);
+ }
+});
+test("Newer opposite travel wins, then holds through passive resizing",()=>{
+ const m=model(704),b=m.box;
+ b.dispatch("keydown",{key:"PageUp"});m.native(700);b.dispatch("scroll");
+ b.dispatch("wheel",{deltaY:120});m.native(710);b.dispatch("scroll");
+ b.clientHeight=200;m.native(740);b.dispatch("scroll");m.resize();assert.equal(m.position(),740);
+ b.dispatch("scrollend");b.clientHeight=300;m.native(765);m.resize();assert.equal(m.position(),740);
+});
+test("An earlier row growing during a resize still preserves the chosen offset",()=>{
+ const m=model(704),b=m.box;
+ b.dispatch("keydown",{key:"ArrowUp"});m.native(700);b.dispatch("scroll");
+ for(const row of b.children.slice(7)){
+   const read=row.getBoundingClientRect;
+   row.getBoundingClientRect=()=>{const r=read();return {...r,top:r.top+40,bottom:r.bottom+40};};
+ }
+ b.scrollHeight+=40;b.clientHeight=200;m.native(660);b.dispatch("scroll");m.resize();
+ assert.equal(m.position(),740);
+});
+test("A measured upward read survives a forced clamp until it fits again",()=>{
+ const m=model(978),b=m.box;
+ b.dispatch("wheel",{deltaY:-18});m.native(960);b.dispatch("scroll");
+ m.expand(700);m.resize();assert.equal(m.position(),700);
+ b.dispatch("scrollend");m.shrink();assert.equal(m.position(),960);
+});
+
+test("Corrected End stays at the edge on each resumed scroll before the next scrollend",()=>{
+ const m=model(740),b=m.box;
+ b.dispatch("keydown",{key:"PageUp"});b.dispatch("wheel",{deltaY:-120});
+ b.clientHeight=200;b.dispatch("keydown",{key:"End"});
+ m.native(620);b.dispatch("scroll");assert.equal(m.position(),620,"Native End still owns the initial movement");
+ b.dispatch("scrollend");b.dispatch("scroll");b.dispatch("scrollend");
+ assert.equal(m.position(),1100);
+ for(const y of [1069,999,897,823]){
+   m.native(y);b.dispatch("scroll");assert.equal(m.position(),1100,"Do not expose an intermediate frame");
+ }
+ b.dispatch("scrollend");
+ b.dispatch("keydown",{key:"ArrowUp"});m.native(1060);b.dispatch("scroll");
+ assert.equal(m.position(),1060);b.dispatch("scrollend");assert.equal(m.position(),1060);
+});
+test("A correction ignores unrelated scroll events and yields on the first frame of a new gesture",()=>{
+ for(const [type,args] of [["wheel",{deltaY:-43}],["pointerdown",{}],["touchstart",{touches:[]}],
+   ["touchmove",{touches:[]}],["focusout",{}],["keydown",{key:"PageUp"}]]){
+   const m=model(740),b=m.box;
+   b.dispatch("keydown",{key:"End"});b.dispatch("scrollend");
+   m.native(880);b.dispatch("scroll",{isTrusted:false});assert.equal(m.position(),880);
+   b.dispatch("scroll",{target:{}});assert.equal(m.position(),880);
+   b.dispatch(type,args);m.native(850);b.dispatch("scroll");assert.equal(m.position(),850,type);
+   b.dispatch("scrollend");assert.equal(m.position(),850,type);
+ }
+});

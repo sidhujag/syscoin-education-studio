@@ -302,7 +302,7 @@ test("Attachment keyboard · backward from Attach shows the focused action at "+
   await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
   const draft=p.locator("#draft");await draft.fill("Road 26");await choosePhoto(p,true,true);
   if(scale>1)await enlargeComposerText(p,scale,"#send");
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
   await p.waitForSelector(".file-rejection");await draft.focus();
   await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
   await p.setViewportSize({width:320,height:240});await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
@@ -408,7 +408,7 @@ test("Attachment keyboard · a page key does not scroll the active caption out o
   const draft=p.locator("#draft");
   await draft.fill("C");await choosePhoto(p,true);await choosePhoto(p,true,true);
   await enlargeComposerText(p,3);
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
   await p.waitForSelector(".file-rejection");
   for(const height of [539,540,541])await p.setViewportSize({width:320,height});
   await p.locator("#remove-failed").focus();await nextAction(p);
@@ -494,7 +494,7 @@ test("Attachment keyboard · repeating Remove "+(refusal?"beside a refusal":"on 
   if(good)await choosePhoto(p,apps);
   await choosePhoto(p,apps,true);await enlargeComposerText(p,scale,"#send");
   if(refusal){
-    await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+    await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
     await p.waitForSelector(".file-rejection");
   }
   await draft.focus();

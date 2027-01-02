@@ -19461,7 +19461,7 @@ test("Task sidebar · a late task read cannot enter another profile",async t=>{
 test("Task sidebar · a viewer sees a profile without task or attachment reads",async t=>{
   const {p,open,reads}=await portal(t,{role:"viewer",width:320});
   await open();await p.click("#branches button");await p.waitForSelector("#person-more");
-  for(const id of ["#open-work","#open-shared","#profile-work","#chat-main","#expand-chat"])assert.ok(await p.isHidden(id));
+  for(const id of ["#open-work","#open-shared","#copy-chat-link","#profile-work","#chat-main","#expand-chat"])assert.ok(await p.isHidden(id));
   assert.ok(!reads.includes("thread_files")&&!reads.includes("worklog"));
 });
 test("Task sidebar · a task is available on Work without selecting a profile",async t=>{
@@ -20547,7 +20547,7 @@ test("Chat controls · phone targets leave room for enlarged names, timestamps a
       // Reach each with the keyboard and check its actual open target.
       const more=own.locator(".message-more");
       await more.press("Enter");
-      const labels=["Reply in thread","Quote in chat","Edit message","Link to task…"];
+      const labels=["Reply in thread","Quote in chat","Edit message","Copy message link","Link to task…"];
       for(const label of labels){
         if(label!==labels[0])await p.keyboard.press("ArrowDown");
         const item=await focusedMessageAction(own,label);
@@ -23328,6 +23328,86 @@ for(const lost of [false,true])test("Owner composer · waiting to switch ends wi
     await p.click(sam);await p.waitForSelector("#person:has-text('Sam')");
   }
   assert.equal(posts.length,1);
+});
+
+test("Chat links · sign-in returns to an exact DM event",async t=>{
+  const {p,user,handlers,posts}=await chatDesk(t,320);
+  const hash="#chat=dm%3Aeng&message=78",seen=[],messages=handlers.messages;
+  let authorized=false;
+  handlers.session=()=>authorized?user:{status:401,error:"Sign in."};
+  handlers.login=()=>{authorized=true;return user;};
+  handlers.messages=(member,before)=>{seen.push([member,before]);return messages(member);};
+  await p.goto(origin+"/"+hash,{waitUntil:"commit",timeout:portalSetupTimeout});
+  await p.locator("#google button").waitFor({timeout:portalSetupTimeout});
+  assert.equal(p.url(),origin+"/signin.html"+hash);
+  await p.click("#google button");
+  await p.locator('#messages [data-message="78"]:focus').waitFor();
+  assert.equal(p.url(),origin+"/"+hash);
+  assert.deepEqual(seen[0],["eng","79"]);
+  assert.deepEqual(posts.map(p=>p.op),["nonce","login"]);
+});
+
+test("Chat links · delayed DM link keeps a newer draft and rejects a neighboring event",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  const messages=handlers.messages;
+  handlers.messages=async(member,before)=>{
+    if(before==="79"){started.resolve();await release.promise;}
+    return messages(member);
+  };
+  await open("/#chat=dm%3Aeng");
+  await p.locator('#messages [data-message="78"]').waitFor();
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=78");await started.promise;
+  await p.fill("#draft","Still editing.");release.resolve();
+  await p.locator('#messages [data-message="78"].target-message').waitFor();
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=85");
+  await p.getByText("This message is no longer available.",{exact:true}).waitFor();
+  assert.equal(await p.inputValue("#draft"),"Still editing.");
+  assert.equal(await p.locator("#messages .target-message").count(),0);
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=78");
+  await p.locator('#messages [data-message="78"].target-message').waitFor();
+  assert.equal(await p.getByText("This message is no longer available.",{exact:true}).count(),0);
+  assert.equal(await p.inputValue("#draft"),"Still editing.");
+  assert.deepEqual(posts,[]);
+});
+
+test("Chat links · a channel link can open an older exact reply",async t=>{
+  const {p,user,open,handlers,posts}=await channelFixture(t,1180);
+  user.conversations=true;
+  const seen=[],conversation=handlers.conversation;
+  handlers.conversation=(thread,before,job,q)=>{
+    seen.push([thread,before,q.get("root")]);
+    return conversation(thread,before,job,q);
+  };
+  await open("/#chat=group%3A4&message=9");
+  await p.locator('#side-discussion [data-message="9"].target-message').waitFor();
+  assert.deepEqual(seen.slice(0,2),[["group:4","10",null],["group:4","10","4"]]);
+  assert.deepEqual(posts,[]);
+});
+
+for(const role of ["viewer","participant"])test("Chat links · "+role+" opens an invited channel and cannot follow owner DM links",async t=>{
+  const {p,user,reads,posts}=await portal(t,{role,width:1180});
+  user.channels=true;
+  const me={id:"human-"+"1".repeat(32),name:"Marie Weber"};
+  const channels=[{id:1,title:"Plans",latest:0,revision:2,updated_at:now},
+    {id:2,title:"Design",latest:77,revision:1,updated_at:now}];
+  const item={member_id:"owner",id:77,created_at:now,kind:"group",body:"Current design"};
+  await p.route(origin+"/api/studio?op=channel-list",r=>r.fulfill({json:{...me,channels,members:[],tasks:[]}}));
+  await p.route(origin+"/api/studio?op=channel-read**",r=>{
+    const q=new URL(r.request().url()).searchParams,thread=q.get("member");
+    const group=channels.find(g=>thread==="group:"+g.id),root=q.get("root")==="77"?item:undefined;
+    return r.fulfill({json:{thread,group:{...group,members:[],people:[me]},names:{owner:"Owner"},
+      root,items:group.id===2&&!root?[item]:[],before:null}});
+  });
+  await p.goto(origin+"/#chat=group%3A2&message=77",{timeout:portalSetupTimeout});
+  await p.locator('#participant-home [data-message="77"]').first().waitFor();
+  assert.ok(await p.isHidden("#workspace-notice"));
+  await p.evaluate(()=>location.hash="chat=dm%3Aeng&message=77");
+  await p.locator("#workspace-notice").filter({hasText:"Only the owner can open private chats."}).waitFor();
+  assert.ok(reads.every(op=>op==="session"));
+  assert.deepEqual(posts,[]);
 });
 
 for(const role of ["viewer","participant"])test("Opening a Channels bookmark keeps "+role+" navigation",async t=>{
@@ -29940,6 +30020,125 @@ async function editDesk(t,width,{wheel=false,body="Review the Friday schedule."}
   return {...setup,items,link,row};
 }
 
+
+for(const width of [320,1180])for(const group of [false,true])
+test("Owner links · copy exact "+(group?"channel and reply":"DM and edited message")+" at "+width,async t=>{
+  const f=group?await channelFixture(t,width):await portal(t,{width});
+  const {p,handlers,posts}=f;
+  await p.addInitScript(()=>{
+    window.chatCopies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(value){chatCopies.push(value);}}});
+  });
+  if(group)await f.enter();
+  else{
+    const items=[{id:9,member_id:"owner",body:"Earlier wording",created_at:now}];
+    amendOwnerPost(items,19,{reply_to:9,supersedes:9,body:"Current wording"});
+    for(const [i,flag] of ["simulated","inferred","held"].entries())
+      items.push({id:20+i,member_id:"eng",body:"Unavailable",created_at:now,[flag]:true});
+    items.push({member_id:"eng",body:"No receipt",created_at:now});
+    handlers.messages=member=>({member,items});
+    await f.open();await p.locator('[data-member="eng"]').first().click();
+    await p.waitForSelector('#messages [data-current="19"]');
+    assert.equal(await p.locator("#messages .copy-message-link").count(),1);
+  }
+  const url=origin+"/#chat="+(group?"group%3A4":"dm%3Aeng"),prior=p.url();
+  await p.fill("#draft","Keep the original draft");
+  const chat=p.getByRole("button",{name:"Copy chat link",exact:true});
+  await p.locator("#profile-toggle").press("Enter");
+  await chat.click();
+  await p.locator("#side-close").press("Enter");
+  await chooseMessageAction(p,group?4:9,"Copy message link");
+  const expected=[url,url+"&message="+(group?4:19)];
+  if(group){
+    await p.locator("#messages .thread-summary").press("Enter");
+    await p.fill("#discussion-draft","Keep the thread draft");
+    const row=p.locator('.discussion-list article[data-message="9"]');
+    await row.locator(".message-more").press("Enter");
+    await focusedMessageAction(row,"Copy message link");await p.keyboard.press("Enter");
+    expected.push(url+"&message=9");
+    assert.equal(await p.inputValue("#discussion-draft"),"Keep the thread draft");
+  }
+  assert.deepEqual(await p.evaluate(()=>window.chatCopies),expected);
+  assert.equal(await p.inputValue("#draft"),"Keep the original draft");
+  assert.equal(p.url(),prior);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Owner links · copy a read-only chat without a profile at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  await p.addInitScript(()=>{
+    window.chatCopies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(value){chatCopies.push(value);}}});
+  });
+  handlers.briefing=()=>({items:[],threads:[],retired:[{id:"former-1",name:"Sam"}]});
+  handlers.conversation=thread=>({thread,items:[{id:21,member_id:"former-1",body:"Workshop minutes",created_at:now}]});
+  handlers.thread_files=(thread,_prior,_job,q)=>({thread,category:q.get("category"),items:[],before:0});
+  const url="/#chat=dm%3Aformer-1";
+  await open(url);
+  await p.waitForSelector('#messages article[data-message="21"]');
+  assert.ok(await p.isDisabled("#profile-toggle"));
+  if(await p.isVisible("#chat-tools"))await p.locator("#chat-tools").press("Enter");
+  await p.locator("#open-shared").press("Enter");
+  await deskActions(p,"#copy-chat-link","#side-close");
+  await p.locator("#copy-chat-link").press("Enter");
+  assert.deepEqual(await p.evaluate(()=>window.chatCopies),[origin+url]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner links · clipboard denial leaves a selectable message address and the draft",async t=>{
+  const {p,open,posts}=await chatDesk(t,320);
+  await p.addInitScript(()=>{
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(){throw Error("Denied");}}});
+  });
+  await open("/#chat=dm%3Aeng");
+  await p.waitForSelector('#messages [data-message="78"]');
+  await p.fill("#draft","Unsent draft");
+  await chooseMessageAction(p,78,"Copy message link");
+  const field=p.getByRole("textbox",{name:"Message link",exact:true});
+  await field.waitFor();
+  assert.equal(await field.inputValue(),origin+"/#chat=dm%3Aeng&message=78");
+  assert.ok(await field.evaluate(el=>el===document.activeElement&&el.readOnly&&
+    el.selectionStart===0&&el.selectionEnd===el.value.length));
+  await p.keyboard.press("Escape");await field.waitFor({state:"detached"});
+  assert.ok(await p.isVisible("#draft"));assert.equal(await p.inputValue("#draft"),"Unsent draft");
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner links · a pasted chat address opens its exact destination in a new tab",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  const address=origin+"/#chat=group%3A7&message=44";
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,body:"See ("+address+").",created_at:now}]});
+  await open("/#chat=dm%3Aeng");
+  const link=p.locator('#messages [data-message="78"] .answer a');
+  assert.equal(await link.getAttribute("href"),address);
+  assert.match(await link.getAttribute("rel"),/noreferrer/);
+  await p.context().route(origin+"/**",r=>r.fulfill({contentType:"text/html",body:"Studio"}));
+  const [tab]=await Promise.all([p.context().waitForEvent("page",{timeout:4000}),link.click()]);
+  try{
+    await tab.waitForURL(address,{timeout:4000});
+    assert.ok(await tab.evaluate(()=>window.opener===null));
+  }finally{await tab.close();}
+  assert.equal(p.url(),origin+"/#chat=dm%3Aeng");assert.deepEqual(posts,[]);
+});
+
+for(const group of [false,true])test("Owner links · Copy chat link fits in chat details without crowding the header "+group,async t=>{
+  const {p,start,aster,channel,posts}=await chatDesk(t,390);
+  await start();await p.click(group?channel:aster);await p.waitForSelector("#messages article");
+  for(const [width,height] of [[320,240],[320,340],[320,760],[405,760],[406,760],[450,760],[472,760],[568,320]]){
+    await p.setViewportSize({width,height});
+    await deskActions(p,"#profile-toggle","#close");
+    assert.ok(await p.isHidden("#copy-chat-link"));
+    assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth+1),String(width));
+    await p.locator("#profile-toggle").press("Enter");
+    await deskActions(p,"#copy-chat-link","#side-close");
+    assert.ok(await p.locator("#copy-chat-link").evaluate(el=>{
+      const r=el.getBoundingClientRect(),close=document.getElementById("side-close").getBoundingClientRect();
+      return r.width>=44&&r.height>=44&&r.right<=close.left+1&&Math.abs(r.top-close.top)<=1;
+    }),String(width));
+    await p.locator("#side-close").press("Enter");
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const id of ["edit-body","draft"])test("Edit message · later wheel takes precedence over a held navigation key in "+id,async t=>{
   const {p,requests}=await editDesk(t,568,{wheel:true});
   if(id==="edit-body")await chooseMessageAction(p,9,"Edit message");
@@ -30182,6 +30381,7 @@ test("Message menu · reader scroll retires the command in "+surface+" at "+widt
   const row=log.locator('[data-message="'+(surface==="channel"?5:9)+'"]'),more=row.locator(".message-more");
   await more.scrollIntoViewIfNeeded();await more.press("Enter");
   await p.keyboard.press("End");await p.keyboard.press("ArrowUp");
+  await focusedMessageAction(row,"Copy message link");await p.keyboard.press("ArrowUp");
   await focusedMessageAction(row,"Edit message");
 
   // Wheel just far enough to clip the button in its own reader while it
@@ -30266,7 +30466,10 @@ test("Message menu · tap inside "+(edit?"Edit":"Link")+" after rotation at "+wi
   },scale);
   await more.press("Enter");await focusedMessageAction(row,"Edit message");
   await p.setViewportSize({width,height});await pollOpenThread(p);
-  if(!edit)await p.keyboard.press("ArrowDown");
+  if(!edit){
+    await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Copy message link");
+    await p.keyboard.press("ArrowDown");
+  }
   const action=await focusedMessageAction(row,edit?"Edit message":"Link to task…");
   // Touch targeting near a fractional boundary can disagree with elementFromPoint.
   const b=await action.boundingBox();
@@ -30313,6 +30516,7 @@ test("Message menu · retain the active command and Escape target in "+surface+"
   const prior=reads.length,frames=desk.frames?.length;
   let expectedTop=0;
   if(mode==="scroll during click"){
+    await p.keyboard.press("ArrowUp");await focusedMessageAction(row,"Copy message link");
     await p.keyboard.press("ArrowUp");await focusedMessageAction(row,"Edit message");
     // Move the reader and shrink it before either observer can run. The
     // old viewport would still contain the trigger at the new offset.
@@ -30381,6 +30585,7 @@ test("Message menu · "+surface+" loses its active command on "+mode,async t=>{
   const draft=p.locator(thread?"#discussion-draft":"#draft");
   await row.locator(".message-more").press("Enter");
   await p.keyboard.press("End");await p.keyboard.press("ArrowUp");
+  await focusedMessageAction(row,"Copy message link");await p.keyboard.press("ArrowUp");
   const action=await focusedMessageAction(row,"Edit message"),old=await action.elementHandle();
   if(mode==="newer focus")await draft.focus();
   if(mode==="removed")messages.pop();
@@ -37097,6 +37302,7 @@ for(const mode of ["wheel away","wheel return","wheel top","wheel middle","clipp
     const row=log.locator('[data-message="42"]');
     await p.keyboard.press("Tab");assert.ok(await visibleFocus(".message-more"));
     await p.keyboard.press("Enter");await focusedMessageAction(row,"Quote in chat");
+    await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Copy message link");
     await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
     await p.keyboard.press("Escape");assert.ok(await visibleFocus(".message-more"));
     for(const selector of ["#quote button","#attachments .remove","#preview-access","#attach","#draft","#emoji","#post"]){
@@ -38794,6 +39000,7 @@ for(const width of [320,1180])for(const mode of ["different names","same name an
  const draft="Keep this exact colleague draft.";await p.fill("#draft",draft);await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,14));
  const openPair=async()=>{await enterHistory(p);await p.click('[data-kind="pair"]');await enterHistory(p);await p.click('#conversations [data-thread="'+pair+'"]');await p.waitForSelector('#messages article[data-message="11"]');};
  await openPair();assert.ok(await p.isHidden("#send"));assert.equal(await p.locator("#messages .reply-action").count(),0);
+ assert.ok(await p.isHidden("#copy-chat-link"));assert.equal(await p.locator("#messages .copy-message-link").count(),0);
  const first=p.locator('#reports button[data-pair-contact="dev-1"]'),second=p.locator('#reports button[data-pair-contact="eng"]');
  await first.waitFor();await second.waitFor();
  const firstLabel=mode==="same name and role"?"Message Alex Reed · dev-1":"Message Alex Reed",secondLabel=mode==="same name and role"?"Message Alex Reed · eng":"Message Alex Green";
@@ -49775,7 +49982,8 @@ for(const width of [320,1180])test("Thread continuity · keyboard task links aft
   await pollOpenThread(p);
   assert.ok(!await old.evaluate(el=>el.isConnected),"An updated byline should replace the old message header");
   assert.ok(await action.evaluate(el=>el.matches(":focus-visible")));
-  await p.keyboard.press("Enter");await focusedMessageAction(row,"Link to task…");
+  await p.keyboard.press("Enter");await focusedMessageAction(row,"Copy message link");
+  await p.keyboard.press("ArrowDown");await focusedMessageAction(row,"Link to task…");
   state.replies[1].tasks[0].title="Updated release";
   await pollOpenThread(p);
   await focusedMessageAction(row,"Link to task…");

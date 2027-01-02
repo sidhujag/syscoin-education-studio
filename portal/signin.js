@@ -34,6 +34,10 @@ async function setup() {
         feedback.textContent = "Verifying your account…";
         try {
           await send("login", {credential});
+          if(!confirmOwner&&location.hash.startsWith("#chat=")){
+            const {parseChatLink}=await import("./ui.js");
+            if(parseChatLink(location.hash))return location.replace("/"+location.hash);
+          }
           const member=confirmOwner&&new URLSearchParams(location.hash.slice(1)).get("member");
           const back=/^#channel=[1-9][0-9]{0,17}$/.test(location.hash)?"/"+location.hash:
             location.hash==="#activity"?"/#activity":"/#settings";

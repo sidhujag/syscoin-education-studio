@@ -675,6 +675,16 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 .correction-reference:not(.edit-history){max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .edit-history{color:var(--muted);text-decoration:none}
 .edit-history:is(:hover,:focus-visible){color:var(--mint);text-decoration:underline}
+.chat-copy-status{
+  position:fixed;inset:auto 0 max(1.25rem,env(safe-area-inset-bottom)) 0;width:fit-content;
+  max-width:calc(100vw - 24px);margin:auto;padding:7px 14px;pointer-events:none;
+  background:#23473a;color:var(--fg);border:1px solid var(--hair);border-radius:10px
+}
+.copy-link-dialog .row{display:flex;align-items:center;justify-content:space-between}
+.copy-link-dialog input{width:100%;font-size:16px}
+.chat-link-warning{display:block;overflow-wrap:anywhere;color:var(--muted);padding:6px 12px}
+#detail:not([data-side=profile],[data-side=shared]) #copy-chat-link{display:none}
+#detail #copy-chat-link{margin-inline-start:auto;width:44px;height:44px;outline-offset:-3px}
 dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);
  padding:clamp(15px,4vw,22px);border:1px solid #3c554c;background:var(--surface);border-radius:16px;overscroll-behavior:contain}
 .message-dialog h2{font:560 20px/1.25 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.025em;margin:0}

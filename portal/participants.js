@@ -2,9 +2,10 @@ import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions,messageSize} from "./chat.js";
 import {documentSummary,fileIcon,downloadIcon,canPreviewDocument,openDocumentReader,closeDocumentReader} from "./document-reader.js";
 import {isDocument,byteLabel,readDocumentBlob,downloadDocumentURL,documentDraft,uploadAttachments,attachmentCaption} from "./media.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,recipientLines,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,visibleName,authoredDisplayName,memberMatcher,memberDiscoveryText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,setButtonDestination,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace,selectedChildRange,spliceSelectedText,answerWithSources,copyChatLink,clearChatCopy} from "./ui.js";
 
 const paths={
+  link:"M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.8M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.8-1.8",
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
   still:"M4 4h16v16H4zM4 8h16M4 16h16M9 4v4m6-4v4M9 16v4m6-4v4",
@@ -771,6 +772,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
   }
   function clear(){
+    clearLink();
     portraits.close();
     apps()?.workspace(null);
     ++epoch;++readNumber;
@@ -840,6 +842,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       focusNavigation(side.querySelector(".ph-heading h2"),revealMainHandoff(active));
   }
   function showMenu(open){
+    clearLink();
     menu=open;layout();
     focusNavigation(open?identity.querySelector(".ph-mobile"):
       compact.matches&&detail?side.querySelector(".ph-head button"):base.querySelector(".ph-mobile"));
@@ -854,8 +857,80 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     h.append(arrow,copy);
     return h;
   }
+  const linkNotice=status();
+  let openingLink,waitingLink;
+  function clearLink(){
+    clearChatCopy();
+    openingLink?.abort();openingLink=waitingLink=null;linkNotice.remove();
+  }
+  // Keep the destination through an initial directory failure and its Retry.
+  // Input in the workspace itself takes precedence while that read is pending.
+  function queueChatLink(link){
+    clearLink();
+    waitingLink=link;
+    openingLink=new AbortController();
+    for(const type of ["pointerdown","keydown","input","wheel"])
+      space.addEventListener(type,clearLink,{capture:true,passive:true,signal:openingLink.signal});
+  }
+  // The invitation and exact message must still be readable before leaving
+  // the current channel. A newer action owns navigation, even during a retry.
+  async function openChatLink({thread,id}={}){
+    clearLink();
+    if(!overview||!(session()?.expires_at*1000>Date.now())||document.hidden||!space.isConnected)return false;
+    const room=typeof thread==="string"&&Number(thread.slice(6)),grant=channel(room),revision=grant?.revision;
+    function failure(retry=false){
+      linkNotice.replaceChildren(retry?"Couldn’t open this link. ":"This link isn’t available here. ",
+        retry?button("ph-inline","Try again",()=>openChatLink({thread,id})):button("ph-inline","Dismiss",clearLink));
+      space.before(linkNotice);return false;
+    }
+    if(!Number.isSafeInteger(room)||room<1||thread!=="group:"+room||!revision||
+       !Number.isSafeInteger(id)||id<0||id>=Number.MAX_SAFE_INTEGER)return failure();
+    const visit=epoch,controller=openingLink=new AbortController(),{signal}=controller;
+    const current=()=>!signal.aborted&&isCurrent(visit)&&session().expires_at*1000>Date.now()&&
+      !document.hidden&&channel(room)?.revision===revision&&channel(room)?.app_revision===grant.app_revision;
+    for(const type of ["pointerdown","keydown","input","focusin","wheel","visibilitychange"])
+      document.addEventListener(type,()=>controller.abort(),{capture:true,passive:true,signal});
+    const query="&member="+thread+(id?"&root="+id:"");
+    const allowed=page=>page?.thread===thread&&page.group?.id===room&&page.group.revision===revision&&
+      Array.isArray(page.items)&&(!id||Number.isSafeInteger(page.root?.id)&&page.root.id>0&&page.root.id<=id);
+    let page,anchor=0;
+    try{
+      page=await api("channel-read",null,query,false,signal);
+      if(!current())return false;
+      if(!allowed(page))return failure();
+      const root=page.root?.id;
+      if(id&&root!==id&&!page.items.some(post=>post.id===id)){
+        // A reply outside the newest page has a bounded seek. Never stitch
+        // disjoint history together or page through the rest of the room.
+        anchor=id;
+        page=await api("channel-read",null,query+"&before="+(id+1),false,signal);
+        if(!current())return false;
+        if(!allowed(page)||page.root.id!==root)return failure();
+      }
+      if(id){
+        const post=page.root.id===id?page.root:page.items.find(post=>post.id===id);
+        if(!post||post.held||post.simulated||post.discussion&&post.discussion.root!==page.root.id)return failure();
+      }
+      if(readyCards&&session()?.apps&&!apps())await readyCards(page);
+      if(!current())return false;
+    }catch(error){
+      return current()&&failure(![400,401,403,404,409].includes(error.status));
+    }finally{controller.abort();}
+    const keep=id&&main?.type==="chat"&&main.id===room;
+    if(apps()?.leave(keep?side:space)===false)return false;
+    const panel=chat(room,id?page.root.id:0,page,anchor);
+    if(!keep)main=id?chat(room):panel;
+    detail=id?panel:null;menu=false;stack=[];directoryVersion=null;
+    layout();
+    const target=panel.el.querySelector(id?'article[data-message="'+id+'"]':".ph-heading h2");
+    if(!target?.getClientRects().length)return failure();
+    if(id)target.tabIndex=-1;
+    focusNavigation(target);
+    return true;
+  }
   function choose(next,event){
     if(apps()?.leave(next===main?side:space)===false)return false;
+    clearLink();
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
@@ -864,6 +939,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return true;
   }
   function inspect(next,event){
+    clearLink();
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
     const keyboardThread=event?.detail===0&&next.type==="chat"&&next.thread;
     if(same&&!menu&&!keyboardThread)return;
@@ -886,6 +962,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(event){
+    clearLink();
     if(apps()?.leave(side)===false)return;
     const leaving=detail;
     detail=stack.pop()||null;
@@ -1463,9 +1540,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }finally{if(visit===epoch)checkingDrafts=false;}
   }
 
-  function chat(id,thread=0){
+  function chat(id,thread=0,firstPage,anchor=0){
     const el=node("section","ph-panel ph-chat"),feed=node("div","ph-feed"),note=status();
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
+    entry.posted=()=>{
+      if(!anchor||entry!==detail)return;
+      anchor=0;
+      if(!feed.contains(document.activeElement))feed.scrollTop=feed.scrollHeight;
+    };
     const write=composer(entry);
     entry.watch=fields=>{
       write.watch(fields);fields.set(note,fitPendingFeed);
@@ -1532,14 +1614,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const row=feed.contains(active)&&active.closest("article[data-message]");
       if(!row)return;
       const key=active.dataset.postAction,parked=previewReaders.get(active)?.moved();
-      const reveal=key&&!parked&&elementPlacement(active)?.full;
+      const reveal=(key||active===row)&&!parked&&elementPlacement(active)?.full;
       return ()=>{
         if(document.activeElement!==document.body)return;
-        const post=key&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
-        const next=post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
+        const post=(key||active===row)&&Array.from(feed.children).find(el=>el.dataset.message===row.dataset.message);
+        const next=active===row?post:post&&Array.from(post.querySelectorAll("[data-post-action]")).find(el=>el.dataset.postAction===key);
         if(next){
           // Moving a retained preview can blur it even though it is connected
           // again. Continue only the same exact action's keyboard visit.
+          if(active===row)next.tabIndex=-1;
           if(parked)parkedPreviewFocus.add(next);
           restoreRowFocus(next,reveal,feed);
           parkedPreviewFocus.delete(next);
@@ -1649,6 +1732,18 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       return box;
     }
+    function copyControl(message=0){
+      const action=control(message?"Copy message link":"Copy chat link",()=>{
+        if(action.isConnected&&entry.room&&session()?.expires_at*1000>Date.now()&&entry.room.revision===channel(id)?.revision)
+          copyChatLink("group:"+id,message,action);
+      },"link");
+      if(message){
+        action.classList.add("ph-copy-message");
+        action.dataset.postAction="copy:"+message;
+        action.setAttribute("aria-description","Message #"+message);
+      }else action.classList.add("ph-copy-chat");
+      return action;
+    }
     function postRow(item,original,shortTime){
       const who=item.member_id,person=member(who),label=name(who);
       const human=who==="owner"||who.startsWith("human-")||who===overview.id;
@@ -1674,8 +1769,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       if(item.app_card&&!item.held&&apps())apps().card(text,item,appTarget);
       else{
-        const copy=node("p","ph-body",!item.held&&item.app_card?.summary||item.body);
-        copy.dir="auto";text.append(copy);
+        const body=!item.held&&item.app_card?.summary||item.body;
+        const copy=!item.held&&!item.simulated&&!item.app_card&&/https?:\/\//i.test(body)?answerWithSources(body):node("p","",body);
+        copy.className="ph-body";copy.dir="auto";text.append(copy);
+        if(copy.childElementCount)for(const [i,link] of copy.querySelectorAll("a").entries())
+          link.dataset.postAction=JSON.stringify(["url",i,link.href]);
       }
       const files=previews(item);
       if(files.length)text.append(visuals(entry,feed,item,files));
@@ -1696,6 +1794,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         action.setAttribute("aria-label",action.title);
         (caption?text:meta).append(action);
       }
+      if(!item.held&&!item.simulated)meta.append(copyControl(item.id));
       row.append(face(label,who),text);
       return row;
     }
@@ -1714,7 +1813,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       headerVersion=stamp;
       if(room){
         const b=button("ph-people","People",()=>inspect(info("people")),"people");
-        b.setAttribute("aria-label","People · "+count(memberCount(),"channel member"));header.append(b);
+        b.setAttribute("aria-label","People · "+count(memberCount(),"channel member"));header.append(b,copyControl());
       }
       if(header===prior)return;
       const active=document.activeElement,owned=prior.contains(active),reveal=owned&&elementPlacement(active)?.full;
@@ -1729,13 +1828,15 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         identifyHeading(prior);
         prior.firstElementChild.replaceWith(header.firstElementChild);
         prior.querySelector(".ph-people")?.remove();
-        prior.append(header.querySelector(".ph-people"));
+        prior.querySelector(".ph-copy-chat")?.remove();
+        prior.append(header.querySelector(".ph-people"),header.querySelector(".ph-copy-chat"));
         if(active===title&&reveal)focusNavigation(title);
         return;
       }
       prior.replaceWith(header);
       if(owned&&document.activeElement===document.body){
-        const selector=active.matches(".ph-mobile")?".ph-mobile":room&&active.matches(".ph-people")?".ph-people":"h2";
+        const selector=active.matches(".ph-mobile")?".ph-mobile":room&&active.matches(".ph-people")?".ph-people":
+          room&&active.matches(".ph-copy-chat")?".ph-copy-chat":"h2";
         focusNavigation(header.querySelector(selector),!!reveal);
       }
     }
@@ -1961,6 +2062,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         }
         display(post);
       }
+      if(anchor)keep("latest",entry.root,()=>button("ph-older","Latest replies",()=>openChatLink({thread:"group:"+id,id:entry.root})));
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
@@ -2026,10 +2128,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // People depends on the main room even while a nested member
       // hides it. Recheck only a missing roster, never hidden history.
       const needsRoster=entry===main&&!entry.room&&stack.some(p=>p.type==="people");
-      if(!el.getClientRects().length&&!needsRoster)return;
+      if(!el.getClientRects().length&&!needsRoster){firstPage=null;return;}
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
-      const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
+      // A poll can see the submitted reply before its receipt arrives. Switching
+      // from linked history to latest still needs a fresh page in that case.
+      const stamp=JSON.stringify([anchor,current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.members.map(m=>[m.id,m.name])]);
+      if(firstPage){
+        const page=firstPage;firstPage=null;snapshot=stamp;appRevision=current.app_revision;
+        render(page,false,readNumber);return;
+      }
       // Recheck a deferred answer on return even if the question and
       // channel revision stayed the same while this tab was hidden.
       if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
@@ -2056,6 +2164,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       const visit=epoch,ticket=++serial,version=readNumber;
       const root=entry.root||thread;
+      const seek=!cursor&&anchor,until=cursor||(seek&&anchor+1);
       const pending=loading={cursor,stamp,revision:channel(id).revision,appRevision:channel(id).app_revision};
       // A focused retry disappears as soon as the read starts.
       if(note.contains(document.activeElement))feed.focus({preventScroll:true});
@@ -2063,10 +2172,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       else showProgress(note,"Loading messages…","Still loading messages…",{announce:false});
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
       try{
-        const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(root?"&root="+root:""));
+        const page=await api("channel-read",null,"&member=group:"+id+(until?"&before="+until:"")+(root?"&root="+(seek||root):""));
         if(readyCards&&session()?.apps&&!apps())await readyCards(page);
         if(!current())return;
-        if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root){
+        if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root||
+           seek&&(page.root.id!==root||!page.items.some(post=>post.id===seek))){
           readError(true,"This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
         }
         if(!cursor&&(retryEarlier||appRevision!==pending.appRevision)&&page.items.length){
@@ -2093,7 +2203,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }catch(error){
         if(!current())return;
         if([403,404,409].includes(error.status)){
-          if(root&&error.status===409)forget(id+":"+root);
+          if(root&&!seek&&error.status===409)forget(id+":"+root);
           readError(true,"This conversation is no longer available.");
         }else readError(false,"Messages couldn’t load. ",button("ph-inline","Try again",()=>read(cursor,stamp)));
       }finally{
@@ -2569,6 +2679,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(!receipt.event_id)throw Error("Missing receipt");
         if(!isCurrent(visit)||item!==drafts.get(destination))return;
         forget(destination);
+        panel.posted();
       }catch(error){
         if(!isCurrent(visit)||item!==drafts.get(destination))return;
         item.sending=false;
@@ -2752,6 +2863,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     if(view&&serial===readNumber&&isCurrent(visit))await verifyPreview(view);
     if(drafts.size&&serial===readNumber&&isCurrent(visit))await checkDrafts(visit);
+    if(waitingLink&&serial===readNumber&&isCurrent(visit)&&!document.hidden)await openChatLink(waitingLink);
   }
-  return {refresh,clear,bindApps,appChanged,hasDraft:()=>drafts.size>0};
+  return {refresh,clear,clearLink,queueChatLink,openChatLink,bindApps,appChanged,hasDraft:()=>drafts.size>0};
 }

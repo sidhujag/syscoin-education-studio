@@ -1,5 +1,68 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Accept only a local chat address. Message paging uses an exclusive event cursor.
+export function parseChatLink(hash){
+  if(typeof hash!=="string"||!hash.startsWith("#chat=")||hash.length>248)return null;
+  const params=new URLSearchParams(hash.slice(1)),thread=params.get("chat"),message=params.get("message");
+  if("#"+params!==hash||params.size!==(message===null?1:2))return null;
+  const pair=/^pair:([a-z0-9_-]{1,100}):([a-z0-9_-]{1,100})$/.exec(thread);
+  const peer=pair&&pair[1]<pair[2]&&![pair[1],pair[2]].some(id=>id==="owner"||id==="studio");
+  if(!peer&&!/^dm:[a-z0-9_-]{1,100}$/.test(thread)&&
+     !(/^group:[1-9][0-9]{0,15}$/.test(thread)&&Number.isSafeInteger(Number(thread.slice(6)))))return null;
+  if(message!==null&&(!/^[1-9][0-9]{0,15}$/.test(message)||!Number.isSafeInteger(Number(message)+1)))return null;
+  return {thread,id:Number(message)};
+}
+// Copy only the destination. Session, invite and current page parameters stay out of the address.
+let copyInProgress;
+export function clearChatCopy(){
+  const prior=copyInProgress;
+  copyInProgress=null;
+  prior?.observer?.disconnect();
+  prior?.feedback?.close?.();
+  prior?.feedback?.remove();
+}
+export async function copyChatLink(thread,id,source){
+  const params=new URLSearchParams({chat:thread});
+  if(id)params.set("message",String(id));
+  if(!parseChatLink("#"+params)||!source?.isConnected)return;
+  const url=new URL("/",location.origin);
+  url.hash=params;
+  const root=source.closest("dialog[open],#participant-home")||document.body;
+  clearChatCopy();
+  const current=copyInProgress={};
+  const destination=destinations.get(source);
+  const active=()=>copyInProgress===current&&source.isConnected&&!document.hidden&&
+    !root.matches("dialog:not([open]),[hidden]")&&destination===destinations.get(source);
+  function show(item){
+    current.source=source;current.feedback=item;
+    root.append(item);
+    // A passive membership or message update can retire the source without
+    // a navigation event. Watch only while the feedback is on screen.
+    current.observer=new MutationObserver(()=>{if(current===copyInProgress&&!active())clearChatCopy();});
+    current.observer.observe(root,{childList:true,subtree:true});
+  }
+  try{
+    await navigator.clipboard.writeText(url.href);
+  }catch{
+    if(!active())return;
+    // Clipboard permission is optional. Leave a selectable address in the same chat.
+    const dialog=node("dialog","message-dialog copy-link-dialog"),bar=node("form","row");
+    bar.method="dialog";dialog.ariaLabel="Copy link";
+    const input=node("input"),close=node("button","icon","×");
+    input.type="text";input.readOnly=true;input.ariaLabel=id?"Message link":"Chat link";
+    input.value=url.href;input.onclick=()=>input.select();close.ariaLabel="Close";
+    bar.append(node("h2","","Copy link"),close);dialog.append(bar,input);
+    dialog.onclose=()=>{if(current===copyInProgress)clearChatCopy();};
+    show(dialog);dialog.showModal();input.focus();input.select();
+    return;
+  }
+  if(!active())return;
+  const status=node("div","chat-copy-status");
+  status.setAttribute("role","status");status.popover="manual";
+  show(status);status.showPopover?.();
+  status.textContent=id?"Message link copied":"Chat link copied";
+  setTimeout(()=>{if(current===copyInProgress)clearChatCopy();},1800);
+}
 // Invitation addresses have a raw ASCII length limit on the server; do not
 // let native maxlength silently turn a pasted address into another target.
 export const emailLengthError=value=>value.length>254?"Use up to 254 characters.":"";
@@ -40,6 +103,7 @@ const destinations=new WeakMap();
 export function setButtonDestination(button,key){
   const previous=destinations.get(button);
   if(previous?.key===key)return;
+  if(copyInProgress?.source===button)clearChatCopy();
   if(!previous){
     // A passive refresh can change an action (and even change it back)
     // between pointerdown and click. A keyboard click has its own press.

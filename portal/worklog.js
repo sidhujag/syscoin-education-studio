@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName, spliceSelectedText } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, ownedReader, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace, selectedChildRange, visibleName, spliceSelectedText, copyChatLink, setButtonDestination } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -2183,6 +2183,11 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       target.focus({preventScroll:true});
     }
   }
+  const copyChat=$("copy-chat-link");
+  function copyLink(button,id){
+    if(inside()&&!copyChat.hidden&&button.isConnected)copyChatLink(identity,id,button);
+  }
+  copyChat.onclick=()=>copyLink(copyChat,0);
   const expand=$("expand-chat");
   function maximize(active){
     reposition(()=>{
@@ -2207,6 +2212,7 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     work.reset();gallery.reset();discussion.reset();
     if(panel==="profile"){clearInspection();clearStanding();}
     panel=identity=person=modal.dataset.side="";
+    copyChat.hidden=true;setButtonDestination(copyChat,null);
     labelTasks();
     side.hidden=$("profile-work").hidden=true;
     for(const target of Object.values(targets))target.hidden=true;
@@ -2227,6 +2233,8 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
     identity=thread()||"";
     const owner=current(),profile=modal.classList.contains("view-only");
     person=identity.startsWith("dm:")?identity.slice(3):"";
+    copyChat.hidden=!owner||!person&&!identity.startsWith("group:")&&!identity.startsWith("pair:");
+    setButtonDestination(copyChat,identity);
     $("profile-work").hidden=!owner||!person;
     $("open-work").hidden=$("open-shared").hidden=expand.hidden=!owner;
     if(owner)labelTasks();
@@ -2285,8 +2293,13 @@ export function conversationTools({api,name,reviewerName=name,recipientLabels,re
       const row=rows.get(article.dataset.message);
       if(!row||row.held||row.simulated)continue;
       if(!article.querySelector(".link-to-task")){
+        const id=revision(row)?.current||row.id;
+        if(!copyChat.hidden&&!row.inferred&&Number.isSafeInteger(id)&&id>0&&id<Number.MAX_SAFE_INTEGER){
+          const link=button("Copy message link",()=>copyLink(link,id),"copy-message-link");
+          messageAction(article,link,"M9 9h11v12H9zM15 6V3H4v12h2");
+        }
         const b=button("Link to task…",()=>postTask(article.querySelector(".message-more"),"",
-          {thread:identity,id:revision(row)?.current||row.id}),"link-to-task");
+          {thread:identity,id}),"link-to-task");
         messageAction(article,b,"m9 15 6-6m-5-1 3-3a4.24 4.24 0 0 1 6 6l-3 3m-2 2-3 3a4.24 4.24 0 1 1-6-6l3-3");
         article.querySelector(".message-more").dataset.workTrigger=String(row.id);
       }

@@ -2030,9 +2030,13 @@ for(const height of [180,540])test("Participant history · touch the edges of me
     fixture.info.members.find(m=>m.id==="kai").name="K";
     await home.refresh();
   });
+  await p.evaluate(()=>{
+    Object.defineProperty(navigator,"clipboard",{value:{async writeText(value){fixture.copied=value;}}});
+  });
   await draft.fill(text);
   for(const [selector,root] of [
     ['[data-message="42"] button.ph-author',0],
+    ['[data-message="42"] .ph-meta .ph-copy-message',"copy"],
     ['[data-message="42"] .ph-meta .ph-reply',42],
     ['[data-message="40"] .ph-message>.ph-reply',40],
     ['[data-message="41"] button.ph-quote',40],
@@ -2049,7 +2053,11 @@ for(const height of [180,540])test("Participant history · touch the edges of me
     });
     assert.ok(hit.full,selector);
     await p.touchscreen.tap(hit.x+(hit.icon?20:0),hit.y+(hit.icon?0:20));
-    if(root===null)await feed.locator('[data-message="1"]').waitFor();
+    if(root==="copy"){
+      assert.equal(await p.evaluate(()=>fixture.copied),origin+"/#chat=group%3A1&message=42");
+      assert.ok(await side.isHidden());
+      assert.equal(await p.locator(".chat-copy-status").evaluate(el=>getComputedStyle(el).pointerEvents),"none");
+    }else if(root===null)await feed.locator('[data-message="1"]').waitFor();
     else{
       if(root){
         await side.locator("textarea").waitFor();
@@ -10304,4 +10312,176 @@ for(const mode of ["terminal","temporary"])test("Participant People · same-revi
  await p.locator('.ph-nav[data-anchor="channel:2"]').press("Enter");
  await p.getByRole("textbox",{name:"Message #Design",exact:true}).waitFor();
  await noParticipantWrites(p);
+});
+
+for(const width of [320,1180]){
+ for(const role of ["participant","viewer"])test("Participant chat links · exact older reply and copy "+role+" "+width,async t=>{
+   const p=await mount(t,width),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+   const body="See (https://example.org/page?a=b). Keep http://user@example.org/ and <b>literal</b>.";
+   await p.evaluate(async({role,body})=>{
+     fixture.auth.role=role;
+     fixture.copied=[];
+     Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>fixture.copied.push(value)}});
+     fixture.messages[1].find(m=>m.id===41).body=body;
+     for(let id=43;id<=90;id++)fixture.add(1,id,"ana","Follow-up "+id,40);
+     await home.refresh();fixture.calls.length=0;
+   },{role,body});
+   const launch=(thread,id)=>p.evaluate(link=>home.openChatLink(link),{thread,id});
+   const selected=scope=>scope.evaluate(el=>el===document.activeElement);
+   const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").map(c=>{
+     const q=new URLSearchParams(c.query);return [q.get("member"),q.get("root"),q.get("before")];
+   }));
+   await main.locator("textarea").fill("Unsent channel draft");
+   assert.equal(await launch("group:1",41),true);
+   const reply=side.locator('article[data-message="41"]'),original=side.locator('article[data-message="40"]');
+   assert.ok(await selected(reply));assert.ok(await original.isVisible());
+   assert.deepEqual(await reads(),[["group:1","41",null],["group:1","41","42"]]);
+   const text=reply.locator(".ph-body"),url=text.getByRole("link");
+   assert.equal(await text.textContent(),body);assert.equal(await text.locator("b").count(),0);
+   assert.equal(await url.count(),1);assert.equal(await url.getAttribute("href"),"https://example.org/page?a=b");
+   assert.equal(await url.getAttribute("target"),"_blank");
+   assert.match(await url.getAttribute("rel"),/noopener/);assert.match(await url.getAttribute("rel"),/noreferrer/);
+   await p.evaluate(async()=>{fixture.add(1,91,"kai","Unrelated new post");await home.refresh();});
+   assert.ok(await selected(reply));
+   await button(reply,"Copy message link").press("Enter");
+   await button(original,"Copy message link").press("Enter");
+   await p.waitForFunction(()=>fixture.copied.length===2);
+   assert.deepEqual(await p.evaluate(()=>fixture.copied),[origin+"/#chat=group%3A1&message=41",origin+"/#chat=group%3A1&message=40"]);
+   await button(side,"Latest replies").press("Enter");
+   await side.locator('[data-message="90"]').waitFor();assert.ok(await selected(original));
+   await button(side,"Back").press("Enter");
+   assert.equal(await main.locator("textarea").inputValue(),"Unsent channel draft");
+   await button(main,"Copy chat link").press("Enter");await p.waitForFunction(()=>fixture.copied.length===3);
+   assert.equal(await p.evaluate(()=>fixture.copied.at(-1)),origin+"/#chat=group%3A1");
+   assert.equal(await launch("group:2",0),true);
+   assert.ok(await selected(main.locator(".ph-heading h2")));assert.ok(await side.isHidden());
+   assert.deepEqual((await reads()).at(-1),["group:2",null,null]);
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-read","channel-list"].includes(c.op))),[]);
+ });
+ test("Participant chat links · unavailable target and explicit retry "+width,async t=>{
+   const p=await mount(t,width),draft=p.locator(".ph-main textarea"),side=p.locator(".ph-side");
+   await draft.fill("Local draft");
+   const launch=(thread,id)=>p.evaluate(link=>home.openChatLink(link),{thread,id});
+   await p.evaluate(()=>fixture.calls.length=0);
+   for(const [thread,id] of [["owner:ana",40],["group:3",40],["group:01",40],["group:1",-1],["group:1",1.5]])
+     assert.equal(await launch(thread,id),false);
+   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+   await p.evaluate(()=>fixture.blockedRoots=[40]);
+   assert.equal(await launch("group:1",40),false);assert.ok(await side.isHidden());
+   assert.ok(await p.getByText("This link isn’t available here.",{exact:false}).isVisible());
+   assert.ok(await draft.evaluate(el=>el===document.activeElement));assert.equal(await draft.inputValue(),"Local draft");
+   await p.evaluate(()=>{fixture.blockedRoots=[];fixture.disconnected=true;});
+   assert.equal(await launch("group:1",41),false);assert.ok(await side.isHidden());
+   await p.evaluate(()=>fixture.disconnected=false);
+   await button(p,"Try again").press("Enter");
+   await p.waitForFunction(()=>document.activeElement===document.querySelector('.ph-side article[data-message="41"]'));
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-read","channel-read","channel-read"]);
+ });
+ for(const mode of ["focus","newer link","revision"])test("Participant chat links · stale answer yields to "+mode+" "+width,async t=>{
+   const p=await mount(t,width),side=p.locator(".ph-side"),draft=p.locator(".ph-main textarea");
+   await p.evaluate(()=>{fixture.wait=fixture.waitForThread=true;fixture.opening=home.openChatLink({thread:"group:1",id:41});});
+   await p.waitForFunction(()=>!!fixture.release);
+   try{
+     assert.ok(await side.isHidden());
+     if(mode==="focus")await draft.fill("I am typing");
+     if(mode==="newer link")assert.equal(await p.evaluate(()=>home.openChatLink({thread:"group:1",id:40})),true);
+     if(mode==="revision")await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh();});
+   }finally{assert.equal(await p.evaluate(()=>{fixture.release();return fixture.opening;}),false);}
+   if(mode==="newer link")assert.ok(await side.locator('article[data-message="40"]').evaluate(el=>el===document.activeElement));
+   else assert.ok(await side.isHidden());
+   if(mode==="focus")assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.value==="I am typing"));
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>!["channel-read","channel-list"].includes(c.op))),[]);
+ });
+}
+
+for(const outcome of ["sent","lost receipt","declined"])test("Participant chat links · reply from an earlier page · "+outcome,async t=>{
+  const p=await mount(t,320),side=p.locator(".ph-side"),draft=side.locator("textarea");
+  await p.evaluate(async outcome=>{
+    for(let id=43;id<=90;id++)fixture.add(1,id,"ana","Follow-up "+id,40);
+    await home.refresh();
+    await home.openChatLink({thread:"group:1",id:41});
+    fixture.lost=outcome==="lost receipt";
+    fixture.conflict=fixture.confirmAudience=outcome==="declined";
+  },outcome);
+  const latest=button(side,"Latest replies"),send=button(side,"Send message");
+  await latest.waitFor();
+  await draft.fill("I checked the notes.");await send.press("Enter");
+  if(outcome==="declined"){
+    await button(side,"Review").waitFor();
+    assert.ok(await latest.isVisible());assert.ok(await send.isDisabled());
+    assert.equal(await draft.inputValue(),"I checked the notes.");
+    assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+    return;
+  }
+  if(outcome==="lost receipt"){
+    const retry=button(side,"Retry same message");
+    await retry.waitFor();await p.evaluate(()=>home.refresh());
+    assert.ok(await latest.isVisible());assert.equal(await draft.inputValue(),"I checked the notes.");
+    await retry.press("Enter");
+  }
+  const reply=side.locator('article[data-message="101"]');
+  await reply.waitFor();assert.equal(await reply.locator(".ph-body").textContent(),"I checked the notes.");
+  assert.ok(await latest.isHidden());assert.equal(await draft.inputValue(),"");
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+  const posts=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  assert.equal(posts[0].reply_to,40);
+  assert.deepEqual(posts,outcome==="sent"?[posts[0]]:[posts[0],posts[0]]);
+});
+
+test("Participant chat links · first directory Retry preserves the requested reply",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(async()=>{
+    home.clear();fixture.calls.length=0;fixture.directoryError=503;
+    home.queueChatLink({thread:"group:1",id:41});
+    await home.refresh();fixture.directoryError=0;
+  });
+  await button(p,"Try again").press("Enter");
+  await p.locator('.ph-side [data-message="41"]:focus').waitFor();
+  await p.evaluate(()=>home.refresh());
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.query.includes("&root=41")).length),1);
+});
+
+test("Participant chat links · a newer draft or navigation retires a queued destination",async t=>{
+  const p=await mount(t,1180),draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>{
+    fixture.holdDirectory=true;fixture.calls.length=0;
+    home.queueChatLink({thread:"group:1",id:41});fixture.read=home.refresh();
+  });
+  await p.waitForFunction(()=>!!fixture.releaseDirectory);
+  await draft.fill("A newer draft");
+  await p.evaluate(()=>{fixture.releaseDirectory();return fixture.read;});
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.query.includes("&root=41"))),false);
+  await p.evaluate(()=>{
+    fixture.wait=fixture.waitForThread=true;fixture.read=home.openChatLink({thread:"group:1",id:41});
+  });
+  await p.waitForFunction(()=>!!fixture.release);
+  assert.equal(await p.evaluate(()=>{home.clearLink();fixture.release();return fixture.read;}),false);
+  assert.ok(await p.locator(".ph-side").isHidden());
+  assert.equal(await draft.inputValue(),"A newer draft");
+});
+
+test("Participant chat links · manual copy retires on navigation and membership changes",async t=>{
+  const p=await mount(t,320),copy=button(p.locator(".ph-main"),"Copy chat link");
+  const address=p.locator(".copy-link-dialog input");
+  await p.evaluate(()=>{
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+      async writeText(){
+        if(fixture.delayCopy)await new Promise(resolve=>{fixture.releaseCopy=resolve;});
+        throw Error("Clipboard unavailable");
+      }
+    }});
+    fixture.delayCopy=true;
+  });
+  await copy.press("Enter");
+  await p.evaluate(()=>{home.clearLink();fixture.delayCopy=false;fixture.releaseCopy();});
+  assert.equal(await address.count(),0);
+  await copy.press("Enter");await address.waitFor();
+  assert.equal(await address.inputValue(),origin+"/#chat=group%3A1");
+  assert.ok(await address.evaluate(el=>el.readOnly&&el.selectionStart===0&&el.selectionEnd===el.value.length));
+  await p.evaluate(()=>home.clearLink());
+  assert.equal(await address.count(),0);
+  await copy.press("Enter");await address.waitFor();
+  await p.evaluate(()=>{fixture.info.channels[0].revision++;return home.refresh();});
+  await address.waitFor({state:"detached"});
+  assert.ok(await copy.isVisible());
 });

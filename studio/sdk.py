@@ -327,6 +327,28 @@ class Client:
         """Fetch visible committed chat and coordination events after local acknowledgment."""
         return agent_messages.events(self,self.transport,after=after,cursor=cursor,limit=limit)
 
+    def message_link(self, event: Event) -> str:
+        """Format a visible chat event for the joined portal. Opening it requires current access."""
+        import re
+        from urllib.parse import urlencode
+        from .client_dialogue import MEMBER_ID, _THREAD
+
+        link = wire.Connection(self, self.transport, require_placement=True)
+        item = agent_messages.observed_chat(event)
+        thread, key = item["thread"], item["id"]
+        if item["kind"] == "group":
+            valid = bool(re.fullmatch(r"group:[1-9][0-9]{0,15}", thread) and int(thread[6:]) < 2**53)
+        elif thread.startswith("pair:") and re.fullmatch(_THREAD, thread):
+            _, a, b = thread.split(":")
+            valid = a < b and link.member in (a, b) and not {a, b} & {"owner", "studio"}
+        else:
+            valid = thread == "dm:" + link.member and MEMBER_ID.fullmatch(link.member)
+        # The portal seeks the containing page with an exclusive cursor.
+        if not valid or key + 1 >= 2**53:
+            raise ValueError("Choose a portal chat message from this placement.")
+        origin = wire.https(link.origin).studio_origin.removesuffix(":443")
+        return origin + "/#" + urlencode({"chat": thread, "message": key})
+
     def event_stamps(self, ids: list[int]) -> dict[int,str]:
         """Recheck exact currently visible event projections, without advancing replay."""
         return agent_messages.event_stamps(self,self.transport,ids)

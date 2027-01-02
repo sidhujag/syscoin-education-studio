@@ -1,4 +1,4 @@
-import { selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
+import { parseChatLink, clearChatCopy, selectableButton, setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, departmentKeyMark, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, trimUnicodeWhitespace, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, watchFreshTabLanding, restoreRetiredLauncher, ownedReader, recipientList, recipientLines, line } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -77,7 +77,7 @@ const nativeChannels=new Map();
 // A newer vote or message can invalidate the channel actions while
 // everyone is still allowed to post. Only a new channel read clears it.
 let stalePreview=null;
-let returnMember=null,returnChannel=null;
+let returnMember=null,returnChannel=null,pendingChatLink=null,linkWarning=null;
 let memberDetails=null;
 let calendarTime,calendarTimer;
 const calendarNow=()=>calendarTime?calendarTime.now+(performance.now()-calendarTime.at)/1000:state?.now;
@@ -180,7 +180,9 @@ async function showChannels(user){
   $("nav").hidden=user.role==="participant";
   participant??=participantHome({root,api,apps:()=>apps,readyCards,session:()=>!retired&&channelsOnly()?session:null});
   clearOfflineNotice();
-  await participant.refresh();
+  if($("workspace-notice").querySelector(".opening-workspace"))notice();
+  if(pendingChatLink)followChatLink();
+  await participant?.refresh();
 }
 function closeChannels(){
   participant?.clear();participant=null;
@@ -311,13 +313,15 @@ const tools=conversationTools({api,name:memberName,
   openContextTask:(key,back)=>openTeamTask(key,null,{back}),
   openChat:openTaskChat
 });
-function openTaskChat(row){
+function openTaskChat(row,fromLink=false){
   if(!owner()||retired)return;
+  const cursor=row.id?row.id+1:null;
+  const request=row.id?{thread:row.thread,id:row.id,fromLink}:null;
   if(conversation()!==row.thread){
     const reason=switchReason();
     if(reason||!canLeaveChat())return reason;
-    showConversation(row,false,row.id+1);
-    inboxTarget={thread:row.thread,id:row.id};
+    showConversation(row,false,cursor);
+    inboxTarget=request;
     return;
   }
   if(busy||tools.busy())return switchingBusy;
@@ -325,9 +329,10 @@ function openTaskChat(row){
     tools.collapse();
     if($("detail").dataset.side)return; // Kept a thread draft at the discard prompt.
   }
-  const target=messageAt($("messages"),row.id);
+  if(fromLink)rail.showChat();
+  const target=!fromLink&&messageAt($("messages"),row.id);
   if(target){focusMessage(target);inboxTarget=null;}
-  else openPage(row.id+1,[],null,false,{thread:row.thread,id:row.id});
+  else if(openPage(cursor,[],null,false,request)!==false&&!request)inboxTarget=null;
 }
 // A current contact is a navigation action, not a send or a new permission.
 function openMemberContact(id,profile=true,restore,beforeOpen){
@@ -908,7 +913,10 @@ function clean(){
   pendingPost=state=config=session=null;lastWorkspaceUpdate="";
 }
 function signedOut(){
-  clean(); location.replace("/signin.html");
+  // A fragment can outlive its visit after a rail switch or a closed chat.
+  // Carry it through the initial sign-in, never a later unrelated expiration.
+  const hash=(!currentUser||pendingChatLink?.hash===location.hash)&&parseChatLink(location.hash)?location.hash:"";
+  clean();location.replace("/signin.html"+hash);
 }
 function confirmationWarning(needed){
   const warning=$("reauth"),prior=needed&&warning.hidden?pool.captureFocus():null;
@@ -2191,6 +2199,8 @@ function parkHistoryPage(preferred,origin,loading,current,mount,finish){
   if(preferred)historyPager={preferred,reader,current,loading};
 }
 function resetThread(){
+  clearChatCopy();
+  $("chat").querySelector(".chat-link-warning")?.remove();
   clearHistoryPager();
   stalePreview=null;
   delete $("reports").dataset.pairSource;
@@ -4416,11 +4426,13 @@ function drawMessages(list,auth=session,readAt){
     }
     chat.draw(list,tools.decoratePosts);
     const post=messageAt($("messages"),id);
-    if(inboxTarget.quote&&!list.items.some(i=>i.id===id&&!i.held))text("receipt","This message is no longer available.");
+    const missing="This message is no longer available.";
+    const unavailable=()=>inboxTarget.fromLink?chatLinkWarning(missing):text("receipt",missing);
+    if((inboxTarget.quote||inboxTarget.fromLink)&&!list.items.some(i=>i.id===id&&!i.held))unavailable();
     else if(post)focusMessage(post,inboxTarget.offset,!inboxTarget.keepFocus);
     else if(inboxTarget.keepFocus&&list.group&&list.items.some(i=>i.id===id&&i.discussion))
       text("receipt","Open the thread to see this reply.");
-    else if(!tools.focusReply(list,id))text("receipt","This message is no longer available.");
+    else if(!tools.focusReply(list,id))unavailable();
     inboxTarget=null;
   }else{
     chat.draw(list,tools.decoratePosts,visible,restore);
@@ -4761,6 +4773,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
     if(member&&waitingRoster&&waitingRoster.cursor===messageCursor)drawMessages(waitingRoster.list,session,waitingRoster.readAt);
     if(member)chat.presence(roster,member,thread,rosterLabels);
+    if(pendingChatLink)return followChatLink();
     if(returnChannel&&view==="team"&&!selected&&owner())showConversation({thread:returnChannel,title:"Channel"});
     if(returnMember){
       const id=returnMember;returnMember=null;
@@ -4842,14 +4855,59 @@ function workspaceSectionDraft(target){
 function confirmSectionDiscard(){
   return confirm("Discard unsaved edits and drafts to leave this section?");
 }
+function chatLinkWarning(message){
+  // A link warning must not replace a delivery receipt or audience review.
+  if($("detail").open){
+    const status=node("small","chat-link-warning",message);
+    status.setAttribute("role","status");
+    $("messages").after(status);
+  }else{
+    notice(message);linkWarning=$("workspace-notice").firstChild;
+  }
+}
+// A fragment selects a destination once. The ordinary account-specific
+// history read still decides which events and reply ancestors are visible.
+function followChatLink(){
+  const visit=pendingChatLink;
+  if(!visit||retired||document.hidden||visit.hash!==location.hash||!currentSession(session))return;
+  pendingChatLink=null;
+  const link=visit.link;
+  if(!link)return chatLinkWarning("This chat link is invalid.");
+  if(!owner()){
+    if(!link.thread.startsWith("group:"))return chatLinkWarning("Only the owner can open private chats.");
+    if(!channelsOnly()||!participant)return chatLinkWarning("This channel isn’t available to this account.");
+    return participant.queueChatLink(link);
+  }
+  if(!hasRail())return chatLinkWarning("Chats aren’t available right now.");
+  // An initial roster can arrive after the reader chose a different surface.
+  if(document.activeElement!==visit.focus&&document.activeElement!==document.body||
+     document.querySelector("dialog[open]:not(#detail)"))return;
+  const reason=switchReason()||openTaskChat(link,true);
+  if(reason)chatLinkWarning(reason);
+}
 function navigate(verified){
-  let target=location.hash.slice(1);
+  if(!session||retired)return;
+  clearChatCopy();
+  participant?.clearLink();
+  $("chat").querySelector(".chat-link-warning")?.remove();
+  if(linkWarning?.isConnected)notice();
+  linkWarning=null;
+  if(inboxTarget?.fromLink)inboxTarget=null;
+  const hash=location.hash;
+  pendingChatLink=hash.startsWith("#chat=")?{hash,link:parseChatLink(hash),focus:document.activeElement}:null;
+  if(pendingChatLink){
+    returnMember=returnChannel=routeFocus=null;
+    if(owner()&&state&&!document.hidden)return followChatLink();
+  }
+  const invited=!owner()&&session.channels&&pendingChatLink?.link?.thread.startsWith("group:");
+  let target=pendingChatLink?(invited?"channels":view):hash.slice(1);
   const route=routeFocus?.target===target?routeFocus:null,trigger=route?.focused?route.launcher:null;
   routeFocus=null;
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
      !(target==="settings"&&owner()))target="team";
   if(route?.confirmedFrom!==view&&workspaceSectionDraft(target)&&!confirmSectionDiscard()){
+    pendingChatLink=null;
     workIntent=false;workReturning=false;
     if(target==="settings")clearSharing();
     history.replaceState(view==="activity"?workEntry():null,"","#"+view);

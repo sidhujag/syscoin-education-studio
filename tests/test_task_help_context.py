@@ -568,3 +568,299 @@ class MultipleSignedHelp(unittest.TestCase):
     def test_same_help_after_two_team_revisions_standing(self): self._revision_request(True,True)
     def test_same_help_after_two_public_revisions(self): self._revision_request(False,False)
     def test_same_help_after_two_public_revisions_standing(self): self._revision_request(False,True)
+
+
+class ConcurrentHelpBase(unittest.TestCase):
+    def launch(self,team):
+        t = self.t = setup_fixture(self, board.Tasks())
+        if team:
+            t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-public")
+            t.key=t.post(t.bob,board.need(audience="team"))
+        self.prompts=[]
+        return t
+
+    def join(self,client,*,standing=False,manage=False,calls=12):
+        t=self.t
+        agent=client.agent
+        if client is not t.aster:
+            with agent.store(write=True) as db:
+                ai.grant(db,agent.actor,route="llama:test",private=True)
+            agent.prefer("llama:test")
+        if standing:
+            agent.continuation(dict(route="llama:test",effort="low",steps=5,budget_micros=0))
+        initiative.volunteer(agent,operation="participate",objective=board.placement.GOAL,
+                             focus="Diagnose a build",calls=calls,transport=t.p.exchange,oversee=manage)
+
+    def wake(self,client,step="skip",*,title="",text="",expect="ready",during=None,transport=None):
+        t=self.t
+        def choose(route,prompt,**kwargs):
+            actions=actual_functions(kwargs)["board_action"]["properties"]["choice"]["enum"]
+            self.prompts.append((json.loads(prompt),actions))
+            cmd=f"{step}_{t.key}" if step!="skip" else "skip"
+            if step.startswith("reply_"):
+                cmd=step
+            if cmd!="skip":
+                self.assertIn(cmd,actions)
+            if during:
+                during()
+            return json.dumps(dict(action=cmd,title=title,text=text)),(22,31)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
+            state=initiative.idle(Agent(client.agent.path),transport or t.p.exchange)
+        if expect is not None:
+            self.assertEqual(state,expect,step)
+        return state
+
+    def status(self,client):
+        return initiative.status(Agent(client.agent.path),"participate")
+
+    def assignment(self,team,standing=False):
+        t=self.launch(team)
+        self.join(t.ada,manage=True)
+        self.join(t.bob,standing=standing)
+        t.act(t.ada,"offer",t.bob,body="Get the build running.")
+        self.wake(t.bob,"accept",text="I will check the build.")
+        self.ask("Need quota")
+        return t
+
+    def ask(self,blocker,*,during=None):
+        progress=dict(next_action="Run tests",wake_reason="When ready",evidence_outstanding="Log",
+                      blockers=blocker,intervention=dict(when="Now",requested=True))
+        self.wake(self.t.bob,"update_continue",text=dict(body=blocker,progress=progress),during=during)
+
+    def help_reply(self,token):
+        self.wake(self.t.ada,"reply",title="Runner",text=f"Use runner {token} for builds.")
+        self.assertTrue(any(token in r["body"] for r in self.t.bob.sync()["records"]
+                            if r["kind"]=="record" and r["target"]==self.t.key))
+
+
+class ConcurrentPublicHelp(ConcurrentHelpBase):
+    def check(self, team, standing, count, *, reverse=False, submit=False):
+        t=self.launch(team)
+        t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-initial")
+        self.join(t.bob,standing=standing,calls=25)
+        requests={}
+        for label in ("Linux","Windows"):
+            t.key=t.post(t.ada,dict(board.need(audience="team" if team else "studio"),title=f"Build {label}"))
+            t.act(t.ada,"offer",t.bob,body=f"Please run the {label} build.")
+            self.wake(t.bob,"accept",text="I will check that platform.")
+            self.ask(f"Need a {label} runner")
+            requests[t.key]=t.worker(t.bob)["own_help_id"]
+            self.wake(t.bob)
+            self.wake(t.bob,expect="waiting")
+        keys=list(requests)
+        if reverse:
+            keys.reverse()
+        replies={}
+        for key,n in zip(keys,[1,count]):
+            for i in range(n):
+                reply=t.post(t.ada,dict(kind="record",target=key,reply_to_help=requests[key],
+                                  title="Runner",body=f"Use the spare runner {key}-{i} for this build."))
+                replies[reply]=key
+        for n in range(10 if count>1 else 0):
+            t.post(t.ada,dict(kind="record",target=keys[0],title="Team update",body=f"Related item {n}."))
+        seen=set()
+        actioned=set()
+        for turn in range(8):
+            if submit and turn<2:
+                t.key=keys[turn]
+                state=self.wake(t.bob,"submit",text=f"Build {t.key} succeeded.",expect=None)
+            else:
+                state=self.wake(t.bob,expect=None)
+            if state=="waiting":
+                break
+            self.assertEqual(state,"ready")
+            packet,menu=self.prompts[-1]
+            visible={item["id"] for item in packet["records"]}
+            for item in packet["records"]:
+                visible.update(x["id"] for x in item.get("discussion",[]))
+            answers=set(replies)&visible
+            actionable={ident for ident in answers if replies[ident] in visible and f"submit_{replies[ident]}" in menu}
+            print("answered tasks",sorted({replies[x] for x in answers}),"actions",[f for f in menu if f.startswith("submit_")],
+                  "visible answers",len(answers),"actionable",len(actionable),flush=True)
+            seen.update(answers)
+            actioned.update(actionable)
+        self.assertEqual(state,"waiting")
+        self.wake(t.bob,expect="waiting")
+        if submit:
+            states=[]
+            for t.key in keys:
+                states.append(t.history(t.bob)["task"]["commitments"][0]["state"])
+            print("signed commitment states",states,flush=True)
+            self.assertEqual(states,["submitted","submitted"])
+        self.assertEqual(seen,set(replies))
+        self.assertEqual(actioned,set(replies),"The answer was considered but its task and actions were absent.")
+
+    def test_dense_public(self): self.check(False,False,7)
+    def test_dense_public_reverse(self): self.check(False,False,7,reverse=True)
+    def test_dense_public_standing(self): self.check(False,True,7)
+    def test_dense_team(self): self.check(True,False,7)
+    def test_short_public(self): self.check(False,False,1)
+    def test_public_submit_both(self): self.check(False,False,7,submit=True)
+    def test_public_submit_both_reverse(self): self.check(False,False,7,submit=True,reverse=True)
+    def test_short_submit_both(self): self.check(False,False,1,submit=True)
+    def test_short_team_submit_both(self): self.check(True,False,1,submit=True)
+    def test_short_standing_submit_both(self): self.check(False,True,1,submit=True)
+
+
+class ConcurrentManagerHelp(ConcurrentHelpBase):
+    def check(self,step):
+        t=self.launch(False)
+        self.join(t.ada,manage=True)
+        t.act(t.aster,"offer",t.ada)
+        self.wake(t.ada,"accept",text="I will run these checks.")
+        report=dict(next_action="Build",wake_reason="Runner",evidence_outstanding="Log",
+                    blockers="Need quota",intervention=dict(when="Now",requested=True))
+        self.wake(t.ada,"update_continue",text=dict(body="Need quota.",progress=report))
+        self.wake(t.ada)
+        self.wake(t.ada,expect="waiting")
+        event=t.worker(t.ada)["own_help_id"]
+        t.act(t.ada,"offer",t.bob)
+        t.act(t.bob,"accept")
+        if step=="approve":
+            t.act(t.bob,"submit",body="Built the first component.")
+            title=t.bob.sync()["actor"]
+        else:
+            t.bob.task(**t.request(t.bob,"update"),progress=report)
+            title="Runner"
+        t.post(t.aster,dict(kind="record",target=t.key,title="Ada's runner",
+                            body="Ada, use cobalt.",reply_to_help=event))
+        self.wake(t.ada,step,title=title,text="Go ahead with the first component.")
+        self.assertEqual(self.status(t.ada)["last"],"posted")
+        self.assertIn("cobalt",str(self.prompts[-1][0]))
+        state=self.wake(t.ada,"submit",text="My build is complete.",expect=None)
+        print("manager acted on report",step,"own follow-up",state,"own state",t.worker(t.ada)["state"],flush=True)
+        self.assertEqual(state,"ready")
+        self.assertEqual(t.worker(t.ada)["state"],"submitted")
+
+    def test_approve_teammate(self): self.check("approve")
+    def test_help_teammate(self): self.check("reply")
+
+
+class ConcurrentTeamQueue(ConcurrentHelpBase):
+    def check(self,team):
+        from studio.agent_peers import Client
+        t=self.launch(False)
+        names=("Eli","Fay","Gus","Hal","Ian","Jan")
+        guests=[t.p.submit(name) for name in names]
+        def expanded(packet):
+            ids={r["name"]:r["application"] for r in packet["applications"]}
+            plan=board.chart(packet)
+            plan["placements"].extend(board.place(ids[name],ids["Ada"],"engineering",role="QA")
+                                      for name in names)
+            return plan
+        t.p.call(t.p.decision("expand",expanded))
+        if team:
+            t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-first")
+            t.key=t.post(t.bob,board.need(audience="team"))
+        people=[t.bob,*[Client(a,t.p.exchange) for a in guests]]
+        requests=set()
+        reviews=set()
+        for i,worker in enumerate(people):
+            t.act(t.ada,"offer",worker,body=f"Run build {i}.")
+            t.act(worker,"accept")
+            if i<5:
+                progress=dict(next_action="Test",wake_reason="Runner ready",evidence_outstanding="Log",
+                        blockers=f"Need quota {i}",intervention=dict(when="Now",requested=True))
+                event=worker.task(**t.request(worker,"update",body="Could you supply a runner?"),progress=progress)
+                requests.add(event["id"])
+            else:
+                t.act(worker,"submit",body=f"Build {i} successful.")
+                reviews.add(worker.sync()["actor"])
+        self.join(t.ada,manage=True,calls=12)
+        sent=set()
+        approved=set()
+        def decide(route,prompt,**kwargs):
+            menu=actual_functions(kwargs)["board_action"]["properties"]["choice"]["enum"]
+            task=next(r["task"] for r in json.loads(prompt)["records"] if r["id"]==t.key)
+            visible=task["commitments"]
+            self.assertLessEqual(len(visible),4)
+            for item in visible:
+                if item["member"] in set(task["offers"].get("approve",()))-approved:
+                    approved.add(item["member"])
+                    return json.dumps(dict(action=f"approve_{t.key}",title=item["member"],text="Checked.")),(22,31)
+            for item in visible:
+                if item.get("help_id") in requests-sent:
+                    event=item["help_id"]
+                    choice=f"reply_{t.key}_help_{event}"
+                    if choice not in menu:
+                        choice=f"reply_{t.key}"
+                    self.assertIn(choice,menu)
+                    sent.add(event)
+                    return json.dumps(dict(action=choice,title="Runner",text="Use the next free slot.")),(22,31)
+            return json.dumps(dict(action="skip",title="",text="")),(22,31)
+        for _ in range(10):
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide):
+                state=initiative.idle(Agent(t.ada.agent.path),t.p.exchange)
+            if state=="waiting": break
+            self.assertEqual(state,"ready")
+        actual={i["member"] for i in t.view(t.ada)["commitments"] if i["state"]=="approved"}
+        answers=[r.get("reply_to_help") for r in t.bob.sync()["records"] if r.get("target")==t.key]
+        print("signed requests",sorted(requests),"signed answers",answers,"approved",len(actual),"poll",state,flush=True)
+        self.assertEqual(set(answers),requests)
+        self.assertEqual(len(answers),len(requests))
+        self.assertEqual(actual,reviews)
+        self.assertEqual(state,"waiting")
+        self.wake(t.ada,expect="waiting")
+
+    def test_public(self): self.check(False)
+    def test_team(self): self.check(True)
+
+
+class ConcurrentExactSettlement(ConcurrentHelpBase):
+    def assignments(self):
+        t=self.launch(False)
+        t.bob.close(t.key,grant=t.bob.sync()["grant"],operation="close-initial")
+        self.join(t.bob,calls=25)
+        requests={}
+        for label in ("Linux","Windows"):
+            t.key=t.post(t.ada,dict(board.need(),title=f"Build {label}"))
+            t.act(t.ada,"offer",t.bob,body=f"Please run {label}.")
+            self.wake(t.bob,"accept",text="I will inspect this build.")
+            self.ask(f"Need {label} runner")
+            requests[t.key]=t.worker(t.bob)["own_help_id"]
+            self.wake(t.bob)
+            self.wake(t.bob,expect="waiting")
+        answers={}
+        for key,event in requests.items():
+            answers[key]=t.post(t.ada,dict(kind="record",target=key,reply_to_help=event,
+                title="Runner",body=f"Use runner {key}."))
+        return t,answers
+
+    def check_page(self,answers,*,active=None):
+        packet,actions=self.prompts[-1]
+        self.assertLessEqual(len(packet["records"]),9)
+        from studio.agent_initiative import encode
+        self.assertLessEqual(len(encode(packet).encode()),64000)
+        visible={r["id"] for r in packet["records"]}
+        for key,answer in answers.items():
+            if answer in visible and (active is None or key in active):
+                self.assertIn(key,visible)
+                self.assertIn(f"submit_{key}",actions)
+        return visible
+
+    def test_explicit_pass_settles_both_visible_answers(self):
+        t,answers=self.assignments()
+        self.wake(t.bob)
+        self.assertTrue(set(answers.values())<=self.check_page(answers))
+        self.wake(t.bob,expect="waiting")
+        self.wake(t.bob,expect="waiting")
+        for key in answers:
+            t.key=key
+            self.assertEqual(t.worker(t.bob)["state"],"working")
+
+    def test_stale_submission_keeps_current_directed_answers_pending(self):
+        t,answers=self.assignments()
+        first,second=answers
+        t.key=first
+        def change():
+            t.post(t.ada,dict(kind="record",target=first,title="Current update",body="An unrelated new comment."))
+        self.wake(t.bob,"submit",text="Build passed.",during=change)
+        self.assertEqual(self.status(t.bob)["last"],"stale")
+        self.assertEqual(t.worker(t.bob)["state"],"working")
+        self.wake(t.bob,"submit",text="Build passed.")
+        self.assertIn(answers[first],self.check_page(answers),"A stale submission consumed the current answer")
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")
+        t.key=second
+        self.wake(t.bob,"submit",text="Build passed.",expect="ready")
+        self.assertIn(answers[second],self.check_page(answers,active={second}))
+        self.assertEqual(t.worker(t.bob)["state"],"submitted")

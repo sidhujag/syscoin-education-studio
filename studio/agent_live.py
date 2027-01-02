@@ -749,10 +749,29 @@ class Grant:
                 keys=_private_keys(db,self._agent,self._cfg,(self._anam.key,) if self._anam else ())
                 _require(not contains_key(args,keys))
                 source="meet" if self.context=="meet" else "private_call"
-                result=agent_files.settle(db,self._agent.actor,call["request"],call_id,args,
-                    at=int(time.time()),source=source,validate=lambda result:not contains_key(result,keys),
-                    semantic_routes=routes)
-                _require(not contains_key(result,keys))
+                at=int(time.time())
+                protected=False
+                def validate(value):
+                    nonlocal protected
+                    protected=contains_key(value,keys)
+                    return not protected
+                db.execute("SAVEPOINT live_file")
+                try:
+                    result=agent_files.settle(db,self._agent.actor,call["request"],call_id,args,
+                        at=at,source=source,validate=validate,semantic_routes=routes)
+                    _require(validate(result))
+                except (ValueError,TypeError,KeyError,OSError,sqlite3.IntegrityError):
+                    db.execute("ROLLBACK TO live_file")
+                    if protected:
+                        raise
+                    # The exact native call was admitted, but its local action
+                    # failed. Retain only the same private outcome as other
+                    # local tools, never the rejected arguments or content.
+                    agent_local_effects.record(db,self._agent.actor,call["request"],call_id,
+                        agent_files.NAME,dict(ok=False),at=at,source=source,origins={})
+                    return {"result":{"error":"Choose a current actor-local file action."}}
+                finally:
+                    db.execute("RELEASE live_file")
                 request=call["request"]
             if args["action"]=="semantic" and result.get("state")=="requested":
                 # The exact native user-selected operation is external work;

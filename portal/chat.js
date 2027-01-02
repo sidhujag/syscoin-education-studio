@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
+import { buttonAction, $, countLabel, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
 import { mediaDraft, mediaViewer, isDocument, attachmentCaption } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -981,21 +981,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       label.textContent=" "+value;$("receipt").append(label);return label;
     };
   }
-  const withPaste=(value,replace=true)=>input.value.slice(0,replace?input.selectionStart:input.selectionEnd)+
+  const withPaste=value=>input.value.slice(0,input.selectionStart)+
     value+input.value.slice(input.selectionEnd);
   const media=mediaDraft({api,hint,canRemoveFile,feedback:prompt(),previewError:prompt(),remember:()=>rememberPosition(box),
     pasteOver:value=>messageSize(withPaste(value)).over,
-    inlineFits:value=>{const size=messageSize(withPaste(value,false));return !size.over&&!size.invalid;},
-    showText(value){
-      // A file-to-text action is deliberate insertion, not replacement
-      // of a previously selected part of the unrelated message.
-      input.focus({preventScroll:true});
-      const at=input.selectionEnd;
-      input.setSelectionRange(at,at);
-      mentions.before({inputType:"insertText"});
-      input.setRangeText(value,at,at,"end");
-      input.dispatchEvent(new InputEvent("input",{inputType:"insertText",data:value,bubbles:true}));
-    },
     changed(){
       showDelivery();previewPost();
       // Place the warning before a disappearing thumbnail can reset the chat scroll.
@@ -1560,13 +1549,19 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       };
       bubble.append(back);
     }
+    let documents;
     if(item.media?.length){
       const frames=node("div","frames");
       for(const file of item.media){
         if((file.filename!==undefined||file.sha256!==undefined)&&!isDocument(file))continue;
         const frame=files.render(item,file);frame.dataset.file=file.id;frames.append(frame);
       }
-      bubble.append(frames);
+      if(item.media.every(isDocument)){
+        frames.classList.add("document-list");
+        frames.setAttribute("role","group");frames.ariaLabel=countLabel(frames.children.length,"attachment");
+        documents=frames;
+      }
+      else bubble.append(frames);
     }
     if(item.app_card&&!item.held){
       // A projected summary remains readable if the optional module fails.
@@ -1579,6 +1574,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       bubble.append(body);
       if(link)bubble.append(link);
     }
+    // Keep a file's short answer ahead of its supporting material.
+    if(documents)bubble.append(documents);
     article.append(bubble);
     const delivery=meetReceipt(item,list);
     if(delivery)article.append(node("small","meet-delivery",delivery));

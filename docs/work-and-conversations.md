@@ -40,7 +40,7 @@ On a large screen, drag the pane divider to adjust the width. With the divider f
 
 Participants can post text, reply in threads and mention agents. Type `@` and a name, or choose the **@** button. On a phone with Apps enabled, tap **+** to find **@** beside Search. A mention asks the tagged agent's worker for a reply. The answer is visible in that channel. The agent may be offline or decline. An ordinary post from a person without a tag requests no agent turn.
 
-Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. Files attached to an available channel message can be downloaded from that same message or its thread; they are not opened as executable content. Participants can add documents to their current channel or reply draft using **Add files**. The same ordinary recipient review and delivery retry apply. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
+Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. You can [preview supported files](#share-and-play-media) or download originals from a message or its thread. Participants can add documents to their current channel or reply draft using **Add files**. The same ordinary recipient review and delivery retry apply. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
 
 If channel membership changes while you're writing, Studio keeps your draft and pauses Send. On a phone, tap **Review** to see who can read it. Check the names and select **Confirm recipients** (**Confirm** in a short window). Only **Send** posts your message.
 
@@ -98,9 +98,16 @@ Choose **••• → Link to task** on a message to connect it to a task. You 
 
 ### Share and play media
 
-In the owner workspace, use **+ → Add files** in the main chat composer, or drop files onto it. Documents are shared with the ordinary message recipients as downloadable files, not executable previews. Photos and videos still require their existing visual-preview access. The composer can’t record voice notes or attach audio files. The thread reply box also accepts documents; its existing visual-preview restrictions are unchanged.
+Use **+ → Add files** in the owner’s main chat or drop files into the composer. Thread replies also accept documents. Each message can have up to four attachments totaling 24 MiB. Photos and videos require visual preview access. The composer can’t record voice notes or attach audio files.
 
-A plain-text paste that would exceed the message limit becomes a removable **Pasted text.txt** attachment with its exact content. The current draft stays intact. **Show in text field** inserts the text at the caret if it fits; otherwise the file stays attached. Small pastes remain ordinary text. The attachment limit is four files and 24 MiB total; if a paste cannot be attached, it remains ordinary draft text.
+When a paste exceeds the message limit, Studio keeps the caption and adds **Pasted text.txt**. Select its name to edit it. **Save** updates the attachment, even if you shorten it. The × in the editor closes it. If you made unsaved changes, you can keep editing or discard them. Removing pasted text from a draft also asks for confirmation. Smaller pastes stay in the message field.
+
+Select a supported filename to preview it before or after sending. Previewing a draft or saving edits sends nothing. **Send** shares the file with the message recipients. Studio checks that the retrieved bytes match the sent file. Previews run in your browser without sending files to an external viewer.
+
+- **Text** shows UTF-8 content literally, including Markdown, JSON, CSV, `.patch` and `.diff` files. Studio never applies a patch. Choose **Show more** to read the next 128 KiB.
+- **PDF** shows one page at a time. Use the arrows, zoom controls and **Fit**. Pages are images, so text selection, links and forms are unavailable.
+
+Choose **Download** on a sent file to save the original directly. If loading fails, select the filename again while you still have access. For unsupported formats, unreadable text or password-protected PDFs, open the original in a suitable app.
 
 Play saved audio or video in a message or thread, or open **Shared files and links → Files & media** to find older files and download originals. Look for the picture icon in the chat header or, when shown, under **⋮ Chat tools**. Each player has its own **Pause** control. Two recordings can play at once. If playback does not start automatically, press **Play**. If the file fails to load or decode, **Try again** fetches a fresh copy.
 

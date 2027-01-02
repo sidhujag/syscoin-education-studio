@@ -1,5 +1,7 @@
 import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 
+import {byteLabel,documentSummary,canPreviewDocument,openDocumentReader,closeDocumentReader,fileIcon,downloadIcon} from "./document-reader.js";
+
 const chunk=256*1024, maxBytes=24*1024*1024;
 const previewTypes=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/quicktime","video/webm"]);
 const formats=new Set([...previewTypes,"audio/wav","audio/mpeg","audio/mp4","audio/webm","audio/ogg"]);
@@ -19,7 +21,7 @@ export const isDocument=file=>!!file&&Number.isSafeInteger(file.size)&&file.size
   !!file.filename.trim()&&file.filename!=="."&&file.filename!==".."&&filenameBytes.encode(file.filename).length<=240&&
   !/[\\/\p{Cc}\p{Cf}\p{Cs}]/u.test(file.filename)&&/^[a-f0-9]{64}$/.test(file.sha256);
 const documentMime=file=>documentTypes.has(normalize(file.type))?normalize(file.type):"application/octet-stream";
-export const byteLabel=size=>size<1024?size+" B":size<1048576?Math.ceil(size/1024)+" KiB":(size/1048576).toFixed(1)+" MiB";
+export {byteLabel};
 async function digest(blob){
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
 }
@@ -63,6 +65,10 @@ function wait(el,event) {
 }
 
 const unsupportedVisual=file=>/^(?:image|audio|video)\//.test(normalize(file.type));
+function discardWarning(entry,label){
+  // A paste or its edits can exist only in this draft. A selected disk file stays on disk.
+  return entry.pasted===undefined?"":label+" from this draft? The pasted text and any edits will be lost.";
+}
 function documentEntry(file,order,pasted){
   return {id:crypto.randomUUID(),order,file,document:true,mime:documentMime(file),filename:safeFilename(file.name),pasted,
     next:0,prepared:digest(file)};
@@ -79,13 +85,31 @@ function attachmentLabels(visible){
   const marks=identitySuffixes(visible,authored,ordinal,{initial,labels:(entry,mark)=>[labelOf(entry,mark)]});
   return visible.map(entry=>({name:display(entry,marks.get(entry.id)),mark:marks.get(entry.id)}));
 }
-function documentChip(entry,name,remove,show){
+function documentChip(entry,name,remove,{files,locked,replace}){
   const frame=node("span","thumb document-thumb"),info=node("bdi","document-name",name);
+  const size=node("small","document-size",byteLabel(entry.file.size)+" · "+entry.mime);
   info.title=name;
-  frame.append(info,node("small","document-size",byteLabel(entry.file.size)+" · "+entry.mime));
-  if(entry.pasted!==undefined){
-    const inline=node("button","document-inline","Show in text field");inline.type="button";inline.onclick=show;frame.append(inline);
-  }
+  if(canPreviewDocument(entry.mime,entry.filename)){
+    const source=node("button","document-open");
+    const editing=entry.pasted!==undefined;
+    source.type="button";source.setAttribute("aria-haspopup","dialog");
+    source.append(info,size);
+    const valid=()=>files().includes(entry);
+    source.onclick=()=>!locked()&&openDocumentReader({source,filename:info.textContent,mime:entry.mime,blob:entry.file,valid,
+      pasted:entry.pasted,onSave(value){
+        if(locked())return "This draft is temporarily unavailable. Try saving again.";
+        if(value===entry.pasted)return true;
+        if(!value)return "To remove this file, close the editor and use Remove.";
+        const file=new File([value],entry.filename,{type:entry.mime});
+        if(files().reduce((total,f)=>total+(f===entry?file.size:f.file.size),0)>maxBytes)
+          return "These files exceed 24 MiB. Shorten the text to save it.";
+        return replace(file,value);
+      }});
+    frame.append(source);
+    frame.refreshName=()=>{source.ariaLabel=(editing?"Edit ":"Preview ")+info.textContent+" · "+size.textContent;};
+    frame.refreshName();
+    frame.closeReader=()=>closeDocumentReader(source);
+  }else frame.append(info,size);
   frame.append(remove);return frame;
 }
 export async function uploadAttachments(files,valid,write,hint=()=>{}){
@@ -108,7 +132,7 @@ export async function uploadAttachments(files,valid,write,hint=()=>{}){
 }
 // The composer owns the draft and its existing permission/receipt rules.
 // This shared adapter only stages inert documents and reconciles chip DOM.
-export function documentDraft({input,holder,files,update,locked,feedback,pasteOver,inlineFits,showText}){
+export function documentDraft({input,holder,files,update,locked,feedback,pasteOver}){
   const strip=node("div","document-draft-files"),chooser=node("input"),attach=node("button","icon document-add");
   strip.hidden=true;chooser.type="file";chooser.multiple=true;chooser.hidden=true;chooser.className="document-picker";
   attach.type="button";attach.ariaLabel=attach.title="Add files";
@@ -125,14 +149,18 @@ export function documentDraft({input,holder,files,update,locked,feedback,pasteOv
         const remove=node("button","remove");remove.type="button";remove.append(pathIcon("M6 6l12 12M18 6 6 18"));
         remove.onclick=()=>{
           if(locked()||!files().includes(f))return;
+          const warning=discardWarning(f,remove.ariaLabel);
+          if(warning&&!confirm(warning))return;
           const focused=document.activeElement===remove;update(files().filter(entry=>entry!==f));
           if(focused)input.focus({preventScroll:true});
         };
-        const frame=documentChip(f,labels[i].name,remove,()=>{
-          if(locked()||!files().includes(f))return;
-          if(!inlineFits(f.pasted)){feedback("The pasted text won’t fit in the message. The attachment is still here.");return;}
-          showText(f.pasted);update(files().filter(entry=>entry!==f));input.focus({preventScroll:true});
-        });
+        const frame=documentChip(f,labels[i].name,remove,{files,locked,replace(file,value){
+          // An edited attachment starts at part zero with a fresh upload identity.
+          const next=prepare(file,f.order,value);
+          update(files().map(entry=>entry===f?next:entry));
+          rows.get(next)?.frame.querySelector(".document-open")?.focus({preventScroll:true});
+          return true;
+        }});
         row={frame,remove};rows.set(f,row);
       }
       const name=row.frame.querySelector(".document-name");
@@ -140,18 +168,29 @@ export function documentDraft({input,holder,files,update,locked,feedback,pasteOv
       const label="Remove "+labels[i].name,title=labels[i].mark?label:"";
       if(row.remove.ariaLabel!==label)row.remove.ariaLabel=label;if(row.remove.title!==title)row.remove.title=title;
       if(row.remove.disabled!==disabled)row.remove.disabled=disabled;
-      const inline=row.frame.querySelector(".document-inline");if(inline&&inline.disabled!==disabled)inline.disabled=disabled;
       const size=row.frame.querySelector(".document-size");
       const caption=byteLabel(f.file.size)+" · "+f.mime+(f.failed?" · File failed":"");
       if(size.textContent!==caption)size.textContent=caption;
-      if(!row.frame.parentNode)strip.append(row.frame);
+      const open=row.frame.querySelector(".document-open");
+      if(open){
+        if(open.disabled!==disabled)open.disabled=disabled;
+        row.frame.refreshName();
+      }
+      if(!row.frame.parentNode)strip.insertBefore(row.frame,strip.children[i]||null);
       keep.add(f);
     }
-    for(const [f,row] of rows)if(!keep.has(f)){rows.delete(f);row.frame.remove();}
+    for(const [f,row] of rows)if(!keep.has(f)){row.frame.closeReader?.();rows.delete(f);row.frame.remove();}
     if(strip.hidden!==!list.length)strip.hidden=!list.length;
     if(attach.disabled!==disabled)attach.disabled=disabled;if(chooser.disabled!==disabled)chooser.disabled=disabled;
   }
   function reject(reason){feedback(reason);return false;}
+  function prepare(file,order,pasted){
+    const f=documentEntry(file,order,pasted);
+    f.prepared=f.prepared.catch(error=>{
+      f.failed=true;if(files().includes(f)){feedback(error.message||"File failed.");draw();}
+    });
+    return f;
+  }
   function add(list,pasted){
     if(locked())return false;
     const chosen=Array.from(list),prior=files();
@@ -161,13 +200,7 @@ export function documentDraft({input,holder,files,update,locked,feedback,pasteOv
     if(prior.length+chosen.length>4||[...prior.map(f=>f.file),...chosen].reduce((n,f)=>n+f.size,0)>maxBytes)
       return reject("Use up to four attachments, 24 MiB total.");
     let order=Math.max(0,...prior.map(f=>f.order));
-    const staged=chosen.map(file=>{
-      const f=documentEntry(file,++order,pasted);
-      f.prepared=f.prepared.catch(error=>{
-        f.failed=true;if(files().includes(f)){feedback(error.message||"File failed.");draw();}
-      });
-      return f;
-    });
+    const staged=chosen.map(file=>prepare(file,++order,pasted));
     update([...prior,...staged]);input.focus({preventScroll:true});
     return true;
   }
@@ -223,7 +256,7 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,changed,remember,pasteOver,inlineFits,showText}) {
+export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,changed,remember,pasteOver}) {
   let entries=[],mode="none",revision=0;
   // An in-flight draft can finish uploading while the next one is typed.
   // Only its own restore action can put those files back in the composer.
@@ -313,18 +346,21 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
         remove.onclick=()=>{
           // The warning must name the current exact local attachment,
           // not a filename captured before another thumbnail was added.
-          if(!canRemoveFile(entry.id,remove.ariaLabel))return;
+          if(!canRemoveFile(entry.id,remove.ariaLabel,{warning:discardWarning(entry,remove.ariaLabel)}))return;
           // A tap can focus the chat dialog instead of the button.
           const active=document.activeElement;
           discard([entry]);
           if(active===remove||active===$("detail"))focusAttachment();
         };
-        if(entry.document)frame=documentChip(entry,name,remove,()=>{
-          if(!entries.includes(entry)||locked())return;
-          if(!inlineFits(entry.pasted)){reject("The pasted text won’t fit in the message. The attachment is still here.");return;}
-          if(!canRemoveFile(entry.id,remove.ariaLabel))return;
-          showText(entry.pasted);discard([entry]);$("draft").focus();
-        });
+        if(entry.document)frame=documentChip(entry,name,remove,{files:()=>entries,locked,replace(file,value){
+          if(!canRemoveFile(entry.id,remove.ariaLabel,{editing:true}))return "The original attachment is unchanged.";
+          const next=documentEntry(file,entry.order,value);
+          entries[entries.indexOf(entry)]=next;
+          watch(next);
+          rejection=null;feedback();draw();
+          next.frame.querySelector(".document-open").focus({preventScroll:true});
+          return true;
+        }});
         else{
           frame=node("span","thumb");frame.append(image,remove);
           if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
@@ -339,15 +375,15 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       const image=entry.frame.querySelector("img");
       if(entry.document){
         const label=entry.frame.querySelector(".document-name");
-        if(label.textContent!==name){label.textContent=name;label.title=name;}
+        if(label.textContent!==name){label.textContent=name;label.title=name;entry.frame.refreshName?.();}
       }else if(entry.poster){
         if(image.alt!==name)image.alt=name;
         if(!image.src)image.src=entry.poster;
       }
-      if(!entry.frame.parentNode)previews.append(entry.frame);
+      if(!entry.frame.parentNode)previews.insertBefore(entry.frame,previews.children[i]||null);
       keep.add(entry.frame);
     }
-    for(const frame of strip.querySelectorAll(".thumb"))if(!keep.has(frame))frame.remove();
+    for(const frame of strip.querySelectorAll(".thumb"))if(!keep.has(frame)){frame.closeReader?.();frame.remove();}
     strip.hidden=!keep.size;
     if(strip.hidden&&!cleared)strip.classList.remove("keep-space");
     const hasDocuments=visible.some(f=>f.document),hasVisual=visible.some(f=>!f.document);
@@ -374,7 +410,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     for(const f of files){
       if(active&&document.activeElement===f.remove)$("draft").focus();
       f.remove.disabled=active;
-      const inline=f.frame?.querySelector(".document-inline");if(inline)inline.disabled=active;
+      const open=f.frame?.querySelector(".document-open");
+      if(open){if(active)f.frame.closeReader();open.disabled=active;}
     }
   }
   function park(files){
@@ -424,6 +461,25 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(rect.bottom>clip.bottom)$("chat").scrollTop+=Math.ceil(rect.bottom-clip.bottom);
     else if(top<clip.top)$("chat").scrollTop+=Math.floor(top-clip.top);
   }
+  function watch(f){
+    f.prepared=(f.document?f.prepared:sample(f)).then(async blob=>{
+      if(f.document)return kept(f)?blob:undefined;
+      if(!kept(f))return;
+      f.poster=URL.createObjectURL(blob);
+      draw();
+      return encode(blob);
+    }).catch(error=>{
+      if(!kept(f))return;
+      // Keep the failure with its draft, including a parked draft. Losing
+      // a preview must never turn the next Send into a caption-only post.
+      f.failed=true;
+      if(entries.includes(f)){
+        const focus=document.activeElement;
+        draw(error.message);
+        if(focus===attach||f.frame?.contains(focus)||focus===access&&strip.hidden)removeFailed.focus();
+      }
+    });
+  }
   function add(list,pasted){
     if(locked()||!available())return;
     const files=Array.from(list);
@@ -448,23 +504,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
       const documentFile=!previewTypes.has(normalize(file.type));
       const f=documentFile?documentEntry(file,order,pasted):{id:crypto.randomUUID(),order,file,document:false,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
-      f.prepared=(documentFile?f.prepared:sample(f)).then(async blob=>{
-        if(documentFile)return kept(f)?blob:undefined;
-        if(!kept(f))return;
-        f.poster=URL.createObjectURL(blob);
-        draw();
-        return encode(blob);
-      }).catch(error=>{
-        if(!kept(f))return;
-        // Keep the failure with its draft, including a parked draft. Losing
-        // a preview must never turn the next Send into a caption-only post.
-        f.failed=true;
-        if(entries.includes(f)){
-          const focus=document.activeElement;
-          draw(error.message);
-          if(focus===attach||f.frame?.contains(focus)||focus===access&&strip.hidden)removeFailed.focus();
-        }
-      });
+      watch(f);
     }
     draw();$("draft").focus();
     // The attachment strip can push Send below the focused text.
@@ -577,6 +617,7 @@ function chooseRecording(){
 }
 export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
+  let documentSource;
   let generation=0;
   const clearPhoto=()=>{$("photo-full").removeAttribute("src");$("photo-view").ariaLabel="Attached image";};
   const close=()=>{$("photo-view").close();clearPhoto();};
@@ -592,6 +633,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
   },{root,rootMargin:"120px"});
   function reset(){
     generation++;observer.disconnect();
+    if(documentSource){closeDocumentReader(documentSource);documentSource=null;}
     for(const open of pending)open.abort();
     if(!readOnly||urls.has($("photo-full").src))close();
     for(const url of urls)URL.revokeObjectURL(url);
@@ -601,6 +643,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     const gen=generation,documentFile=isDocument(file),video=file.mime.startsWith("video/"),audio=file.mime.startsWith("audio/");
     const frame=node("div",documentFile?"chat-file document-file":"chat-file"),button=node("button",documentFile?"preview document-download":"preview");
     const picture=!documentFile&&!audio&&!video;
+    const preview=documentFile&&canPreviewDocument(file.mime,file.filename)?node("button","document-open"):null;
     if(picture){
       button.classList.add("photo-preview");
     }
@@ -609,7 +652,17 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     image.alt=video?"Video preview":"Image preview";
     button.type="button";
     if(documentFile){
-      button.append(node("bdi","document-name",file.filename),node("small","document-size",byteLabel(file.size)+" · "+file.mime));
+      if(preview){
+        preview.type="button";preview.setAttribute("aria-haspopup","dialog");
+        frame.append(preview);
+      }
+      const primary=preview||button,details=node("span","document-details");
+      details.append(node("bdi","document-name",file.filename),node("small","document-size",documentSummary(file.size,file.mime,file.filename)));
+      primary.classList.add("document-primary");
+      primary.append(fileIcon(file.filename),details);
+      button.append(downloadIcon());
+      button.title="Download "+file.filename;
+      label.className="document-action";
     }else if(audio)button.classList.add("audio-file");else button.append(image);
     button.append(label);
     const remove=node("button","delete-file");
@@ -617,7 +670,11 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     const ordinal=item.media?.indexOf(file),attachment=ordinal>=0&&item.id?"attachment "+(ordinal+1)+" from message #"+item.id:"attachment";
     remove.title=remove.ariaLabel="Remove "+(documentFile?file.filename+" · "+attachment:attachment);
     if(documentFile){
-      button.querySelector(".document-size").textContent+=" · "+attachment;
+      if(preview){
+        preview.title=file.filename;
+        preview.ariaLabel="Preview "+file.filename+" · "+attachment;
+        preview.setAttribute("aria-description",byteLabel(file.size)+" · "+file.mime);
+      }
       button.ariaLabel="Download "+file.filename+" · "+byteLabel(file.size)+" · "+file.mime+" · "+attachment;
     }
     else if(!readOnly)button.ariaLabel=(audio?"Play audio":video?"Play video":"Open image")+" · "+attachment;
@@ -637,17 +694,20 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     frame.release=(retiring=false,focusRoot=root)=>{
       if(released)return;
       released=true;opening?.abort();
+      const ownedDocument=preview&&documentSource===preview&&closeDocumentReader(preview);
+      if(preview&&documentSource===preview)documentSource=null;
       const dialog=$("photo-view"),photo=local.has($("photo-full").src);
       const ownedPhoto=photo&&dialog.open&&dialog.contains(document.activeElement);
       // The modal returns focus to its source only when it closes. Sample
       // that return before the caller retires the exact attachment frame.
       if(photo)close();
       const active=document.activeElement;
-      const retiringFocus=frame.contains(active)||ownedPhoto&&(active===document.body||dialog.contains(active));
+      const retiringFocus=frame.contains(active)||ownedDocument&&active===document.body||
+        ownedPhoto&&(active===document.body||dialog.contains(active));
       if(focusRoot&&retiringFocus){
         if(!focusRoot.hasAttribute("tabindex"))focusRoot.tabIndex=-1;
         focusRoot.focus({preventScroll:true});
-      }else if(retiring&&ownedPhoto&&retiringFocus)retirePhoto?.(button);
+      }else if(retiring&&(ownedPhoto||ownedDocument)&&retiringFocus)retirePhoto?.(ownedDocument?preview:button);
       observer.unobserve(button);
       for(const url of local)revoke(url);
       const player=frame.querySelector("video,audio");
@@ -678,6 +738,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       if(documentFile){
         const blob=await readDocumentBlob(file,async part=>(await api("media",{event_id:item.id,id:file.id,part})).data,valid);
         if(!blob||!valid())return;
+        verified=blob;
         const url=URL.createObjectURL(blob);local.add(url);urls.add(url);return url;
       }
       const parts=[];
@@ -701,7 +762,7 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
       catch{if(valid())image.alt="Preview unavailable";}
     };
     if(!audio&&!documentFile)observer.observe(button);
-    let original,action,recordingName;
+    let original,action,recordingName,verified;
     function failed(){
       label.textContent="Try again";
       if(picture)label.classList.add("photo-retry");
@@ -720,6 +781,33 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
         const retry=action!==undefined&&button.ariaLabel==="Try again · "+action;
         if(action!==undefined)action=value;
         button.ariaLabel=(retry?"Try again · ":"")+value;
+      };
+    }
+    if(preview){
+      const notice=node("small","document-notice");
+      notice.setAttribute("role","status");frame.append(notice);
+      preview.onclick=async()=>{
+        if(!valid()||preview.ariaDisabled==="true")return;
+        // Moving on during a fetch cancels the open, even if focus returns.
+        preview.focus({preventScroll:true});
+        const guard=new AbortController();
+        const abandon=()=>guard.abort();
+        pending.add(guard);
+        preview.addEventListener("blur",abandon,{once:true,signal:guard.signal});
+        document.addEventListener("visibilitychange",abandon,{once:true,signal:guard.signal});
+        preview.ariaDisabled="true";notice.textContent="Opening…";
+        try{
+          await full();
+          if(!valid()||guard.signal.aborted||document.activeElement!==preview||document.hidden)return;
+          notice.textContent="";
+          documentSource=preview;
+          openDocumentReader({source:preview,filename:file.filename,mime:file.mime,blob:verified,valid});
+        }catch{
+          if(valid()&&!guard.signal.aborted)notice.textContent="Couldn’t preview this file. Try again.";
+        }finally{
+          pending.delete(guard);guard.abort();preview.removeAttribute("aria-disabled");
+          if(notice.textContent==="Opening…")notice.textContent="";
+        }
       };
     }
     button.onclick=async()=>{

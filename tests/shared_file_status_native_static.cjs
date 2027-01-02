@@ -10,7 +10,7 @@ async function fixture(t,width){
   await p.route("**/*",r=>{
     const u=new URL(r.request().url());
     if(u.origin===origin&&u.pathname==="/")return r.fulfill({contentType:"text/html",body:html});
-    if(u.origin===origin&&/^\/(?:style\.css|participants\.css|knowledge\.css|portraits\.css|call-media\.css|stage\.css|team-board\.css|syscoin\.svg|thread-files\.js|ui\.js|media\.js|chat-size\.js|portrait-image\.js)$/.test(u.pathname))return r.fulfill({path:path.join(portal,u.pathname)});
+    if(u.origin===origin&&/^\/(?:style\.css|participants\.css|knowledge\.css|portraits\.css|call-media\.css|stage\.css|team-board\.css|syscoin\.svg|thread-files\.js|ui\.js|media\.js|document-reader\.js|pdf-reader\.js|chat-size\.js|portrait-image\.js)$/.test(u.pathname))return r.fulfill({path:path.join(portal,u.pathname)});
     unexpected.push(u.href);return r.abort();
   });
   await p.goto(origin);

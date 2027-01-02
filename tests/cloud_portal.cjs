@@ -150,7 +150,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,locale,engine=browse
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|document-reader\.js|pdf-reader\.js|pdf(?:\.worker)?\.mjs|(?:jbig2|openjpeg)_nowasm_fallback\.js|groups\.js|ui\.js|access\.js|work\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const responseHeaders=portalHeaders(url.pathname,{engine:engine.browserType().name(),rasterScreenshot});
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
@@ -76144,9 +76144,18 @@ for(const width of [320,1180])test("Chat files · native pasted text, undo, remo
   assert.equal(await chip.locator(".document-name").textContent(),"Pasted text.txt");
   assert.match(await chip.locator(".document-size").textContent(),/KiB · text\/plain/);
   const inline=chip.getByRole("button",{name:"Show in text field",exact:true});
-  await inline.press("Enter");await p.waitForSelector(".file-rejection");
+  assert.equal(await inline.count(),0);
+  await chip.getByRole("button",{name:/^Edit Pasted text/}).press("Enter");
+  const editor=p.locator("#document-editor");await editor.waitFor();
+  assert.equal(await editor.inputValue(),pasted);
+  await editor.press("Escape");
   assert.equal(await chip.count(),1);assert.equal(await draft.inputValue(),plain);
-  await chip.getByRole("button",{name:"Remove Pasted text.txt",exact:true}).press("Enter");
+  const removePaste=chip.getByRole("button",{name:"Remove Pasted text.txt",exact:true}),warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await removePaste.press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/Pasted text\.txt.*will be lost/);
+  assert.equal(await chip.count(),1);assert.equal(await draft.inputValue(),plain);assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());await removePaste.press("Enter");
   await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),plain);assert.deepEqual(posts,[]);
   await draft.focus();assert.equal(await nativeComposerPaste(p,pasted),true);await chip.waitFor();
   handlers.upload=()=>({ok:true});
@@ -76160,13 +76169,26 @@ for(const width of [320,1180])test("Chat files · native pasted text, undo, remo
   assert.equal(posts[1].body.body,plain);assert.deepEqual(posts[1].body.media,[wire.id]);assert.ok(!Object.hasOwn(posts[1].body,"share_previews"));
 });
 
-for(const width of [320,1180])test("Chat files · return pasted text at current caret and keep the draft at "+width,async t=>{
+for(const width of [320,1180])test("Chat files · keep edited paste separate from the draft at "+width,async t=>{
   const {p,posts}=await previewDM(t,width,false),draft=p.locator("#draft"),clip="x".repeat(1000);
   await draft.fill("d".repeat(300));await draft.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
   assert.equal(await nativeComposerPaste(p,clip),true);
+  const chip=p.locator("#attachments .document-thumb");await chip.waitFor();
   await draft.fill("prefix");await draft.evaluate(e=>e.setSelectionRange(0,3,"backward"));
-  await p.locator(".document-inline").press("Enter");await p.waitForSelector(".document-thumb",{state:"detached"});
-  assert.equal(await draft.inputValue(),"pre"+clip+"fix");assert.deepEqual(posts,[]);
+  const edit=chip.getByRole("button",{name:/^Edit Pasted text/});
+  await edit.press("Enter");const editor=p.locator("#document-editor");
+  assert.equal(await editor.inputValue(),clip);await editor.fill("Shorter");
+  await p.locator("#document-save").click();await editor.waitFor({state:"hidden"});
+  assert.equal(await draft.inputValue(),"prefix");
+  assert.equal(await chip.locator("button").count(),2);
+  const rect=await chip.boundingBox();assert.ok(rect.height<=48&&rect.width<=width,JSON.stringify(rect));
+  await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
+  const remove=chip.getByRole("button",{name:/^Remove Pasted text/});
+  p.once("dialog",dialog=>dialog.dismiss());await remove.press("Enter");
+  await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
+  p.once("dialog",dialog=>dialog.accept());await remove.press("Enter");
+  await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"prefix");
+  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Chat files · real full attachment strip keeps refused pasted text at "+width,async t=>{
@@ -76236,6 +76258,72 @@ for(const width of [320,1180])test("Chat files · agent output file inert downlo
   assert.equal(posts.length,3);
 });
 
+for(const width of [320,1180])for(const shared of [false,true])
+for(const mode of ["integrity retry","newer focus","withdrawn while loading"])
+test("Chat files · sent document preview · "+(shared?"Shared":"DM")+" "+mode+" at "+width,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width,false);
+  const text="# Résumé 東京 🌿\n\n**Results** <strong>literal</strong> & [details](#sample)\n";
+  const bytes=Buffer.from(text,"utf8"),data=bytes.toString("base64"),filename="Résultats.md";
+  const file={id:"00000000-0000-4000-8000-000000000212",filename,mime:"text/markdown",size:bytes.length,
+    sha256:require("node:crypto").createHash("sha256").update(bytes).digest("hex")};
+  const item={id:31,member_id:"eng",created_at:now,body:"Two samples passed.",media:[file]};
+  page.items=[item];await p.clock.fastForward(4100);await p.waitForSelector("#messages .document-open");
+  if(shared){
+    handlers.thread_files=(thread,_before,_job,q)=>({thread,category:q.get("category"),before:0,
+      items:q.get("category")==="media"&&item.media?[item]:[]});
+    if(!await p.isVisible("#open-shared"))await p.locator("#chat-tools").press("Enter");
+    await p.locator("#open-shared").press("Enter");
+  }
+  const pane=shared?"#side-shared":"#messages",selector=pane+" button.document-open";
+  const open=p.locator(selector),save=p.locator(pane+" button.document-download"),reader=p.locator("#document-reader");
+  const focused=el=>el.evaluate(e=>e===document.activeElement);
+  const ready=()=>p.waitForSelector(selector+":not([aria-disabled])");
+  const withdraw=async()=>{delete item.media;await p.clock.fastForward(shared?16000:4100);await open.waitFor({state:"detached"});};
+  const downloads=[];p.on("download",d=>downloads.push(d));
+  await open.waitFor();assert.ok((await open.innerText()).includes(filename));
+  assert.ok(await save.isVisible());assert.ok(!await open.evaluate(e=>e.matches(".document-download")));
+  assert.deepEqual(posts,[]);
+  if(mode==="integrity retry"){
+    const wrong=Buffer.from(bytes);wrong[0]^=1;
+    handlers.media=()=>({data:wrong.toString("base64")});
+    await open.press("Enter");
+    await p.getByRole("status").filter({hasText:/Couldn.t preview|Try again|File integrity check failed/i}).first().waitFor();
+    await ready();assert.ok(await reader.isHidden()&&await focused(open));
+    handlers.media=()=>({data});
+    await p.keyboard.press("Enter");await reader.waitFor();
+    await p.waitForFunction(expected=>document.getElementById("document-text").textContent===expected,text);
+    assert.equal(await reader.locator("#document-text").textContent(),text);
+    assert.equal(await reader.locator("#document-text *").count(),0);
+    assert.doesNotMatch(await reader.locator("#document-status").textContent(),/Couldn.t preview|Try again|integrity check failed/i);
+    assert.equal(posts.length,2);assert.deepEqual(downloads,[]);
+    await reader.getByRole("button",{name:"Close preview",exact:true}).press("Enter");
+    await reader.waitFor({state:"hidden"});assert.ok(await focused(open));
+    const saved=p.waitForEvent("download");await save.press("Enter");await syntheticDownload(await saved,bytes,filename);
+    assert.equal(downloads.length,1);assert.ok(await reader.isHidden());
+    await ready();await open.press("Enter");await reader.waitFor();
+    await p.waitForFunction(expected=>document.getElementById("document-text").textContent===expected,text);
+    assert.ok(await reader.evaluate(e=>e.contains(document.activeElement)));
+    await withdraw();await reader.waitFor({state:"hidden"});
+    assert.equal(await reader.locator("#document-text").textContent(),"");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),shared?"side-shared-page-media":"messages");
+  }else{
+    const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve({data}));
+    handlers.media=()=>{started.resolve();return hold.promise;};
+    await open.press("Enter");await started.promise;
+    assert.equal(await open.getAttribute("aria-disabled"),"true");assert.ok(await focused(open));
+    await p.keyboard.press("Enter");assert.equal(posts.length,1);
+    const other=p.locator(shared?"#side-close":"#draft");
+    if(mode==="newer focus")await other.focus();else await withdraw();
+    const response=p.waitForResponse(r=>r.url().includes("op=media")&&r.request().postDataJSON().part===0);
+    hold.resolve({data});await (await response).finished();
+    if(mode==="newer focus"){await ready();assert.ok(await focused(other));}
+    else await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+    assert.ok(await reader.isHidden());assert.equal(posts.length,1);
+  }
+  assert.equal(downloads.length,mode==="integrity retry"?1:0);
+  assert.ok(posts.every(r=>r.op==="media"&&r.body.id===file.id&&r.body.event_id===item.id&&r.body.part===0));
+});
+
 for(const width of [320,1180])test("Chat files · group mixed document and visual retains preview consent at "+width,async t=>{
   const {p,user,enter,handlers,posts}=await channelFixture(t,width);user.channel_previews=true;await enter();
   await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
@@ -76298,6 +76386,17 @@ for(const width of [320,1180])test("Thread files · upload-only failure leaves t
  assert.deepEqual(posts.map(r=>r.op),["upload","upload","group-message"]);
  assert.deepEqual(posts[1].body,first);assert.deepEqual(posts[2].body.media,[first.id]);
 });
+test("Thread files · expired partial upload restarts on explicit send",async t=>{
+ const {p,handlers,posts,picker,chip,send}=await threadFileFixture(t,1180);
+ await picker.setInputFiles({name:"stage.txt",mimeType:"text/plain",buffer:Buffer.alloc(256*1024+7,71)});
+ handlers.upload=b=>b.part===1?{error:"Upload expired",code:"expired",status:400}:{ok:true};
+ await send.press("Enter");await p.waitForSelector(".discussion-status:has-text('Upload expired')");
+ assert.deepEqual(posts.map(r=>r.body.part),[0,1]);assert.ok(await chip.isVisible());
+ handlers.upload=()=>({ok:true});handlers["group-message"]=()=>({event_id:73});
+ await send.press("Enter");await chip.waitFor({state:"detached"});
+ assert.deepEqual(posts.slice(2,4),posts.slice(0,2));assert.equal(posts.length,5);
+ assert.equal(posts[4].op,"group-message");assert.deepEqual(posts[4].body.media,[posts[0].body.id]);
+});
 for(const width of [320,1180])test("Thread files · membership change during upload requires ordinary recipient review at "+width,async t=>{
  const {p,state,handlers,posts,picker,chip,send}=await threadFileFixture(t,width),bytes=Buffer.alloc(256*1024+7,74);
  const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({ok:true}));
@@ -76314,21 +76413,56 @@ for(const width of [320,1180])test("Thread files · membership change during upl
  assert.deepEqual(posts.map(r=>r.op),["upload","upload","group-message"]);
  assert.equal(posts[1].body.id,first.id);assert.equal(posts[1].body.part,1);assert.deepEqual(posts[2].body.media,[first.id]);assert.equal(posts[2].body.revision,state.group.revision);
 });
-for(const width of [320,1180])test("Thread files · real oversized paste and inline return preserve the independent draft at "+width,async t=>{
+for(const width of [320,1180])test("Thread files · editing a large paste preserves the independent draft at "+width,async t=>{
  const {p,posts,draft,chip}=await threadFileFixture(t,width),clip="j".repeat(1000);
  await draft.fill("a".repeat(300));await draft.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
  assert.equal(await nativeComposerPaste(p,clip,"#discussion-draft"),true);await chip.waitFor();
  assert.equal(await draft.inputValue(),"a".repeat(300));assert.equal(await p.inputValue("#draft"),"");
  await draft.fill("prefix");await draft.evaluate(e=>e.setSelectionRange(0,3,"backward"));
- await chip.getByRole("button",{name:"Show in text field",exact:true}).press("Enter");
- await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"pre"+clip+"fix");assert.deepEqual(posts,[]);
+ const edit=chip.getByRole("button",{name:/^Edit Pasted text/});
+ await edit.press("Enter");const editor=p.locator("#document-editor");
+ assert.equal(await editor.inputValue(),clip);await editor.fill("Shorter");
+ await p.locator("#document-save").click();await editor.waitFor({state:"hidden"});
+ assert.equal(await draft.inputValue(),"prefix");
+ assert.equal(await chip.locator("button").count(),2);
+ const rect=await chip.boundingBox();assert.ok(rect.height<=48&&rect.width<=width,JSON.stringify(rect));
+ await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
+ const remove=chip.getByRole("button",{name:/^Remove Pasted text/});
+ p.once("dialog",dialog=>dialog.dismiss());await remove.press("Enter");
+ await edit.press("Enter");assert.equal(await editor.inputValue(),"Shorter");await editor.press("Escape");
+ p.once("dialog",dialog=>dialog.accept());await remove.press("Enter");
+ await chip.waitFor({state:"detached"});assert.equal(await draft.inputValue(),"prefix");
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Thread files · attachments wait for a current thread and recover after Reload at "+width,async t=>{
+ const f=await channelFixture(t,width),{p,user,handlers}=f;
+ user.apps=true;handlers.apps=()=>({items:[],pins:[],next:null});
+ const ordinary=handlers.conversation,read=Promise.withResolvers(),started=Promise.withResolvers();
+ let delay=true;
+ handlers.conversation=(...args)=>{
+   if(delay&&args[3]?.get("root")){delay=false;started.resolve();return read.promise;}
+   return ordinary(...args);
+ };
+ await f.enter();await p.locator("#messages .thread-summary").press("Enter");await started.promise;
+ const plus=p.locator("#side-discussion .apps-add");
+ await plus.waitFor();
+ try{
+   assert.ok(await plus.isDisabled(),"The attachment menu must wait for a current thread");
+ }finally{read.resolve({status:503,error:"Unavailable"});}
+ const retry=p.getByRole("button",{name:"Reload thread"});
+ await retry.waitFor();
+ assert.ok(await plus.isDisabled());
+ await retry.click();await p.locator("#side-discussion .apps-add:enabled").waitFor();
+ await plus.press("Enter");await p.locator(".apps-file").waitFor();
+ assert.equal(await p.locator(".apps-file").innerText(),"Add files");
 });
 
 for(const width of [320,1180])test("Thread files · existing Apps launcher offers the same file picker at "+width,async t=>{
  const f=await channelFixture(t,width),{p,user,handlers,posts}=f;
  user.apps=true;handlers.apps=()=>({items:[],pins:[],next:null});
  await f.enter();await p.locator("#messages .thread-summary").press("Enter");
- const plus=p.locator("#side-discussion .apps-add");await plus.waitFor();
+ const plus=p.locator("#side-discussion .apps-add:enabled");await plus.waitFor();
  assert.equal(await plus.getAttribute("aria-label"),"Attachments and apps");
  assert.ok(await p.isHidden("#side-discussion .document-add"));
  await plus.press("Enter");await p.locator(".apps-file").waitFor();
@@ -77382,3 +77516,309 @@ for(const mode of nativeScrollbar?["queued","stepped","small then stepped"]:[])f
  assert.ok(chosen.id===back.id&&Math.abs(chosen.offset-back.offset)<=1,JSON.stringify(result));
 });
 
+for(const thread of [false,true])for(const width of [320,1180])
+test((thread?"Thread":"Chat")+" files · edit a pasted draft, cancel changes and retry exact upload at "+width,async t=>{
+  const f=thread?await threadFileFixture(t,width):await previewDM(t,width,false);
+  const {p,handlers,posts}=f,selector=thread?"#discussion-draft":"#draft";
+  const draft=p.locator(selector),chip=thread?f.chip:p.locator("#attachments .document-thumb");
+  const send=thread?f.send:p.locator("#post"),op=thread?"group-message":"message";
+  const filename="Pasted text.txt",name=chip.locator(".document-name");
+  const reader=p.locator("#document-reader").and(p.getByRole("dialog",{name:filename,exact:true}));
+  const editor=reader.locator("textarea#document-editor").and(reader.getByRole("textbox",{name:"Pasted text",exact:true}));
+  const save=reader.locator("#document-save").and(reader.getByRole("button",{name:"Save",exact:true}));
+  const close=reader.getByRole("button",{name:"Close preview",exact:true});
+  const original="Original\n"+"x".repeat(1500),short="new 🌿",caption="Keep this draft";
+  const edited="  Edited 🌿\n"+"café ".repeat(325)+"\nlast line  \n";
+  function metadata(value){
+    const n=Buffer.byteLength(value);
+    return (n<1024?n+" B":Math.ceil(n/1024)+" KiB")+" · text/plain";
+  }
+  async function openPaste(expected){
+    assert.equal(await name.textContent(),filename);
+    const size=chip.locator(".document-size");
+    assert.ok(await size.isVisible());assert.equal(await size.innerText(),metadata(expected));
+    const frame=await chip.evaluate(el=>{
+      const visible=[...el.querySelectorAll(".document-name,.document-size")].every(part=>
+        part.clientHeight>0&&part.scrollWidth<=part.clientWidth+1&&part.scrollHeight<=part.clientHeight+1);
+      const r=el.getBoundingClientRect(),x=el.querySelector(".remove"),area=x.getBoundingClientRect();
+      const icon=area.width-2*parseFloat(getComputedStyle(x).borderLeftWidth);
+      return {visible,height:r.height,width:area.width,hit:area.height,icon};
+    });
+    assert.ok(frame.visible&&frame.height>=44&&frame.height<=48&&frame.width>=44&&frame.hit>=44&&frame.icon===24,JSON.stringify(frame));
+    assert.ok(await name.evaluate(el=>!!el.closest("button")));
+    await name.click();await editor.waitFor();
+    assert.equal(await editor.inputValue(),expected);
+    assert.ok(await reader.locator("#document-info").isVisible());
+    assert.equal(await reader.locator("#document-info").innerText(),metadata(expected));
+    assert.equal(await editor.evaluate(e=>e.scrollTop),0);
+  }
+  async function savePaste(value){
+    await editor.fill(value);
+    assert.equal(await reader.locator("#document-info").innerText(),metadata(value));
+    await save.click();await p.locator("#document-reader").waitFor({state:"hidden"});
+    assert.equal(await draft.inputValue(),caption);assert.ok(await chip.isVisible());assert.deepEqual(posts,[]);
+    if(thread)assert.equal(await p.inputValue("#draft"),"");
+  }
+  await draft.fill(caption);assert.equal(await nativeComposerPaste(p,original,selector),true);
+  await openPaste(original);await editor.fill("Discard this edit");
+  const warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});await close.click();
+  assert.equal(await editor.inputValue(),"Discard this edit");assert.match(warnings[0],/Discard unsaved changes/);
+  p.once("dialog",d=>d.accept());await close.click();
+  await p.locator("#document-reader").waitFor({state:"hidden"});
+  await openPaste(original);await savePaste(short);
+  assert.equal(await chip.locator("button").count(),2);
+  await openPaste(short);await savePaste(edited);
+  await openPaste(edited);await editor.fill("Discard after save");
+  p.once("dialog",d=>d.accept());await editor.press("Escape");
+  await p.locator("#document-reader").waitFor({state:"hidden"});
+  assert.equal(await draft.inputValue(),caption);assert.deepEqual(posts,[]);
+  let uploads=0,sends=0;
+  handlers.upload=()=>++uploads===1?"drop":{ok:true};
+  handlers[op]=()=>++sends===1?"drop":{event_id:37};
+  await send.press("Enter");
+  await p.waitForSelector(thread?"#discussion-send:enabled:has-text('Reply')":"#receipt:has-text('Message not sent')");
+  assert.deepEqual(posts.map(r=>r.op),["upload"]);
+  assert.equal(await draft.inputValue(),caption);assert.ok(await chip.isVisible());
+  await send.press("Enter");
+  await p.waitForSelector(thread?"#discussion-send:enabled:has-text('Retry')":"#receipt:has-text('No confirmation')");
+  assert.deepEqual(posts.map(r=>r.op),["upload","upload",op]);
+  assert.equal(await draft.inputValue(),caption);assert.ok(await chip.isVisible());
+  await send.press("Enter");await chip.waitFor({state:"detached"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","upload",op,op]);
+  const wire=posts[1].body,sent=posts[3].body,bytes=Buffer.from(edited);
+  assert.deepEqual(wire,posts[0].body);assert.deepEqual(sent,posts[2].body);
+  assert.equal(wire.filename,filename);assert.equal(wire.mime,"text/plain");assert.equal(wire.part,0);
+  assert.equal(wire.size,bytes.length);assert.deepEqual(Buffer.from(wire.data,"base64"),bytes);
+  assert.equal(wire.sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+  assert.ok(!Object.hasOwn(wire,"preview"));assert.deepEqual(sent.media,[wire.id]);assert.equal(sent.body,caption);
+  if(thread)assert.equal(sent.reply_to,4);
+});
+// Two solid rectangles with white margins. All offsets and lengths are ASCII bytes.
+function pdfFixtureBytes(objects){
+  const count=objects.length+1;
+  let pdf="%PDF-1.4\n",table="xref\n0 "+count+"\n0000000000 65535 f \n";
+  objects.forEach((obj,i)=>{
+    table+=String(pdf.length).padStart(10,"0")+" 00000 n \n";
+    pdf+=(i+1)+" 0 obj\n"+obj+"\nendobj\n";
+  });
+  return Buffer.from(pdf+table+"trailer\n<< /Size "+count+" /Root 1 0 R >>\nstartxref\n"+pdf.length+"\n%%EOF\n");
+}
+function twoPagePDF(){
+  const stream=rgb=>{
+    const paint=rgb+" rg\n60 24 120 48 re f\n";
+    return "<< /Length "+paint.length+" >>\nstream\n"+paint+"endstream";
+  };
+  const objects=["<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 240 96] /Resources << >> >>",
+    ...[5,6].map(id=>"<< /Type /Page /Parent 2 0 R /Contents "+id+" 0 R >>"),
+    stream("1 0 0"),stream("0 0 1")];
+  return pdfFixtureBytes(objects);
+}
+
+// Real encoded 8×8 scans, no external resources. White margins remain clear.
+function scannedPDF(filter,hex){
+  const paint="q 120 0 0 48 60 24 cm /Scan Do Q\n",raw=hex.replace(/\s+/g,"")+">";
+  return pdfFixtureBytes(["<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 240 96] >>",
+    "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 5 0 R >> >> /Contents 4 0 R >>",
+    "<< /Length "+paint.length+" >>\nstream\n"+paint+"endstream",
+    "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent "+
+      (filter==="JPXDecode"?8:1)+" /Filter [/ASCIIHexDecode /"+filter+"] /Length "+raw.length+" >>\nstream\n"+raw+"\nendstream"]);
+}
+
+test("Chat files · local PDF scans, missing image data and recovery",async t=>{
+  const {p,posts}=await previewDM(t,320,false);
+  // One reversible gray tile, then a JBIG2 page with a black default pixel.
+  const header="ff4f ff51 0029 0000 00000008 00000008 00000000 00000000 00000008 00000008 00000000 00000000 0001 070101 "+
+    "ff52 000c 0000 0001 0000 04040001 ff5c 0004 4040";
+  const tile="ff90 000a 0000 0000000f 0001 ff93 00 ffd9";
+  const black="00000001 30 00 01 00000013 00000008 00000008 00000000 00000000 04 0000 00000002 31 00 01 00000000";
+  const reader=p.locator("#document-reader"),canvas=reader.locator("#document-pdf canvas");
+  for(const [name,filter,hex,shade] of [["gray.pdf","JPXDecode",header+tile,128],
+    ["cut.pdf","JPXDecode",header,null],["black.pdf","JBIG2Decode",black,0]]){
+    await p.setInputFiles("#files",{name,mimeType:"application/pdf",buffer:scannedPDF(filter,hex)});
+    const chip=p.locator("#attachments .document-thumb").filter({hasText:name});
+    await chip.locator(".document-open").click();await reader.waitFor();
+    if(shade===null){
+      await reader.locator("#document-status").filter({hasText:/Preview unavailable/i}).waitFor();
+      assert.equal(await canvas.count(),0);
+    }else{
+      await canvas.waitFor();
+      const rgba=await canvas.evaluate(c=>Array.from(c.getContext("2d").getImageData(c.width>>1,c.height>>1,1,1).data));
+      assert.deepEqual(rgba,[shade,shade,shade,255]);
+    }
+    await p.keyboard.press("Escape");await reader.waitFor({state:"hidden"});
+    await chip.locator(".remove").click();await chip.waitFor({state:"detached"});
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chat files · local PDF pages, recovery and exact send at "+width,async t=>{
+  const {p,handlers,posts}=await previewDM(t,width,false);
+  const reader=p.locator("#document-reader"),canvas=reader.locator("#document-pdf canvas");
+  const chip=name=>p.locator("#attachments .document-thumb").filter({hasText:name});
+  const pdf=twoPagePDF(),open=chip("shapes.pdf").locator(".document-open");
+  await p.fill("#draft","Keep this caption");
+  await p.setInputFiles("#files",[
+    {name:"broken.pdf",mimeType:"application/pdf",buffer:Buffer.from("%PDF-1.4\ntruncated")},
+    {name:"shapes.pdf",mimeType:"application/pdf",buffer:pdf}
+  ]);
+  await chip("broken.pdf").locator(".document-open").click();
+  await p.locator("#document-status").filter({hasText:/Preview unavailable/i}).waitFor();
+  assert.equal(await canvas.count(),0);
+  await reader.getByRole("button",{name:"Close preview",exact:true}).click();
+  await reader.waitFor({state:"hidden"});
+  await chip("broken.pdf").locator(".remove").click();
+  await open.press("Enter");await reader.waitFor();
+  async function painted(page,color){
+    const current=reader.locator('#document-pdf canvas[data-page="'+page+'"]');
+    await current.waitFor();
+    const sample=await current.evaluate(c=>{
+      const r=c.getBoundingClientRect(),ctx=c.getContext("2d");
+      const pixel=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data);
+      return {visible:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===c,
+        center:pixel(c.width>>1,c.height>>1),margin:pixel(2,2)};
+    });
+    assert.deepEqual(sample,{visible:true,center:color,margin:[255,255,255,255]});
+    assert.equal(await canvas.count(),1);
+  }
+  await painted(1,[255,0,0,255]);
+  await reader.getByRole("button",{name:"Next page",exact:true}).click();
+  await painted(2,[0,0,255,255]);
+  await reader.getByRole("button",{name:"Previous page",exact:true}).press("Enter");
+  await painted(1,[255,0,0,255]);
+  await p.keyboard.press("Escape");await reader.waitFor({state:"hidden"});
+  assert.equal(await canvas.count(),0);
+  assert.equal(await p.inputValue("#draft"),"Keep this caption");
+  assert.deepEqual(posts,[]);
+  handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:26});
+  await p.locator("#post").press("Enter");await chip("shapes.pdf").waitFor({state:"detached"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","message"]);
+  assert.deepEqual(Buffer.from(posts[0].body.data,"base64"),pdf);
+  assert.ok(!Object.hasOwn(posts[0].body,"preview"));
+  assert.deepEqual(posts[1].body.media,[posts[0].body.id]);
+});
+for(const thread of [false,true])
+test((thread?"Thread":"Chat")+" files · edit after second chunk loss, then retry exact receipt",async t=>{
+  const f=thread?await threadFileFixture(t,1180):await previewDM(t,1180,false);
+  const {p,handlers,posts}=f,selector=thread?"#discussion-draft":"#draft";
+  const draft=p.locator(selector),open=thread?f.chip.locator(".document-open"):p.locator("#attachments .document-open");
+  const editor=p.locator("#document-editor"),save=p.locator("#document-save"),send=thread?f.send:p.locator("#post");
+  const op=thread?"group-message":"message",caption="Keep this caption";
+  const initial="a".repeat(256*1024)+" 🌿",edited="b".repeat(256*1024-1)+" 🌱\n";
+  await draft.fill(caption);assert.ok(await nativeComposerPaste(p,initial,selector));
+  handlers.upload=b=>b.part===1?"drop":{ok:true};
+  await send.press("Enter");
+  await p.waitForSelector(thread?"#discussion-send:enabled:has-text('Reply')":"#receipt:has-text('Message not sent')");
+  assert.deepEqual(posts.map(r=>[r.op,r.body.part]),[["upload",0],["upload",1]]);
+  await open.press("Enter");assert.equal(await editor.inputValue(),initial);
+  await editor.fill(edited);await save.click();await editor.waitFor({state:"hidden"});
+  assert.equal(await draft.inputValue(),caption);assert.equal(posts.length,2);
+  handlers.upload=()=>({ok:true});handlers[op]=()=>"drop";await send.press("Enter");
+  await p.waitForSelector(thread?"#discussion-send:enabled:has-text('Retry')":"#receipt:has-text('No confirmation')");
+  assert.deepEqual(posts.map(r=>r.op),["upload","upload","upload","upload",op]);
+  const [a,b,m]=posts.slice(2).map(r=>r.body),bytes=Buffer.from(edited);
+  assert.notEqual(a.id,posts[0].body.id);assert.equal(a.id,b.id);assert.deepEqual([a.part,b.part],[0,1]);
+  assert.equal(a.size,bytes.length);assert.deepEqual(Buffer.concat([a,b].map(x=>Buffer.from(x.data,"base64"))),bytes);
+  assert.equal(a.sha256,require("node:crypto").createHash("sha256").update(bytes).digest("hex"));
+  assert.deepEqual(m.media,[a.id]);assert.equal(m.body,caption);assert.equal(await draft.inputValue(),caption);
+  if(thread)assert.ok(await open.isDisabled());
+  else{
+    await open.press("Enter");assert.equal(await editor.inputValue(),edited);
+    await editor.fill("Declined change");
+    let warning;p.once("dialog",d=>{warning=d.message();return d.dismiss();});
+    await save.click();assert.match(warning,/may have arrived.*new message/);
+    assert.equal(await editor.inputValue(),"Declined change");
+    let discard;p.once("dialog",d=>{discard=d.message();return d.accept();});
+    await editor.press("Escape");assert.match(discard,/Discard unsaved changes/);
+    await editor.waitFor({state:"hidden"});
+    await open.press("Enter");assert.equal(await editor.inputValue(),edited);await editor.press("Escape");
+  }
+  handlers[op]=()=>({event_id:37});await send.press("Enter");await open.waitFor({state:"detached"});
+  assert.equal(posts.length,6);assert.deepEqual(posts[5],posts[4]);assert.equal(await draft.inputValue(),"");
+});
+
+test("Chat files · active text editor clears on account change",async t=>{
+  const {p,user,posts}=await previewDM(t,1180,false);
+  await p.fill("#draft","Private caption");assert.ok(await nativeComposerPaste(p,"x".repeat(1400)));
+  await p.locator("#attachments .document-open").press("Enter");await p.fill("#document-editor","Private unsaved change");
+  user.email="viewer@example.invalid";user.role="viewer";await p.clock.fastForward(4100);
+  await p.waitForSelector("#account:has-text('viewer@example.invalid')");
+  assert.ok(await p.isHidden("#document-reader"));assert.equal(await p.inputValue("#document-editor"),"");
+  assert.equal(await p.inputValue("#draft"),"");assert.equal(await p.locator("#attachments .thumb").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chat files · compact file list, download, confirmation and exact removal at "+width,async t=>{
+  const {p,page,handlers,posts}=await previewDM(t,width,false);
+  const bytes=[Buffer.from("Release checks passed.\n"),Buffer.from("+ added\n- removed\n"),Buffer.from([80,75,3,4,1])];
+  const files=["Studio review.md","Changes.patch","Review checks.zip"].map((filename,i)=>({
+    id:"00000000-0000-4000-8000-00000000032"+i,filename,mime:i?"application/octet-stream":"text/markdown",
+    size:bytes[i].length,sha256:require("node:crypto").createHash("sha256").update(bytes[i]).digest("hex")
+  }));
+  const item={id:39,member_id:"eng",created_at:now,body:"The checks passed. I’ve attached the report and changes.",media:files};
+  handlers.media=b=>{assert.equal(b.event_id,39);assert.equal(b.part,0);return {data:bytes[files.findIndex(f=>f.id===b.id)].toString("base64")};};
+  handlers["remove-media"]=b=>{item.media=files.filter(f=>f.id!==b.id);return {ok:true};};
+  page.items=[item];await p.clock.fastForward(4100);
+  const list=p.locator("#messages .document-list"),rows=list.locator(".document-file");
+  await rows.nth(2).waitFor();
+  assert.deepEqual(await list.locator(".document-name").allTextContents(),files.map(f=>f.filename));
+  assert.equal(await list.locator(".document-open").count(),2);
+  assert.equal(await list.locator(".download-icon").count(),3);
+  assert.deepEqual(await list.locator(".document-size").allInnerTexts(),["23 B · Markdown","18 B · PATCH","5 B · ZIP"]);
+  assert.ok(await list.locator(".document-size").evaluateAll(parts=>parts.every(el=>
+    el.clientHeight>0&&el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1)));
+  const bounds=await list.boundingBox();
+  assert.ok(bounds.x>=0&&bounds.width+bounds.x<=width+.5,JSON.stringify(bounds));
+  for(const fileRow of await rows.all()){
+    const actions=await fileRow.locator("button").evaluateAll(buttons=>buttons.map(b=>{
+      const {x,y,width,height}=b.getBoundingClientRect();
+      return {x,y,width,height,hit:b.contains(document.elementFromPoint(x+width/2,y+height/2))};
+    }));
+    for(const [i,rect] of actions.entries()){
+      assert.ok(rect.hit&&rect.height>=44&&rect.width>=44,JSON.stringify(actions));
+      if(i)assert.ok(actions[i-1].x+actions[i-1].width<=rect.x+.5,JSON.stringify(actions));
+    }
+  }
+  const row=rows.nth(1),open=row.locator(".document-open"),download=row.locator(".document-download");
+  await p.mouse.move(1,1);
+  const icon=download.locator(".download-icon");
+  const exposed=()=>icon.evaluate(el=>getComputedStyle(el).opacity==="1");
+  const fine=await p.evaluate(()=>matchMedia("(hover:hover) and (pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches);
+  assert.equal(await exposed(),!fine);await open.focus();assert.ok(await exposed());
+  await open.press("Enter");await p.locator("#document-text").getByText("+ added",{exact:false}).waitFor();
+  assert.equal(await p.locator("#document-text").textContent(),bytes[1].toString());
+  await p.locator("#document-reader").getByRole("button",{name:"Close preview"}).click();
+  assert.equal(posts.some(r=>r.op==="remove-media"),false);
+  for(const [target,i] of [[download,1],[rows.nth(2).locator(".document-download"),2]]){
+    const ready=p.waitForEvent("download");await target.click();await syntheticDownload(await ready,bytes[i],files[i].filename);
+  }
+  const remove=row.locator(".delete-file"),warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});await remove.press("Enter");
+  assert.match(warnings[0],/Changes\.patch.*permanently/);
+  assert.equal(await rows.count(),3);assert.equal(posts.some(r=>r.op==="remove-media"),false);
+  p.once("dialog",d=>d.accept());await remove.press("Enter");
+  await p.waitForFunction(()=>document.querySelectorAll("#messages .document-file").length===2);
+  assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),[{id:files[1].id,event_id:39,confirm:true}]);
+  assert.deepEqual(await list.locator(".document-name").allTextContents(),[files[0].filename,files[2].filename]);
+  assert.match(await p.locator("#messages .answer").innerText(),/The checks passed/);
+});
+
+test("Chat files · paged text keeps split characters, stops on malformed bytes and reopens",async t=>{
+  const {p,posts}=await previewDM(t,320,false);
+  const prefix="item\n".repeat(26214)+"x",suffix="🌿<b>literal</b>\n";
+  assert.equal(Buffer.byteLength(prefix),128*1024-1);
+  const files=[{name:"Report.diff",mimeType:"application/octet-stream",buffer:Buffer.from(prefix+suffix)},
+    {name:"Broken.txt",mimeType:"text/plain",buffer:Buffer.from([0xff,0x00])}];
+  await p.locator("#files").setInputFiles(files);
+  const reader=p.locator("#document-reader"),value=reader.locator("#document-text");
+  const open=i=>p.locator("#attachments .document-open").nth(i).press("Enter");
+  await open(0);await p.locator("#document-more").waitFor();assert.equal(await value.textContent(),prefix);
+  await p.locator("#document-more").press("Enter");await p.locator("#document-more").waitFor({state:"hidden"});
+  assert.equal(await value.textContent(),prefix+suffix);assert.equal(await value.locator("*").count(),0);
+  await p.keyboard.press("Escape");await open(1);
+  await reader.getByText(/Can’t read this file/).waitFor();assert.equal(await value.textContent(),"");
+  await p.keyboard.press("Escape");await open(0);await p.locator("#document-more").waitFor();
+  assert.equal(await value.textContent(),prefix);assert.deepEqual(posts,[]);
+});

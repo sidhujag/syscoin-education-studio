@@ -38,6 +38,14 @@
 !/portal/inbox.js
 !/portal/learning.js
 !/portal/media.js
+!/portal/document-reader.js
+!/portal/pdf-reader.js
+!/portal/pdf.mjs
+!/portal/pdf.worker.mjs
+!/portal/pdfjs-license.txt
+!/portal/jbig2_nowasm_fallback.js
+!/portal/openjpeg_nowasm_fallback.js
+!/portal/pdfjs-decoder-licenses.txt
 !/portal/groups.js
 !/portal/ui.js
 !/portal/work.js

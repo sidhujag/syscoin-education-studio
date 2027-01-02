@@ -356,7 +356,12 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-head:not(:has(~ .ph-feed:empty)){min-height:60px;padding-block:8px}
   #participant-home .ph-people{font-size:13px}
   #participant-home :is(.ph-control,.ph-people,.ph-nav){min-height:42px;min-width:42px}
-  #participant-home .ph-compose{padding:6px 10px max(9px,env(safe-area-inset-bottom))}
+  /* Recover text space on narrow phones without shrinking Add, Mention or
+     Send. Ease back to the normal insets as the viewport widens. */
+  #participant-home .ph-compose{
+    --ph-inset:clamp(4px,10vw - 28px,10px);
+    padding:6px var(--ph-inset) max(9px,env(safe-area-inset-bottom))
+  }
   /* Put Review and Confirm at opposite ends. Leave room for native
      touch adjustment even when the second tap lands on the new row. */
   #participant-home .ph-compose .ph-notice:has(.ph-review){
@@ -367,7 +372,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   }
   #participant-home .ph-notice:has(.recipient-list) .ph-options{max-width:calc(75% - 20px)}
   #participant-home .ph-visibility{font-size:11px}
-  #participant-home .ph-box{gap:4px;padding:7px}
+  #participant-home .ph-box{gap:4px;padding:7px min(7px,var(--ph-inset) - 2px)}
   #participant-home .ph-meta .ph-reply{min-width:40px;right:-8px;height:38px;top:-10px}
   #participant-home .ph-message>.ph-reply{min-height:42px}
   #participant-home .ph-content{padding:12px}
@@ -439,8 +444,35 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   }
 }
 
-/* Downloadable documents stay in the same channel message reader. */
-#participant-home .ph-documents{display:flex;flex-wrap:wrap;gap:6px;min-width:0;margin-top:9px}
-#participant-home .ph-document{display:grid;justify-items:start;text-align:start;gap:3px;min-height:44px;min-width:0;max-width:100%;padding:8px;white-space:normal;overflow-wrap:anywhere;outline-offset:-2px}
-.ph-document :is(.ph-file-name,.ph-file-size){min-width:0;overflow-wrap:anywhere;unicode-bidi:isolate}
-.ph-file-name{font-weight:600}
+/* One list per message. A download-only attachment has one full-row action. */
+#participant-home .ph-documents{
+  display:grid;grid-template-columns:minmax(0,1fr);width:min(100%,26rem);min-width:0;
+  margin:8px 0 0;padding:0;list-style:none;border:1px solid #355046;border-radius:12px;background:#14241f
+}
+#participant-home .ph-documents .ph-file{
+  display:grid;grid-template-columns:minmax(0,1fr) 44px;align-items:center;min-width:0;padding:3px
+}
+#participant-home .ph-documents .ph-file+.ph-file{border-block-start:1px solid #30473e}
+#participant-home .ph-documents .ph-file>button{
+  min-width:0;min-height:44px;padding:0;background:transparent;border:none;outline-offset:-3px
+}
+#participant-home .ph-documents .ph-file>button:enabled:hover{background:#233f34}
+#participant-home .ph-documents .ph-file>.ph-file-main{
+  display:grid;grid-template-columns:20px minmax(0,1fr);gap:10px;padding:4px 8px;text-align:start
+}
+#participant-home .ph-documents .ph-file>.ph-file-main:only-child{
+  grid-column:1/-1;grid-template-columns:20px minmax(0,1fr) 44px;padding-inline-end:0
+}
+#participant-home .ph-documents :is(.file-icon,.download-icon){width:20px;height:20px;justify-self:center}
+#participant-home .ph-documents .download-icon{color:var(--muted)}
+#participant-home .ph-documents .ph-file-details{display:grid;min-width:0;gap:1px;line-height:1.35;overflow-wrap:anywhere}
+#participant-home .ph-documents :is(.ph-file-name,.ph-file-size){min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#participant-home .ph-documents .ph-file-name{font-weight:600;font-size:14px;min-width:0;unicode-bidi:isolate}
+#participant-home .ph-documents .ph-file-size{font-size:12px;color:var(--muted)}
+#participant-home .ph-documents .ph-file-status{font-size:12px;color:var(--mint)}
+#participant-home .ph-documents .ph-file-size:has(+.ph-file-status:not(:empty)){display:none}
+@media (hover:hover) and (pointer:fine){
+  @media not (any-pointer:coarse){
+    #participant-home .ph-file:not(:hover,:focus-within,:has(.ph-file-status:not(:empty)))>.document-open+.ph-document{opacity:0}
+  }
+}

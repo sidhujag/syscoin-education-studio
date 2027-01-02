@@ -265,7 +265,7 @@ test("Shared card · returning after rotation keeps a visible launcher in reach"
   const {p,dm,requests,writes}=await mount(t,{width:390,height:410});await dm();
   await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
   const open='#messages [data-message="39"] .ap-open',pane=p.locator("#messages");
-  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
   await p.waitForSelector(".file-rejection");
   await p.focus(open);assert.ok(await touchTarget(p,open+":focus"));
   const view=async()=>{
@@ -281,7 +281,13 @@ test("Shared card · returning after rotation keeps a visible launcher in reach"
   const b=await pane.boundingBox();
   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-320);
   await p.waitForFunction(sel=>document.querySelector(sel).getBoundingClientRect().top>innerHeight,open);
-  const top=await pane.evaluate(el=>el.scrollTop);
+  const series=[];
+  for(let i=0;i<12;i++){
+    await p.evaluate(()=>new Promise(r=>requestAnimationFrame(r)));
+    series.push(await pane.evaluate(el=>el.scrollTop));
+  }
+  const top=series.at(-1);
+  assert.ok(series.slice(-4).every(value=>value===top),"Reader wheel did not settle");
   await view();await close();
   assert.equal(await pane.evaluate(el=>el.scrollTop),top);
   assert.deepEqual(requests.filter(r=>r.action==="shared").map(r=>r.events),[[39],[39]]);
@@ -7971,4 +7977,50 @@ test("Pinned Apps · own destination native press "+[width,driver,mode].join(" "
    assert.deepEqual(clicks,[],"A changed/removed current destination cannot consume an old press, even if it returns");
  }
  assert.ok(!requests.some(r=>["call","share","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+for(const [width,height,scale] of [[320,340,2],[568,300,2],[1180,844,1],[1180,340,2]])
+test("Mounted participant · exact interactive choices and private response at "+[width,height,scale].join(" "),async t=>{
+ const {p,card,history,channel,requests,writes,state}=await mount(t,{role:"participant",width,height});
+ const row=p.locator('.ph-main [data-message="39"]');
+ await row.locator(".ap-card").waitFor();
+ signedPrivateCard(card,history);
+ const response=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+ Object.assign(card,{name:"Release decision",summary:"Describe the next check.",data:{status:"ready"},actions:[response("choose","Suggest a check"),response("decline","Request a revision")],audience:"#Infrastructure · 3 people",sent:false});
+ channel.app_revision++;await p.clock.fastForward(6100);
+ const responses=new Map();
+ state.hook=d=>{if(d.action==="respond"){const result={event:card.event,submitted:true};responses.set(d.request_id,result);return result;}};
+ const first=button(row,"Suggest a check"),second=button(row,"Request a revision");
+ await first.waitFor();
+ async function pointer(control,label){
+   await control.scrollIntoViewIfNeeded();
+   const geometry=await control.evaluate(el=>{const r=el.getBoundingClientRect(),card=el.closest(".ap-card"),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {rect:r.toJSON(),hit:el.contains(hit),target:hit?.outerHTML.slice(0,200),card:[card.scrollWidth,card.clientWidth]};});
+   assert.ok(geometry.hit,JSON.stringify(geometry));
+   await control.click();
+ }
+ await pointer(first,"first");await pointer(second,"second");await pointer(first,"first again");
+ const note=row.getByLabel("Your note",{exact:true});await note.fill("Keep the existing timing evidence.");
+ if(scale===2)await row.locator(".ap-card").evaluate(card=>{
+   const entries=[...card.querySelectorAll("button,input,.ap-hint")].map(e=>[e,parseFloat(getComputedStyle(e).fontSize)]);
+   for(const [e,size] of entries)e.style.setProperty("font-size",size*2+"px","important");
+ });
+ const old=await note.elementHandle();await pointer(first,"same draft");
+ assert.equal(await note.inputValue(),"Keep the existing timing evidence.");
+ assert.ok(await old.evaluate(e=>e.isConnected&&document.activeElement===e));
+ await pointer(second,"other choice");
+ assert.equal(await note.inputValue(),"Keep the existing timing evidence.");
+ await row.getByText("Finish or cancel this response before choosing another.",{exact:true}).waitFor();
+ assert.ok(await old.evaluate(e=>e.isConnected));
+ const cancel=button(row,"Cancel");assert.ok(await cancel.evaluate(e=>document.activeElement===e));
+ assert.equal(requests.filter(r=>r.action==="respond").length,0);
+ const cardSize=await row.locator(".ap-card").evaluate(e=>({width:e.clientWidth,scroll:e.scrollWidth,children:[...e.children].map(i=>({cls:i.className,width:i.clientWidth,scroll:i.scrollWidth}))}));
+ assert.ok(cardSize.scroll<=cardSize.width+1,JSON.stringify(cardSize));
+ await cancel.press("Enter");assert.equal(await note.count(),0);
+ await second.press("Enter");await note.fill("Use the other check.");
+ assert.equal(requests.filter(r=>r.action==="respond").length,0);
+ await pointer(button(row,"Send privately"),"send");
+ await row.getByText("Sent privately.",{exact:true}).waitFor();
+ const sent=requests.filter(r=>r.action==="respond");assert.equal(sent.length,1);assert.equal(sent[0].button,"decline");assert.equal(sent[0].event,card.event);assert.equal(sent[0].stamp,card.stamp);assert.deepEqual(sent[0].values,{note:"Use the other check."});
+ assert.ok(sent[0].request_id);assert.equal(responses.size,1);
+ assert.equal(await note.count(),0);assert.equal(requests.filter(r=>r.action==="call").length,0);assert.deepEqual(writes,[]);
 });

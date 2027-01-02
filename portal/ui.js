@@ -383,8 +383,8 @@ export function* readablePosts(box,bounds){
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
 export const retainedReaderPosition=new WeakMap();
-export function rememberPosition(box,{requireAnchor=false}={}){
-  const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
+export function rememberPosition(box,{requireAnchor=false,followTail=true}={}){
+  const end=followTail&&box.scrollHeight-box.clientHeight-box.scrollTop<40;
   // A focused action is a more precise reading position than either
   // the first visible post or the tail. Earlier messages can grow and
   // new ones can arrive together. Never pull a scrolled-away action back.
@@ -800,6 +800,8 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   const reveal=()=>!moved&&(revealOrigin??placement.full);
   const active=()=>owned&&current()&&document.activeElement===target;
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
+  const remember=()=>({...sample(),anchor:moved&&port.querySelector(":scope > [data-message],:scope > [data-thread-root]")?
+    rememberPosition(port,{requireAnchor:true,followTail:false}):null});
   function show(el){
     const before=elementPlacement(el);
     if(!before||before.rect.height>revealHeight(el,before))return;
@@ -819,7 +821,12 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     if(moved&&(width!==innerWidth||height!==innerHeight)){
       beforeResize??=prior.position;
       const chosen=Math.min(beforeResize,limit());
-      if(position()!==chosen){port.scrollTop=chosen;reader.reset();}
+      if(prior.anchor&&layout()!==prior.layout){
+        // A parked message reader owns a post, not its old pixel offset.
+        // A newer displacement (including native anchoring) remains native.
+        if(position()===chosen){prior.anchor();reader.reset();}
+        beforeResize=position();
+      }else if(position()!==chosen){port.scrollTop=chosen;reader.reset();}
     }
     if(readingPosition!==undefined&&position()!==readingPosition){
       port.scrollTop=readingPosition;
@@ -834,7 +841,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       onResize?.();
       if(!elementPlacement(target)?.full){show(target);reader.reset();}
     }
-    prior=sample();
+    prior=remember();
   }
   function close(){
     if(closed)return;
@@ -865,7 +872,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     setup?.();
     if(!active()){close();return;}
     if(initialFrame===undefined&&reveal()&&!elementPlacement(target)?.full)show(target);
-    prior=sample();
+    prior=remember();
     // A new gesture belongs to the reader even if a delayed native focus
     // scroll has shifted the baseline. Stop restoring before sampling it.
     // Leave any movement already applied by the compositor intact.
@@ -899,7 +906,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       initialFrame=undefined;
       if(!active()||closed)return;
       if(reveal()&&!elementPlacement(target)?.full)show(target);
-      prior=sample();
+      prior=remember();
       size.observe(port);
     });
   }
@@ -949,7 +956,7 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
           }
           if(reveal()&&!elementPlacement(target)?.full)show(target);
           reader.reset();
-          prior=sample();
+          prior=remember();
         }
       }
     },

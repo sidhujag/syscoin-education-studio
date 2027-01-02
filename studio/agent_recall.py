@@ -98,10 +98,10 @@ def _iteration(db, goal, *, evidence=False, experience=False, withdrawal_links=F
     return row, saved, config
 
 
-def iteration_current(db, goal):
+def iteration_current(db, goal, *, after_tool=False):
     """Offer optional memory on an eligible private model step."""
     item = _iteration(db, goal)
-    return bool(item and item[0]["phase"] == "iterate")
+    return bool(item and (item[0]["phase"]=="iterate" or after_tool and item[0]["phase"]=="iterate_tool"))
 
 
 def _merge_receipt_goals(memo,proof):

@@ -100,13 +100,14 @@ def _decoder():
     return None
 
 
-def offer(db, actor, route, now, action="image_generation"):
-    """Capability discovery is read-only. No credentials, provider probes or automatic spend."""
+def offer(db, actor, route, now, action="image_generation", *, after=(0,0)):
+    """Read-only discovery, optionally pricing after a known selected action."""
     profile=approved(db,actor,route,action)
     if not profile or not _decoder() or not _space(db):
         return None
     grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(actor,route)).fetchone()
     calls, used, unresolved=ai._window(db,grant["payer"],now)
+    calls,used=calls+after[0],used+after[1]
     if (grant["calls"] is not None and calls>=grant["calls"] or unresolved
             or grant["budget"] is not None and used+profile["reserve_micros"]>grant["budget"]):
         return None
@@ -324,7 +325,7 @@ def generate(agent, prompt, *, operation, objective, capability, before_send=Non
     return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,before_send=before_send)
 
 
-def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None, _reservation=None, _before_dispatch=None):
+def edit(agent, prompt, *, operation, objective, capability, source, transport=None, before_send=None, _reservation=None, _before_dispatch=None, _admission=None):
     """Edit one exact own local asset or current signed own canonical image."""
     # Pin caller-owned values before hashing or invoking any transport or
     # authorization callback. Those callbacks must not change the source
@@ -342,10 +343,11 @@ def edit(agent, prompt, *, operation, objective, capability, source, transport=N
             or source.get("kind") not in ("asset","appearance")):
         raise ValueError("Choose one exact owned image source.")
     return _perform(agent,prompt,operation=operation,objective=objective,capability=capability,
-                    source=source,transport=transport,before_send=before_send,_reservation=_reservation,_before_dispatch=_before_dispatch)
+                    source=source,transport=transport,before_send=before_send,_reservation=_reservation,
+                    _before_dispatch=_before_dispatch,_admission=_admission)
 
 
-def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None, _reservation=None, _before_dispatch=None):
+def _perform(agent, prompt, *, operation, objective, capability, before_send=None, source=None, transport=None, _reservation=None, _before_dispatch=None, _admission=None):
     """A stable receipt in the same payer ledger as model inference.
 
     Hosts must explicitly grant the selected image action and configure its fixed cost
@@ -386,6 +388,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             return old
         def allowed(tx):
             return ((not before_send or before_send(tx))
+                    and (not _admission or _admission(tx))
                     and tx.execute("SELECT paused FROM person").fetchone()[0]==0
                     and offer(tx,agent.actor,route,agent_local.now(),action)==capability
                     and (not source or _source_current(tx,agent.actor,source)))
@@ -449,7 +452,10 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
         return still_current
     def before_provider():
         with agent.store() as db:
-            return bool(current(db) and _decoder() is not None and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
+            # Available continuation capacity admits a new paid attempt; it
+            # must not invalidate the result of one that already dispatched.
+            return bool(current(db) and (not _admission or _admission(db))
+                        and _decoder() is not None and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id=?
                 AND digest=? AND state='unknown' AND ended IS NULL""",(agent.actor,operation,stamp)).fetchone())
     def dispatch_current():
         # DNS/TLS can outlast the original canonical or public scope read.

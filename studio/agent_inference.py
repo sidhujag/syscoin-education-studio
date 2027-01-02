@@ -630,16 +630,21 @@ def own_allowance(db,actor,now,*,route="",peer_reply=False,live_route="",cache=N
     return result
 
 
-def continuation_room(db,actor,parent,now,extra,*,peer_reply=False,route="",goal_room=None):
-    """Check known paid work plus one equivalent prior quote, not a reservation."""
+def continuation_room(db,actor,parent,now,extra,*,peer_reply=False,route="",goal_room=None,
+                      required_calls=0,quote=None):
+    """Check paid work and one bounded follow-up in the same admission snapshot."""
     route=route or parent["route"]
     terms=own_allowance(db,actor,now,route=route,peer_reply=peer_reply).get(route,{})
-    if "remaining_micros" not in terms:
+    if ("remaining_micros" not in terms or terms["remaining_calls"] is not None
+            and terms["remaining_calls"]<required_calls):
         return False
     room=call_ceiling(terms["remaining_micros"],goal_room)
-    # A different explicitly chosen model has no comparable previous quote.
-    # Its current ceiling still has to cover the selected action.
-    quote=(parent["reserve"] or 0) if route==parent["route"] else 0
+    if quote is None:
+        # Existing same-route callers may use the original paid request's quote.
+        # A change of route requires pricing the selected destination instead.
+        if route!=parent["route"]:
+            return False
+        quote=parent["reserve"] or 0
     return room is None or room>=extra+quote
 
 
@@ -977,7 +982,7 @@ def _contract(tools, delegate):
     return ("Respond naturally. Use an offered function only to propose the actual named operation. Ordinary text alone proposes no operation. Nothing has been executed.",functions)
 
 
-def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", route="",peer_reply=False,payer_windows=None,starting=False,allowance_anchor=""):
+def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", route="",peer_reply=False,payer_windows=None,starting=False,allowance_anchor="",usage_after=None):
     from .agent_context import SELF_GUIDANCE
     allowance=()
     if own and not getattr(decision,"public_release",False):
@@ -998,7 +1003,8 @@ def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", rou
     # Historical totals still belong only in private decisions.
     if decision is None or getattr(decision, "channel", False) or getattr(decision, "public_release", False):
         return instructions, allowance
-    feedback, private_totals = agent_usage.feedback(db, actor, now)
+    feedback, private_totals = (agent_usage.feedback(db,actor,now) if usage_after is None else
+                                agent_usage.feedback(db,actor,now,after_tokens=usage_after))
     return (instructions + "\n" + SELF_GUIDANCE + "\nPrivate guidance. " + feedback +
             " Balance inference effort, stakes and cost. Keep figures private."), (*private_totals,*allowance)
 
@@ -1278,6 +1284,51 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,
         text,guide,schema,tools,current = prepared[:5]
         return _bound(text,guide,tools or schema,preview_count=preview_count,frame=current)
     return _fit_mail(admit,prepared[:5],frame,preview_count=preview_count,minimum_output=minimum_output)[0]
+
+
+def decision_bound(db,actor,now,prompt,offer,*,route,effort,goal,objective,after,preview_count=0):
+    """Price a read-only prospective decision through the ordinary context contract.
+
+    Future memory, grants and observations can still change. This is a quote
+    of the known bounded request, not a provider receipt or a future authority.
+    """
+    instructions,schema,functions,native=_personal_contract(offer)
+    options=dict(objective=objective,route=route,effort=effort,context="private")
+    release=offer.public_release
+    payer_windows={}
+    memory_route,_,local_tools=_context_menu(db,actor,now,options,context="private",
+        personal=offer,goal=goal,release=release,payer_windows=payer_windows)
+    from . import agent_memory,agent_iterative
+    frame=agent_memory.personal(db,goal,now,after_tool=True) if memory_route else None
+    prepared=_compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
+        memory_route=memory_route,local_tools=local_tools,goal=goal,personal=offer,memory=frame,
+        payer_windows=payer_windows,preview=True,guidance=False)
+    body,guide,schema,tools,frame,_,_=prepared
+    def size(windows,remaining,usage=None):
+        instructions,_=_guidance(db,actor,now,guide,offer,own=bool(memory_route),goal=goal,
+            route=memory_route,payer_windows=windows,usage_after=usage)
+        text=body
+        if offer.preferences and not release:
+            text,instructions=_forecast(db,actor,text,instructions,tools or schema,offer,objective,now,1024,
+                goal_allowance=(route,remaining),frame=frame,payer_windows=windows,required_bytes=len(prompt.encode()))
+        if len(text.encode())>PROMPT_BYTES:
+            raise ValueError("The prospective decision exceeds the bounded request.")
+        return _bound(text,instructions,tools or schema,frame=frame,preview_count=preview_count)
+    rates=db.execute("SELECT input_rate,output_rate,payer FROM agent_model_grants WHERE actor=? AND route=?",
+                     (actor,route)).fetchone()
+    if not rates:
+        raise ValueError("The selected review route is unavailable.")
+    remaining=agent_iterative.remaining(db,actor,goal)
+    full=_price(rates,size(payer_windows,remaining),1024)
+    reserve,tokens=after
+    projected=dict(payer_windows)
+    calls,used,pending=_payer_window(db,rates["payer"],now,cache=projected)
+    projected[rates["payer"],now,False]=(calls+1,used+reserve,pending)
+    # The actual review may lower its output limit to fit. Keep the normal
+    # full quote, but also ensure even input-heavy models can afford the
+    # minimum reply after the known action changes the usage guidance.
+    lower=_price(rates,size(projected,max(0,remaining-reserve),tokens),16)
+    return max(full,lower)
 
 
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
@@ -1636,15 +1687,18 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
             # If it makes this new decision unaffordable, use its recoverable
             # ranges rather than charge a helper again or abandon the goal.
             from . import agent_iterative
-            remaining=(agent_iterative.remaining(db,actor,goal) if goal and not release
-                       and isinstance(personal,agent_iterative.Choice) else None)
-            if (kind=="ordinary" and context=="private" and not release and file_input is None
-                    and any(tool["name"]==agent_files.NAME for tool in functions)
+            iterative=bool(goal and isinstance(personal,agent_iterative.Choice))
+            paid_review=iterative and agent_iterative.paid_review(db,actor,goal)
+            remaining=agent_iterative.remaining(db,actor,goal) if iterative and (not release or paid_review) else None
+            if (kind=="ordinary" and context=="private" and file_input is None
                     and (not decision["available"] or remaining is not None and decision["reserve_micros"]>remaining)):
-                compact=agent_files.compact_result_prompt(db,actor,prompt)
-                if compact:
-                    # Keep full text when a shorter reply fits the goal's remaining allowance.
-                    views=((prompt,None),compact)
+                compact=(agent_files.compact_result_prompt(db,actor,prompt) if not release
+                         and any(tool["name"]==agent_files.NAME for tool in functions) else None)
+                if compact or paid_review:
+                    # Keep exact evidence when a shorter reply fits. A paid
+                    # result does not have to buy the full default output
+                    # allowance merely to be considered by the model.
+                    views=((prompt,None),compact) if compact else ((prompt,None),)
                     floor=minimum_output if minimum_output is not None else 16
                     for text,revision in views:
                         size=_bound(text,instructions,functions or schema,preview_count=preview_count,

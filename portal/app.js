@@ -3219,24 +3219,47 @@ watchFreshTabLanding($("chat-history"),{current:()=>$("chat-history").open,close
 // another accepted read or a fresh Tab. Follow only a fully visible
 // keyboard visit; an intentional reader gesture releases that visit.
 function watchHistoryResize(dialog){
-  let reader,frame,waiting;
+  let reader,frame,waiting,pagerVisit,pagerObserver;
   const stop=()=>{
     if(frame!==undefined)cancelAnimationFrame(frame);
     frame=undefined;waiting=null;reader?.close();reader=null;
+    pagerObserver?.disconnect();pagerObserver=null;pagerVisit=undefined;
   };
-  const current=target=>dialog.open&&document.activeElement===target&&
-    target.matches("#conversations > .lineitem:focus-visible")&&
-    dialog.contains(target)&&!document.hidden&&document.hasFocus();
+  const pager=target=>["chat-back","chat-more"].includes(target.id)&&dialog.querySelector("#"+target.id)===target;
+  const pagerMark=target=>JSON.stringify([chatPage,chatKind,filterRemote,maxChats,target.textContent,
+    target.dataset.older??null,target.hidden,target.disabled]);
+  const current=target=>dialog.open&&document.activeElement===target&&dialog.contains(target)&&
+    !document.hidden&&document.hasFocus()&&(target.matches("#conversations > .lineitem:focus-visible")||
+      pager(target)&&!target.hidden&&!target.disabled&&target.matches(":focus-visible")&&
+      pagerVisit?.target===target&&pagerVisit.mark===pagerMark(target));
   const sample=()=>{
+    if(pagerVisit&&!current(pagerVisit.target)){stop();return;}
     const target=waiting;
     if(!target||reader||frame!==undefined||!current(target))return;
     // Native Tab may first scroll the dialog. Sample its settled, visible
     // row, not an earlier clipped location during the focus event.
     frame=requestAnimationFrame(()=>{
       frame=undefined;
-      if(waiting!==target||!current(target)||!elementPlacement(target)?.full)return;
+      if(waiting!==target||!current(target)){
+        if(pagerVisit?.target===target)stop();
+        return;
+      }
+      if(!elementPlacement(target)?.full)return;
       waiting=null;
       reader=ownedReader(target,{port:dialog,current:()=>current(target),onResize:()=>{
+        if(pager(target)){
+          // An already fitting pager can become taller than its reader.
+          // Keep the first rendered label fragment reachable without
+          // promising to display the whole oversized control at once.
+          const place=elementPlacement(target);
+          if(!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
+          const range=new Range();range.selectNodeContents(target);
+          const first=[...range.getClientRects()].find(box=>box.width>0&&box.height>0);
+          if(!first||first.top>=place.clip.top&&first.bottom<=place.clip.bottom)return;
+          const delta=Math.floor(first.top-place.clip.top);
+          if(delta)dialog.scrollBy({top:delta,behavior:"instant"});
+          return;
+        }
         const title=target.querySelector(":scope > .copy > strong"),place=elementPlacement(target);
         if(!title||!place||place.rect.height<=place.clip.bottom-place.clip.top)return;
         const range=new Range();range.selectNodeContents(title);
@@ -3250,8 +3273,17 @@ function watchHistoryResize(dialog){
   };
   dialog.addEventListener("focusin",event=>{
     stop();
-    if(!current(event.target))return;
-    waiting=event.target;sample();
+    const target=event.target;
+    if(pager(target))pagerVisit={target,mark:pagerMark(target)};
+    if(!current(target)){pagerVisit=undefined;return;}
+    if(pagerVisit!==undefined){
+      // Retire only a changed exact pager visit. An equal accepted read
+      // may write the same caption or attributes without changing identity.
+      const observer=new MutationObserver(()=>{if(pagerObserver===observer&&!current(target))stop();});
+      pagerObserver=observer;
+      observer.observe(target,{attributes:true,attributeFilter:["hidden","disabled","data-older"],childList:true,characterData:true,subtree:true});
+    }
+    waiting=target;sample();
   });
   // A new viewport can make an initially oversized row fully visible.
   // Only the same uninterrupted visit may arm there; never scroll while
@@ -3346,15 +3378,16 @@ function titleProjectPage(){
 // Compare exact native Text contributions, not just copied words. A
 // passive History reorder can leave both endpoint rows attached while a
 // replaced or moved row silently changes what is in the selected passage.
-function historyReadingGuard(list){
+function historyReadingGuard(list,allowVisibleBlur=false){
   const owner=list.closest("dialog"),localFocus=()=>document.activeElement===document.body||owner?.contains(document.activeElement);
-  return readingPassageGuard(list,localFocus);
+  return readingPassageGuard(list,localFocus,false,allowVisibleBlur);
 }
 // Verify the same exact ordered native Text contributions and row identities
 // in both passive readers. History settles once; public Work also needs
 // to retire changed passages before its separate synchronous focus repair.
-function readingPassageGuard(list,localFocus,twoPhase=false){
-  if(!document.hasFocus()||!localFocus())return;
+function readingPassageGuard(list,localFocus,twoPhase=false,allowVisibleBlur=false){
+  const eligible=()=>document.hasFocus()||(allowVisibleBlur&&!document.hidden);
+  if(!eligible()||!localFocus())return;
   const selection=document.getSelection(),inside=node=>node&&list.contains(node);
   if(selection?.rangeCount!==1||(twoPhase&&selection.isCollapsed)||!selection.toString()||
      !inside(selection.anchorNode)||!inside(selection.focusNode))return;
@@ -3373,7 +3406,7 @@ function readingPassageGuard(list,localFocus,twoPhase=false){
   const exact=()=>!selection.isCollapsed&&selection.toString()===copy&&selection.anchorNode===anchor&&
     selection.anchorOffset===a&&selection.focusNode===focus&&selection.focusOffset===f;
   const local=node=>node===list||before.rows.some(row=>row.contains(node));
-  const owned=()=>document.hasFocus()&&localFocus()&&document.getSelection()===selection;
+  const owned=()=>eligible()&&localFocus()&&document.getSelection()===selection;
   // A newer external selection is not owned by this draw. A collapsed
   // native Range can still contain copied unrelated text.
   const stillLocal=()=>!selection.rangeCount||!selection.toString()||inside(selection.anchorNode)&&inside(selection.focusNode)&&
@@ -3504,7 +3537,7 @@ function drawBriefing(next){
         // caption advances. Sample only before the first actual text write.
         if(!sampled){
           sampled=true;const active=document.activeElement;
-          if(active===document.body||$("chat-history").contains(active))retireReading=historyReadingGuard(list);
+          if(active===document.body||$("chat-history").contains(active))retireReading=historyReadingGuard(list,true);
         }
         stamp.textContent=age;
       }

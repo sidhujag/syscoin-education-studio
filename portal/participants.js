@@ -1723,7 +1723,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // still come from the new authorized header.
       const title=prior.querySelector("h2"),nextTitle=header.querySelector("h2");
       const selection=document.getSelection();
-      if(room&&document.hasFocus()&&[base,title,document.body].includes(active)&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      if(room&&(document.hasFocus()||!document.hidden)&&[base,title,document.body].includes(active)&&selection?.rangeCount===1&&!selection.isCollapsed&&
          title.contains(selection.anchorNode)&&title.contains(selection.focusNode)&&title.textContent===nextTitle.textContent&&
          title.getAttribute("aria-label")===nextTitle.getAttribute("aria-label")){
         identifyHeading(prior);
@@ -1895,7 +1895,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
       const format=shortTime.key(),formatChanged=displayFormat!==format;
       displayFormat=format;
-      const [selected]=selectedChildRange(feed,row=>row.matches("article[data-message]"));
+      const [selected]=selectedChildRange(feed,row=>row.matches("article[data-message]"),true);
       const selectedBody=selected?.querySelector(":scope > .ph-message > .ph-body");
       const selection=document.getSelection();
       const reading=selectedBody&&selectedBody.contains(selection.anchorNode)&&selectedBody.contains(selection.focusNode)?selectedBody:null;

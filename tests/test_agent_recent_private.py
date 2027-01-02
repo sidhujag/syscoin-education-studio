@@ -627,7 +627,9 @@ class SpokenTurn(PrivateTurn):
                     def read(call):
                         entry=agent_live_sdk._Reservation(None,relay._visit_check)
                         relay.seen[call]=entry
+                        relay.pending[call]="studio_native"
                         def choose():
+                            self.assertTrue(relay.seen[call].started)
                             if stage=="started" and call=="pending":
                                 renew()
                             return reader.choose("catalog",call)

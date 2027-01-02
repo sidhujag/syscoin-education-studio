@@ -1018,6 +1018,11 @@ def _response_contract(schema, functions, frame, *, ordinary, native=False):
 def _add_previous_context(db, actor, body, requests, instructions, *, ordinary=False):
     """Attach the same local result and authored words for pricing and dispatch."""
     from . import agent_context, agent_recall
+    if ordinary:
+        from . import agent_local
+        visible=agent_local.local_requests(requests)
+        instructions=agent_context.with_history_hint(instructions,len(visible)<len(requests))
+        requests=visible
     # A continuation may list unused page slots. Stop at the latest
     # actual turn even when it requested no local actions.
     for key in reversed(requests):
@@ -1543,7 +1548,7 @@ def _infer(db, actor, prompt, *, objective, request_id, now, route="", effort=""
                 raise ValueError("Use only the original releasable scope and its authorized decision.")
             task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
             if previous_requests and personal is None:
-                _ordinary_previous(db,actor,goal,previous_requests)
+                previous_requests=_ordinary_previous(db,actor,goal,previous_requests)
             from . import agent_store
             if agent_store.local_only(db, goal):
                 # Check the durable restriction in the reservation transaction,
@@ -2298,8 +2303,10 @@ def _ordinary_previous(db,actor,goal,previous):
     from . import agent_local
     active=db.execute("SELECT * FROM goals WHERE id=?",(goal,)).fetchone()
     identity=db.execute("SELECT identity FROM person WHERE actor=?",(actor,)).fetchone()
-    if not active or not identity or tuple(previous)!=agent_local.local_parent(db,actor,identity[0],active):
+    parents=agent_local.local_parent(db,actor,identity[0],active) if active and identity else ()
+    if not parents or tuple(previous)!=agent_local.local_requests(parents):
         raise ValueError("Choose the original ordinary reply continuation.")
+    return parents
 
 
 def infer(db,actor,prompt,_semantic_current=None,**options):

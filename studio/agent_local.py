@@ -65,14 +65,14 @@ def local_result(db,actor,identity,row):
 
 
 def local_parent(db, actor, identity, row):
-    """Return only the contiguous, confirmed local actions ending at the prior step."""
+    """Include one extra confirmed step to detect a gap in the visible history."""
     from . import agent_memory
     if row["phase"]!="answer" or not row["step"]:
         return ()
     keys=[]
     for number,saved in db.execute("""SELECT step,receipt FROM checkpoints
             WHERE goal=? AND step<? AND phase='answer' ORDER BY step DESC LIMIT ?""",
-            (row["id"],row["step"],agent_memory.RECENT_OBSERVATIONS)):
+            (row["id"],row["step"],agent_memory.RECENT_OBSERVATIONS+1)):
         if number!=row["step"]-1-len(keys):
             break
         step=dict(row,step=number)
@@ -81,6 +81,12 @@ def local_parent(db, actor, identity, row):
             break
         keys.append(_step(identity,step).key)
     return tuple(reversed(keys))
+
+
+def local_requests(parents):
+    """Only the visible window belongs in the durable request and the model's view."""
+    from . import agent_memory
+    return parents[-agent_memory.RECENT_OBSERVATIONS:]
 
 
 def decision_origin_notice(db, row, receipt):
@@ -466,7 +472,7 @@ class Personal:
             dialogue = (self.answer_note is not None and row["phase"] == "answer"
                         and bool(self.route) and self.route not in agent_models.LOCAL)
             prompt = _prompt(db, row, dialogue=dialogue)
-            previous=local_parent(db,self.agent.actor,self.agent.identity,row) if dialogue else ()
+            previous=local_requests(local_parent(db,self.agent.actor,self.agent.identity,row)) if dialogue else ()
             if dialogue:
                 prompt = self.answer_note + prompt
                 if previous:

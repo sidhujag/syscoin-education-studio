@@ -93,7 +93,7 @@ class ReadyInspection(TestCase):
         self.assertEqual([call.args[1]["id"] for call in initial.call_args_list], [held])
         # The full checkpoint history is already required by this response.
         # Do not issue another individual failed-receipt probe per ready goal.
-        self.assertEqual(sum("SELECT * FROM checkpoints ORDER BY rowid" in q for q in statements), 1)
+        self.assertEqual(sum("SELECT goal,step,phase,value,receipt,recorded FROM checkpoints ORDER BY rowid" in q for q in statements), 1)
         self.assertEqual(sum("SELECT receipt FROM checkpoints WHERE goal=" in q and "phase='failed'" in q
                              for q in statements), 0)
 

@@ -979,7 +979,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # are available. Native owner lookups and previews keep their policy.
             ordinary = not mode or ((peer_reply or msg["kind"] == "group") and "media" not in msg)
             ask_policy = fresh and not probe and ordinary and callable(mail_policy) and not (pending or route or effort)
-            price = fresh and structured and (limited or "media" in msg or ask_policy)
+            # A local choice precedes the final price check on both paths.
+            # An unaffordable preference need not rule out another offered effort.
+            price = ask_policy or fresh and structured and (limited or "media" in msg)
             if probe and not price and not verifying:
                 continue
             def plain_bound(at):
@@ -991,12 +993,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
 
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
-            elif ask_policy or limited and not structured and (automatic or not options["route"]):
-                size = plain_bound(now)
-                if limited:
-                    choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
-                        match_provider="media" in msg, now=now, input_bound=size, output_limit=1024,
-                        minimum_output=minimum_output, _payer_windows=payer_windows)
+            elif limited and not structured and (automatic or not options["route"]):
+                choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
+                    match_provider="media" in msg, now=now, input_bound=plain_bound(now), output_limit=1024,
+                    minimum_output=minimum_output, _payer_windows=payer_windows)
             if retry and choice["available"] and any(choice[k] != retry[k] for k in ("payer", "route", "effort")):
                 choice = dict(choice, available=False, reason="Review the original reply grant.")
             if not choice["available"]:
@@ -1033,7 +1033,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         route=choice["route"], payer_windows=payer_windows, sender=sender, mail_tools=mail_tools,
                         resources=resources, private_text=False, apps=apps, automatic=automatic)
                     native = quote["input_bound"]
-                    size = plain_bound(quote["now"])
+                size = plain_bound(quote["now"] if structured else now)
                 policy_offers = _offers(db, agent.actor, choice, material, size, now, payer_windows,
                                         peer_reply=peer_reply, minimum_output=minimum_output, native_bound=native)
             if mode != "resume" and not (mode == "new" and choice["structured"]):
@@ -1049,14 +1049,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 from . import agent_mail_context
                 permission = latest["result"] if confirmed and msg["source"] == confirmed[-1] else view
                 private_text = event in permission.get("private_text", ())
-                if price:
-                    # Do not commit an unpriced alternative, or hold a local write
-                    # lock while reopening the owner's signed context.
-                    if not probe:
-                        db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
-                                   (reference, event))
-                else:
+                if not price:
                     turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
+            if price and first_pin and not probe:
+                # Release only this provisional selection while local code runs.
+                db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
+                           (reference, event))
         suggestion = None
         if ask_policy:
             default = choice["route"], choice["effort"]
@@ -1070,7 +1068,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if price:
             from . import agent_memory_mail
             try:
-                frame = None if msg["kind"] != "message" or msg.get("sender")!="owner" else agent_memory_mail.prepare(
+                frame = None if plain or msg["kind"] != "message" or msg.get("sender")!="owner" else agent_memory_mail.prepare(
                     agent, transport, msg, private_text=private_text,
                     **({"snapshot": pushed.context} if pushed else {}))
             except agent_arrival.Superseded:
@@ -1097,7 +1095,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         return dict(state="held", event=event)
                     from . import agent_models
                     options.update(route=target, effort=level)
-                    plain = not agent_models.capabilities(target)["structured"]
+                    plain = plain or not agent_models.capabilities(target)["structured"]
                 original = choice
                 # Share usage only within this new pricing transaction.
                 payer_windows = {}
@@ -1122,12 +1120,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 # Pricing reopened local context outside the selection transaction.
                 if moved(db) or stale(db, payer_windows):
                     return {"state": "held"}
-                if (choice["payer"] != original["payer"] or choice["structured"] == plain
-                        or (not suggestion and choice["provider"] != original["provider"])
+                if (choice["payer"] != original["payer"] or (not plain and not choice["structured"])
+                        or (not plain and not suggestion and choice["provider"] != original["provider"])
                         or (suggestion and choice["route"] != suggestion[0])
                         or choice["effort"] != (options["effort"] or original["effort"])):
                     return dict(state="held", event=event)
-                if not db.execute("""UPDATE arrival_incoming SET started=source
+                if first_pin and not db.execute("""UPDATE arrival_incoming SET started=source
                         WHERE reference=? AND event=? AND source=? AND started IS NULL AND reply_style IS ?""",
                         (reference, event, msg["source"], agent_memory.room_stamp(db, msg))).rowcount:
                     return dict(state="busy", event=event)

@@ -86,18 +86,20 @@ class Conversations(TestCase):
     def test_policy_may_select_the_only_funded_option_or_leave_the_reply_held(self):
         for kind in ("handoff","group"):
             for automatic in (True,False):
-                for mode in ("choose","decline","revoke"):
-                    with self.subTest(kind=kind,automatic=automatic,mode=mode):
-                        self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",
-                                                automatic=automatic,limited=True)
+                for linked in (False,True):
+                    for mode in ("choose","decline","revoke","absent"):
+                        with self.subTest(kind=kind,automatic=automatic,linked=linked,mode=mode):
+                            self.linked_file_policy(kind,mode,"anthropic:claude-sonnet-4-6",
+                                                    automatic=automatic,limited=True,linked=linked)
 
-    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False):
+    def linked_file_policy(self,kind,mode,target="openai:second",*,automatic=True,limited=False,linked=True):
         from unittest.mock import Mock
         from studio import agent_inference as ai, cloud_usage
         f=self.fresh(kind,memory=False)
         f.send.studio_origin="https://example.invalid:443"
         link="https://example.invalid/#chat=group%3A4&message=42&file=0"
-        f.msg["body"]=f.rows[-1]["text"]="Please check this report.\nBuild 42 was verified. "+link
+        body="Please check this report.\nBuild 42 was verified."
+        f.msg["body"]=f.rows[-1]["text"]=body+(" "+link if linked else "")
         usual=("openai:usual","low")
         other=(target,"high")
         self.enterContext(patch.dict("os.environ",MAIL_TEST_KEY="synthetic-model-for-offline-mail",
@@ -126,14 +128,15 @@ class Conversations(TestCase):
             f.model.return_value="Confirmed.", (12,4)
         else:
             f.model.return_value=agent_models.NativeTurn("Confirmed."),cloud_usage.Usage((12,4),{},cost_micros=6)
-        result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,mail_policy=policy,
+        result=agent_arrival_mail.run_one(f.agent,f.send,automatic=automatic,mail_tools=True,
+                                          mail_policy=None if mode=="absent" else policy,
                                           route=other[0] if mode=="explicit" else "")
-        if limited:
+        if limited and mode!="absent":
             policy.assert_called_once()
             _,choices,default=policy.call_args.args
             self.assertEqual((choices,default),((other,),usual))
-        if mode=="revoke" or (limited and mode=="decline"):
-            policy.assert_called_once()
+        if mode in ("revoke","absent") or (limited and mode=="decline"):
+            self.assertEqual(policy.call_count,int(mode!="absent"))
             self.assertEqual(result["state"],"held")
             f.model.assert_not_called()
             self.assertFalse(f.delivered)
@@ -141,11 +144,11 @@ class Conversations(TestCase):
         self.assertEqual(result["state"],"delivered")
         f.model.assert_called_once()
         args,options=f.model.call_args
-        self.assertIn(link,args[1])
+        self.assertEqual(link in args[1],linked)
         if use_local:
             self.assertFalse(options.get("functions"))
-        else:
-            self.assertIn("import_linked_file",{t["name"] for t in options["functions"]})
+        names={t["name"] for t in options.get("functions",())}
+        self.assertEqual("import_linked_file" in names,linked and not use_local)
         self.assertFalse(any(r["action"]=="files" for r in f.requests))
         self.assertEqual([m["text"] for m in f.delivered],["Confirmed."])
         if mode=="explicit":

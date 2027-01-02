@@ -850,7 +850,7 @@ class _Relay:
                 break
         return observed
 
-    async def _send_tool(self,send,event,call,*,check_voice=False):
+    async def _send_tool(self,send,event,call,*,check_voice=False,admit=None):
         observed=await self._observe_visit()
         # _while_open schedules delivery on another turn of the event loop.
         consumed=event["type"]=="response.create"
@@ -859,29 +859,35 @@ class _Relay:
             if not consumed:
                 self._discard_tool(call)
             return False
+        if admit is not None:
+            selected=admit()
+            if selected is None:
+                self._discard_tool(call)
+                return False
+            send,event=selected
         return await send(event)
 
     async def _send_recall(self,send,event,call,value,result):
         """Return True for original delivery, False for unavailable, None for discard."""
-        if not self._keep_tool(call,await self._observe_visit()):
-            return None
-        # The signed proof may have returned while this result waited for
-        # the event loop. Recheck the exact allowed page locally at admission.
-        current=self.grant.recall_current(value,result["pins"],result["shared"])
-        if not self._keep_tool(call,current is not None):
-            return None
-        admitted=current==value
-        if not admitted:
+        admitted=False
+        def admit():
+            nonlocal admitted
+            # All awaited visit checks precede this final exact local
+            # admission. No extra signed read or DB lock over provider send.
+            current=self.grant.recall_current(value,result["pins"],result["shared"])
+            if current is None or not self._can_deliver(call):
+                return None
+            admitted=current==value
+            if admitted:
+                return send,event
             # Only the local page changed. Complete this still-current tool
             # with the existing safe error, not a private result or raw pin.
-            send=self.live.send
             response=dict(type="function_call_output",call_id=call,
                           output=agent_store.encode(dict(error=agent_call_memory.RECALL_UNAVAILABLE)))
-            event=dict(type="response.item.create",item=response)
-            _bounded(event,_keys(self.grant),32768)
-        # All awaited visit checks precede this exact local admission. No
-        # extra signed read, and no DB lock over the provider send.
-        return None if await send(event) is False else admitted
+            unavailable=dict(type="response.item.create",item=response)
+            _bounded(unavailable,_keys(self.grant),32768)
+            return self.live.send,unavailable
+        return None if await self._send_tool(send,event,call,admit=admit) is False else admitted
 
     def _discard_tool(self,call):
         # Cancellation and executor admission race. Only the winner can

@@ -982,7 +982,7 @@ def _contract(tools, delegate):
     return ("Respond naturally. Use an offered function only to propose the actual named operation. Ordinary text alone proposes no operation. Nothing has been executed.",functions)
 
 
-def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", route="",peer_reply=False,payer_windows=None,starting=False,allowance_anchor=""):
+def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", route="",peer_reply=False,payer_windows=None,starting=False,allowance_anchor="",usage_after=None):
     from .agent_context import SELF_GUIDANCE
     allowance=()
     if own and not getattr(decision,"public_release",False):
@@ -1003,7 +1003,8 @@ def _guidance(db, actor, now, instructions, decision, *, own=False, goal="", rou
     # Historical totals still belong only in private decisions.
     if decision is None or getattr(decision, "channel", False) or getattr(decision, "public_release", False):
         return instructions, allowance
-    feedback, private_totals = agent_usage.feedback(db, actor, now)
+    feedback, private_totals = (agent_usage.feedback(db,actor,now) if usage_after is None else
+                                agent_usage.feedback(db,actor,now,after_tokens=usage_after))
     return (instructions + "\n" + SELF_GUIDANCE + "\nPrivate guidance. " + feedback +
             " Balance inference effort, stakes and cost. Keep figures private."), (*private_totals,*allowance)
 
@@ -1285,7 +1286,7 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count,
     return _fit_mail(admit,prepared[:5],frame,preview_count=preview_count,minimum_output=minimum_output)[0]
 
 
-def decision_bound(db,actor,now,prompt,offer,*,route,effort,goal,objective,preview_count=0):
+def decision_bound(db,actor,now,prompt,offer,*,route,effort,goal,objective,after,preview_count=0):
     """Price a read-only prospective decision through the ordinary context contract.
 
     Future memory, grants and observations can still change. This is a quote
@@ -1297,24 +1298,37 @@ def decision_bound(db,actor,now,prompt,offer,*,route,effort,goal,objective,previ
     payer_windows={}
     memory_route,_,local_tools=_context_menu(db,actor,now,options,context="private",
         personal=offer,goal=goal,release=release,payer_windows=payer_windows)
-    from . import agent_memory
+    from . import agent_memory,agent_iterative
     frame=agent_memory.personal(db,goal,now,after_tool=True) if memory_route else None
     prepared=_compose_context(db,actor,now,(prompt,instructions,schema),functions,native,
         memory_route=memory_route,local_tools=local_tools,goal=goal,personal=offer,memory=frame,
-        payer_windows=payer_windows,preview=True)
+        payer_windows=payer_windows,preview=True,guidance=False)
     body,guide,schema,tools,frame,_,_=prepared
-    if offer.preferences and not release:
-        from . import agent_iterative
-        body,guide=_forecast(db,actor,body,guide,tools or schema,offer,objective,now,1024,
-            goal_allowance=(route,agent_iterative.remaining(db,actor,goal)),frame=frame,
-            payer_windows=payer_windows,required_bytes=len(prompt.encode()))
-    if len(body.encode())>PROMPT_BYTES:
-        raise ValueError("The prospective decision exceeds the bounded request.")
-    rates=db.execute("SELECT input_rate,output_rate FROM agent_model_grants WHERE actor=? AND route=?",
+    def size(windows,remaining,usage=None):
+        instructions,_=_guidance(db,actor,now,guide,offer,own=bool(memory_route),goal=goal,
+            route=memory_route,payer_windows=windows,usage_after=usage)
+        text=body
+        if offer.preferences and not release:
+            text,instructions=_forecast(db,actor,text,instructions,tools or schema,offer,objective,now,1024,
+                goal_allowance=(route,remaining),frame=frame,payer_windows=windows,required_bytes=len(prompt.encode()))
+        if len(text.encode())>PROMPT_BYTES:
+            raise ValueError("The prospective decision exceeds the bounded request.")
+        return _bound(text,instructions,tools or schema,frame=frame,preview_count=preview_count)
+    rates=db.execute("SELECT input_rate,output_rate,payer FROM agent_model_grants WHERE actor=? AND route=?",
                      (actor,route)).fetchone()
     if not rates:
         raise ValueError("The selected review route is unavailable.")
-    return _price(rates,_bound(body,guide,tools or schema,frame=frame,preview_count=preview_count),1024)
+    remaining=agent_iterative.remaining(db,actor,goal)
+    full=_price(rates,size(payer_windows,remaining),1024)
+    reserve,tokens=after
+    projected=dict(payer_windows)
+    calls,used,pending=_payer_window(db,rates["payer"],now,cache=projected)
+    projected[rates["payer"],now,False]=(calls+1,used+reserve,pending)
+    # The actual review may lower its output limit to fit. Keep the normal
+    # full quote, but also ensure even input-heavy models can afford the
+    # minimum reply after the known action changes the usage guidance.
+    lower=_price(rates,size(projected,max(0,remaining-reserve),tokens),16)
+    return max(full,lower)
 
 
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,

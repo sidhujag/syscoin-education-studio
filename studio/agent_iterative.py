@@ -1704,7 +1704,7 @@ class Iterative(agent_local.Personal):
                                            **agent_public_scope.review_sources(original)}
                     choices,packet,route,effort,visuals=self._offer(db,step,prospective=projection)
                     quote=ai.decision_bound(db,self.agent.actor,now,packet,choices,route=route,
-                        effort=effort,goal=self.goal,objective=self.objective,
+                        effort=effort,goal=self.goal,objective=self.objective,after=projection["usage"],
                         preview_count=max(len(visuals),1+projection["previews"]) if choices.public_release else len(visuals))
                     review_quote=(route,effort,quote)
                 # The same invocation keeps its prospective quote. Its own

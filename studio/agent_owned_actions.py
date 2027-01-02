@@ -71,6 +71,14 @@ class ImageEdit:
                     purpose="Edit this exact owned image; your text is the requested change. Result stays private.")
 
     @staticmethod
+    def review_usage(item):
+        cap=item["capability"]
+        # Every reported token is charged at least the smallest positive
+        # approved rate. The adapter rejects any estimate above its reserve.
+        return cap["reserve_micros"],cap["reserve_micros"]*1000//min(
+            cap["input_rate"],cap["image_input_rate"],cap["output_rate"])
+
+    @staticmethod
     def review_observation():
         # The actual typed success has one fixed-size digest; no asset bytes
         # enter an ordinary private review. A public review may add one preview.
@@ -170,7 +178,7 @@ def review_sources(offer):
 def review_observation(item,step):
     value,previews=ADAPTERS[item["owned"]].review_observation()
     return dict(plan=item,observation=dict(source=f"result:{step}",tool=item["owned"],**value),
-                previews=previews)
+                previews=previews,usage=ADAPTERS[item["owned"]].review_usage(item))
 
 
 def expected(db,actor,goal,step,item,*,no_dispatch=False):

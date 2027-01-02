@@ -1195,6 +1195,39 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(ideal===bounded&&actual>0&&actual<max&&Math.abs(remaining)<=1)
       taskAnchorFractions.set(pane,{active:target,scroll:actual,aperture:after,residual:remaining});
   }
+  // Only the surrounding channel identities changed. Splice the generated
+  // marker without retiring unchanged selected text in the People heading.
+  function updatePeopleHeadingCaption(caption,label){
+    const text=caption.firstChild;
+    if(text?.nodeType!==Node.TEXT_NODE||text.nextSibling){caption.textContent=label;return;}
+    const old=text.data;
+    let start=0,end=old.length,nextEnd=label.length;
+    while(start<end&&start<nextEnd&&old[start]===label[start])start++;
+    while(end>start&&nextEnd>start&&old[end-1]===label[nextEnd-1]){end--;nextEnd--;}
+    const selection=document.getSelection();
+    let restore;
+    if(document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&selection.toString()&&
+       selection.getRangeAt(0).intersectsNode(text)){
+      const range=selection.getRangeAt(0),point=document.createRange();
+      point.setStart(text,start);point.collapse(true);
+      const from=range.compareBoundaryPoints(Range.START_TO_START,point),
+        to=range.compareBoundaryPoints(Range.END_TO_END,point),inserting=start===end;
+      point.setStart(text,end);point.collapse(true);
+      if(range.compareBoundaryPoints(Range.START_TO_START,point)<0&&to>0)
+        selection.removeAllRanges();
+      else{
+        const {anchorNode:anchor,anchorOffset,focusNode:focus,focusOffset}=selection,
+          offset=(n,i)=>n===text&&(i>end||i===end&&(!inserting||from===0&&to>0))?i+nextEnd-end:i,
+          a=offset(anchor,anchorOffset),f=offset(focus,focusOffset);
+        restore=()=>{
+          if(selection.anchorNode!==anchor||selection.anchorOffset!==a||selection.focusNode!==focus||selection.focusOffset!==f)
+            selection.setBaseAndExtent(anchor,a,focus,f);
+        };
+      }
+    }
+    text.replaceData(start,end-start,label.slice(start,nextEnd));
+    restore?.();
+  }
   function renderInfo(){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
@@ -1224,7 +1257,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(caption.textContent!==label){
           const pane=el.querySelector(".ph-content"),active=document.activeElement;
           const reveal=pane.contains(active)&&fullyVisible(active,pane);
-          caption.textContent=label;
+          updatePeopleHeadingCaption(caption,label);
           if(reveal)restoreRowFocus(active,true,pane);
         }
       }

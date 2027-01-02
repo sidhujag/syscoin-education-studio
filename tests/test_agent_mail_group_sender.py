@@ -7,7 +7,7 @@ from functools import partial
 from unittest import TestCase,main
 from unittest.mock import patch
 from studio.agent import Agent
-from studio import agent_arrival as wire,agent_arrival_mail as mail,agent_inference,agent_models,agent_store,agent_local
+from studio import agent_arrival as wire,agent_arrival_mail as mail,agent_inference,agent_models,agent_store,agent_local,model
 
 PEERS=[dict(id='peer-alex-id',name='Alex Lane',role='Build reviewer'),dict(id='peer-sam-id',name='Sam Vale',role='Release tester')]
 SUBJECT='Build check'
@@ -87,12 +87,14 @@ class GroupSender(TestCase):
                 return real_complete(route,prompt,**kw)
             if history and len(packets)%2==1:
                 return agent_models.NativeTurn('',dict(id='recall-current',name='local_recall',arguments=dict(query='',cursor='',open=[note]))),(8,2)
-            if local_effect and len(packets)%2==1:
+            if local_effect and len(packets)==1:
                 self.assertIn('schedule_reminder',{tool['name'] for tool in kw['functions']})
-                return agent_models.NativeTurn('Private preliminary words.' if followup else 'Received.',(
+                return agent_models.NativeTurn('Private preliminary words.',(
                     dict(id='timer',name='schedule_reminder',arguments=dict(at=agent_local.now()+60,
                         reason='Check the pending fictional result')),
                     dict(id='note',name='write_notepad',arguments=dict(text='Private next check.')))),(8,2)
+            if followup and len(packets)==2:
+                raise model.StepError('Incomplete answer.',usage=(8,2),output_limited=True)
             return (agent_models.NativeTurn('Received.') if kw.get('functions') else 'Received.'),(8,2)
         if reply_options is None:
             reply_options=dict(mail_tools=True,decide=True)
@@ -103,12 +105,23 @@ class GroupSender(TestCase):
                     with patch.object(agent_local,'run',side_effect=TimeoutError):
                         with self.assertRaises(TimeoutError):wake()
                     if refresh:contact_rows=[]
-                if local_effect and not reply_options:
-                    # Plain mail has one decision. Keep the source-labelled
-                    # results, but never deliver the accompanying draft.
+                if history or local_effect:
                     first=wake()
-                    self.assertEqual((first['state'],first['event']),('failed',m['id']))
+                    self.assertEqual((first['state'],first['event']),('ready',m['id']))
+                    self.assertEqual(len(deliveries),position)
+                    self.assertEqual(len(packets),position*2+1)
+                if lose_once and position==0:
+                    with self.assertRaises(TimeoutError):wake()
+                result=wake()
+                if local_effect:
+                    self.assertEqual(len(packets),2)
+                    self.assertEqual(local_status(json.loads(packets[1][0])['previous_local_results']),
+                                     {'schedule_reminder':dict(ok=True),'write_notepad':dict(ok=True)})
+                    if not reply_options:self.assertEqual(result['goal'],first['goal'])
                     if followup:
+                        # Only the resumed full answer failed. Keep it visible without replaying it.
+                        self.assertEqual((result['state'],result['event']),('failed',m['id']))
+                        self.assertFalse(deliveries)
                         later=dict(id=m['id']+1,kind=followup,sender='owner',subject='Other question',
                                    body='Can we proceed?',can_reply=True,reply_to=None,recipient_rank='staff')
                         if followup=='group':
@@ -118,22 +131,17 @@ class GroupSender(TestCase):
                         second=wake()
                         self.assertEqual((second['state'],second['event']),('delivered',later['id']))
                         self.assertEqual(deliveries,[('owner',dict(event=later['id'],source=later['source'],body='Received.'))])
-                        self.assertNotIn('Private preliminary words.',str(requests))
                         self.assertEqual(pending,[m])
                         held=wake()
                         self.assertEqual((held['state'],held['event'],held['goal']),('held',m['id'],first['goal']))
-                        self.assertEqual(len(packets),2)
+                        self.assertNotIn('Private preliminary words.',str(requests))
+                        self.assertEqual(len(packets),3)
+                        self.assertIn(later['body'],packets[2][0])
+                        self.assertNotIn('previous_local_results',packets[2][0])
+                        with a.store() as db:
+                            self.assertEqual(list(mail.unfinished(db,a,wire._link(db),pending)),
+                                             [dict(event=m['id'],reason=model.FULL_OUTPUT_LIMIT_REACHED)])
                         return packets
-                    self.assertEqual(wake()['state'],'held')
-                    self.assertFalse(deliveries)
-                    self.assertEqual(len(packets),1)
-                    return packets
-                if history or local_effect:
-                    self.assertEqual(wake()['state'],'ready')
-                    if local_effect:self.assertFalse(deliveries)
-                if lose_once and position==0:
-                    with self.assertRaises(TimeoutError):wake()
-                result=wake()
                 self.assertEqual({k:result[k] for k in ('state','event','reply')},dict(state='delivered',event=m['id'],reply=m['id']+100))
             self.assertEqual(wake()['state'],'held' if group_only else 'idle')
         if group_only:self.assertTrue(any(set(data)=={'groups_after'} for act,data in requests if act=='poll'))
@@ -146,9 +154,7 @@ class GroupSender(TestCase):
         with a.store() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM agent_model_runs').fetchone()[0],len(packets))
         self.assertEqual([d[1]['body'] for d in deliveries],[answer]*len(originals))
-        if local_effect:
-            self.assertEqual(local_status(json.loads(packets[1][0])['previous_local_results']),
-                             {'schedule_reminder':dict(ok=True),'write_notepad':dict(ok=True)})
+        if local_effect:self.assertNotIn('Private preliminary words.',str(requests))
         if history:
             for i in range(1,len(packets),2):self.assertEqual([x['id'] for x in json.loads(packets[i][0])['local_history']['items']],[note])
             self.assertNotIn('Private Cypress',str(requests))

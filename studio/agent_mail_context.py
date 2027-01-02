@@ -104,7 +104,8 @@ class _Mail(MailDecision):
         if self.file_links:
             offer("import_linked_file","Copy one accessible Studio file into your private files. Use its exact link from this message. Read locally by the returned reference.",link=string)
         if self.local_files and not self.destination:
-            offer("reply_file","Share the selected exact local file with this message's current reply audience. Answer briefly in text. Keep details in the named file.",id=string,sha256=string,text=string)
+            from . import agent_shared_files
+            tools.append(agent_shared_files.reply_function())
         if self.card:
             fields=dict(title=string,text=string,data_json=string)
             detail=("Card reply. Title/text 120/1200 bytes. JSON text, safe integers, booleans, null, "
@@ -150,10 +151,9 @@ class _Mail(MailDecision):
                 raise ValueError("Choose a file link from this message.")
             return turn.text,dict(local_history=dict(shared_file=args),history_parent=self.history_parent),reflection
         if name=="reply_file":
-            from . import agent_files, agent_arrival
-            if not agent_files.ID.fullmatch(args["id"]) or not agent_arrival._hex(args["sha256"],64):
-                raise ValueError("Choose an exact local file reference.")
-            return _text(args["text"],1200),dict(action="answer",file={k:args[k] for k in ("id","sha256")}),reflection
+            from . import agent_shared_files
+            answer,proposal=agent_shared_files.reply_selection(args)
+            return answer,proposal,reflection
         if name=="reply_card":
             from . import client_cards
             body=client_cards.native_content(args,channel=self.channel)
@@ -1286,13 +1286,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     if attachment is not None:
         data.update(attachment=attachment,reply_card=card_offer)
     if selected_file is not None:
-        from uuid import UUID
         from . import agent_shared_files
-        # The same completed decision retries the same staged bytes and UUID.
-        # The original outbox then binds the attachment atomically with reply.
-        ident=str(UUID(hex=digest([turn["reference"],event,request,selected_file])[:32],version=4))
         try:
-            data["files"]=[agent_shared_files.stage_local(agent,transport,selected_file["id"],selected_file["sha256"],id=ident,current=current)]
+            data["files"]=[agent_shared_files.stage_reply_file(agent,transport,selected_file,
+                operation=[turn["reference"],event,request],current=current)]
         except OSError:
             return result("held")
         except ValueError:

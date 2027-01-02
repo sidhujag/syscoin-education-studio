@@ -134,11 +134,11 @@ class ScopedOverlap(TestCase):
         send=lambda:a.client.post(b.member,"A signed response after receipt.",operation=operation)
         original=org_arrivals.reply
         reached=[]
-        def fail(row,state,request_id,signer,result):
+        def fail(row,state,request_id,signer,result,**kwargs):
             if row["member"]==a.member and isinstance(result,dict) and result.get("observation",{}).get("text")=="A signed response after receipt.":
                 reached.append(result["observation"]["id"])
                 raise ValueError("Synthetic late response failure")
-            return original(row,state,request_id,signer,result)
+            return original(row,state,request_id,signer,result,**kwargs)
         with patch.object(org_arrivals,"reply",side_effect=fail):
             with self.assertRaises(ValueError):send()
         self.assertEqual(len(reached),1)
